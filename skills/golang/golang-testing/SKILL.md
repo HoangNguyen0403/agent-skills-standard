@@ -16,9 +16,6 @@ metadata:
 
 ## **Priority: P0 (CRITICAL)**
 
-Universal anti-slop rules (identity fixtures, tautologies, skip/focus, mock echoing, bug-first lock, sleeps, shallow
-assertions, coverage): [anti-slop-rules.md](../../common/common-tdd/references/anti-slop-rules.md). Only Go deltas follow.
-
 ## Core Rule Anchors
 
 - **`[BE-TEST-01]` Table-Driven Subtests for Equivalent Cases**: Prefer `[]struct{ name, input, want, wantErr }` with `t.Run`
@@ -61,20 +58,23 @@ assertions, coverage): [anti-slop-rules.md](../../common/common-tdd/references/a
 
 ## Tools & Naming
 
-- **Stdlib**: `testing` (`TestXxx(t *testing.T)`, `ExampleXxx()`).
-- **Testify**: `assert` / `require`; **Mockery / GoMock**: generated interface mocks.
-- **Integration**: `testcontainers-go` over raw SQL string mocks (`[BE-TEST-02]`).
+- **Stdlib**: `testing` package (`TestXxx(t *testing.T)`, `ExampleXxx()`).
+- **Testify**: Assertions (`assert`, `require`) and mocks.
+- **Mockery / GoMock**: Auto-generate mocks for interfaces.
+- **Integration**: Prefer `testcontainers-go` over raw SQL mock strings (`[BE-TEST-02]`).
 
 ## Anti-Patterns
 
-- **Stylistic rewrites & duplicate rows (`[BE-TEST-01]`)**: Do not demand table rewrites of passing tests without a behavioral
-  gap. Ban duplicate rows (`GUARD-GO-03`) and unasserted fields (`GUARD-GO-UNCHECKED-WANT`).
-- **Raw SQL regex matching (`[BE-TEST-02]`)**.
-- **Shallow assertions (`[BE-TEST-03]`, `GUARD-GO-EXISTENCE-ONLY`)**.
-- **Pass-through mocks & domain mocks (`[BE-TEST-04]`, `GUARD-GO-01`)**.
-- **Swallowed errors (`GUARD-GO-SWALLOWED-ERR`)**.
-- **Asserts in a bare loop**: Use `t.Run` for each iteration so failures are isolated and the case name is clear.
-- **Brittle assertions on volatile fields**; **global mock state**; **skipping `go test -race` in CI**.
+- **`[BE-TEST-01]` No stylistic rewrites & duplicate rows**: Do not demand table rewrites of passing tests unless 5+ repetitive blocks exist. Ban duplicate identical table rows (`GUARD-GO-03`) and unasserted want fields (`GUARD-GO-UNCHECKED-WANT`).
+- **`[BE-TEST-02]` No raw SQL regex matching**: Do not match SQL strings in mocks.
+- **`[BE-TEST-03]` No shallow assertions (`GUARD-GO-EXISTENCE-ONLY`)**: Never assert only `assert.NoError`/`NotNil` without payload inspection.
+- **`[BE-TEST-04]` No pass-through mock echoing & domain mocks**: Ban 1:1 mock echoing without contract assertions. Ban mock controllers in pure `domain/` (`GUARD-GO-01`).
+- **`[BE-TEST-05]` No bug fix without reproduction test**.
+- **No swallowed errors (`GUARD-GO-SWALLOWED-ERR`)**: Ban `if err != nil { return }` in tests.
+- **No assert in loops**: Use `t.Run` subtests to isolate failures.
+- **No brittle assertions on volatile fields**: Normalize timestamps/dynamic IDs.
+- **No global mock state**: Define mocks locally within test scope.
+- **No skipping race detection**: Always run `go test -race` in CI.
 
 ## References
 
