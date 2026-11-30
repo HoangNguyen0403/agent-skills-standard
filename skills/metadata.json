@@ -489,13 +489,13 @@
       ]
     },
     "common": {
-      "version": "2.9.13",
-      "last_updated": "2026-11-28",
+      "version": "2.10.0",
+      "last_updated": "2026-11-30",
       "tag_prefix": "common-v",
       "token_metrics": {
-        "total_skills": 48,
-        "total_tokens": 56168,
-        "avg_tokens_per_skill": 1170,
+        "total_skills": 49,
+        "total_tokens": 57114,
+        "avg_tokens_per_skill": 1166,
         "largest_skill": "common-decision-discipline (3243 tokens)"
       },
       "owners": [
