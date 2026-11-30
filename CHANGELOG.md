@@ -83,6 +83,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [common-v2.10.0] - Unreleased
+
+**Category**: Common Skills
+
+### Added
+
+- `common-mobile-store-release`: reusable Android and iOS release setup for Flutter, React Native, and native apps. Configure Fastlane, scoped signing and store credentials, internal TestFlight and Google Play distribution, and approved promotion of the exact tested production build.
+
+---
+
 ## [common-v2.9.12] / [workflows-v2.1.7] - Unreleased
 
 **Category**: Common Skills / Workflow Pack

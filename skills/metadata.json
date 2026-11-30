@@ -489,8 +489,8 @@
       ]
     },
     "common": {
-      "version": "2.9.13",
-      "last_updated": "2026-11-28",
+      "version": "2.10.0",
+      "last_updated": "2026-11-30",
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 49,
