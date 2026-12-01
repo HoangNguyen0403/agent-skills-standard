@@ -42,9 +42,11 @@
 | common-documentation | comment, docstring, readme, documentation |
 | **common-exploit-verification** | exploit verification, proof of concept, PoC, false positive, validate finding, exploit proof, pentest finding, security evidence |
 | common-family-ux | family app, parents and children, kids app, child ux, parent gate, preschool, parenting app, designed for families, coppa |
+| common-firebase-push-setup | firebase cloud messaging, firebase push, fcm setup, apns setup, apns key, push credentials |
 | **common-git-collaboration** | commit, branch, merge, pull-request, git |
 | **common-llm-security** | LLM security, prompt injection, agent security, RAG security, AI security, openai, anthropic, langchain, LLM review |
 | **common-mcp-security-assessment** | mcp security, mcp assessment, owasp mcp, mcp top 10, mcp security report, tool poisoning, shadow mcp, mcp audit, mcp posture, mcp config review |
+| common-mobile-store-provisioning | mobile store provisioning, app store provisioning, bundle id registration, provisioning profile setup, android upload key, play app signing, store app registration, mobile app signing setup |
 | common-mobile-store-release | mobile store release, mobile CI/CD, Fastlane setup, TestFlight, Google Play release, Play Store deployment |
 | common-mobile-visual-testing | visual test, mobile test, verify ui, dark mode test, accessibility audit, behavioral test, visual regression, localization test |
 | **common-operator-profile** | operator profile, audience adaptation, non-technical stakeholder, business owner, plain language summary |
