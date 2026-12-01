@@ -29,6 +29,11 @@ Set up a repo-owned pipeline that can validate builds without store credentials,
 
 Report source revision, artifact identity, target and audience, observed CI/processing/install/rollout states, and remaining approvals. If secrets or approvals are missing, finish the secret-free setup and state the exact owner action. If an upload times out or a version already exists, reconcile the store record before any retry. Do not substitute a fresh build for an approved artifact.
 
+## Companion Skills
+
+- [Mobile store provisioning](../common-mobile-store-provisioning/SKILL.md): inventory or provision missing app records and signing resources before wiring CI.
+- [Firebase push setup](../common-firebase-push-setup/SKILL.md): configure Firebase projects, app registrations, APNs and sender access only when push is in scope. Release approval does not authorize sending a notification.
+
 ## Anti-Patterns
 
 - No broad personal credential to work around missing scoped access.

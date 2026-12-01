@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `common-mobile-store-release`: reusable Android and iOS release setup for Flutter, React Native, and native apps. Configure Fastlane, scoped signing and store credentials, internal TestFlight and Google Play distribution, and approved promotion of the exact tested production build.
+- `common-mobile-store-provisioning`: inventory and reuse existing Apple and Google app records and signing resources before requesting approval for missing setup; keep provisioning separate from uploads and release.
+- `common-firebase-push-setup`: isolate dev and prod Firebase projects, hand off APNs credentials to the authorized owner, scope sender permissions, and gate a single-device dev test separately from setup.
 
 ---
 
