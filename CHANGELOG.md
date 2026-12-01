@@ -83,11 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [common-v2.10.0] - Unreleased
+## [common-v2.10.0] / [workflows-v2.2.0] - Unreleased
 
-**Category**: Common Skills
+**Category**: Common Skills / Workflow Pack
 
 ### Added
+
+- **Release QA regression (`release-regression`, `workflows`)**: Opt-in release checks for projects with a verification catalog. Reconciles automated and manual evidence against the exact candidate and reviewed case inventory, then reports what passed, failed, or did not run. Select `release-regression` by name or set `workflows: true`; it is not installed by default. Includes generated Claude, Copilot, and Codex commands and verification-kit copies for supported hosts. Adopted deploy-bearing releases require a successful matching closure; unadopted projects keep their existing release process. At most one authorized manual reminder goes to the existing release item per candidate; report publication, UAT, and deployment remain separate decisions.
 
 - `common-mobile-store-release`: reusable Android and iOS release setup for Flutter, React Native, and native apps. Configure Fastlane, scoped signing and store credentials, internal TestFlight and Google Play distribution, and approved promotion of the exact tested production build.
 - `common-mobile-store-provisioning`: inventory and reuse existing Apple and Google app records and signing resources before requesting approval for missing setup; keep provisioning separate from uploads and release.
@@ -196,6 +198,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Release QA regression (`release-regression`; `workflows`, `common`)**: Added opt-in release verification and generated host exports. Reports distinguish failed checks, tests that did not run, and outstanding manual checks without treating a green job as case evidence. Select by name or with `workflows: true`. This change does not enable a release gate in any consumer project.
 - **Language and backend currency remediation (`golang` 1.3.12, `common` 2.9.12, `java` 1.3.8, `kotlin` 1.3.6, `swift` 1.3.11, `javascript` 1.3.7, `typescript` 1.3.6, `php` 1.3.10, `python` 1.0.4, `dart` 1.3.8; reviewed 2026-11-26)**: Currencies are reviewed upstream references, not consumer minimums, and no category floor was raised. Go wrapping is a caller-contract decision with `errors.Join`/`AsType` version gates and typed context keys; `common` aligns the nested error envelope and export semantics. Java separates stable virtual threads from opt-in preview `StructuredTaskScope`, corrects monitor-pinning guidance and the LTS set; Kotlin stops swallowing cancellation and gates 2.4 backing fields; Swift drops the value-type/thread-safety implication, requires `Sendable` stored-property review and describes `Task { }` as unstructured. JavaScript preserves `.cjs`/ESM loader contracts and selective promisification; TypeScript adds a compiler/runtime/tool-peer preflight and stops assuming an LSP diagnostic tool. Python separates 3.14 deferred annotations from future-stringized ones and requires explicit text encodings; PHP replaces the invalid scalar intersection example and separates readonly/version semantics; Dart removes `assert` as production null proof and gates primary constructors at 3.13.
 - **Dependency consolidation and release automation (tooling)**: Merged the requested Dependabot patch bumps (#346, including the #345 subset) with one reviewed lockfile (eslint 10.15.0, typescript-eslint 8.73.0, vitest 5.1.1, `@nestjs/*` 12.5.1, minimatch 11.0.9, `@playwright/test` 1.65.1, jsdom 31.0.1, serve 14.2.8). `setup-uv` is pinned to v10.4.0. `server/tsconfig.build.json` pins `rootDir: "./src"` and `server/tsconfig.json` drops the unused `baseUrl` so TS 6 emits `dist/main.js`. `pnpm release-cli` now regenerates the three tracked `preedit-skill-loader.js` copies from the canonical hook template at the new CLI version, with a repair entry (`scripts/release/sync-generated-hooks.cli.ts`).
 - **Workflow identity (`brainstorm-feature` -> `sdlc-intake`, new `brainstorm`; `workflows`)**: Renamed the SDLC initiation workflow to `sdlc-intake` with unchanged BRD-lite/Direction authority, and added standalone `brainstorm` for lifecycle-neutral exploration with no mandatory artifact, feature status, or automatic successor. The old command is retired with no forwarding alias; active routes, audit lists, CLI defaults, docs, and generated exports move in one cutover. Historical briefs, run records, and sealed evidence keep the retired identifier and remain readable; explicit consumer configurations must replace `brainstorm-feature` during upgrade. Generated exports were not hand-edited.
