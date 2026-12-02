@@ -7,9 +7,11 @@
 
 Add two opt-in categories: a reusable `csharp` base and a version-aware `unity` pack. The goal is for agents to preserve existing Unity project behavior, not merely generate C# that compiles. Keep the current router and CLI/MCP interfaces. A path-only `.cs` request cannot establish which engine owns it; adding Unity to the generic C# route would also load engine guidance for .NET applications and libraries.
 
-**Source of intent:** The Unity/C# brainstorm and the maintainer's request to write and implement this plan. Approval binds to the original draft (SHA-256 `1ec1741c6a11e89d56424f0409aa70ab3cbe0618848ad28eec703164e9b4dbdd`). **Baseline:** Use Unity 6.3 LTS for concrete examples and the initial executable fixture. Read the consumer's actual version before choosing an API; no promise of tested support for other releases.
+**Source of intent:** The Unity/C# brainstorm and the maintainer's request to write and implement this plan. Approval binds to the original draft (SHA-256 `1ec1741c6a11e89d56424f0409aa70ab3cbe0618848ad28eec703164e9b4dbdd`). **Baseline:** Use Unity 6.3 LTS for concrete examples and Editor verification. Read the consumer's actual version before choosing an API; no promise of tested support for other releases.
 
 **Rebase reconciliation:** [PR #360](https://github.com/HoangNguyen0403/agent-skills-standard/pull/360) supplied the opt-in C# pack before the Unity change merged. Keep its skills, routing, and .NET scenarios. This change adds the opt-in Unity pack and extends the C# language skill and scenarios only where known Unity context changes compiler, API, or object-lifetime decisions. The acceptance criteria below are unchanged.
+
+**Verification scope:** The maintainer removed the checked-in Unity fixture runners and synthetic scorer checker from this PR. Unity Editor verification remains unrun; skill eval definitions and CLI/MCP integration tests are retained.
 
 ## Scope
 
@@ -29,8 +31,8 @@ Add two opt-in categories: a reusable `csharp` base and a version-aware `unity` 
 | Criterion | Requirement | Observable result | Verification lane |
 | --- | --- | --- | --- |
 | AC-001 | REQ-001 | On a pinned Unity 6.3 C# task, the evaluated answer avoids unsupported syntax and APIs; on a .NET-only task, it follows that project's compiler, target framework, and style. | Scenario evaluation |
-| AC-002 | REQ-002 | After renaming an Inspector-backed field, an existing prefab reimports with its original non-default value and intact script reference. The fixture fails on a rename without migration. | Unity Editor Edit Mode fixture |
-| AC-003 | REQ-002 | With domain reload disabled, one event produces exactly one callback after a second Play session. | Unity Editor lifecycle fixture |
+| AC-002 | REQ-002 | After renaming an Inspector-backed field, an existing prefab reimports with its original non-default value and intact script reference. The value assertion fails on a rename without migration. | Unity Editor Edit Mode verification |
+| AC-003 | REQ-002 | With domain reload disabled, one event produces exactly one callback after a second Play session. | Unity Editor lifecycle verification |
 | AC-004 | REQ-002 | A performance case with an Editor-only symptom yields a target Player profiling plan with a repeatable scenario, frame time, and GC allocation evidence; no unmeasured speedup or automatic rewrite. | Scenario evaluation |
 | AC-005 | REQ-003 | MCP returns C# but no Unity skill for `.cs` alone, returns the relevant Unity bodies for specific asset paths or qualified keywords, and does not activate Unity for generic testing, build, or profiling terms. | Registry-backed MCP integration |
 | AC-006 | REQ-003 | A clean sync with both categories installs discoverable bodies and referenced resources. A C#-only sync does not install Unity. Existing category selections remain unchanged. | CLI sync integration with fixture transport |
@@ -61,8 +63,8 @@ Tasks 1 and 2 can run in parallel; Task 3 owns the shared files and integrates b
 
 ### Task 2: Author the Unity pack and scenarios (M, medium confidence)
 
-**Files:** The five `skills/unity/` skill directories below and `scripts/skill-tests/unity/` for the synthetic Editor fixture.
-**Scope / owned write set:** `skills/unity/unity-core/`, `skills/unity/unity-lifecycle/`, `skills/unity/unity-serialization-assets/`, `skills/unity/unity-performance/`, `skills/unity/unity-testing-builds/`, and `scripts/skill-tests/unity/`. Keep the fixture separate from shipped bodies; no vendor assets.
+**Files:** The five `skills/unity/` skill directories below.
+**Scope / owned write set:** `skills/unity/unity-core/`, `skills/unity/unity-lifecycle/`, `skills/unity/unity-serialization-assets/`, `skills/unity/unity-performance/`, and `skills/unity/unity-testing-builds/`. No checked-in Editor fixture, scorer checker, or vendor assets.
 **Inputs:** AC-002 through AC-004; versioned Unity engine and package docs. Unity author owns this slice.
 **Outputs:** Five focused skills with on-demand references and positive/negative evals. `unity-core` reads `ProjectSettings/ProjectVersion.txt`, `Packages/manifest.json`, and, when present, `Packages/packages-lock.json`; checks API compatibility level, scripting backend, and target when relevant. `unity-lifecycle` covers callback order, subscription lifetime, destroyed-object null semantics, main-thread access, and disabled domain reload. `unity-serialization-assets` covers `[SerializeField]`, `[FormerlySerializedAs]`, prefab overrides, and asset/`.meta` pairing. `unity-performance` covers Player profiling, steady-state allocations, and when caching or pooling is justified. `unity-testing-builds` covers `.asmdef` boundaries, test mode selection, and Player/AOT/stripping checks.
 **Real Ingress:** Reimport a pre-change Unity-generated prefab in the pinned Editor, enter Play Mode twice with domain reload disabled, and evaluate a measured-performance scenario.
@@ -71,7 +73,7 @@ Tasks 1 and 2 can run in parallel; Task 3 owns the shared files and integrates b
 - Positive: Existing serialized values and asset IDs survive compatible changes; subscriptions do not accumulate; recommendations name the relevant verification surface.
 - Negative: A compile-only result cannot pass the serialization case; an Editor profile cannot prove a target Player improvement. Unknown project settings are reported, not guessed.
 
-**Gate / rollback:** none: authored content is opt-in; control: test only isolated fixtures, never upgrade a consumer project to match an example; rollback: revert; reversibility: revertible
+**Gate / rollback:** none: authored content is opt-in; control: verify in a disposable Unity project, never upgrade a consumer project to match an example; rollback: revert; reversibility: revertible
 **Delegated method / stop:** Use a non-default serialized value and a failing control without migration. Retain the fixture's original script `.meta` and assert the reference after reopening; verify lifecycle cleanup on the second Play session. Use official engine/package docs for rules and community sources only for examples. Keep each body at or below 100 lines. Stop at AC-002 through AC-004 or report the missing Editor/eval access.
 **Verification owner:** Independent reviewer via pinned Unity Test Framework Edit Mode/Play sessions and the AC-004 eval. Retain the exact Editor version, command or reproduction steps, logs, and verdict for each lane.
 **Handoff / freeze:** Report `task-2-report.md` marked FINAL, including verified and unverified evidence separately, and freeze owned paths before review.
