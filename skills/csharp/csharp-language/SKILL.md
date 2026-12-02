@@ -19,7 +19,7 @@ metadata:
 
 ## Compatibility Preflight
 
-Before using a newer construct, read `Directory.Build.props` and the project's `.csproj`:
+For a .NET project, read `Directory.Build.props` and the `.csproj` before using a newer construct:
 
 - **SDK**: honor the pinned/declared SDK and `LangVersion`; "latest" means the installed SDK, not every developer's machine.
 - **TFM**: `TargetFramework`/`TargetFrameworks` sets the runtime API floor. A syntax feature can be available while the API it calls is not.
@@ -28,9 +28,12 @@ Before using a newer construct, read `Directory.Build.props` and the project's `
 
 If project settings cannot be read, state the assumption and choose the lowest supported TFM/language version. See [Language and framework selection](references/language-and-framework-selection.md).
 
+For Unity, use the Editor version in `ProjectSettings/ProjectVersion.txt` for syntax and the target's API Compatibility Level for runtime APIs. Neither the host SDK nor Unity-generated project files establish that floor. Use serializable fields rather than records for Unity-serialized types.
+
 ## Implementation Guidelines
 
 - **Nullable intent**: Enable nullable for new projects and annotate intent at every public boundary. Use `?` for optional references and `!` only after a validated invariant; never use `!` to silence a genuine null path.
+- **Unity object liveness**: Use `== null` or `!= null` for `UnityEngine.Object`-typed references; null patterns bypass the overload for destroyed objects.
 - **Records**: Use `record` to carry immutable data and value equality. Use `record struct` for small values; do not use a positional record as a mutable domain entity with validation logic.
 - **Pattern matching**: Prefer switch expressions and property, positional, or list patterns over type-check chains; keep matches exhaustive and readable.
 - **Namespaces and usings**: Use file-scoped namespaces for new files when the project already accepts them; rely on implicit usings only when the project enables them.
@@ -48,7 +51,7 @@ If project settings cannot be read, state the assumption and choose the lowest s
 
 ## Verification
 
-- Build with the project's configured target(s); use `dotnet build -warnaserror` when the repository treats warnings as errors.
+- Use the project's configured build: `dotnet build -warnaserror` only for .NET repositories with that policy; verify Unity scripts in the pinned Editor.
 - Run the focused tests that exercise changed nullability or type contracts.
 
 ## References

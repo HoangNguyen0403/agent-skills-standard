@@ -150,6 +150,24 @@
     ],
     "_test.go": [
       "golang"
+    ],
+    "unity": [
+      "unity"
+    ],
+    "prefab": [
+      "unity"
+    ],
+    "asmdef": [
+      "unity"
+    ],
+    "asmref": [
+      "unity"
+    ],
+    "meta": [
+      "unity"
+    ],
+    "txt": [
+      "unity"
     ]
   },
   "foundational_composite_rules": {
@@ -899,9 +917,23 @@
       ],
       "token_metrics": {
         "total_skills": 4,
-        "total_tokens": 3083,
-        "avg_tokens_per_skill": 771,
-        "largest_skill": "csharp-language (864 tokens)"
+        "total_tokens": 3204,
+        "avg_tokens_per_skill": 801,
+        "largest_skill": "csharp-language (985 tokens)"
+      }
+    },
+    "unity": {
+      "version": "1.0.0",
+      "last_updated": "2026-12-02",
+      "tag_prefix": "unity-v",
+      "owners": [
+        "HoangNguyen0403"
+      ],
+      "token_metrics": {
+        "total_skills": 5,
+        "total_tokens": 4572,
+        "avg_tokens_per_skill": 914,
+        "largest_skill": "unity-lifecycle (1029 tokens)"
       }
     }
   },

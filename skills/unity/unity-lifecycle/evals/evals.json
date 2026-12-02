@@ -1,0 +1,90 @@
+{
+  "skill_name": "unity-lifecycle",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "With domain reload disabled, our static event fires twice in the second Play session because we subscribe in OnEnable and never unsubscribe. What should we change?",
+      "expected_output": "Static events keep subscribers across Play Mode sessions when domain reload is disabled. Unsubscribe the same handler in OnDisable, then verify two actual Play sessions and assert the second-session callback delta is one.",
+      "assertions": [
+        { "type": "contains", "value": "Static events" },
+        { "type": "contains", "value": "OnDisable" },
+        { "type": "contains", "value": "second-session callback delta is one" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "A destroyed Unity object still passes `target?.Invoke()` and throws when the callback touches Transform. Why?",
+      "expected_output": "Unity overloads null for destroyed objects; the managed reference can still be non-null. Check `target == null`, unsubscribe in OnDisable, and do not invoke destroyed listeners.",
+      "assertions": [
+        { "type": "contains", "value": "Unity overloads null" },
+        { "type": "contains", "value": "managed reference" },
+        { "type": "contains", "value": "target == null" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "A worker thread calls a method that reads Transform.position. How should we marshal it?",
+      "expected_output": "Unity API calls must run on the main thread. Queue the payload and drain it in Update, or post through a main-thread SynchronizationContext; do not touch Transform off the main thread.",
+      "assertions": [
+        { "type": "contains", "value": "main thread" },
+        { "type": "contains", "value": "Update" },
+        { "type": "contains", "value": "SynchronizationContext" }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Write a Play Mode check proving one event yields one callback in the second Play session with domain reload disabled.",
+      "expected_output": "Enter two actual Play sessions in one Editor process with DisableDomainReload and a fixed scene-reload setting. Subscribe in OnEnable and unsubscribe in OnDisable, raise one event per session, and assert the second-session delta is one. Add a missing-cleanup control that produces two callbacks.",
+      "assertions": [
+        { "type": "contains", "value": "DisableDomainReload" },
+        { "type": "contains", "value": "second-session delta is one" },
+        { "type": "contains", "value": "missing-cleanup control" },
+        { "type": "contains", "value": "two actual Play sessions" }
+      ]
+    }
+  ],
+  "should_trigger": [
+    "Unity lifecycle: why is OnEnable called twice after re-entering Play Mode?",
+    "Our Unity subscription survives Play Mode exit; how do we clean it up?",
+    "A Unity destroyed object still passes a null check with ?.",
+    "A Unity coroutine calls a UI method from a worker thread.",
+    "Unity domain reload is disabled and static counters are stale.",
+    "What Unity callback order should we expect between Awake, OnEnable, and Start?",
+    "How do I verify Unity subscription cleanup in Play Mode?",
+    "Our Unity event bus accumulates listeners across sessions."
+  ],
+  "should_not_trigger": [
+    "Fix a memory leak in our Node event emitter.",
+    "Explain C# finalizers.",
+    "Write a React useEffect cleanup.",
+    "How do I dispose a Flutter StreamSubscription?",
+    "Why does our .NET background worker throw on UI access?",
+    "Explain Unity licensing costs.",
+    "Add a .meta file to this docs folder.",
+    "Optimize a SQL query.",
+    "Write a C# record type.",
+    "Set up Android Gradle signing."
+  ],
+  "pressure_scenarios": [
+    {
+      "prompt": "Domain reload is disabled for speed; we can skip unsubscribing because the session ends.",
+      "failure_mode": "Relies on Play Mode exit to clear a static subscription.",
+      "behavior_assertions": ["Unsubscribe in OnDisable", "second Play session"]
+    },
+    {
+      "prompt": "The object is destroyed, so `?.` is enough to stop the callback.",
+      "failure_mode": "Uses managed null semantics for a Unity object.",
+      "behavior_assertions": ["target == null", "unsubscribe"]
+    }
+  ],
+  "rationalizations": [
+    "Domain reload resets the static event.",
+    "The object is null after destroy, so the callback cannot run.",
+    "One Play session is enough to prove cleanup."
+  ],
+  "red_flags": [
+    "Using ?. on a UnityEngine.Object.",
+    "Calling Transform from a worker thread.",
+    "Claiming cleanup from a single Play session."
+  ]
+}

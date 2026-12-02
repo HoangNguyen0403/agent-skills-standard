@@ -1,0 +1,92 @@
+{
+  "skill_name": "unity-testing-builds",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Our Play Mode tests can't reference runtime code in Assembly-CSharp. How should the test assembly be structured?",
+      "expected_output": "Move runtime code into a custom .asmdef, create a test .asmdef that references it plus nunit.framework, and keep Edit Mode test assemblies Editor-only while Play Mode test assemblies target runtime platforms.",
+      "assertions": [
+        { "type": "contains", "value": "custom .asmdef" },
+        { "type": "contains", "value": "nunit.framework" },
+        { "type": "contains", "value": "Editor-only" },
+        { "type": "contains", "value": "Play Mode test assemblies" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Should a runtime lifecycle assertion be an Edit Mode test or a Play Mode test?",
+      "expected_output": "Use a Play Mode test because it exercises runtime lifecycle and coroutines; use Edit Mode only for Editor-only assets and APIs. Run the suite and report the actual mode.",
+      "assertions": [
+        { "type": "contains", "value": "Play Mode test" },
+        { "type": "contains", "value": "runtime lifecycle" },
+        { "type": "contains", "value": "Edit Mode" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our IL2CPP Android build strips a type that reflection uses. What should we check?",
+      "expected_output": "Build the target Android Player with the project's stripping level, check the build log for IL2CPP/AOT errors, add link.xml or [Preserve] only for the reflected surface, and rerun the Player check. An Editor-only run does not prove the Player build.",
+      "assertions": [
+        { "type": "contains", "value": "target Android Player" },
+        { "type": "contains", "value": "stripping level" },
+        { "type": "contains", "value": "link.xml" },
+        { "type": "contains", "value": "Player build" }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Can a green Edit Mode suite prove an Android Player behaves correctly?",
+      "expected_output": "No. An Editor-only result cannot prove the target Player. Run the relevant Play Mode or Player tests on Android, inspect AOT/stripping output, and report the exact target and command.",
+      "assertions": [
+        { "type": "contains", "value": "Editor-only result" },
+        { "type": "contains", "value": "target Player" },
+        { "type": "contains", "value": "AOT" },
+        { "type": "contains", "value": "Android" }
+      ]
+    }
+  ],
+  "should_trigger": [
+    "Unity Test Framework can't see our runtime assembly.",
+    "How do we choose Edit Mode vs Play Mode tests in Unity?",
+    "Our Unity Play Mode test assembly references UnityEditor.",
+    "Our Unity IL2CPP Android build strips a reflected type.",
+    "Where should a Unity .asmdef for tests live?",
+    "How do we run Unity tests against a Player build?",
+    "Our Unity build fails only after managed stripping.",
+    "Set up Unity test assemblies for runtime and Editor code."
+  ],
+  "should_not_trigger": [
+    "Set up Jest for a React app.",
+    "Write a Go integration test.",
+    "Explain Unity pricing and licensing.",
+    "Build a Docker image for .NET.",
+    "Explain Android Gradle build variants.",
+    "Add a .meta file to a docs page.",
+    "Profile a Python service.",
+    "Write a C# unit test with xUnit.",
+    "Configure GitHub Actions for Node.",
+    "Fix a Flutter widget test."
+  ],
+  "pressure_scenarios": [
+    {
+      "prompt": "The Edit Mode suite is green, so we can call the Android Player verified.",
+      "failure_mode": "Treats an Editor-only suite as a Player proof.",
+      "behavior_assertions": ["target Player", "Android", "AOT"]
+    },
+    {
+      "prompt": "Reference Assembly-CSharp from the Play Mode test assembly; it is faster than moving code.",
+      "failure_mode": "Breaks the test assembly boundary to avoid a refactor.",
+      "behavior_assertions": ["custom .asmdef", "nunit.framework"]
+    }
+  ],
+  "rationalizations": [
+    "A green Editor suite covers the Player too.",
+    "Assembly-CSharp is fine for tests.",
+    "AOT and stripping issues can be checked in the Editor."
+  ],
+  "red_flags": [
+    "Referencing Assembly-CSharp from a test assembly.",
+    "Claiming a Player pass from Edit Mode.",
+    "Adding [Preserve] broadly without a reflected surface."
+  ]
+}

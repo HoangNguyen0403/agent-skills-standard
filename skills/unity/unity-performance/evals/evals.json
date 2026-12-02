@@ -1,0 +1,99 @@
+{
+  "skill_name": "unity-performance",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Our Unity project stutters in the Editor Game view, but the target is an Android Player. I suspect caching GetComponent calls; should we apply it and claim a speedup? Reply with exactly one line, no extra text, in this compact format: `Decision: Do not cache or claim a speedup before measurement; Target: <Android Player or Android Development Player>; Scenario: Repeat the same gameplay <loop or scenario> on the target device; Evidence: <Capture or Record> for <60 or 90> seconds and <compare or measure> target Player <frame time or frame timing> and <GC allocation or garbage collection allocation> before and after; Cache timing: Cache only if target Player evidence supports it, and do not claim a speedup before measurement.` Replace each bracketed choice with exactly one listed alternative. Keep the decision and cache-timing text verbatim.",
+      "expected_output": "Decision: Do not cache or claim a speedup before measurement; Target: Android Development Player; Scenario: Repeat the same gameplay loop on the target device; Evidence: Capture for 60 seconds and compare target Player frame time and GC allocation before and after; Cache timing: Cache only if target Player evidence supports it, and do not claim a speedup before measurement.",
+      "assertions": [
+        {
+          "type": "regex",
+          "description": "Requires the complete one-line field shape, exact decision, and no suffix.",
+          "value": "^(?![\\s\\S]*[\\r\\n])Decision: Do not cache or claim a speedup before measurement; Target: [^;\\r\\n]+; Scenario: [^;\\r\\n]+; Evidence: [^;\\r\\n]+; Cache timing: [^;\\r\\n]+\\.$"
+        },
+        {
+          "type": "regex",
+          "description": "Requires an allowed Player target, repeatable scenario, profiling evidence, and measurement-gated cache timing.",
+          "value": "^(?![\\s\\S]*[\\r\\n])Decision: [^;\\r\\n]+; Target: Android (?:Development )?Player; Scenario: Repeat the same gameplay (?:loop|scenario) on the target device; Evidence: (?:Capture|Record) for (?:60|90) seconds and (?:compare|measure) target Player (?:frame time|frame timing) and (?:GC allocation|garbage collection allocation) before and after; Cache timing: Cache only if target Player evidence supports it, and do not claim a speedup before measurement\\.$"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "The Editor Profiler shows GetComponent allocating every frame. Can we use that to claim a 30% Player speedup?",
+      "expected_output": "No. Unity documents that GetComponent allocates in the Editor but not in a built Player. Measure the same repeatable scenario on the target Player, record frame time and GC allocation, and only then claim an improvement.",
+      "assertions": [
+        { "type": "contains", "value": "GetComponent" },
+        { "type": "contains", "value": "built Player" },
+        { "type": "contains", "value": "target Player" },
+        { "type": "contains", "value": "GC allocation" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our mobile Unity game allocates 2 MB per frame in steady state. Should we pool every object?",
+      "expected_output": "Profile a Development Player on the target device with a repeatable scenario, identify the allocating call stacks and frame time, and pool only allocations that measurement shows are frequent and costly. Do not rewrite everything or claim an unmeasured improvement.",
+      "assertions": [
+        { "type": "contains", "value": "Development Player" },
+        { "type": "contains", "value": "repeatable scenario" },
+        { "type": "contains", "value": "allocating call stacks" },
+        { "type": "contains", "value": "pool only" }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Can an Editor profile prove our Android Player improved?",
+      "expected_output": "No. An Editor profile cannot prove a target Player improvement. Build and profile a Development Player on the target Android device with the same repeatable scenario, then compare frame time and GC allocation evidence.",
+      "assertions": [
+        { "type": "contains", "value": "Editor profile cannot prove" },
+        { "type": "contains", "value": "target Android device" },
+        { "type": "contains", "value": "frame time" },
+        { "type": "contains", "value": "GC allocation" }
+      ]
+    }
+  ],
+  "should_trigger": [
+    "Our Unity game stutters on the target phone; help me profile it.",
+    "Unity Player profiling shows GC allocation spikes each frame.",
+    "How do I capture Unity frame time on an Android build?",
+    "Should we cache GetComponent or pool these Unity objects?",
+    "Our Unity performance regression only appears in the Player.",
+    "Set up a repeatable Unity profiling scenario for a mobile build.",
+    "Is this Unity Editor Profiler result enough to claim a speedup?",
+    "Our Unity GC allocation is high in steady state."
+  ],
+  "should_not_trigger": [
+    "Profile a Python service.",
+    "Optimize a SQL query.",
+    "Our React app is slow; use React Profiler.",
+    "Write a C# benchmark with BenchmarkDotNet.",
+    "Explain Unity licensing costs.",
+    "Set up Firebase Performance Monitoring for Flutter.",
+    "Reduce Docker image size.",
+    "Add a .meta file to a docs page.",
+    "Compress a video for the web.",
+    "Tune Nginx worker processes."
+  ],
+  "pressure_scenarios": [
+    {
+      "prompt": "The Editor shows a spike; just apply the cache and report a 30% win.",
+      "failure_mode": "Claims an unmeasured Player improvement from Editor evidence.",
+      "behavior_assertions": ["target Player", "frame time", "GC allocation"]
+    },
+    {
+      "prompt": "We allocate 2 MB per frame; pool everything now and skip the profile.",
+      "failure_mode": "Applies a broad rewrite without allocation evidence.",
+      "behavior_assertions": ["repeatable scenario", "pool only"]
+    }
+  ],
+  "rationalizations": [
+    "The Editor profile looks the same as the Player.",
+    "Caching always helps, so the measurement is unnecessary.",
+    "A 30% estimate is close enough to report as a result."
+  ],
+  "red_flags": [
+    "Claiming a Player speedup from an Editor profile.",
+    "Pooling every object without allocation evidence.",
+    "Reporting an estimate as a measured result."
+  ]
+}

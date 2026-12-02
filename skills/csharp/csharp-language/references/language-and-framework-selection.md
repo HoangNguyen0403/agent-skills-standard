@@ -30,6 +30,20 @@ on it for a release.
 4. If the floor is unknown, state the assumption and choose the conservative
    option; do not silently raise the TFM.
 
+## Unity projects
+
+Read `ProjectSettings/ProjectVersion.txt` first, then inspect the target's API
+Compatibility Level. Unity 6.3 uses C# 9.0: file-scoped namespaces (C# 10),
+`required` members and raw string literals (C# 11), and collection expressions
+(C# 12) are unavailable. Unity documents init-only setters as unsupported;
+records need `IsExternalInit` and are not suitable for Unity serialization.
+For Inspector-backed data, use a `[Serializable]` class with serialized fields.
+
+Syntax compatibility does not establish API availability. For example,
+`Random.Shared` is a .NET 6+ API, not part of .NET Standard 2.1. Use a
+`System.Random` instance or `UnityEngine.Random` as appropriate. A host
+`dotnet --info` result proves neither compiler nor Player API compatibility.
+
 ## Example shared props
 
 ```xml
@@ -69,3 +83,7 @@ targets compile with the current analyzer policy.
   https://learn.microsoft.com/en-us/dotnet/csharp/nullable-references
 - C# coding conventions:
   https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/coding-style/coding-conventions
+- Unity 6.3 C# compiler:
+  https://docs.unity3d.com/6000.3/Documentation/Manual/csharp-compiler.html
+- Unity 6.3 .NET profiles:
+  https://docs.unity3d.com/6000.3/Documentation/Manual/dotnet-profile-support.html
