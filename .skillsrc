@@ -44,6 +44,7 @@ workflows:
   - uat-signoff
   - deploy-release
   - monitor-respond
+  - release-regression
   - incident-hotfix
   - traceability-audit
   - session-report

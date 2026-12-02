@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import React from 'react';
 import { CopyCommand } from '@/landing/CopyCommand.client';
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value?: T) => void; reject: (reason?: unknown) => void } {

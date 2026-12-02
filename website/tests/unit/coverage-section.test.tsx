@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { render, screen, within } from "@testing-library/react";
-import React from "react";
 import { describe, expect, it } from "vitest";
 import { PRODUCT_MANAGEMENT_FOUNDATION_SKILLS } from "../../../cli/src/services/CategoryDefaults";
 import { CoverageSection } from "@/landing/sections/CoverageSection";

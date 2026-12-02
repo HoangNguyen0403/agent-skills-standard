@@ -84,6 +84,16 @@ custom_skills:
     triggers: ["*.ts", "keyword"]
 ```
 
+C# / .NET is opt-in. Select the `csharp` category in `.skillsrc`; until its first published tag exists, pin a reviewed commit SHA instead of a tag:
+
+```yaml
+skills:
+  csharp:
+    ref: <reviewed-commit-sha>
+```
+
+A SHA pins skill acquisition, not routing metadata. `ags sync` still reads `skills/metadata.json` from the registry's default branch. That default branch must already contain the C# `cs`/`csproj` routes and `csharp-language` base-skill entry; otherwise the generated router has no C# file row even though the pinned commit contains the skills. Confirm both before using a SHA-pinned install.
+
 User modifications to owned files are preserved by default (`.skills-lock.json` v2). For the complete configuration schema (`custom_skills`, `workflows`, `mcp`), safe sync options, dry runs, backups, and uninstallation, see [CLI Configuration & Commands](cli/README.md#configuration).
 
 ---

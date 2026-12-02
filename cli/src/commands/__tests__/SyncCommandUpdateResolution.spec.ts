@@ -15,6 +15,14 @@ import {
 } from '../../services/GithubService';
 import { LOCKFILE_NAME, sha256 } from '../../services/LockfileService';
 import { SyncService } from '../../services/SyncService';
+import { resolveConfig, type ResolvedConfig } from '../../../../mcp/src/config';
+import { SkillIndex } from '../../../../mcp/src/services/SkillIndex';
+import { loadPolicyView } from '../../../../mcp/src/services/PolicyIndex';
+import { SessionTracker } from '../../../../mcp/src/services/SessionTracker';
+import {
+  loadSkillsForFiles,
+  loadSkillsForKeywords,
+} from '../../../../mcp/src/tools';
 import { SyncCommand, SyncOutcome } from '../sync';
 
 vi.mock('inquirer', () => ({
@@ -1239,5 +1247,438 @@ describe('SyncCommand version-update resolution refresh', () => {
         false,
       );
     });
+  });
+});
+
+describe('SyncCommand category selection — Unity and C#', () => {
+  const REPO_ROOT = path.resolve(__dirname, '../../../..');
+  const UNITY_SKILLS = [
+    'unity-core',
+    'unity-lifecycle',
+    'unity-performance',
+    'unity-serialization-assets',
+    'unity-testing-builds',
+  ];
+  let tempDir: string;
+  let originalCwd: string;
+  let originalHome: string | undefined;
+  let originalUserProfile: string | undefined;
+  let originalSkillsProjectRoot: string | undefined;
+  let originalIsTTYDescriptor: PropertyDescriptor | undefined;
+  let transport: FakeTransport;
+  const registryMetadata = async (): Promise<string> => {
+    const raw = JSON.parse(
+      await fs.readFile(path.join(REPO_ROOT, 'skills/metadata.json'), 'utf8'),
+    ) as {
+      categories: Record<string, unknown>;
+      releases?: Record<string, unknown>;
+    };
+    // This fixture selects skill categories only. Remove release pins for
+    // specialists and workflows so the run does not fetch unrelated sources
+    // or rewrite root pins in .skillsrc.
+    delete raw.categories.specialists;
+    delete raw.releases;
+    return JSON.stringify(raw);
+  };
+
+  const refFor = (metadataText: string, category: string): string => {
+    const meta = JSON.parse(metadataText) as {
+      categories: Record<string, { version: string; tag_prefix: string }>;
+    };
+    const entry = meta.categories[category];
+    return `${entry.tag_prefix}${entry.version}`;
+  };
+
+  const readPackageFiles = async (
+    category: string,
+  ): Promise<Record<string, string>> => {
+    const files: Record<string, string> = {};
+    const walk = async (dir: string): Promise<void> => {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        const rel = path.relative(REPO_ROOT, full).split(path.sep).join('/');
+        // Match the installable package contract: evals are repository
+        // evidence, not mirrored skill resources.
+        if (rel.split('/').includes('evals')) continue;
+        files[rel] = await fs.readFile(full, 'utf8');
+      }
+    };
+    await walk(path.join(REPO_ROOT, 'skills', category));
+    return files;
+  };
+
+  const publishCategory = async (
+    category: string,
+    ref: string,
+    commit: string,
+  ): Promise<Record<string, string>> => {
+    const files = await readPackageFiles(category);
+    transport.publish(ref, commit, files);
+    transport.publishManifest(ref, commit);
+    return files;
+  };
+
+  const publishDefaultBranch = (): void => {
+    transport.publish('trunk', 'f'.repeat(40), {});
+  };
+
+  const writeConfig = async (
+    categories: string[],
+  ): Promise<Record<string, { ref: string }>> => {
+    const metadataText = await registryMetadata();
+    const skills = Object.fromEntries(
+      categories.map((category) => [
+        category,
+        { ref: refFor(metadataText, category) },
+      ]),
+    );
+    await fs.outputFile(
+      path.join(tempDir, '.skillsrc'),
+      JSON.stringify(
+        {
+          registry: 'https://github.com/example/repo',
+          agents: [Agent.Claude],
+          skills_mode: 'explicit',
+          skills,
+          workflows: false,
+          mcp: { enabled: false, scope: 'disabled', prompted: true },
+          custom_overrides: [],
+        },
+        null,
+        2,
+      ),
+    );
+    await fs.outputFile(
+      path.join(tempDir, 'AGENTS.md'),
+      '# Consumer\n\n<!-- SKILLS_INDEX_START -->\n\n<!-- SKILLS_INDEX_END -->\n',
+    );
+    return skills;
+  };
+
+  const runCommand = async (): Promise<SyncOutcome> => {
+    const command = new SyncCommand(
+      new ConfigService(),
+      new DetectionService(),
+      new SyncService(transport as unknown as GithubService),
+    );
+    return command.run({ yes: true });
+  };
+
+  const assertInstalledBytes = async (
+    files: Record<string, string>,
+  ): Promise<void> => {
+    for (const [rel, content] of Object.entries(files)) {
+      const installed = path.join(
+        tempDir,
+        '.claude/skills',
+        rel.replace(/^skills\//, ''),
+      );
+      expect(await fs.pathExists(installed), rel).toBe(true);
+      expect(await fs.readFile(installed, 'utf8'), rel).toBe(content);
+    }
+  };
+
+  const rendered = (result: {
+    content: Array<{ type: string; text: string }>;
+  }): string => result.content.map((part) => part.text).join('\n');
+
+  /**
+   * Resolve the disposable consumer through the MCP's own config resolver and
+   * load the installed package with no metadata.json, exactly as an MCP host
+   * without a sync-time metadata file would.
+   */
+  const loadConsumerPackage = async () => {
+    const inheritedProjectRoot = process.env.SKILLS_PROJECT_ROOT;
+    let resolved: ResolvedConfig;
+    try {
+      // The MCP host's environment must not redirect this disposable consumer.
+      delete process.env.SKILLS_PROJECT_ROOT;
+      resolved = await resolveConfig();
+    } finally {
+      if (inheritedProjectRoot === undefined) {
+        delete process.env.SKILLS_PROJECT_ROOT;
+      } else {
+        process.env.SKILLS_PROJECT_ROOT = inheritedProjectRoot;
+      }
+    }
+
+    expect(resolved.setup).toEqual({ kind: 'ready' });
+    const skillsDir = resolved.skillsDir;
+    if (!skillsDir)
+      throw new Error('consumer skills directory did not resolve');
+    expect(await fs.realpath(skillsDir)).toBe(
+      await fs.realpath(path.join(tempDir, '.claude/skills')),
+    );
+    expect(resolved.metadataPath).toBeUndefined();
+
+    const index = new SkillIndex(skillsDir);
+    await index.load();
+    const context = {
+      projectRoot: resolved.projectRoot,
+      index,
+      tracker: new SessionTracker(),
+      setup: resolved.setup,
+      policy: loadPolicyView(resolved.projectRoot),
+    };
+    return { index, context };
+  };
+  const restoreEnv = (name: string, value: string | undefined): void => {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
+
+  const readConfigSkills = async (): Promise<
+    Record<string, { ref: string }>
+  > => {
+    const parsed: unknown = yaml.load(
+      await fs.readFile(path.join(tempDir, '.skillsrc'), 'utf8'),
+    );
+    if (!parsed || typeof parsed !== 'object' || !('skills' in parsed)) {
+      throw new Error('.skillsrc did not contain a skills object');
+    }
+    return parsed.skills as Record<string, { ref: string }>;
+  };
+  const assertCategoryConfigAndInstalledBytes = async (
+    expectedSkills: Record<string, { ref: string }>,
+    priorRef: string,
+    priorIds: string[],
+    priorBody: Buffer,
+  ): Promise<void> => {
+    const skillsAfter = await readConfigSkills();
+    expect(skillsAfter).toEqual(expectedSkills);
+    expect(skillsAfter.typescript?.ref).toBe(priorRef);
+    const priorInstalled = path.join(tempDir, '.claude/skills/typescript');
+    expect((await fs.readdir(priorInstalled)).sort()).toEqual(priorIds);
+    const bodyAfter = await fs.readFile(
+      path.join(priorInstalled, 'typescript-language/SKILL.md'),
+    );
+    expect(bodyAfter.equals(priorBody)).toBe(true);
+  };
+
+  beforeEach(async () => {
+    originalCwd = process.cwd();
+    originalHome = process.env.HOME;
+    originalUserProfile = process.env.USERPROFILE;
+    originalIsTTYDescriptor = Object.getOwnPropertyDescriptor(
+      process.stdin,
+      'isTTY',
+    );
+    process.stdin.isTTY = false;
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ags-sync-unity-'));
+    process.chdir(tempDir);
+    process.env.HOME = tempDir;
+    process.env.USERPROFILE = tempDir;
+    originalSkillsProjectRoot = process.env.SKILLS_PROJECT_ROOT;
+    transport = new FakeTransport();
+    transport.metadata = await registryMetadata();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    process.chdir(originalCwd);
+    restoreEnv('HOME', originalHome);
+    restoreEnv('USERPROFILE', originalUserProfile);
+    restoreEnv('SKILLS_PROJECT_ROOT', originalSkillsProjectRoot);
+    if (originalIsTTYDescriptor) {
+      Object.defineProperty(process.stdin, 'isTTY', originalIsTTYDescriptor);
+    } else {
+      Reflect.deleteProperty(process.stdin, 'isTTY');
+    }
+    await fs.remove(tempDir);
+    vi.restoreAllMocks();
+  });
+  it('installs C# bodies and references without installing Unity for a C#-only selection', async () => {
+    const metadataText = await registryMetadata();
+    const csharpFiles = await publishCategory(
+      'csharp',
+      refFor(metadataText, 'csharp'),
+      '1'.repeat(40),
+    );
+    publishDefaultBranch();
+    const skillsBefore = await writeConfig(['csharp']);
+
+    const outcome = await runCommand();
+
+    expect(outcome.status).toBe('success');
+    await assertInstalledBytes(csharpFiles);
+    expect(
+      await fs.pathExists(path.join(tempDir, '.claude/skills/unity')),
+    ).toBe(false);
+    for (const skill of UNITY_SKILLS) {
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/unity', skill, 'SKILL.md'),
+        ),
+        skill,
+      ).toBe(false);
+    }
+
+    const csharpIndex = await fs.readFile(
+      path.join(tempDir, '.claude/skills/csharp/_INDEX.md'),
+      'utf8',
+    );
+    expect(csharpIndex).toContain('csharp-language');
+    expect(csharpIndex).toContain('`**/*.cs`');
+
+    const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
+    const csRow = agents.split('\n').find((line) => line.includes('`*.cs`'));
+    expect(csRow).toBeDefined();
+    expect(csRow).toContain('<SKILLS>/csharp/_INDEX.md');
+    expect(csRow).not.toContain('unity/_INDEX.md');
+    expect(agents).not.toContain('unity/_INDEX.md');
+
+    expect(await readConfigSkills()).toEqual(skillsBefore);
+    expect(Object.keys(await readConfigSkills())).toEqual(['csharp']);
+  });
+
+  it('preserves a synced category when adding C# and Unity selections', async () => {
+    const metadataText = await registryMetadata();
+    await publishCategory(
+      'typescript',
+      refFor(metadataText, 'typescript'),
+      '3'.repeat(40),
+    );
+    await publishCategory(
+      'csharp',
+      refFor(metadataText, 'csharp'),
+      '1'.repeat(40),
+    );
+    await publishCategory(
+      'unity',
+      refFor(metadataText, 'unity'),
+      '2'.repeat(40),
+    );
+    publishDefaultBranch();
+
+    // Seed and sync an existing category as the working configuration.
+    const seededSkills = await writeConfig(['typescript']);
+    const seedOutcome = await runCommand();
+    expect(seedOutcome.status).toBe('success');
+    const persistedSeedSkills = await readConfigSkills();
+    expect(persistedSeedSkills).toEqual(seededSkills);
+
+    const priorRef = persistedSeedSkills.typescript.ref;
+    const priorInstalled = path.join(tempDir, '.claude/skills/typescript');
+    const priorIds = (await fs.readdir(priorInstalled)).sort();
+    const priorBody = await fs.readFile(
+      path.join(priorInstalled, 'typescript-language/SKILL.md'),
+    );
+
+    // Add C#/Unity while keeping the ref that actually persisted after seeding.
+    const skillsBefore = await writeConfig(['typescript', 'csharp', 'unity']);
+    expect(skillsBefore.typescript).toEqual(persistedSeedSkills.typescript);
+
+    const outcome = await runCommand();
+
+    expect(outcome.status).toBe('success');
+    await assertCategoryConfigAndInstalledBytes(
+      skillsBefore,
+      priorRef,
+      priorIds,
+      priorBody,
+    );
+  });
+
+  it('installs and serves a clean C#/Unity selection through the metadata-free consumer', async () => {
+    const metadataText = await registryMetadata();
+    const csharpFiles = await publishCategory(
+      'csharp',
+      refFor(metadataText, 'csharp'),
+      '1'.repeat(40),
+    );
+    const unityFiles = await publishCategory(
+      'unity',
+      refFor(metadataText, 'unity'),
+      '2'.repeat(40),
+    );
+    publishDefaultBranch();
+    const skillsBefore = await writeConfig(['csharp', 'unity']);
+
+    const outcome = await runCommand();
+
+    expect(outcome.status).toBe('success');
+    await assertInstalledBytes(csharpFiles);
+    await assertInstalledBytes(unityFiles);
+    expect(await readConfigSkills()).toEqual(skillsBefore);
+
+    const csharpIndex = await fs.readFile(
+      path.join(tempDir, '.claude/skills/csharp/_INDEX.md'),
+      'utf8',
+    );
+    expect(csharpIndex).toContain('csharp-language');
+    expect(csharpIndex).toContain('`**/*.cs`');
+
+    const unityIndex = await fs.readFile(
+      path.join(tempDir, '.claude/skills/unity/_INDEX.md'),
+      'utf8',
+    );
+    expect(unityIndex).toContain('unity-serialization-assets');
+    expect(unityIndex).toContain('`**/Assets/**/*.meta`');
+    expect(unityIndex).toContain('`**/ProjectSettings/ProjectVersion.txt`');
+    expect(unityIndex).toContain('unity-lifecycle');
+    expect(unityIndex).not.toContain('.cs`');
+
+    const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
+    const csRow = agents.split('\n').find((line) => line.includes('`*.cs`'));
+    expect(csRow).toContain('<SKILLS>/csharp/_INDEX.md');
+    expect(csRow).not.toContain('unity/_INDEX.md');
+    const unityRow = agents
+      .split('\n')
+      .find((line) => line.includes('unity/_INDEX.md'));
+    expect(unityRow).toContain('`*.prefab`');
+    expect(unityRow).toContain('`*.asmdef`');
+
+    // An inherited host setting points elsewhere; lookup must still resolve
+    // this consumer and restore the effective host environment afterward.
+    const hostileRoot = path.join(tempDir, 'hostile-root');
+    await fs.ensureDir(hostileRoot);
+    process.env.SKILLS_PROJECT_ROOT = hostileRoot;
+    const { index, context } = await loadConsumerPackage();
+    expect(process.env.SKILLS_PROJECT_ROOT).toBe(hostileRoot);
+    expect(index.listCategories().sort()).toEqual(['csharp', 'unity']);
+    expect(index.getRouting().cs).toEqual(['csharp']);
+
+    const csOutput = rendered(
+      await loadSkillsForFiles({ files: ['src/Service.cs'] }, context),
+    );
+    expect(csOutput).toContain('<!-- skill: csharp/csharp-language');
+    expect(csOutput).toContain('# C# Language Patterns');
+    expect(csOutput).not.toContain('<!-- skill: unity/');
+
+    const prefabOutput = rendered(
+      await loadSkillsForFiles({ files: ['Assets/Player.prefab'] }, context),
+    );
+    expect(prefabOutput).toContain(
+      '<!-- skill: unity/unity-serialization-assets',
+    );
+    expect(prefabOutput).toContain('# Unity Serialization and Assets');
+    expect(prefabOutput).not.toContain('<!-- skill: csharp/');
+
+    const asmdefOutput = rendered(
+      await loadSkillsForFiles({ files: ['Assets/Game.asmdef'] }, context),
+    );
+    expect(asmdefOutput).toContain('<!-- skill: unity/unity-testing-builds');
+    expect(asmdefOutput).toContain('# Unity Testing and Builds');
+
+    const lifecycleOutput = rendered(
+      await loadSkillsForKeywords({ keywords: ['Unity lifecycle'] }, context),
+    );
+    expect(lifecycleOutput).toContain('<!-- skill: unity/unity-lifecycle');
+    expect(lifecycleOutput).toContain('# Unity Lifecycle and Session State');
+
+    for (const term of ['testing', 'build', 'profiling']) {
+      const genericOutput = rendered(
+        await loadSkillsForKeywords({ keywords: [term] }, context),
+      );
+      expect(genericOutput, term).not.toContain('<!-- skill: unity/');
+    }
   });
 });

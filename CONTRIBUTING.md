@@ -155,6 +155,7 @@ Rules:
   `<root>/.agents/workflows` (Antigravity/Kiro). Other agents export workflows to
   their native surfaces; no runtime scanner expansion is performed.
 - JSON routing maps `*.json` to `common` and `product-management`. `product-evidence` matches exclusively `docs/product/*/evidence.json`, while advanced PM skills are strictly keyword-only and never match `package.json` or unrelated JSON files.
+- Unity/C# routing: `*.cs` maps only to `csharp`; Unity is a separate opt-in category. Unity assets match `*.unity`, `*.prefab`, `*.asmdef`, `*.asmref`, `**/Assets/**/*.meta`, and `**/ProjectSettings/ProjectVersion.txt`, and qualified `Unity …` keywords. The `.meta`/`.txt` extension route only consults Unity; its narrow globs reject unpaired `*.meta` and `*.txt` paths. A `.cs` path cannot establish Unity intent, so MCP consumers supply a Unity keyword and no-MCP consumers read `<SKILLS>/unity/_INDEX.md` explicitly. Do not add Unity to the `cs` route.
 
 ## 7. Marketing packages and evidence-led campaign lifecycle
 

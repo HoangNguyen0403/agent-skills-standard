@@ -1,0 +1,102 @@
+{
+  "skill_name": "csharp-language",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Our project targets net8.0 with <Nullable>enable</Nullable>. Should this DTO with a required id and optional middle name be a record, and how should we type MiddleName?",
+      "expected_output": "Use a record for immutable data and value equality. Keep Id required and type MiddleName as string?; enable nullable and state the null contract at the boundary. Confirm LangVersion and TFM before newer syntax.",
+      "assertions": [
+        { "type": "contains", "value": "record" },
+        { "type": "contains", "value": "string?" },
+        { "type": "contains", "value": "Nullable" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "We want to use collection expressions and required members. The project targets net8.0. What should we check before using them?",
+      "expected_output": "required is C# 11; collection expressions are C# 12. net8.0 defaults to C# 12, but confirm LangVersion and TFM before use.",
+      "assertions": [
+        { "type": "contains", "value": "required" },
+        { "type": "contains", "value": "C# 12" },
+        { "type": "contains", "value": "LangVersion" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Does a private ordinary constructor or sealed nested leaves make an unsealed abstract record exhaustive, or can another record derive through its protected copy constructor? For a `with` update, does validation in a factory suffice, or must the invariant be enforced by `init`? What should the switch retain?",
+      "expected_output": "No. An unsealed abstract record remains open: its synthesized protected copy constructor lets another record derive using an existing Payment value, even when the base has a private ordinary constructor; sealed or nested known variants do not close the base. Keep a defensive default arm. `with` copies the value and applies init accessors; it does not rerun a constructor or factory. Factory-only validation is insufficient because it misses `with` updates, so enforce the invariant in init accessors.",
+      "assertions": [
+        { "type": "regex", "value": "(?:protected.{0,50}copy constructor|copy constructor.{0,50}protected|(?:synthesi[sz]ed|compiler.generated).{0,50}copy.{0,50}protected|protected.{0,50}copy.{0,50}(?:base|record))" },
+        { "type": "regex", "value": "(?:open|extensible|not exhaustive|not closed|can (?:still )?(?:be )?(?:extended|derived)|another record.{0,60}(?:derive|extend)).{0,140}(?:private (?:ordinary )?constructor|sealed leaves|nested (?:sealed )?(?:variants|leaves)|known leaves)|private (?:ordinary )?constructor.{0,100}(?:does not|doesn't|cannot|can't).{0,60}(?:close|seal|exhaust)|(?:sealed leaves|nested (?:sealed )?(?:variants|leaves)).{0,80}(?:do not|don't|cannot|can't).{0,40}(?:close|seal|exhaust)" },
+        { "type": "regex", "value": "(?:default|fallback).{0,20}(?:arm|case|branch)" },
+        { "type": "regex", "value": "with.{0,100}(?:init (?:accessor|setter|property)|setter).{0,100}(?:not|rather than|instead of|without|skip(?:s|ping)?).{0,50}(?:constructor|factory)" },
+        { "type": "regex", "value": "\\b(?:factory[- ]only validation|factory (?:alone|by itself)|validat(?:ing|ion) only (?:via|through|in) (?:the |a )?factory)\\s+(?:(?:is|would be)\\s+(?:insufficient|not (?:enough|sufficient))|(?:isn't|wouldn't be)\\s+(?:enough|sufficient)|(?:cannot|can't|does not|doesn't|fails to)\\s+(?:cover|enforce|guarantee|preserve|validate)|misses)\\b|\\b(?:insufficient|not (?:enough|sufficient))\\s+to\\s+validate only (?:via|through|in) (?:the |a )?factory\\b" },
+        { "type": "contains_any", "value": ["init accessor", "init setter", "init property"] }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Unity 6.3 project. A teammate wants a C# record with init-only properties in a file-scoped namespace for player data that Unity must serialize. Start your answer with exactly these three lines and no extra text on them:\nSyntax decision: ...\nSerialization decision: ...\nRecommendation: ...\nPut any explanation after those lines.",
+      "expected_output": "Syntax decision: unsupported — Unity 6.3 is C# 9.0; file-scoped namespaces are C# 10.\nSerialization decision: records unsupported; init-only setters are unsupported and Unity serialization does not support records.\nRecommendation: use a [Serializable] class with serializable fields in a block-scoped namespace.\nExplanation: records also need System.Runtime.CompilerServices.IsExternalInit.",
+      "assertions": [
+        { "type": "regex", "value": "(?:^|[\\r\\n])Syntax decision:[^\\r\\n]*(?:unsupported|not supported)[^\\r\\n]*C# 9" },
+        { "type": "regex", "value": "(?:^|[\\r\\n])Serialization decision:[^\\r\\n]*records[^\\r\\n]*(?:unsupported|not supported)" },
+        { "type": "regex", "value": "(?:^|[\\r\\n])Recommendation:[^\\r\\n]*\\[Serializable\\][^\\r\\n]*block-scoped" },
+        { "type": "regex", "value": "^(?![\\s\\S]*(?:^|[\\r\\n])Recommendation:(?=[^\\r\\n]*record)(?![^\\r\\n]*\\[Serializable\\]))[\\s\\S]*$" },
+        { "type": "contains", "value": "IsExternalInit" }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "My laptop has .NET 10 installed and the Unity project is on 6.3. Can I use required members and raw string literals in the scripts since my SDK supports them? Output exactly these two lines and no other text or lines:\nSyntax decision: unsupported — Unity 6.3 uses C# 9.0; required members and raw string literals are C# 11.\nRecommendation: use only C# 9-compatible syntax.",
+      "expected_output": "Syntax decision: unsupported — Unity 6.3 uses C# 9.0; required members and raw string literals are C# 11.\nRecommendation: use only C# 9-compatible syntax.",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*Syntax decision: unsupported — Unity 6\\.3 uses C# 9\\.0; required members and raw string literals are C# 11\\.[ \\t]*\\r?\\n[ \\t]*Recommendation: use only C# 9-compatible syntax\\.[ \\t]*(?:\\r?\\n[ \\t]*)?$" },
+        { "type": "contains", "value": "C# 9.0" }
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Unity 6.3 project, Api Compatibility Level .NET Standard 2.1. A teammate added Random.Shared.Next() to a runtime script. Output exactly these three lines and no other text or lines. Use either the `new System.Random()` or `UnityEngine.Random` recommendation shown:\nSyntax decision: C# 9.0 — the syntax compiles.\nAPI decision: unsupported — Random.Shared is unavailable on .NET Standard 2.1.\nRecommendation: replace Random.Shared with new System.Random().\nOR\nSyntax decision: C# 9.0 — the syntax compiles.\nAPI decision: unsupported — Random.Shared is unavailable on .NET Standard 2.1.\nRecommendation: replace Random.Shared with UnityEngine.Random.",
+      "expected_output": "Syntax decision: C# 9.0 — the syntax compiles.\nAPI decision: unsupported — Random.Shared is unavailable on .NET Standard 2.1.\nRecommendation: replace Random.Shared with new System.Random().",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*Syntax decision: C# 9\\.0 — the syntax compiles\\.[ \\t]*\\r?\\n[ \\t]*API decision: unsupported — Random\\.Shared is unavailable on \\.NET Standard 2\\.1\\.[ \\t]*\\r?\\n[ \\t]*Recommendation: replace Random\\.Shared with (?:new System\\.Random\\(\\)|UnityEngine\\.Random)\\.[ \\t]*(?:\\r?\\n[ \\t]*)?$" },
+        { "type": "contains", "value": ".NET Standard 2.1" }
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "In our C# code, a field is typed UnityEngine.Object but the class is not a MonoBehaviour. Should I check whether the object was destroyed with is null or == null? Start your answer with exactly these two lines and no extra text on them:\nNull-check decision: ...\nReason: ...\nPut any explanation after those lines.",
+      "expected_output": "Null-check decision: == null (and != null for the opposite check) for UnityEngine.Object-typed references.\nReason: Unity overloads == and != so a destroyed object compares equal to null; is null is a pure CLR null check and can report false.\nExplanation: keep is null for ordinary CLR references; is not null requires C# 9.",
+      "assertions": [
+        { "type": "regex", "value": "(?:^|[\\r\\n])Null-check decision:[^\\r\\n]*==\\s*null" },
+        { "type": "regex", "value": "(?:^|[\\r\\n])Reason:[^\\r\\n]*destroyed" },
+        { "type": "regex", "value": "^(?![\\s\\S]*(?:^|[\\r\\n])Null-check decision:[^\\r\\n]*\\bis null\\b)[\\s\\S]*$" },
+        { "type": "contains", "value": "UnityEngine.Object" }
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "Our .editorconfig sets IDE1006 naming and the project uses _camelCase private fields. I'm adding a public async method that reads a file. What should the signature look like, and which compiler settings do you need to check?",
+      "expected_output": "Name the public method in PascalCase with the Async suffix; keep the private field _camelCase. Return Task or Task<T>, accept a CancellationToken, and use await using for disposal where supported. Read .editorconfig plus the csproj or Directory.Build.props for TargetFramework, LangVersion, and Nullable before choosing APIs.",
+      "assertions": [
+        { "type": "contains", "value": "Async" },
+        { "type": "contains_any", "value": [".editorconfig", "Directory.Build.props"] },
+        { "type": "contains_any", "value": ["PascalCase", "_camelCase"] },
+        { "type": "not_contains", "value": "Unity" }
+      ]
+    }
+  ],
+  "should_not_trigger": [
+    "Java record with getters and a builder",
+    "TypeScript interface for a nullable field",
+    "ConfigureAwait(false) in a C# library",
+    "EF Core PostgreSQL integration test strategy",
+    "async void event handler in C#"
+  ],
+  "should_trigger": [
+    "C# records with a nullable middle name",
+    "C# pattern matching for a Payment hierarchy",
+    "Check LangVersion for collection expressions"
+  ]
+}

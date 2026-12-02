@@ -1,0 +1,47 @@
+{
+  "skill_name": "csharp-tooling",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Our .csproj reports CA1851 after an IEnumerable is enumerated twice. How should we fix it without disabling the analyzer?",
+      "expected_output": "Materialize once with ToList or restructure to a single pass; keep CA1851 enabled and fix the call site.",
+      "assertions": [
+        { "type": "contains", "value": "CA1851" },
+        { "type": "contains", "value": "ToList" },
+        { "type": "contains", "value": "single pass" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "CA2016 fires because a library method ignores its CancellationToken. What is the fix and which setting should stay enabled?",
+      "expected_output": "Forward the CancellationToken to every awaited call (CA2016); keep the analyzer enabled in shared props.",
+      "assertions": [
+        { "type": "contains", "value": "CA2016" },
+        { "type": "contains", "value": "CancellationToken" },
+        { "type": "contains", "value": "shared props" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Should we add global.json to prove this is a C# project?",
+      "expected_output": "No. global.json selects an SDK; it is not proof of a C# project. The project is defined by a .csproj and its TargetFramework.",
+      "assertions": [
+        { "type": "contains", "value": "selects an SDK" },
+        { "type": "contains", "value": "not proof" },
+        { "type": "contains", "value": ".csproj" },
+        { "type": "contains", "value": "TargetFramework" }
+      ]
+    }
+  ],
+  "should_not_trigger": [
+    "C# record for a DTO with nullable fields",
+    "ValueTask versus Task for a synchronous fast path",
+    "How to test EF Core with PostgreSQL",
+    "TypeScript tsconfig strict settings"
+  ],
+  "should_trigger": [
+    "C# analyzers in Directory.Build.props",
+    "Set CA2016 and CA1851 severity in .editorconfig",
+    "Diagnose a nullable multi-target build failure"
+  ]
+}

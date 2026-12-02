@@ -16,6 +16,7 @@
     "**/*.py",
     "**/*.pyi",
     "**/*.php",
+    "**/*.cs",
     "**/*.mjs",
     "**/*.cjs"
   ],
@@ -26,6 +27,7 @@
     "dart": "dart-language",
     "kotlin": "kotlin-language",
     "java": "java-language",
+    "csharp": "csharp-language",
     "swift": "swift-language",
     "php": "php-language",
     "python": "python-language",
@@ -75,6 +77,12 @@
     "java": [
       "java",
       "spring-boot"
+    ],
+    "cs": [
+      "csharp"
+    ],
+    "csproj": [
+      "csharp"
     ],
     "kt": [
       "kotlin",
@@ -142,6 +150,24 @@
     ],
     "_test.go": [
       "golang"
+    ],
+    "unity": [
+      "unity"
+    ],
+    "prefab": [
+      "unity"
+    ],
+    "asmdef": [
+      "unity"
+    ],
+    "asmref": [
+      "unity"
+    ],
+    "meta": [
+      "unity"
+    ],
+    "txt": [
+      "unity"
     ]
   },
   "foundational_composite_rules": {
@@ -297,8 +323,8 @@
   },
   "categories": {
     "flutter": {
-      "version": "1.8.5",
-      "last_updated": "2026-11-11",
+      "version": "1.8.6",
+      "last_updated": "2026-11-18",
       "tag_prefix": "flutter-v",
       "token_metrics": {
         "total_skills": 22,
@@ -393,8 +419,8 @@
       ]
     },
     "react": {
-      "version": "1.4.3",
-      "last_updated": "2026-11-11",
+      "version": "1.4.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "react-v",
       "token_metrics": {
         "total_skills": 8,
@@ -441,14 +467,14 @@
       ]
     },
     "nestjs": {
-      "version": "1.4.9",
-      "last_updated": "2026-11-11",
+      "version": "1.4.10",
+      "last_updated": "2026-11-18",
       "tag_prefix": "nestjs-v",
       "token_metrics": {
         "total_skills": 21,
-        "total_tokens": 14164,
-        "avg_tokens_per_skill": 674,
-        "largest_skill": "nestjs-testing (1413 tokens)"
+        "total_tokens": 13850,
+        "avg_tokens_per_skill": 660,
+        "largest_skill": "nestjs-testing (1099 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -465,13 +491,13 @@
       ]
     },
     "nextjs": {
-      "version": "1.4.8",
-      "last_updated": "2026-11-11",
+      "version": "1.4.9",
+      "last_updated": "2026-11-18",
       "tag_prefix": "nextjs-v",
       "token_metrics": {
         "total_skills": 18,
-        "total_tokens": 12123,
-        "avg_tokens_per_skill": 674,
+        "total_tokens": 11977,
+        "avg_tokens_per_skill": 665,
         "largest_skill": "nextjs-architecture (1040 tokens)"
       },
       "owners": [
@@ -489,13 +515,13 @@
       ]
     },
     "common": {
-      "version": "2.9.12",
-      "last_updated": "2026-11-26",
+      "version": "2.10.0",
+      "last_updated": "2026-11-30",
       "tag_prefix": "common-v",
       "token_metrics": {
-        "total_skills": 48,
-        "total_tokens": 56168,
-        "avg_tokens_per_skill": 1170,
+        "total_skills": 51,
+        "total_tokens": 60212,
+        "avg_tokens_per_skill": 1181,
         "largest_skill": "common-decision-discipline (3243 tokens)"
       },
       "owners": [
@@ -527,8 +553,8 @@
       ]
     },
     "specialists": {
-      "version": "1.5.3",
-      "last_updated": "2026-11-07",
+      "version": "1.5.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "specialists-v",
       "token_metrics": {
         "total_skills": 21,
@@ -637,14 +663,14 @@
       ]
     },
     "spring-boot": {
-      "version": "1.4.1",
-      "last_updated": "2026-10-01",
+      "version": "1.4.2",
+      "last_updated": "2026-11-18",
       "tag_prefix": "spring-boot-v",
       "token_metrics": {
         "total_skills": 10,
-        "total_tokens": 5330,
-        "avg_tokens_per_skill": 533,
-        "largest_skill": "spring-boot-testing (819 tokens)"
+        "total_tokens": 4927,
+        "avg_tokens_per_skill": 493,
+        "largest_skill": "spring-boot-architecture (643 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -661,8 +687,8 @@
       ]
     },
     "android": {
-      "version": "1.5.3",
-      "last_updated": "2026-11-11",
+      "version": "1.5.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "android-v",
       "token_metrics": {
         "total_skills": 26,
@@ -789,14 +815,14 @@
       ]
     },
     "laravel": {
-      "version": "1.4.3",
-      "last_updated": "2026-11-11",
+      "version": "1.4.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "laravel-v",
       "token_metrics": {
         "total_skills": 10,
-        "total_tokens": 7092,
-        "avg_tokens_per_skill": 709,
-        "largest_skill": "laravel-testing (930 tokens)"
+        "total_tokens": 6690,
+        "avg_tokens_per_skill": 669,
+        "largest_skill": "laravel-security (782 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -881,11 +907,39 @@
         "avg_tokens_per_skill": 1253,
         "largest_skill": "marketing-demo-video (2468 tokens)"
       }
+    },
+    "csharp": {
+      "version": "1.0.0",
+      "last_updated": "2026-12-02",
+      "tag_prefix": "csharp-v",
+      "owners": [
+        "HoangNguyen0403"
+      ],
+      "token_metrics": {
+        "total_skills": 4,
+        "total_tokens": 3204,
+        "avg_tokens_per_skill": 801,
+        "largest_skill": "csharp-language (985 tokens)"
+      }
+    },
+    "unity": {
+      "version": "1.0.0",
+      "last_updated": "2026-12-02",
+      "tag_prefix": "unity-v",
+      "owners": [
+        "HoangNguyen0403"
+      ],
+      "token_metrics": {
+        "total_skills": 5,
+        "total_tokens": 4572,
+        "avg_tokens_per_skill": 914,
+        "largest_skill": "unity-lifecycle (1029 tokens)"
+      }
     }
   },
   "releases": {
     "workflows": {
-      "version": "2.1.7",
+      "version": "2.2.0",
       "tag_prefix": "workflows-v"
     }
   },

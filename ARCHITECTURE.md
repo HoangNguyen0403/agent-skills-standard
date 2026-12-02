@@ -433,6 +433,7 @@ Registry-level configuration that controls index generation:
 - **`base_language_skills`**: One skill per category that keeps the broad glob in File Match. All others are demoted to Keyword Match.
 - **`foundational_composite_rules`**: Auto-injected composite triggers based on skill name patterns.
 - **`categories`**: Version, tag prefix, and token metrics per category.
+- **`csharp` / `unity` routing**: `*.cs` routes to `csharp` only, and `csharp-language` is the base skill for the sole broad `**/*.cs` glob. Unity is a separate opt-in category selected by its asset and marker globs (`*.unity`, `*.prefab`, `*.asmdef`, `*.asmref`, `**/Assets/**/*.meta`, `**/ProjectSettings/ProjectVersion.txt`) and by qualified `Unity …` keywords. The `.meta` and `.txt` extensions only make the Unity category a candidate; its narrow globs still decide, so `record.meta` and `notes.txt` select nothing. A `.cs` path never implies Unity: with known Unity intent, MCP consumers supply a Unity keyword and no-MCP consumers read `<SKILLS>/unity/_INDEX.md` explicitly. Do not add Unity to the `cs` route.
 
 ## 8. Decision Records
 
