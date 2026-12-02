@@ -1375,4 +1375,159 @@ describe('IndexGeneratorService', () => {
       expect(result).toContain('common/_INDEX.md');
     });
   });
+
+  describe('Unity/C# registry routing', () => {
+    const unityRouting = {
+      cs: ['csharp'],
+      unity: ['unity'],
+      prefab: ['unity'],
+      asmdef: ['unity'],
+      asmref: ['unity'],
+      meta: ['unity'],
+      txt: ['unity'],
+    };
+
+    const mockRouterCategories = (categories: string[]) => {
+      (fs.pathExists as any).mockImplementation(
+        async (p: string) =>
+          p === '/agents/skills' ||
+          categories.includes(p.split('/').pop() ?? ''),
+      );
+      (fs.readdir as any).mockResolvedValue(categories);
+      (fs.readFile as any).mockRejectedValue(new Error('ENOENT'));
+    };
+
+    it('routes *.cs to the C# index only', async () => {
+      mockRouterCategories(['csharp', 'unity', 'common']);
+      service.withMetadata({ file_routing: unityRouting });
+
+      const result = await service.assembleRouterIndex('/agents/skills');
+      const csRow = result.split('\n').find((line) => line.includes('`*.cs`'));
+
+      expect(csRow).toBeDefined();
+      expect(csRow).toContain('<SKILLS>/csharp/_INDEX.md');
+      expect(csRow).not.toContain('unity/_INDEX.md');
+    });
+
+    it('exposes Unity asset routes without an .asset or .cs route', async () => {
+      mockRouterCategories(['csharp', 'unity', 'common']);
+      service.withMetadata({ file_routing: unityRouting });
+
+      const result = await service.assembleRouterIndex('/agents/skills');
+      const unityRow = result
+        .split('\n')
+        .find((line) => line.includes('unity/_INDEX.md'));
+
+      expect(unityRow).toBeDefined();
+      for (const pattern of [
+        '`*.unity`',
+        '`*.prefab`',
+        '`*.asmdef`',
+        '`*.asmref`',
+        '`*.meta`',
+        '`*.txt`',
+      ]) {
+        expect(unityRow).toContain(pattern);
+      }
+      expect(result).not.toContain('*.asset');
+      expect(unityRow).not.toContain('*.cs`');
+    });
+
+    it('keeps the C# broad glob in File Match only for the base skill', async () => {
+      (fs.pathExists as any).mockImplementation(
+        async (p: string) => p.includes('SKILL.md') || p.endsWith('csharp'),
+      );
+      (fs.readdir as any).mockResolvedValue(['csharp-language']);
+      (fs.readFile as any).mockImplementation(async (p: string) => {
+        if (p.includes('metadata.json')) throw new Error('ENOENT');
+        return '---\nname: csharp-language\ndescription: C#\nmetadata:\n  triggers:\n    files: ["**/*.cs"]\n    keywords: [csharp]\n---\n## **Priority: P0**';
+      });
+      (yaml.load as any).mockReturnValue({
+        name: 'csharp-language',
+        description: 'C#',
+        metadata: { triggers: { files: ['**/*.cs'], keywords: ['csharp'] } },
+      });
+      service.withMetadata({
+        broad_globs: ['**/*.cs'],
+        base_language_skills: { csharp: 'csharp-language' },
+      });
+
+      const result = await service.generateCategoryIndex(
+        '/agents/skills',
+        'csharp',
+      );
+
+      expect(result).toContain('## File Match');
+      expect(result).toContain('**csharp-language**');
+      expect(result).toContain('`**/*.cs`');
+      expect(result).not.toContain('## Keyword Match');
+    });
+
+    it('classifies Unity skills by narrow file triggers and qualified keywords', async () => {
+      (fs.pathExists as any).mockImplementation(
+        async (p: string) => p.includes('SKILL.md') || p.endsWith('unity'),
+      );
+      (fs.readdir as any).mockResolvedValue([
+        'unity-core',
+        'unity-lifecycle',
+        'unity-performance',
+        'unity-serialization-assets',
+        'unity-testing-builds',
+      ]);
+      const skills: Record<string, { files: string[]; keywords: string[] }> = {
+        'unity-core': {
+          files: ['**/ProjectSettings/ProjectVersion.txt'],
+          keywords: ['Unity project'],
+        },
+        'unity-lifecycle': {
+          files: [],
+          keywords: ['Unity lifecycle'],
+        },
+        'unity-performance': {
+          files: [],
+          keywords: ['Unity profiling'],
+        },
+        'unity-serialization-assets': {
+          files: ['**/*.unity', '**/*.prefab', '**/Assets/**/*.meta'],
+          keywords: ['Unity serialization'],
+        },
+        'unity-testing-builds': {
+          files: ['**/*.asmdef', '**/*.asmref'],
+          keywords: ['Unity Play Mode tests'],
+        },
+      };
+      (fs.readFile as any).mockImplementation(async (p: string) => {
+        if (p.includes('metadata.json')) throw new Error('ENOENT');
+        const id = Object.keys(skills).find((skill) => p.includes(skill));
+        return id ? `---\nname: ${id}\n---\n## **Priority: P1**` : '';
+      });
+      (yaml.load as any).mockImplementation((content: string) => {
+        const id = Object.keys(skills).find((skill) => content.includes(skill));
+        const triggers = id ? skills[id] : { files: [], keywords: [] };
+        return {
+          name: id ?? 'unknown',
+          metadata: { triggers },
+        };
+      });
+      service.withMetadata({
+        broad_globs: ['**/*.cs'],
+        base_language_skills: { csharp: 'csharp-language' },
+      });
+
+      const result = await service.generateCategoryIndex(
+        '/agents/skills',
+        'unity',
+      );
+
+      expect(result).toContain('## File Match');
+      expect(result).toContain('`**/ProjectSettings/ProjectVersion.txt`');
+      expect(result).toContain('`**/Assets/**/*.meta`');
+      expect(result).toContain('unity-serialization-assets');
+      expect(result).toContain('unity-testing-builds');
+      expect(result).toContain('## Keyword Match');
+      expect(result).toContain('unity-lifecycle');
+      expect(result).toContain('unity-performance');
+      expect(result).not.toContain('.cs`');
+    });
+  });
 });

@@ -1,0 +1,8 @@
+Library/
+Temp/
+Logs/
+obj/
+UserSettings/
+*.csproj
+*.sln
+Assets/Fixtures/AC002/Generated/
