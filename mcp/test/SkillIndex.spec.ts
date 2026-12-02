@@ -1607,3 +1607,102 @@ describe("SkillIndex — marketing category routing & isolation", () => {
     expect(omittedIndex.matchKeywords(["marketing copywriting"])).toEqual([]);
   });
 });
+
+describe("SkillIndex — C# category routing & isolation", () => {
+  let csharpIndex: SkillIndex;
+
+  beforeAll(async () => {
+    csharpIndex = new SkillIndex(
+      repositorySkillsDir,
+      path.join(repositorySkillsDir, "metadata.json"),
+    );
+    await csharpIndex.load();
+  });
+
+  const csharpFileIds = (files: string[]): string[] =>
+    csharpIndex
+      .matchFiles(files)
+      .filter((match) => match.skill.category === "csharp")
+      .map((match) => match.skill.id)
+      .sort();
+
+  it("registers one C# routing source for source and project files", () => {
+    expect(csharpIndex.getRouting().cs).toEqual(["csharp"]);
+    expect(csharpIndex.getRouting().csproj).toEqual(["csharp"]);
+    expect(csharpIndex.getRouting().sln).toBeUndefined();
+  });
+
+  it("routes src/Order.cs only to csharp-language within C#", () => {
+    expect(csharpFileIds(["src/Order.cs"])).toEqual(["csharp-language"]);
+    const allIds = csharpIndex
+      .matchFiles(["src/Order.cs"])
+      .map((match) => match.skill.id);
+    expect(allIds).toContain("common-best-practices");
+  });
+
+  it("routes .csproj files to csharp-tooling", () => {
+    expect(csharpFileIds(["src/Orders.csproj"])).toEqual(["csharp-tooling"]);
+  });
+
+  it("routes conventional C# test paths to csharp-testing", () => {
+    for (const file of [
+      "tests/OrderServiceTests.cs",
+      "src/Orders.Tests/OrderTests.cs",
+      "test/CartTest.cs",
+    ]) {
+      const ids = csharpFileIds([file]);
+      expect(ids, file).toContain("csharp-testing");
+      expect(ids, file).not.toContain("csharp-async");
+    }
+  });
+
+  it("routes qualified C# async and cancellation phrases to csharp-async", () => {
+    for (const phrase of [
+      "C# async",
+      "C# cancellation",
+      "ConfigureAwait(false) in C#",
+      "ValueTask in C#",
+      "C# IAsyncEnumerable",
+    ]) {
+      const ids = csharpIndex
+        .matchKeywords([phrase])
+        .map((match) => match.skill.id);
+      expect(ids, phrase).toContain("csharp-async");
+    }
+  });
+
+  it("does not activate C# skills for generic async, cancellation, or test phrases", () => {
+    for (const phrase of [
+      "async",
+      "await",
+      "cancellation",
+      "test",
+      "unit test",
+      "test cancellation",
+      "generic async design",
+    ]) {
+      const csharpIds = csharpIndex
+        .matchKeywords([phrase])
+        .filter((match) => match.skill.category === "csharp")
+        .map((match) => match.skill.id);
+      expect(csharpIds, phrase).toEqual([]);
+    }
+  });
+
+  it("does not acquire C# standards for other stacks or unrelated JSON", () => {
+    for (const file of [
+      "App.sln",
+      "global.json",
+      "src/Program.fs",
+      "src/Project.fsproj",
+      "src/Module.vb",
+      "src/Project.vbproj",
+      "src/Main.java",
+      "src/app.ts",
+      "package.json",
+      "tsconfig.json",
+    ]) {
+      expect(csharpFileIds([file]), file).toEqual([]);
+    }
+  });
+});
