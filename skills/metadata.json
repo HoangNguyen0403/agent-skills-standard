@@ -16,6 +16,7 @@
     "**/*.py",
     "**/*.pyi",
     "**/*.php",
+    "**/*.cs",
     "**/*.mjs",
     "**/*.cjs"
   ],
@@ -26,6 +27,7 @@
     "dart": "dart-language",
     "kotlin": "kotlin-language",
     "java": "java-language",
+    "csharp": "csharp-language",
     "swift": "swift-language",
     "php": "php-language",
     "python": "python-language",
@@ -75,6 +77,12 @@
     "java": [
       "java",
       "spring-boot"
+    ],
+    "cs": [
+      "csharp"
+    ],
+    "csproj": [
+      "csharp"
     ],
     "kt": [
       "kotlin",
@@ -880,6 +888,20 @@
         "total_tokens": 15040,
         "avg_tokens_per_skill": 1253,
         "largest_skill": "marketing-demo-video (2468 tokens)"
+      }
+    },
+    "csharp": {
+      "version": "1.0.0",
+      "last_updated": "2026-12-02",
+      "tag_prefix": "csharp-v",
+      "owners": [
+        "HoangNguyen0403"
+      ],
+      "token_metrics": {
+        "total_skills": 4,
+        "total_tokens": 3083,
+        "avg_tokens_per_skill": 771,
+        "largest_skill": "csharp-language (864 tokens)"
       }
     }
   },

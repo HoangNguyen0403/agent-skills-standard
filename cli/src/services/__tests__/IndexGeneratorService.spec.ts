@@ -1,5 +1,7 @@
 import fs from 'fs-extra';
 import * as yaml from 'js-yaml';
+import type * as FsExtraModule from 'fs-extra';
+import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IndexContentBuilder } from '../IndexContentBuilder';
 import { IndexGeneratorServiceImpl } from '../IndexGeneratorServiceImpl';
@@ -895,6 +897,62 @@ describe('IndexGeneratorService', () => {
       const result = await service.assembleRouterIndex('/skills');
       expect(result).toContain('`*_test.go`');
       expect(result).not.toContain('`*._test.go`');
+    });
+
+    it('routes C# source and project files only when csharp is installed', async () => {
+      const actualFs = await vi.importActual<typeof FsExtraModule>('fs-extra');
+      const skillsDir = path.resolve(__dirname, '../../../../skills');
+
+      vi.mocked(fs.pathExists).mockImplementation((target) =>
+        actualFs.pathExists(String(target)) as never,
+      );
+      vi.mocked(fs.readdir).mockImplementation(
+        (target) => actualFs.readdir(String(target)) as never,
+      );
+      vi.mocked(fs.readFile).mockImplementation(
+        (target) => actualFs.readFile(String(target), 'utf8') as never,
+      );
+
+      const selected = await service.assembleRouterIndex(skillsDir, [
+        'common',
+        'csharp',
+      ]);
+      expect(selected).toContain(
+        '| `*.cs`, `*.csproj` | `<SKILLS>/csharp/_INDEX.md` |',
+      );
+
+      const unselected = await service.assembleRouterIndex(skillsDir, [
+        'common',
+      ]);
+      expect(unselected).not.toContain('csharp/_INDEX.md');
+      expect(unselected).not.toContain('`*.csproj`');
+    });
+
+    it('generates the C# category index from real skill content', async () => {
+      const actualFs = await vi.importActual<typeof FsExtraModule>('fs-extra');
+      const actualYaml = await vi.importActual<typeof yaml>('js-yaml');
+      const skillsDir = path.resolve(__dirname, '../../../../skills');
+
+      vi.mocked(yaml.load).mockImplementation(
+        (text) => actualYaml.load(String(text)) as never,
+      );
+      vi.mocked(fs.pathExists).mockImplementation((target) =>
+        actualFs.pathExists(String(target)) as never,
+      );
+      vi.mocked(fs.readdir).mockImplementation(
+        (target) => actualFs.readdir(String(target)) as never,
+      );
+      vi.mocked(fs.readFile).mockImplementation(
+        (target) => actualFs.readFile(String(target), 'utf8') as never,
+      );
+
+      const result = await service.generateCategoryIndex(skillsDir, 'csharp');
+
+      expect(result).toContain('| **csharp-language** | `**/*.cs`');
+      expect(result).toContain('| csharp-tooling | `**/*.csproj`');
+      expect(result).toContain('csharp-testing');
+      expect(result).toContain('## Keyword Match');
+      expect(result).toContain('| **csharp-async** |');
     });
 
     it('should not exceed 30 lines for the router', async () => {

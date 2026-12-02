@@ -468,6 +468,15 @@ Standards for marketing.
 - [**Landing**](marketing/marketing-landing/SKILL.md) (P1) - Audits landing page UX, message hierarchy, conversion pathways, and responsive DOM layouts against observed desktop and mobile evidence. Produces falsifiable conversion hypotheses without inventing baseline conversion loss or assuming telemetry. Use when diagnosing landing page performance, evaluating CTA visibility, or auditing responsive conversion funnels. (triggers: `landing page audit`, `conversion pathway diagnosis`, `responsive landing review`)
 - [**Launch**](marketing/marketing-launch/SKILL.md) (P1) - Coordinates staged release announcements, launch readiness checklists, and milestone distribution with strict maintainer authorization and assigned response ownership. Use when preparing launch plans, conducting pre-launch readiness checks, or coordinating product releases. (triggers: `launch checklist`, `campaign launch coordination`, `release readiness gate`)
 
+### Csharp
+
+Standards for csharp.
+
+- [**Async**](csharp/csharp-async/SKILL.md) (P0) - Write correct C# async and cancellation code with Task, ValueTask, ConfigureAwait, IAsyncEnumerable, and CancellationToken. Use for C# async/await design, cancellation propagation, and ValueTask lifetime; defer language features, testing, and build configuration.
+- [**Language**](csharp/csharp-language/SKILL.md) (P0) - Apply modern C# standards against the project's actual SDK, target framework, and nullable settings. Use for records, nullable reference types, pattern matching, file-scoped namespaces, and language-version choices; defer async/cancellation, testing, and MSBuild configuration to their focused skills.
+- [**Testing**](csharp/csharp-testing/SKILL.md) (P1) - Choose C# and .NET test layers with provider-real database tests, isolated fixtures, and async-safe assertions. Use for conventional C# test projects, xUnit/NUnit/MSTest, EF Core testing strategy, and integration-test data isolation; defer language, async, and build configuration.
+- [**Tooling**](csharp/csharp-tooling/SKILL.md) (P1) - Configure C# project files, SDK selection, analyzers, and warning policy without weakening a consumer's build. Use when editing .csproj/MSBuild settings, enabling analyzers such as CA2016/CA1851, or diagnosing nullable and multi-target build failures; defer language syntax, async, and test design.
+
 ### Product-management
 
 Standards for product-management.

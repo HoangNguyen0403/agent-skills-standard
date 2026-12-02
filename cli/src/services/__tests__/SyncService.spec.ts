@@ -1,11 +1,19 @@
 import fs from 'fs-extra';
+import type * as FsExtraModule from 'fs-extra';
 import type { Stats } from 'node:fs';
+import os from 'os';
 import path from 'path';
 import { createHash } from 'node:crypto';
 import { sha256 } from '../LockfileService';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../constants';
 import { SkillConfig } from '../../models/config';
+import type {
+  GitHubTreeItem,
+  GitHubTreeResponse,
+  RegistryMetadata,
+} from '../../models/types';
+import type { GithubService } from '../GithubService';
 import { AgentBridgeService } from '../AgentBridgeService';
 import { DetectionService } from '../DetectionService';
 import { IndexGeneratorServiceImpl } from '../IndexGeneratorServiceImpl';
@@ -1915,4 +1923,431 @@ describe('SyncService', () => {
       );
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// Real-filesystem opt-in installation. This block deliberately runs after the
+// mocked unit suites: it resets the module graph so the opt-in path exercises
+// the real SyncService, SkillSyncService, lockfile, and index generator.
+// ---------------------------------------------------------------------------
+
+const REPOSITORY_ROOT = path.resolve(__dirname, '../../../..');
+
+describe('C# category opt-in sync (real filesystem)', () => {
+  let realFs: typeof FsExtraModule;
+  let RealSyncService: typeof SyncService;
+
+  beforeAll(async () => {
+    vi.resetModules();
+    for (const id of [
+      'fs-extra',
+      '../IndexGeneratorServiceImpl',
+      '../DetectionService',
+      '../AgentBridgeService',
+      '../SkillSyncService',
+      '../WorkflowSyncService',
+      '../LockfileService',
+      '../utils/MarkdownUtils',
+      '../ConfigService',
+    ]) {
+      vi.doUnmock(id);
+    }
+    realFs = await vi.importActual<typeof FsExtraModule>('fs-extra');
+    const module = await import('../SyncService');
+    RealSyncService = module.SyncService;
+  });
+
+  const metadata = async (): Promise<RegistryMetadata> =>
+    (await realFs.readJson(
+      path.join(REPOSITORY_ROOT, 'skills', 'metadata.json'),
+    )) as RegistryMetadata;
+
+  const LOCAL_PIN = 'csharp-reviewed-pin';
+  const LOCAL_COMMIT = '1'.repeat(40);
+  const DEFAULT_BRANCH = 'main';
+  const COMMON_SKILL_CONTENT = [
+    '---',
+    'name: common-minimal',
+    'description: Minimal common control skill',
+    'metadata:',
+    '  triggers:',
+    '    files: []',
+    '    keywords: []',
+    '---',
+    '## **Priority: P1**',
+    '',
+  ].join('\n');
+
+  interface LocalRegistry {
+    github: GithubService;
+    calls: { treeRefs: string[]; rawPaths: string[] };
+  }
+
+  const gitBlobSha = (bytes: Buffer): string =>
+    createHash('sha1')
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest('hex');
+
+  async function listInstallableFiles(root: string): Promise<string[]> {
+    const collected: string[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      const entries = await realFs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const rel = path.relative(root, full).replace(/\\/g, '/');
+        const [skillDir, ...innerParts] = rel.split('/');
+        const inner = innerParts.join('/');
+        if (!skillDir || !inner || skillDir === '_INDEX.md') continue;
+        if (
+          inner === 'SKILL.md' ||
+          /^(references|scripts|assets)\//.test(inner) ||
+          /^(LICENSE|NOTICE)(?:\.(?:md|txt))?$/i.test(inner)
+        ) {
+          collected.push(rel);
+        }
+      }
+    };
+    await walk(root);
+    return collected.sort();
+  }
+
+  async function makeLocalRegistry(
+    routingMetadata: RegistryMetadata,
+  ): Promise<LocalRegistry> {
+    const files = new Map<string, Buffer>();
+    const categoryRoot = path.join(REPOSITORY_ROOT, 'skills', 'csharp');
+    const walk = async (dir: string): Promise<void> => {
+      const entries = await realFs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const rel = path.relative(REPOSITORY_ROOT, full).replace(/\\/g, '/');
+        files.set(rel, await realFs.readFile(full));
+      }
+    };
+    await walk(categoryRoot);
+    files.set(
+      'skills/common/common-minimal/SKILL.md',
+      Buffer.from(COMMON_SKILL_CONTENT, 'utf8'),
+    );
+
+    const tree: GitHubTreeItem[] = [];
+    const directories = new Set<string>();
+    for (const filePath of files.keys()) {
+      const segments = filePath.split('/');
+      for (let index = 1; index < segments.length; index += 1) {
+        directories.add(segments.slice(0, index).join('/'));
+      }
+    }
+    for (const dir of [...directories].sort()) {
+      tree.push({
+        path: dir,
+        type: 'tree',
+        sha: createHash('sha1').update(`tree:${dir}`).digest('hex'),
+        url: `local://${dir}`,
+      });
+    }
+    for (const [filePath, bytes] of [...files.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      tree.push({
+        path: filePath,
+        type: 'blob',
+        sha: gitBlobSha(bytes),
+        size: bytes.length,
+        url: `local://${filePath}`,
+      });
+    }
+
+    const calls: { treeRefs: string[]; rawPaths: string[] } = {
+      treeRefs: [],
+      rawPaths: [],
+    };
+    const github = {
+      getRepoInfo: async () => ({ default_branch: DEFAULT_BRANCH }),
+      getRepoTree: async (
+        _owner: string,
+        _repo: string,
+        ref: string,
+        options?: { commit?: string },
+      ): Promise<GitHubTreeResponse> => {
+        calls.treeRefs.push(options?.commit ?? ref);
+        return {
+          sha: createHash('sha1').update('root-tree').digest('hex'),
+          url: 'https://local.example/tree',
+          tree,
+          truncated: false,
+        };
+      },
+      getRawFile: async (
+        _owner: string,
+        _repo: string,
+        ref: string,
+        filePath: string,
+      ): Promise<string | null> => {
+        calls.rawPaths.push(`${ref}:${filePath}`);
+        if (ref === DEFAULT_BRANCH && filePath === 'skills/metadata.json') {
+          return JSON.stringify(routingMetadata);
+        }
+        return null;
+      },
+      getReleaseManifest: async () => null,
+      downloadFilesConcurrentBytes: async (
+        tasks: Array<{ path: string }>,
+      ): Promise<{
+        ok: Array<{ path: string; content: Buffer }>;
+        failed: Array<{ path: string; reason: string }>;
+      }> => {
+        const ok: Array<{ path: string; content: Buffer }> = [];
+        const failed: Array<{ path: string; reason: string }> = [];
+        for (const task of tasks) {
+          const content = files.get(task.path);
+          if (content) ok.push({ path: task.path, content });
+          else failed.push({ path: task.path, reason: 'missing' });
+        }
+        return { ok, failed };
+      },
+    } as unknown as GithubService;
+
+    return { github, calls };
+  }
+
+  it(
+    'acquires a SHA-pinned C# category from a local registry and installs exact bodies, references, index, and router',
+    async () => {
+      const localMetadata = await metadata();
+      const registry = await makeLocalRegistry(localMetadata);
+      const tempDir = await realFs.mkdtemp(
+        path.join(os.tmpdir(), 'ags-csharp-sync-'),
+      );
+      const originalCwd = process.cwd();
+      process.chdir(tempDir);
+
+      try {
+        const config: SkillConfig = {
+          registry: 'https://github.com/acme/local-registry',
+          agents: [Agent.Codex],
+          skills: { csharp: { ref: LOCAL_PIN } },
+          workflows: [],
+          custom_overrides: [],
+        };
+        const sync = new RealSyncService(registry.github);
+        const selected = await sync.assembleSkills(
+          ['csharp'],
+          config,
+          undefined,
+          { csharp: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+          true,
+        );
+        expect(selected.map((skill) => skill.skill).sort()).toEqual([
+          'csharp-async',
+          'csharp-language',
+          'csharp-testing',
+          'csharp-tooling',
+        ]);
+
+        await sync.beginInstall(config, {
+          dryRun: false,
+          force: [],
+          scope: 'skills',
+        });
+        await sync.writeSkills(selected, config);
+        await sync.completeInstall(config, {
+          skills: selected,
+          workflows: [],
+          specialistsOk: true,
+          refreshIndices: true,
+          completedSkillCategories: ['csharp'],
+        });
+
+        expect(registry.calls.treeRefs).toContain(LOCAL_COMMIT);
+        expect(registry.calls.rawPaths).toContain(
+          `${DEFAULT_BRANCH}:skills/metadata.json`,
+        );
+
+        const sourceRoot = path.join(REPOSITORY_ROOT, 'skills', 'csharp');
+        const installedRoot = path.join(
+          tempDir,
+          '.codex',
+          'skills',
+          'csharp',
+        );
+        const installable = await listInstallableFiles(sourceRoot);
+        expect(installable.length).toBeGreaterThan(0);
+        for (const rel of installable) {
+          expect(
+            await realFs.readFile(path.join(installedRoot, rel)),
+            rel,
+          ).toEqual(await realFs.readFile(path.join(sourceRoot, rel)));
+        }
+
+        const index = await realFs.readFile(
+          path.join(installedRoot, '_INDEX.md'),
+          'utf8',
+        );
+        for (const skill of [
+          'csharp-language',
+          'csharp-tooling',
+          'csharp-testing',
+          'csharp-async',
+        ]) {
+          expect(index, skill).toContain(skill);
+        }
+
+        const router = await realFs.readFile(
+          path.join(tempDir, 'AGENTS.md'),
+          'utf8',
+        );
+        expect(router).toMatch(
+          /\| `\*\.cs`, `\*\.csproj` \| `<SKILLS>\/csharp\/_INDEX\.md` \|/,
+        );
+      } finally {
+        process.chdir(originalCwd);
+        await realFs.remove(tempDir);
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'does not install or serve C# for an unselected consumer using the same local registry',
+    async () => {
+      const localMetadata = await metadata();
+      const registry = await makeLocalRegistry(localMetadata);
+      const tempDir = await realFs.mkdtemp(
+        path.join(os.tmpdir(), 'ags-no-csharp-sync-'),
+      );
+      const originalCwd = process.cwd();
+      process.chdir(tempDir);
+
+      try {
+        const config: SkillConfig = {
+          registry: 'https://github.com/acme/local-registry',
+          agents: [Agent.Codex],
+          skills: { common: { ref: LOCAL_PIN } },
+          workflows: [],
+          custom_overrides: [],
+        };
+        const sync = new RealSyncService(registry.github);
+        const control = await sync.assembleSkills(
+          ['common'],
+          config,
+          undefined,
+          { common: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+          true,
+        );
+
+        await sync.beginInstall(config, {
+          dryRun: false,
+          force: [],
+          scope: 'skills',
+        });
+        await sync.writeSkills(control, config);
+        await sync.completeInstall(config, {
+          skills: control,
+          workflows: [],
+          specialistsOk: true,
+          refreshIndices: true,
+          completedSkillCategories: ['common'],
+        });
+
+        expect(
+          await realFs.pathExists(
+            path.join(tempDir, '.codex', 'skills', 'csharp'),
+          ),
+        ).toBe(false);
+        const router = await realFs.readFile(
+          path.join(tempDir, 'AGENTS.md'),
+          'utf8',
+        );
+        expect(router).not.toContain('csharp/_INDEX.md');
+        expect(router).not.toContain('*.csproj');
+      } finally {
+        process.chdir(originalCwd);
+        await realFs.remove(tempDir);
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'does not emit a C# router row when the default branch metadata lacks the routes',
+    async () => {
+      const localMetadata = await metadata();
+      const stripped = structuredClone(localMetadata);
+      delete stripped.file_routing.cs;
+      delete stripped.file_routing.csproj;
+      delete stripped.base_language_skills.csharp;
+      const registry = await makeLocalRegistry(stripped);
+      const tempDir = await realFs.mkdtemp(
+        path.join(os.tmpdir(), 'ags-csharp-prereq-'),
+      );
+      const originalCwd = process.cwd();
+      process.chdir(tempDir);
+
+      try {
+        const config: SkillConfig = {
+          registry: 'https://github.com/acme/local-registry',
+          agents: [Agent.Codex],
+          skills: { csharp: { ref: LOCAL_PIN } },
+          workflows: [],
+          custom_overrides: [],
+        };
+        const sync = new RealSyncService(registry.github);
+        const selected = await sync.assembleSkills(
+          ['csharp'],
+          config,
+          undefined,
+          { csharp: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+          true,
+        );
+        await sync.beginInstall(config, {
+          dryRun: false,
+          force: [],
+          scope: 'skills',
+        });
+        await sync.writeSkills(selected, config);
+        await sync.completeInstall(config, {
+          skills: selected,
+          workflows: [],
+          specialistsOk: true,
+          refreshIndices: true,
+          completedSkillCategories: ['csharp'],
+        });
+
+        expect(
+          await realFs.pathExists(
+            path.join(
+              tempDir,
+              '.codex',
+              'skills',
+              'csharp',
+              'csharp-language',
+              'SKILL.md',
+            ),
+          ),
+        ).toBe(true);
+        const router = await realFs.readFile(
+          path.join(tempDir, 'AGENTS.md'),
+          'utf8',
+        );
+        expect(router).not.toContain('csharp/_INDEX.md');
+        expect(router).not.toContain('*.csproj');
+      } finally {
+        process.chdir(originalCwd);
+        await realFs.remove(tempDir);
+      }
+    },
+    20_000,
+  );
 });

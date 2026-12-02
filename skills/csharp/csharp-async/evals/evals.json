@@ -1,0 +1,47 @@
+{
+  "skill_name": "csharp-async",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Should this library method return ValueTask or Task when it usually completes synchronously and the caller awaits once?",
+      "expected_output": "Use ValueTask when it usually completes synchronously and is awaited once; convert to Task before caching or sharing. Otherwise return Task.",
+      "assertions": [
+        { "type": "contains", "value": "ValueTask" },
+        { "type": "contains", "value": "Task" },
+        { "type": "contains", "value": "awaited once" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "A C# loop ignores its CancellationToken. How should we forward cancellation?",
+      "expected_output": "Accept a CancellationToken, pass it to awaitable calls, and call ThrowIfCancellationRequested in the loop; CA2016 enforces forwarding.",
+      "assertions": [
+        { "type": "contains", "value": "CancellationToken" },
+        { "type": "contains", "value": "ThrowIfCancellationRequested" },
+        { "type": "contains", "value": "CA2016" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Do we need ConfigureAwait(false) in an ASP.NET Core controller?",
+      "expected_output": "No synchronization context is required in ASP.NET Core by default; do not add ConfigureAwait(false) mechanically. Reusable library internals that do not need caller context may use it, while application or UI awaits that resume on the UI context must preserve context.",
+      "assertions": [
+        { "type": "contains", "value": "No synchronization context" },
+        { "type": "contains", "value": "not add ConfigureAwait(false) mechanically" },
+        { "type": "contains", "value": "preserve context" },
+        { "type": "contains", "value": "library internals" }
+      ]
+    }
+  ],
+  "should_not_trigger": [
+    "generic async design guidance",
+    "cancellation in Java futures",
+    "test cancellation behavior in a mock",
+    "C# record with a nullable field"
+  ],
+  "should_trigger": [
+    "C# async cancellation token flow",
+    "ValueTask in a C# library",
+    "ConfigureAwait guidance for a C# library"
+  ]
+}
