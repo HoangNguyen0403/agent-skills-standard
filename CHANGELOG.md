@@ -41,6 +41,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.8.1] - 2026-12-04
+
+**Category**: CLI Tool
+
+### Added
+- feat(skills): add opt-in Unity guidance
+- feat(skills): add opt-in C# and .NET guidance
+
+### Maintenance
+- chore(release): mcp-v0.9.0
+- chore(deps): consolidate dependency bumps (#358)
+
 ## [mcp-v0.9.0] - 2026-12-04
 
 **Category**: MCP Server
