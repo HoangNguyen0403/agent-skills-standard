@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import crypto from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import pkg from "../../package.json";
 import {
   aggregateSession,
   captureSnapshot,
@@ -21,8 +22,14 @@ import type {
   NodeKey,
 } from "./contracts";
 import { EVIDENCE_SEMANTICS_REVISION } from "./contracts";
-import { discoverSession, type DiscoveryLimits } from "./discovery";
 import {
+  discoverSession,
+  hostSessionSelection,
+  type DiscoveryLimits,
+  type SessionSelection,
+} from "./discovery";
+import {
+  openValidatedManifestSource,
   readManifestFile,
   resolveManifestNodes,
   type ResolvedManifestNode,
@@ -36,6 +43,7 @@ import {
   type LedgerInput,
 } from "./ledger";
 import { readGitOutcome } from "./outcome";
+import { loadOutcomeEvidence, outcomeTreeRef } from "./outcome-store";
 import { loadPreviousReports, type SessionRates } from "./trend";
 import { prepareV2 } from "./prepare";
 import { RetrospectiveError } from "./errors";
@@ -44,10 +52,7 @@ import { resolveArtifact, StoreError } from "./store";
 import { renderSummary } from "./views/summary";
 import { renderReportHtml } from "./views/report-html";
 import type { SessionTracker } from "../services/SessionTracker";
-import {
-  storedLedgerV2FieldsSchema,
-  type TreeCoverage,
-} from "./ledger-v2";
+import { storedLedgerV2FieldsSchema, type TreeCoverage } from "./ledger-v2";
 
 export type RunDeps = {
   tracker: SessionTracker;
@@ -75,6 +80,10 @@ export type RunDeps = {
   title?: string;
   /** When true (e.g. automatic trigger), require positively bound native main; refuse tracker-only */
   requireNativeMain?: boolean;
+  /** Explicit human selection from the local CLI; never supplied by a model. */
+  sessionPath?: string;
+  /** Host environment used only to select a root; reads stay consent-bound. */
+  hostEnv?: NodeJS.ProcessEnv;
 };
 
 export type RunResult =
@@ -86,6 +95,14 @@ export type RunResult =
       coverage: "complete" | "partial";
       fullyRead: number;
       sessions: number;
+      /** Known roster size including gaps; null when not measured/re-read. */
+      knownSessions: number | null;
+      /** Known but not fully read members; null when unknown. */
+      gappedSessions: number | null;
+      missingSources: number | null;
+      inaccessibleSources: number | null;
+      incompleteReads: number | null;
+      unresolvedLaunches: number | null;
       counts: {
         agentsCreated: number;
         sessionsLinked: number;
@@ -103,6 +120,7 @@ export type RunResult =
         | "not-substantive"
         | "ambiguous-session"
         | "child-session"
+        | "unavailable-session"
         | "no-native-evidence"
         | "failed";
       code?: string;
@@ -578,6 +596,12 @@ type CommittedLedgerSummary = {
   coverage: "complete" | "partial";
   fullyRead: number;
   sessions: number;
+  knownSessions: number | null;
+  gappedSessions: number | null;
+  missingSources: number | null;
+  inaccessibleSources: number | null;
+  incompleteReads: number | null;
+  unresolvedLaunches: number | null;
   counts: LedgerCounts;
 };
 
@@ -694,10 +718,41 @@ export async function loadCommittedLedger(
     );
   }
 
+  const inventory = stored.inventory;
+  const knownSessions =
+    inventory !== undefined &&
+    inventory !== null &&
+    (inventory.known || inventory.expected > 0)
+      ? inventory.expected
+      : null;
+  const gappedSessions =
+    knownSessions === null
+      ? null
+      : Math.max(0, knownSessions - fullyRead);
+  const missingSources =
+    knownSessions === null || inventory == null ? null : inventory.missing;
+  const inaccessibleSources =
+    knownSessions === null || inventory == null
+      ? null
+      : inventory.restricted + inventory.unavailable + inventory.remote;
+  const incompleteReads =
+    knownSessions === null || inventory == null
+      ? null
+      : Math.max(0, inventory.read - fullyRead);
+  const unresolvedLaunches =
+    knownSessions === null || !("treeCoverage" in stored)
+      ? null
+      : stored.treeCoverage.unlinked;
   return {
     coverage: stored.coverage,
     fullyRead,
     sessions,
+    knownSessions,
+    gappedSessions,
+    missingSources,
+    inaccessibleSources,
+    incompleteReads,
+    unresolvedLaunches,
     counts: stored.counts,
   };
 }
@@ -735,13 +790,14 @@ async function captureSnapshots(
   nodeFiles: Array<{ node: NodeKey } & SourceLocation>,
   maxBytes: number,
   signal: AbortSignal,
+  guard: () => Promise<void>,
 ): Promise<SourceSnapshot[]> {
   const snapshots: SourceSnapshot[] = [];
   for (let index = 0; index < nodeFiles.length; index += SNAPSHOT_CONCURRENCY) {
     signal.throwIfAborted();
     const batch = nodeFiles.slice(index, index + SNAPSHOT_CONCURRENCY);
     const captured = await Promise.all(
-      batch.map((nodeFile) => captureSnapshot(nodeFile, maxBytes)),
+      batch.map((nodeFile) => captureSnapshot(nodeFile, maxBytes, guard)),
     );
     snapshots.push(...captured);
   }
@@ -752,7 +808,6 @@ async function publishResult(args: {
   storeRoot: string;
   prep: { receipt: ArtifactReceipt; joined: boolean };
   evidenceMode: "native-files" | "tracker-only";
-  computed: CommittedLedgerSummary;
 }): Promise<PublishedRunResult> {
   const resolvedSummary = await resolveArtifact(
     args.storeRoot,
@@ -773,11 +828,8 @@ async function publishResult(args: {
     "html",
   );
 
-  // A joined run observed someone else's committed generation: report its numbers,
-  // never the ones recomputed from a source that moved on since.
-  const reported = args.prep.joined
-    ? await loadCommittedLedger(ledgerPath)
-    : args.computed;
+  // Receipts always describe the generation that was actually committed.
+  const reported = await loadCommittedLedger(ledgerPath);
 
   return {
     resultVersion: 1,
@@ -787,6 +839,12 @@ async function publishResult(args: {
     coverage: reported.coverage,
     fullyRead: reported.fullyRead,
     sessions: reported.sessions,
+    knownSessions: reported.knownSessions ?? null,
+    gappedSessions: reported.gappedSessions ?? null,
+    missingSources: reported.missingSources,
+    inaccessibleSources: reported.inaccessibleSources,
+    incompleteReads: reported.incompleteReads,
+    unresolvedLaunches: reported.unresolvedLaunches,
     counts: reported.counts,
     viewPaths: {
       summary: resolvedSummary.absolutePath,
@@ -798,6 +856,28 @@ async function publishResult(args: {
 
 function nodeId(key: NodeKey): string {
   return `${key.hostId}\u0000${key.sessionId}`;
+}
+
+function reachableNodeIds(
+  nodes: ReadonlyArray<{ key: NodeKey; parent: NodeKey | null }>,
+  root: NodeKey,
+): Set<string> {
+  const reachable = new Set([nodeId(root)]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of nodes) {
+      if (
+        node.parent !== null &&
+        reachable.has(nodeId(node.parent)) &&
+        !reachable.has(nodeId(node.key))
+      ) {
+        reachable.add(nodeId(node.key));
+        changed = true;
+      }
+    }
+  }
+  return reachable;
 }
 
 function actorToken(sessionId: string): string {
@@ -957,6 +1037,8 @@ async function runManifestPreparation(
   deps: RunDeps,
   consent: ConsentRecord,
   signal: AbortSignal,
+  guard: () => Promise<void>,
+  sourceHandleRegistry: Set<ReadSource>,
 ): Promise<RunResult> {
   if (deps.manifestPath === undefined) {
     return { resultVersion: 1, state: "failed", code: "INVALID_MANIFEST" };
@@ -966,12 +1048,14 @@ async function runManifestPreparation(
     consent,
     deps.platform ?? process.platform,
     signal,
+    guard,
   );
   const preparation = await resolveManifestNodes(
     manifest,
     consent,
     deps.platform ?? process.platform,
     signal,
+    guard,
   );
   if (preparation.mainFile === null) {
     return {
@@ -1013,14 +1097,32 @@ async function runManifestPreparation(
   const cutoffMs = Date.parse(manifest.cutoff);
   if (Number.isFinite(cutoffMs)) effectiveLimits.cutoffMs = cutoffMs;
   const deadline = Date.now() + effectiveLimits.maxMillis;
-
+  const verifiedSources = new Map<string, ReadSource>();
+  for (const node of ordered) {
+    await guard();
+    const source = await openValidatedManifestSource(
+      node,
+      consent,
+      deps.platform ?? process.platform,
+      guard,
+    );
+    sourceHandleRegistry.add(source);
+    verifiedSources.set(nodeId(node.key), source);
+  }
   const snapshots = await captureSnapshots(
-    ordered.map((node) => ({
-      node: node.key,
-      absolutePath: node.absolutePath,
-    })),
+    ordered.map((node) => {
+      const handle = verifiedSources.get(nodeId(node.key));
+      if (!handle) {
+        throw new RetrospectiveError(
+          "SOURCE_UNAVAILABLE",
+          "Validated manifest source handle is missing",
+        );
+      }
+      return { node: node.key, handle };
+    }),
     effectiveLimits.maxBytes,
     signal,
+    guard,
   );
   if (deps.afterSnapshot) await deps.afterSnapshot();
   signal.throwIfAborted();
@@ -1033,11 +1135,18 @@ async function runManifestPreparation(
     const node = ordered[index];
     const snapshot = snapshots[index];
     const remainingMillis = Math.max(0, deadline - Date.now());
+    const sourceHandle = verifiedSources.get(nodeId(node.key));
+    if (!sourceHandle) {
+      throw new RetrospectiveError(
+        "SOURCE_UNAVAILABLE",
+        "Validated manifest source handle is missing",
+      );
+    }
     const aggregate = await aggregateSession(
       {
         node: node.key,
         format: node.sourceFormat,
-        absolutePath: node.absolutePath,
+        handle: sourceHandle,
       },
       snapshot,
       {
@@ -1048,6 +1157,7 @@ async function runManifestPreparation(
           : { cutoffMs: effectiveLimits.cutoffMs }),
       },
       signal,
+      guard,
     );
     aggregates.push(aggregate);
     readIds.add(nodeId(node.key));
@@ -1055,6 +1165,30 @@ async function runManifestPreparation(
   }
 
   const tree = aggregates.length > 0 ? rollUp(aggregates) : null;
+  if (!(await consentStillValid(deps.consentPath, consent))) {
+    return { resultVersion: 1, state: "disabled" };
+  }
+  const reachable = reachableNodeIds(preparation.nodes, manifest.main);
+  const { evidence: outcomeEvidence, storeHealth: outcomeStoreHealth } =
+    await loadOutcomeEvidence({
+      storeRoot: consent.storeRoot,
+      treeRef: outcomeTreeRef(manifest.main.sessionId),
+      boundSessions: preparation.nodes
+        .filter(
+          (node) =>
+            node.disposition === "local-allowed" &&
+            node.state === "readable" &&
+            reachable.has(nodeId(node.key)) &&
+            readIds.has(nodeId(node.key)),
+        )
+        .map((node) => node.key),
+      cutoff: manifest.cutoff,
+    });
+  const outcomeDigest = crypto
+    .createHash("sha256")
+    .update(JSON.stringify(outcomeEvidence))
+    .digest("hex")
+    .slice(0, 32);
   const checkpointId = evidenceCheckpointId({
     mode: "manifest",
     nodes: preparation.nodes.map((node) => ({
@@ -1070,13 +1204,16 @@ async function runManifestPreparation(
             : ("unavailable" as const)
           : node.state,
     })),
-    evidence: snapshots.map((snapshot) => ({
-      hostId: snapshot.node.hostId,
-      sessionId: snapshot.node.sessionId,
-      bytes: snapshot.bytesCaptured,
-      digest: snapshot.prefixDigest,
-      parser: snapshot.parserVersion,
-    })),
+    evidence: {
+      snapshots: snapshots.map((snapshot) => ({
+        hostId: snapshot.node.hostId,
+        sessionId: snapshot.node.sessionId,
+        bytes: snapshot.bytesCaptured,
+        digest: snapshot.prefixDigest,
+        parser: snapshot.parserVersion,
+      })),
+      outcomeDigest,
+    },
     unlinked: 0,
     declaredCheckpoint: manifest.checkpointId,
     effectiveCutoffMs: effectiveLimits.cutoffMs,
@@ -1132,6 +1269,9 @@ async function runManifestPreparation(
     label: sanitizeLabel(deps.title),
     outcome,
     inventory,
+    outcomeEvidence,
+    outcomeStoreHealth,
+    versions: { server: pkg.version },
   };
   let ledger = buildLedger(ledgerInput);
   if (deps.tamperLedger) ledger = deps.tamperLedger(ledger);
@@ -1171,12 +1311,6 @@ async function runManifestPreparation(
     storeRoot: consent.storeRoot,
     prep,
     evidenceMode: "native-files",
-    computed: {
-      coverage: ledger.coverage,
-      fullyRead: tree?.fullyRead ?? 0,
-      sessions: tree?.sessions ?? 0,
-      counts: ledger.counts,
-    },
   });
 }
 
@@ -1194,15 +1328,26 @@ export async function runRetrospective(
     }
     const originalConsent = consent.record;
 
+    const grantGuard = async (): Promise<void> => {
+      if (!(await consentStillValid(deps.consentPath, originalConsent))) {
+        throw new RetrospectiveError(
+          "CONSENT_REVOKED",
+          "Retrospective consent was revoked or rescoped",
+        );
+      }
+    };
+
     if (deps.manifestPath !== undefined) {
-      return await runManifestPreparation(deps, originalConsent, signal);
+      return await runManifestPreparation(
+        deps,
+        originalConsent,
+        signal,
+        grantGuard,
+        sourceHandles,
+      );
     }
 
-    // 2. Substantive check
     const summary = deps.tracker.summary();
-    if (summary.toolCalls === 0) {
-      return { resultVersion: 1, state: "not-substantive" };
-    }
     const skillUsageSnapshot = deps.tracker.skillUsage();
     const skillUsage =
       skillUsageSnapshot.events === 0 ? null : skillUsageSnapshot;
@@ -1210,19 +1355,38 @@ export async function runRetrospective(
     const clockFn = deps.clock ?? (() => new Date());
     const effectivePlatform = deps.platform ?? process.platform;
 
-    // 3. Discovery
-    const discovery = await discoverSession(
-      originalConsent,
-      {
-        workspace: deps.workspace,
-        toolCalls: deps.tracker.observedToolCalls(),
-      },
-      clockFn,
-      effectivePlatform,
-      deps.discoveryLimits,
-      signal,
-      sourceHandles,
-    );
+    // 2. Resolve the requested root. A model-supplied title, a workspace
+    // folder match or a timestamp is never identity; only host metadata or an
+    // explicit human path can select the root.
+    const selection: SessionSelection | undefined =
+      deps.sessionPath !== undefined
+        ? { kind: "explicit", absolutePath: deps.sessionPath }
+        : (hostSessionSelection(deps.hostEnv ?? process.env) ?? undefined);
+
+    // Consent can be revoked while the root selection is resolved; re-check
+    // before discovery opens any session file.
+    if (!(await consentStillValid(deps.consentPath, originalConsent))) {
+      return { resultVersion: 1, state: "disabled" };
+    }
+    signal.throwIfAborted();
+
+    const discovery =
+      selection === undefined
+        ? { state: "no-evidence" as const }
+        : await discoverSession(
+            originalConsent,
+            {
+              workspace: deps.workspace,
+              toolCalls: deps.tracker.observedToolCalls(),
+              selection,
+            },
+            clockFn,
+            effectivePlatform,
+            deps.discoveryLimits,
+            signal,
+            sourceHandles,
+            grantGuard,
+          );
 
     signal.throwIfAborted();
 
@@ -1231,6 +1395,9 @@ export async function runRetrospective(
     }
     if (discovery.state === "child-session") {
       return { resultVersion: 1, state: "child-session" };
+    }
+    if (discovery.state === "unavailable-session") {
+      return { resultVersion: 1, state: "unavailable-session" };
     }
 
     const effectiveLimits: AggregateLimits = {
@@ -1243,6 +1410,9 @@ export async function runRetrospective(
     if (discovery.state === "no-evidence") {
       if (deps.requireNativeMain) {
         return { resultVersion: 1, state: "no-native-evidence" };
+      }
+      if (summary.toolCalls === 0) {
+        return { resultVersion: 1, state: "unavailable-session" };
       }
       // Tracker-only path
       const startedAt = summary.startedAt;
@@ -1279,6 +1449,7 @@ export async function runRetrospective(
         trackerSince: skillUsage !== null ? skillUsageSnapshot.since : null,
         label: sanitizeLabel(deps.title),
         outcome: { source: "unavailable", reason: "not-measured" },
+        versions: { server: pkg.version },
       };
 
       let ledger = buildLedger(ledgerInput);
@@ -1319,12 +1490,6 @@ export async function runRetrospective(
         storeRoot: originalConsent.storeRoot,
         prep,
         evidenceMode: "tracker-only",
-        computed: {
-          coverage: ledger.coverage,
-          fullyRead: 0,
-          sessions: 0,
-          counts: ledger.counts,
-        },
       });
     }
 
@@ -1345,7 +1510,10 @@ export async function runRetrospective(
       discovery.taskAgentsReadCount,
       childSessions.length,
     );
-    const hostAgentsRead = childSessions.length - taskAgentsRead;
+    const hostAgentsRead = Math.min(
+      discovery.hostAgentsReadCount,
+      Math.max(0, childSessions.length - taskAgentsRead),
+    );
     const treeCoverage: Pick<TreeCoverage, "task" | "hostAgents"> = {
       task: {
         created: discovery.taskAgentsCreatedCount,
@@ -1418,6 +1586,7 @@ export async function runRetrospective(
       nodeFiles,
       effectiveLimits.maxBytes,
       signal,
+      grantGuard,
     );
 
     // Test seam awaited once after all snapshots are captured
@@ -1448,6 +1617,7 @@ export async function runRetrospective(
           maxMillis: Math.min(remainingMillis, effectiveLimits.maxMillis),
         },
         signal,
+        grantGuard,
       );
       aggregates.push(agg);
     }
@@ -1460,17 +1630,43 @@ export async function runRetrospective(
       readIds.add(nodeId(aggregate.node));
       turnsById.set(nodeId(aggregate.node), aggregate.assistantTurns);
     }
+    if (!(await consentStillValid(deps.consentPath, originalConsent))) {
+      return { resultVersion: 1, state: "disabled" };
+    }
+    const reachable = reachableNodeIds(discovery.nodes, mainKey);
+    const { evidence: outcomeEvidence, storeHealth: outcomeStoreHealth } =
+      await loadOutcomeEvidence({
+        storeRoot: originalConsent.storeRoot,
+        treeRef: outcomeTreeRef(mainKey.sessionId),
+        boundSessions: discovery.nodes
+          .filter(
+            (node) =>
+              node.disposition === "local-allowed" &&
+              node.state === "readable" &&
+              reachable.has(nodeId(node.key)) &&
+              readIds.has(nodeId(node.key)),
+          )
+          .map((node) => node.key),
+        cutoff: discovery.manifest.cutoff,
+      });
+    const outcomeDigest = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(outcomeEvidence))
+      .digest("hex")
+      .slice(0, 32);
     const checkpointId = evidenceCheckpointId({
       mode: "native",
-      nodes: discovery.manifest.nodes.map((node) => ({
+      nodes: discovery.nodes.map((node) => ({
         key: node.key,
         parent: node.parent,
         disposition: node.disposition,
-        label: node.label ?? null,
-        format: node.source?.format ?? null,
+        label: node.label,
+        format: node.absolutePath === null ? null : ("omp" as const),
         state: readIds.has(nodeId(node.key))
           ? ("read" as const)
-          : ("unavailable" as const),
+          : node.state === "readable"
+            ? ("unavailable" as const)
+            : node.state,
       })),
       evidence: {
         mainCheckpoint: discovery.manifest.checkpointId,
@@ -1479,6 +1675,15 @@ export async function runRetrospective(
           size: child.size,
           mtimeMs: child.mtimeMs,
         })),
+        outcomeDigest,
+        enumeration: {
+          coverage: discovery.coverage,
+          taskAgentsCreated: discovery.taskAgentsCreatedCount,
+          taskAgentsRead: discovery.taskAgentsReadCount,
+          hostAgentsCreated: discovery.hostAgentsCreatedCount,
+          hostAgentsRead: discovery.hostAgentsReadCount,
+          skippedRows: discovery.skippedRows,
+        },
       },
       unlinked: unlinkedAgents,
     });
@@ -1498,10 +1703,12 @@ export async function runRetrospective(
     );
 
     const observedInventory = buildCoverageInventory({
-      nodes: discovery.manifest.nodes.map((node) => {
+      nodes: discovery.nodes.map((node) => {
         const state: ActorState = readIds.has(nodeId(node.key))
           ? "read"
-          : "unavailable";
+          : node.state === "readable"
+            ? "unavailable"
+            : node.state;
         return {
           key: node.key,
           parent: node.parent,
@@ -1512,13 +1719,14 @@ export async function runRetrospective(
       }),
       readIds,
       turnsById,
-      expected: discovery.manifest.nodes.length,
-      linked: discovery.manifest.nodes.length,
+      expected: discovery.nodes.length,
+      linked: readIds.size,
       unlinked: unlinkedAgents,
-      provenance: "observed-native",
-      // Launch inventory is not authenticated or exhaustively observable from
-      // session files, so an observed roster never certifies completeness.
-      known: false,
+      provenance:
+        discovery.coverage.selection === "explicit-local"
+          ? "declared-user"
+          : "observed-native",
+      known: discovery.coverage.enumeration === "complete",
     });
 
     const ledgerInput: LedgerInput = {
@@ -1536,6 +1744,10 @@ export async function runRetrospective(
       label: sanitizeLabel(deps.title),
       outcome,
       inventory: observedInventory,
+      collectionCoverage: discovery.coverage,
+      outcomeEvidence,
+      outcomeStoreHealth,
+      versions: { server: pkg.version },
     };
     let ledger = buildLedger(ledgerInput);
     if (deps.tamperLedger) {
@@ -1587,12 +1799,6 @@ export async function runRetrospective(
       storeRoot: originalConsent.storeRoot,
       prep,
       evidenceMode: "native-files",
-      computed: {
-        coverage: ledger.coverage,
-        fullyRead: tree.fullyRead,
-        sessions: tree.sessions,
-        counts: ledger.counts,
-      },
     });
   } catch (error) {
     if (
@@ -1602,6 +1808,9 @@ export async function runRetrospective(
       return { resultVersion: 1, state: "failed", code: "ABORTED" };
     }
     if (error instanceof RetrospectiveError) {
+      if (error.code === "CONSENT_REVOKED") {
+        return { resultVersion: 1, state: "disabled" };
+      }
       return { resultVersion: 1, state: "failed", code: error.code };
     }
     if (error instanceof StoreError) {
@@ -1618,9 +1827,7 @@ export async function runRetrospective(
     return { resultVersion: 1, state: "failed", code: "INTERNAL_ERROR" };
   } finally {
     await Promise.all(
-      [...sourceHandles].map((handle) =>
-        handle.close().catch(() => undefined),
-      ),
+      [...sourceHandles].map((handle) => handle.close().catch(() => undefined)),
     );
     sourceHandles.clear();
   }

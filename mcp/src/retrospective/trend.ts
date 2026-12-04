@@ -4,10 +4,21 @@ import { z } from "zod";
 import type { Ledger, LedgerFolder } from "./ledger";
 import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
 
+/**
+ * Evidence provenance of a stored ledger, as far as cross-session comparison
+ * may rely on it. `unknown` covers legacy ledgers that never recorded it.
+ */
+export type SessionEvidenceMode = "native-files" | "tracker-only" | "unknown";
+export type SessionCoverage = "complete" | "partial" | "unknown";
+export type SessionTreeState =
+  "complete" | "partial" | "not-measured" | "unknown";
+export type SessionEvidenceState =
+  "complete" | "partial" | "not-measured" | "unknown";
+
 export type SessionRates = {
   session: string | null;
   to: string;
-  turns: number;
+  turns: number | null;
   costCentsPer100Turns: number | null;
   permissionAnswersPer100TurnsTenths: number | null;
   errorStopsPer100TurnsTenths: number | null;
@@ -15,6 +26,16 @@ export type SessionRates = {
   lookupMissPercent: number | null;
   compactionsPer100TurnsTenths: number | null;
   unguardedEditPercent: number | null;
+  /** Evidence mode recorded by the ledger; `unknown` means it cannot be compared. */
+  evidenceMode: SessionEvidenceMode;
+  /** Session-level evidence coverage recorded by the ledger. */
+  coverage: SessionCoverage;
+  /** Ledger-v2 tree enumeration state, which qualifies tree-wide counts. */
+  treeState: SessionTreeState;
+  /** Frozen evidence-coverage state; `unknown` covers legacy ledgers. */
+  evidenceState: SessionEvidenceState;
+  /** True only when the evidence record certifies a known inventory. */
+  evidenceKnown: boolean;
   reportHref?: string | null;
 };
 
@@ -33,7 +54,36 @@ export type ComputableLedger = {
   agents: ReadonlyArray<{
     turns?: number;
   }>;
+  evidenceMode?: string | null;
+  coverage?: string | null;
+  treeCoverage?: { state?: string | null } | null;
+  evidenceCoverage?: { state?: string | null; known?: boolean } | null;
 };
+
+/**
+ * Cross-session rates are only actionable when both reports measured the same
+ * population. Coverage labels alone are not enough: two `partial` runs may have
+ * different gaps, so both reports must carry a complete, known evidence record.
+ * Tracker-only runs, legacy ledgers without the evidence record, and partial
+ * populations stay unmeasured rather than becoming a comparable zero.
+ */
+export function isComparableTrend(
+  current: SessionRates,
+  previous: SessionRates,
+): boolean {
+  return (
+    current.evidenceMode === "native-files" &&
+    current.coverage === "complete" &&
+    current.treeState === "complete" &&
+    current.evidenceState === "complete" &&
+    current.evidenceKnown === true &&
+    previous.evidenceMode === "native-files" &&
+    previous.coverage === "complete" &&
+    previous.treeState === "complete" &&
+    previous.evidenceState === "complete" &&
+    previous.evidenceKnown === true
+  );
+}
 
 const CONTROL_CHARS = new RegExp(
   `[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}${String.fromCharCode(
@@ -87,6 +137,21 @@ const looseLedgerSchema = z
       .nullable(),
     claims: z.array(looseClaimSchema),
     agents: z.array(looseAgentSchema),
+    evidenceMode: z.enum(["native-files", "tracker-only"]).optional(),
+    coverage: z.enum(["complete", "partial"]).optional(),
+    treeCoverage: z
+      .object({
+        state: z.enum(["complete", "partial", "not-measured"]).optional(),
+      })
+      .passthrough()
+      .optional(),
+    evidenceCoverage: z
+      .object({
+        state: z.enum(["complete", "partial", "not-measured"]).optional(),
+        known: z.boolean().optional(),
+      })
+      .passthrough()
+      .optional(),
   })
   .passthrough();
 
@@ -109,6 +174,31 @@ export function computeRates(
   const session = ledger.session ?? null;
   const claims = Array.isArray(ledger.claims) ? ledger.claims : [];
   const claimsByTemplate = new Map(claims.map((c) => [c.template, c]));
+  const metadata = ledger as ComputableLedger;
+  const evidenceMode: SessionEvidenceMode =
+    metadata.evidenceMode === "native-files" ||
+    metadata.evidenceMode === "tracker-only"
+      ? metadata.evidenceMode
+      : "unknown";
+  const coverage: SessionCoverage =
+    metadata.coverage === "complete" || metadata.coverage === "partial"
+      ? metadata.coverage
+      : "unknown";
+  const treeRecorded = metadata.treeCoverage?.state;
+  const treeState: SessionTreeState =
+    treeRecorded === "complete" ||
+    treeRecorded === "partial" ||
+    treeRecorded === "not-measured"
+      ? treeRecorded
+      : "unknown";
+  const evidenceRecorded = metadata.evidenceCoverage?.state;
+  const evidenceState: SessionEvidenceState =
+    evidenceRecorded === "complete" ||
+    evidenceRecorded === "partial" ||
+    evidenceRecorded === "not-measured"
+      ? evidenceRecorded
+      : "unknown";
+  const evidenceKnown = metadata.evidenceCoverage?.known === true;
 
   const coverageClaim = claimsByTemplate.get("coverage");
   const to =
@@ -126,18 +216,21 @@ export function computeRates(
 
   if (turns === null) {
     const agents = Array.isArray(ledger.agents) ? ledger.agents : [];
-    turns = agents.reduce((sum, a) => {
-      const t = asNumber(a.turns);
-      return sum + (t !== null ? t : 0);
-    }, 0);
+    if (
+      agents.length > 0 &&
+      agents.every((agent) => asNumber(agent.turns) !== null)
+    ) {
+      turns = agents.reduce((sum, agent) => sum + asNumber(agent.turns)!, 0);
+    }
   }
 
-  const effectiveTurns = Number.isFinite(turns) && turns > 0 ? turns : 0;
+  const effectiveTurns =
+    turns !== null && Number.isFinite(turns) && turns > 0 ? turns : 0;
   if (effectiveTurns === 0) {
     return {
       session,
       to,
-      turns: 0,
+      turns,
       costCentsPer100Turns: null,
       permissionAnswersPer100TurnsTenths: null,
       errorStopsPer100TurnsTenths: null,
@@ -145,6 +238,11 @@ export function computeRates(
       lookupMissPercent: null,
       compactionsPer100TurnsTenths: null,
       unguardedEditPercent: null,
+      evidenceMode,
+      coverage,
+      treeState,
+      evidenceState,
+      evidenceKnown,
     };
   }
 
@@ -214,22 +312,27 @@ export function computeRates(
   let unguardedEditPercent: number | null = null;
   const routingClaim = claimsByTemplate.get("routing-order");
   if (routingClaim && routingClaim.values) {
-    const v = routingClaim.values;
-    const directEpisodes = asNumber(v.editEpisodes);
+    const values = routingClaim.values;
+    const directEpisodes = asNumber(values.editEpisodes);
+    const mainEpisodes = asNumber(values.editEpisodesMain);
+    const otherEpisodes = asNumber(values.editEpisodesOthers);
     const editEpisodes =
-      directEpisodes !== null
-        ? directEpisodes
-        : (asNumber(v.editEpisodesMain) ?? 0) +
-          (asNumber(v.editEpisodesOthers) ?? 0);
+      directEpisodes ??
+      (mainEpisodes !== null && otherEpisodes !== null
+        ? mainEpisodes + otherEpisodes
+        : null);
 
-    const directUnguarded = asNumber(v.unguarded) ?? asNumber(v.unguardedEdits);
+    const directUnguarded =
+      asNumber(values.unguarded) ?? asNumber(values.unguardedEdits);
+    const mainUnguarded = asNumber(values.unguardedEditsMain);
+    const otherUnguarded = asNumber(values.unguardedEditsOthers);
     const unguarded =
-      directUnguarded !== null
-        ? directUnguarded
-        : (asNumber(v.unguardedEditsMain) ?? 0) +
-          (asNumber(v.unguardedEditsOthers) ?? 0);
+      directUnguarded ??
+      (mainUnguarded !== null && otherUnguarded !== null
+        ? mainUnguarded + otherUnguarded
+        : null);
 
-    if (editEpisodes > 0) {
+    if (editEpisodes !== null && unguarded !== null && editEpisodes > 0) {
       unguardedEditPercent = Math.round((unguarded * 100) / editEpisodes);
     }
   }
@@ -237,7 +340,7 @@ export function computeRates(
   return {
     session,
     to,
-    turns: effectiveTurns,
+    turns,
     costCentsPer100Turns,
     permissionAnswersPer100TurnsTenths,
     errorStopsPer100TurnsTenths,
@@ -245,6 +348,11 @@ export function computeRates(
     lookupMissPercent,
     compactionsPer100TurnsTenths,
     unguardedEditPercent,
+    evidenceMode,
+    coverage,
+    treeState,
+    evidenceState,
+    evidenceKnown,
   };
 }
 

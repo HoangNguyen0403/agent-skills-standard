@@ -7,7 +7,12 @@ import {
   type NativeDirectory,
   type NativeIngressApi,
 } from "./native-ingress";
-import { createReadSource, type ReadSource } from "./read-source";
+import {
+  createReadSource,
+  guardReadSource,
+  type ReadGuard,
+  type ReadSource,
+} from "./read-source";
 export type AgentRecord = {
   readonly id: string;
   readonly provider: string;
@@ -31,8 +36,8 @@ export type AgentRecordReadOptions = {
   readonly maxRecordBytes?: number;
   readonly maxEntries?: number;
   readonly nativeIngress?: NativeIngressApi;
+  readonly guard?: ReadGuard;
 };
-
 const AGENT_ID = /^[A-Za-z0-9-]{8,128}$/;
 const PROVIDER = /^[A-Za-z0-9._-]{1,32}$/;
 const DEFAULT_MAX_DIRECTORIES = 4_096;
@@ -75,6 +80,12 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
+function rethrowRevocation(error: unknown): void {
+  if (error instanceof RetrospectiveError && error.code === "CONSENT_REVOKED") {
+    throw error;
+  }
+}
+
 async function loadIngress(
   supplied: NativeIngressApi | undefined,
 ): Promise<NativeIngressApi> {
@@ -93,11 +104,13 @@ async function readRecord(
   expectedId: string,
   maxBytes: number,
   signal: AbortSignal | undefined,
+  guard: ReadGuard | undefined,
 ): Promise<AgentRecord | null> {
   let source: ReadSource | undefined;
   try {
     const fd = await api.openRegularFile(parent, entryName);
-    source = createReadSource(fd);
+    source = guardReadSource(createReadSource(fd), guard);
+    await guard?.();
     throwIfAborted(signal);
     const stats = await source.stat();
     if (!stats.isFile() || stats.size <= 0 || stats.size > maxBytes) {
@@ -117,11 +130,15 @@ async function readRecord(
       offset += bytesRead;
     }
     throwIfAborted(signal);
+    await guard?.();
     return offset === buffer.length
       ? parseRecord(buffer.toString("utf8"), expectedId)
       : null;
-  } catch {
+  } catch (error) {
     throwIfAborted(signal);
+    if (error instanceof RetrospectiveError && error.code === "CONSENT_REVOKED") {
+      throw error;
+    }
     return null;
   } finally {
     await source?.close().catch(() => undefined);
@@ -160,16 +177,19 @@ export async function readAgentRecords(
   const processRecords = async (directory: NativeDirectory): Promise<void> => {
     let cursor: NativeCursor | undefined;
     try {
+      await options.guard?.();
       cursor = await api.openDirectoryStream(directory);
-      throwIfAborted(options.signal);
+      await options.guard?.();
       while (true) {
         if (entriesVisited >= maxEntries || recordsRead >= maxRecords) {
           truncated = true;
           return;
         }
         throwIfAborted(options.signal);
+        await options.guard?.();
         const limit = Math.min(DIRECTORY_BATCH_SIZE, maxEntries - entriesVisited);
         const batch = await api.readDirectoryBatch(cursor, limit);
+        await options.guard?.();
         throwIfAborted(options.signal);
         if (
           !Number.isSafeInteger(batch.visited) ||
@@ -211,6 +231,7 @@ export async function readAgentRecords(
                 id,
                 maxRecordBytes,
                 options.signal,
+                options.guard,
               );
               if (!record) {
                 gaps += 1;
@@ -247,8 +268,9 @@ export async function readAgentRecords(
           return;
         }
       }
-    } catch {
+    } catch (error) {
       throwIfAborted(options.signal);
+      rethrowRevocation(error);
       gaps += 1;
     } finally {
       if (cursor) await api.closeCursor(cursor).catch(() => undefined);
@@ -267,9 +289,12 @@ export async function readAgentRecords(
     let rootDirectory: NativeDirectory | undefined;
     let cursor: NativeCursor | undefined;
     try {
+      await options.guard?.();
       rootDirectory = await api.openRoot(root);
+      await options.guard?.();
       throwIfAborted(options.signal);
       cursor = await api.openDirectoryStream(rootDirectory);
+      await options.guard?.();
       throwIfAborted(options.signal);
       while (true) {
         if (
@@ -281,8 +306,10 @@ export async function readAgentRecords(
           break;
         }
         throwIfAborted(options.signal);
+        await options.guard?.();
         const limit = Math.min(DIRECTORY_BATCH_SIZE, maxEntries - entriesVisited);
         const batch = await api.readDirectoryBatch(cursor, limit);
+        await options.guard?.();
         throwIfAborted(options.signal);
         if (
           !Number.isSafeInteger(batch.visited) ||
@@ -317,8 +344,9 @@ export async function readAgentRecords(
             );
             throwIfAborted(options.signal);
             await processRecords(childDirectory);
-          } catch {
+          } catch (error) {
             throwIfAborted(options.signal);
+            rethrowRevocation(error);
             gaps += 1;
           } finally {
             if (childDirectory) {
@@ -339,6 +367,7 @@ export async function readAgentRecords(
       }
     } catch (error) {
       throwIfAborted(options.signal);
+      rethrowRevocation(error);
       if (
         typeof error !== "object" ||
         error === null ||

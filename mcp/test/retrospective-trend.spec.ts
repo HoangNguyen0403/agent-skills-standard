@@ -12,8 +12,10 @@ import {
 } from "../src/retrospective/store";
 import {
   computeRates,
+  isComparableTrend,
   loadPreviousReports,
   type ComputableLedger,
+  type SessionRates,
 } from "../src/retrospective/trend";
 
 const roots: string[] = [];
@@ -275,6 +277,11 @@ describe("computeRates", () => {
       lookupMissPercent: 30,
       compactionsPer100TurnsTenths: 20,
       unguardedEditPercent: 25,
+      evidenceMode: "unknown",
+      coverage: "unknown",
+      treeState: "unknown",
+      evidenceState: "unknown",
+      evidenceKnown: false,
     });
   });
 
@@ -321,6 +328,11 @@ describe("computeRates", () => {
       lookupMissPercent: null,
       compactionsPer100TurnsTenths: null,
       unguardedEditPercent: null,
+      evidenceMode: "unknown",
+      coverage: "unknown",
+      treeState: "unknown",
+      evidenceState: "unknown",
+      evidenceKnown: false,
     });
   });
 
@@ -346,6 +358,49 @@ describe("computeRates", () => {
     expect(rates.costCentsPer100Turns).toBeNull();
     expect(rates.compactionsPer100TurnsTenths).toBeNull();
     expect(rates.permissionAnswersPer100TurnsTenths).toBe(50);
+  });
+  it("keeps missing legacy values unknown and preserves explicit zeros", () => {
+    const missing = computeRates({
+      session: "sess-legacy-missing",
+      claims: [
+        {
+          template: "routing-order",
+          values: { editEpisodesMain: 4 },
+        },
+      ],
+      agents: [],
+    });
+    expect(missing.turns).toBeNull();
+    expect(missing.unguardedEditPercent).toBeNull();
+
+    const zeros = computeRates({
+      session: "sess-explicit-zero",
+      claims: [
+        {
+          template: "cost-drivers",
+          values: {
+            turnsMain: 100,
+            turnsOthers: 0,
+            costCentsMain: 0,
+            costCentsOthers: 0,
+            compactionsMain: 0,
+          },
+        },
+        { template: "permission-answers", values: { answers: 0 } },
+        {
+          template: "routing-order",
+          values: { editEpisodes: 4, unguarded: 0 },
+        },
+      ],
+      agents: [{ turns: 100 }],
+    });
+    expect(zeros).toMatchObject({
+      turns: 100,
+      costCentsPer100Turns: 0,
+      permissionAnswersPer100TurnsTenths: 0,
+      compactionsPer100TurnsTenths: 0,
+      unguardedEditPercent: 0,
+    });
   });
 
   it("returns null for individual rates when their claims are absent", () => {
@@ -447,6 +502,130 @@ describe("computeRates", () => {
   });
 });
 
+describe("trend comparability", () => {
+  const base: SessionRates = {
+    session: "sess-base",
+    to: "2026-10-01T10:00:00Z",
+    turns: 100,
+    costCentsPer100Turns: 100,
+    permissionAnswersPer100TurnsTenths: 50,
+    errorStopsPer100TurnsTenths: 10,
+    toolErrorsPer100CallsTenths: 20,
+    lookupMissPercent: 5,
+    compactionsPer100TurnsTenths: 0,
+    unguardedEditPercent: 0,
+    evidenceMode: "native-files",
+    coverage: "complete",
+    treeState: "complete",
+    evidenceState: "complete",
+    evidenceKnown: true,
+  };
+
+  it("carries evidence metadata from the computed ledger", () => {
+    const rates = computeRates({
+      session: "sess-meta",
+      claims: [
+        {
+          template: "coverage",
+          values: {},
+          scope: { to: "2026-10-01T10:00:00Z" },
+        },
+      ],
+      agents: [{ turns: 10 }],
+      evidenceMode: "tracker-only",
+      coverage: "partial",
+      treeCoverage: { state: "not-measured" },
+      evidenceCoverage: { state: "not-measured", known: false },
+    });
+    expect(rates.evidenceMode).toBe("tracker-only");
+    expect(rates.coverage).toBe("partial");
+    expect(rates.treeState).toBe("not-measured");
+    expect(rates.evidenceState).toBe("not-measured");
+    expect(rates.evidenceKnown).toBe(false);
+  });
+
+  it("compares only complete known native populations", () => {
+    expect(isComparableTrend(base, { ...base })).toBe(true);
+    expect(
+      isComparableTrend(base, { ...base, evidenceMode: "tracker-only" }),
+    ).toBe(false);
+    expect(isComparableTrend(base, { ...base, evidenceMode: "unknown" })).toBe(
+      false,
+    );
+    expect(isComparableTrend(base, { ...base, coverage: "partial" })).toBe(
+      false,
+    );
+    expect(isComparableTrend(base, { ...base, treeState: "partial" })).toBe(
+      false,
+    );
+    expect(isComparableTrend(base, { ...base, evidenceState: "partial" })).toBe(
+      false,
+    );
+    expect(isComparableTrend(base, { ...base, evidenceKnown: false })).toBe(
+      false,
+    );
+    expect(isComparableTrend({ ...base, evidenceMode: "unknown" }, base)).toBe(
+      false,
+    );
+  });
+
+  it("refuses two partial runs even when their coverage labels match", () => {
+    const partialRates: SessionRates = {
+      ...base,
+      coverage: "partial",
+      treeState: "partial",
+      evidenceState: "partial",
+    };
+    expect(isComparableTrend(partialRates, { ...partialRates })).toBe(false);
+  });
+
+  it("loads stored evidence provenance for later comparability checks", async () => {
+    const root = await newRoot();
+    const trackerLedger = {
+      ...makeSampleLedger(
+        "sess-tracker",
+        { name: "my-repo", parent: "workspace-a" },
+        "2026-10-02T10:00:00Z",
+      ),
+      schemaVersion: 2,
+      evidenceMode: "tracker-only",
+      coverage: "partial",
+      treeCoverage: {
+        state: "not-measured",
+        agentsCreated: 0,
+        agentsRead: 0,
+        unlinked: 0,
+        task: { created: 0, read: 0 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+    };
+    await publishTestLedger(
+      root,
+      "sess-tracker",
+      "cp-tracker",
+      JSON.stringify(trackerLedger),
+    );
+
+    const reports = await loadPreviousReports(
+      root,
+      { name: "my-repo", parent: "workspace-a" },
+      "sess-current",
+      10,
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0].evidenceMode).toBe("tracker-only");
+    expect(reports[0].coverage).toBe("partial");
+    expect(reports[0].treeState).toBe("not-measured");
+    expect(reports[0].evidenceState).toBe("unknown");
+    expect(reports[0].evidenceKnown).toBe(false);
+  });
+});
+
 describe("loadPreviousReports", () => {
   const TARGET_FOLDER: LedgerFolder = {
     name: "my-repo",
@@ -471,19 +650,11 @@ describe("loadPreviousReports", () => {
       "2026-10-01T08:00:00Z",
     );
     const version2 = {
-      ...makeSampleLedger(
-        "sess-v2",
-        TARGET_FOLDER,
-        "2026-10-01T10:00:00Z",
-      ),
+      ...makeSampleLedger("sess-v2", TARGET_FOLDER, "2026-10-01T10:00:00Z"),
       schemaVersion: 2,
     };
     const unknown = {
-      ...makeSampleLedger(
-        "sess-v99",
-        TARGET_FOLDER,
-        "2026-10-01T12:00:00Z",
-      ),
+      ...makeSampleLedger("sess-v99", TARGET_FOLDER, "2026-10-01T12:00:00Z"),
       schemaVersion: 99,
     };
     await publishTestLedger(root, "sess-v1", "cp-1", JSON.stringify(version1));

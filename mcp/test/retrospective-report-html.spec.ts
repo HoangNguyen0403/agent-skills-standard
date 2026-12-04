@@ -119,6 +119,41 @@ function createLedgerFixture(
   } as unknown as Ledger;
 }
 
+const COMPLETE_EVIDENCE: NonNullable<Ledger["evidenceCoverage"]> = {
+  root: "unverified-root",
+  confidence: "complete",
+  provenance: "observed-native",
+  known: true,
+  state: "complete",
+  descendants: {
+    created: 0,
+    read: 0,
+    gapped: 0,
+    unlinked: 0,
+    restricted: 0,
+    unavailable: 0,
+    missing: 0,
+    remote: 0,
+  },
+  hostAgents: {
+    created: 0,
+    read: 0,
+    gapped: 0,
+    source: "call-count",
+    truncated: false,
+  },
+  partialReasons: [],
+  captureFailures: {
+    restrictedActors: 0,
+    unavailableActors: 0,
+    missingActors: 0,
+    remoteActors: 0,
+    unlinkedActors: 0,
+    truncatedHostInventory: false,
+    skippedLines: 0,
+  },
+};
+
 function permissionSection(markup: string): string {
   const start = markup.indexOf("<h3>Permission requests</h3>");
   if (start < 0) return "";
@@ -245,7 +280,9 @@ describe("renderReportHtml", () => {
       "task counts are observed task-call attempts (not guaranteed successful)",
     );
     expect(html).toContain("host counts are observed descendant agent records");
-    expect(html).not.toContain("host counts are observed create_agent call attempts");
+    expect(html).not.toContain(
+      "host counts are observed create_agent call attempts",
+    );
   });
 
   it("includes CSP meta and doctype, and contains no raw script or external http resources", () => {
@@ -344,9 +381,7 @@ describe("renderReportHtml", () => {
           ],
         }),
       );
-      expect(bound).toMatch(
-        /Tree: partial \(2 of 3 counted agent items read;/,
-      );
+      expect(bound).toMatch(/Tree: partial \(2 of 3 counted agent items read;/);
       expect(bound).toMatch(/estimate|estimated|unknown|approximat/i);
 
       const trackerOnly = renderReportHtml(
@@ -612,10 +647,16 @@ describe("renderReportHtml", () => {
       expect(html).toContain("Permission response attempts: 4");
       expect(html).toContain("3 requested allow, 1 requested deny");
       expect(html).toContain("respond_to_permission call attempts");
-      expect(html).toContain("answering actor and human provenance are not measured");
+      expect(html).toContain(
+        "answering actor and human provenance are not measured",
+      );
       expect(html).not.toContain("the orchestrator answered");
-      expect(html).toContain("counts alone do not establish safety or justify allowlisting");
-      expect(html).toContain("Next time: permission response attempts per 100 turns (now 1.5).");
+      expect(html).toContain(
+        "counts alone do not establish safety or justify allowlisting",
+      );
+      expect(html).toContain(
+        "Next time: permission response attempts per 100 turns (now 1.5).",
+      );
       expect(html).toContain(
         "Unknown: whether each command was safe: read the commands in Permission requests.",
       );
@@ -1235,7 +1276,6 @@ describe("renderReportHtml", () => {
         "Programs with recorded requested-deny entries identify commands to inspect",
       );
     });
-
 
     it("exposes other and unanswered permission categories without claiming application", () => {
       const permReqs: LedgerPermissionRequests = {
@@ -2078,6 +2118,298 @@ describe("renderReportHtml", () => {
     });
   });
 
+  describe("evidence coverage, versions and candidates", () => {
+    it("separates capture gaps from performance and renders measured counts", () => {
+      const ledger = createLedgerFixture({
+        evidenceCoverage: {
+          root: "unverified-root",
+          confidence: "complete",
+          provenance: "observed-native",
+          known: true,
+          state: "partial",
+          descendants: {
+            created: 3,
+            read: 2,
+            gapped: 1,
+            unlinked: 0,
+            restricted: 0,
+            unavailable: 0,
+            missing: 1,
+            remote: 0,
+          },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            gapped: 0,
+            source: "call-count",
+            truncated: false,
+          },
+          partialReasons: ["inventory-gap"],
+          captureFailures: {
+            restrictedActors: 0,
+            unavailableActors: 0,
+            missingActors: 1,
+            remoteActors: 0,
+            unlinkedActors: 0,
+            truncatedHostInventory: false,
+            skippedLines: 0,
+          },
+        },
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain("<h3>Evidence coverage</h3>");
+      expect(html).toContain("State: partial");
+      expect(html).toContain("enumeration confidence: complete");
+      expect(html).toContain("provenance: observed-native");
+      expect(html).toContain("Descendants (main excluded)");
+      expect(html).toContain(
+        "<h4>Capture gaps (not agent-performance findings)</h4>",
+      );
+      expect(html).toContain("<td>Missing actors</td><td>1</td>");
+      expect(html).toContain("Partial reasons: inventory-gap");
+    });
+
+    it("normalizes older coverage records without provenance or confidence", () => {
+      const legacy = {
+        ...COMPLETE_EVIDENCE,
+      } as Record<string, unknown>;
+      delete legacy.provenance;
+      delete legacy.confidence;
+      const ledger = createLedgerFixture({
+        evidenceCoverage: legacy as unknown as NonNullable<
+          Ledger["evidenceCoverage"]
+        >,
+      });
+
+      const html = renderReportHtml(ledger);
+      expect(html).toContain("enumeration confidence: not-measured");
+      expect(html).toContain("provenance: not-measured");
+      expect(html).not.toContain("undefined");
+    });
+
+    it("marks absent evidence and versions as not measured, not zero", () => {
+      const html = renderReportHtml(createLedgerFixture({ claims: [] }));
+
+      expect(html).toContain("<h3>Evidence coverage</h3>");
+      expect(html).toContain("no evidence-coverage record (legacy)");
+      expect(html).toContain("<h3>Versions</h3>");
+      expect(html).toContain("Versions were not measured");
+      expect(html).toContain(
+        "unknown version is not an absent or zero version",
+      );
+      expect(html).toContain("no candidate record (legacy)");
+    });
+
+    it("renders versions with unknown entries and bounded metadata only", () => {
+      const ledger = createLedgerFixture({
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: null,
+          workflows: [{ id: "build", version: null }],
+          skills: [{ id: "common-tdd", version: "1.2.3" }],
+          tools: [],
+          omitted: 1,
+        },
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain("Collection mode: native-files");
+      expect(html).toContain("server: unknown");
+      expect(html).toContain("<td>build</td><td>unknown</td>");
+      expect(html).toContain("<td>common-tdd</td><td>1.2.3</td>");
+      expect(html).toContain("None measured.");
+      expect(html).toContain("1 entry omitted");
+    });
+
+    it("never presents partial or not-measured candidates as measured ACT", () => {
+      const baseCandidate = {
+        rule: "coverage-gap" as const,
+        situation: {
+          rule: "coverage-gap" as const,
+          values: { gaps: 1 },
+          evidence: [],
+          claimIds: [],
+        },
+        prevention: "session-linkage-repair" as const,
+        heldOutCheck: "unread-child-coverage" as const,
+        observations: 1,
+        status: "proposed" as const,
+        adoption: "not-authorized" as const,
+      };
+      const ledger = createLedgerFixture({
+        candidates: [
+          {
+            ...baseCandidate,
+            id: "0123456789abcdef",
+            level: "act",
+            provenance: "partial",
+            scope: {
+              evidenceMode: "native-files",
+              coverage: "partial",
+              treeState: "partial",
+              comparable: false,
+              key: "native-files|partial|partial|not-comparable|coverage-gap",
+            },
+          },
+          {
+            ...baseCandidate,
+            id: "fedcba9876543210",
+            level: "watch",
+            provenance: "not-measured",
+            scope: {
+              evidenceMode: "tracker-only",
+              coverage: "partial",
+              treeState: "not-measured",
+              comparable: false,
+              key: "tracker-only|partial|not-measured|not-comparable|coverage-gap",
+            },
+          },
+          {
+            ...baseCandidate,
+            id: "0011223344556677",
+            level: "act",
+            provenance: "measured",
+            scope: {
+              evidenceMode: "native-files",
+              coverage: "complete",
+              treeState: "complete",
+              comparable: true,
+              key: "native-files|complete|complete|comparable|coverage-gap",
+            },
+          },
+        ],
+      });
+
+      const html = renderReportHtml(ledger);
+      expect(html).toContain("Learning candidates");
+      expect(html).toContain("act, partial evidence");
+      expect(html).toContain('<span class="badge mute">not measured</span>');
+      expect(html).toContain('<span class="badge act">ACT</span>');
+      expect(html).toContain("not comparable");
+      expect(html).toContain("comparable");
+      expect(html).toContain(
+        "Repetition is not approval and nothing is auto-adopted",
+      );
+      expect(html).toContain("Session linkage repair");
+      expect(html).toContain("Unread child coverage");
+    });
+
+    it("renders declared outcomes as declarations, never proof or verified failures", () => {
+      const ledger = createLedgerFixture({
+        outcomeStoreHealth: { corruptLines: 2 },
+        outcomeEvidence: {
+          state: "declared",
+          capture: "declared",
+          attempts: 3,
+          omitted: 1,
+          complete: false,
+          declared: { passed: 1, failed: 2, unknown: 1 },
+          sources: {
+            observed: 1,
+            agentDeclaration: 2,
+            attributedCorrection: 1,
+            unknown: 1,
+          },
+          invocations: { ok: 2, error: 1, missing: 1 },
+          retries: {
+            total: 2,
+            sameCheck: 1,
+            differentCheck: 1,
+            unresolvedCheck: 0,
+          },
+          verifications: {
+            total: 2,
+            separateActor: 1,
+            sameActor: 1,
+            checkMismatch: 0,
+            unresolved: 1,
+            declaredPassed: 1,
+            declaredFailed: 1,
+          },
+        },
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain("<h3>Outcome evidence</h3>");
+      expect(html).toContain("State: declared");
+      expect(html).toContain("partial; 1 record omitted");
+      expect(html).not.toContain("store health: 2 unattributable lines");
+      expect(html).toContain(
+        "Failed is an agent declaration, not a verified failure",
+      );
+      expect(html).toContain("<tr><td>1</td><td>2</td><td>1</td></tr>");
+      expect(html).toContain(
+        "A successful invocation is not proof its underlying check passed",
+      );
+      expect(html).toContain("Verifications");
+      expect(html).toContain(
+        "a separate actor is not proof of independent verification",
+      );
+      expect(html).toContain(
+        "Declared passed and failed are agent declarations",
+      );
+    });
+    it("renders local store health separately from tree outcome evidence", () => {
+      const ledger = createLedgerFixture({
+        outcomeStoreHealth: { corruptLines: 2 },
+      });
+      const html = renderReportHtml(ledger);
+      const outcomeIndex = html.indexOf("<h3>Outcome evidence</h3>");
+      const healthIndex = html.indexOf(
+        "<h3>Local store health at preparation time</h3>",
+      );
+
+      expect(outcomeIndex).toBeGreaterThan(-1);
+      expect(healthIndex).toBeGreaterThan(outcomeIndex);
+      expect(html).toContain(
+        "Local store health at preparation time: 2 corrupt lines.",
+      );
+      expect(html).toContain("separate from tree-scoped outcome evidence");
+    });
+
+    it("renders measured-empty outcome evidence explicitly without implying zero failures", () => {
+      const ledger = createLedgerFixture({
+        outcomeEvidence: {
+          state: "measured-empty",
+          capture: "empty",
+          attempts: 0,
+          omitted: 0,
+          complete: true,
+          declared: { passed: 0, failed: 0, unknown: 0 },
+          sources: {
+            observed: 0,
+            agentDeclaration: 0,
+            attributedCorrection: 0,
+            unknown: 0,
+          },
+          invocations: { ok: 0, error: 0, missing: 0 },
+          retries: {
+            total: 0,
+            sameCheck: 0,
+            differentCheck: 0,
+            unresolvedCheck: 0,
+          },
+          verifications: {
+            total: 0,
+            separateActor: 0,
+            sameActor: 0,
+            checkMismatch: 0,
+            unresolved: 0,
+            declaredPassed: 0,
+            declaredFailed: 0,
+          },
+        },
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain("measured empty");
+      expect(html).toContain("This is not evidence of zero failures");
+      expect(html).not.toContain("declared failed");
+    });
+  });
+
   describe("trend section", () => {
     it("omits trend section when context is undefined or previous is empty", () => {
       const ledger = createLedgerFixture();
@@ -2089,10 +2421,144 @@ describe("renderReportHtml", () => {
       );
     });
 
+    it("refuses cross-session rates for tracker-only evidence instead of showing zeros", () => {
+      const ledger = createLedgerFixture({
+        evidenceMode: "tracker-only",
+        coverage: "partial",
+        treeCoverage: {
+          state: "not-measured",
+          agentsCreated: 3,
+          agentsRead: 2,
+          unlinked: 1,
+          task: { created: 3, read: 2 },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            source: "call-count",
+            truncated: false,
+          },
+        },
+        claims: [createClaim("coverage", { agentsCreated: 3, agentsRead: 2 })],
+      });
+      const html = renderReportHtml(ledger, {
+        previous: [
+          {
+            session: "prev-native",
+            to: "2026-09-30T15:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            turns: 10,
+            costCentsPer100Turns: 100,
+            permissionAnswersPer100TurnsTenths: 0,
+            errorStopsPer100TurnsTenths: 0,
+            toolErrorsPer100CallsTenths: 0,
+            lookupMissPercent: 0,
+            compactionsPer100TurnsTenths: 0,
+            unguardedEditPercent: 0,
+          },
+        ],
+      });
+
+      expect(html).toContain("not comparable");
+      expect(html).toContain(
+        "This session has no native session-file evidence",
+      );
+      expect(html).not.toContain("<th>session prev-nat ending 2026-09-30</th>");
+    });
+
+    it("omits tracker-only previous reports from a native session's rate table", () => {
+      const ledger = createLedgerFixture({
+        evidenceCoverage: COMPLETE_EVIDENCE,
+        claims: [
+          createClaim("coverage", { agentsCreated: 1, agentsRead: 1 }),
+          createClaim("cost-drivers", {
+            turnsMain: 20,
+            costCentsMain: 500,
+            turnsOthers: 0,
+            costCentsOthers: 0,
+          }),
+        ],
+      });
+      const trackerPrevious: SessionRates = {
+        session: "prev-tracker",
+        to: "2026-09-30T15:00:00.000Z",
+        turns: 0,
+        costCentsPer100Turns: null,
+        permissionAnswersPer100TurnsTenths: null,
+        errorStopsPer100TurnsTenths: null,
+        toolErrorsPer100CallsTenths: null,
+        lookupMissPercent: null,
+        compactionsPer100TurnsTenths: null,
+        unguardedEditPercent: null,
+        evidenceMode: "tracker-only",
+        coverage: "partial",
+        treeState: "not-measured",
+      };
+      const nativePrevious: SessionRates = {
+        ...trackerPrevious,
+        session: "prev-native",
+        evidenceMode: "native-files",
+        coverage: "complete",
+        treeState: "complete",
+        evidenceState: "complete",
+        evidenceKnown: true,
+      };
+
+      const html = renderReportHtml(ledger, {
+        previous: [trackerPrevious, nativePrevious],
+      });
+
+      expect(html).toContain(
+        "1 earlier report omitted because its evidence mode, coverage or tree state is not comparable.",
+      );
+      expect(html).toContain("<th>session prev-nat ending 2026-09-30</th>");
+      expect(html).not.toContain("<th>session prev-tr ending 2026-09-30</th>");
+      expect(html).toContain("compared with 1 of 2 earlier reports");
+    });
+
+    it("marks tracker-only tiles and delegation as not measured rather than zero", () => {
+      const html = renderReportHtml(
+        createLedgerFixture({
+          evidenceMode: "tracker-only",
+          coverage: "partial",
+          treeCoverage: {
+            state: "not-measured",
+            agentsCreated: 3,
+            agentsRead: 2,
+            unlinked: 1,
+            task: { created: 3, read: 2 },
+            hostAgents: {
+              created: 0,
+              read: 0,
+              source: "call-count",
+              truncated: false,
+            },
+          },
+          claims: [
+            createClaim("coverage", { agentsCreated: 3, agentsRead: 2 }),
+          ],
+        }),
+      );
+
+      expect(html).toContain(
+        "Observed: delegation not measured (tracker only; no session files read).",
+      );
+      expect(html).not.toContain("0 worker files read of 0");
+      expect(html).not.toContain("none observed");
+      expect(html).not.toContain("$0.00");
+      expect(html).not.toContain("no estimated workers");
+    });
+
     it("renders trend table with 7 metric rows and up to 3 previous sessions", () => {
       const prev1: SessionRates = {
         session: "prev0001-session",
         to: "2026-09-30T15:00:00.000Z",
+        evidenceMode: "native-files",
+        coverage: "complete",
+        treeState: "complete",
+        evidenceState: "complete",
+        evidenceKnown: true,
         turns: 40,
         costCentsPer100Turns: 1200,
         permissionAnswersPer100TurnsTenths: 25,
@@ -2105,6 +2571,11 @@ describe("renderReportHtml", () => {
       const prev2: SessionRates = {
         session: "prev0002-session",
         to: "2026-09-29T12:00:00.000Z",
+        evidenceMode: "native-files",
+        coverage: "complete",
+        treeState: "complete",
+        evidenceState: "complete",
+        evidenceKnown: true,
         turns: 30,
         costCentsPer100Turns: null,
         permissionAnswersPer100TurnsTenths: null,
@@ -2120,6 +2591,7 @@ describe("renderReportHtml", () => {
 
       const ledger = createLedgerFixture({
         session: "curr0001-session",
+        evidenceCoverage: COMPLETE_EVIDENCE,
         claims: [
           createClaim("coverage", { agentsCreated: 1, agentsRead: 1 }),
           createClaim("cost-drivers", {
@@ -2137,7 +2609,7 @@ describe("renderReportHtml", () => {
         "<h3>Compared with earlier reports for this folder</h3>",
       );
       expect(html).toContain(
-        "<p>Earlier reports for the same folder; not necessarily the same task.</p>",
+        "<p>Earlier reports for the same folder; not necessarily the same task. Only reports measured with the same evidence mode and coverage are compared.</p>",
       );
       expect(html).toContain("<th>This session</th>");
       expect(html).toContain("<th>session prev0001 ending 2026-09-30</th>");
@@ -2580,6 +3052,7 @@ describe("renderReportHtml", () => {
       ];
 
       const ledger = createLedgerFixture({
+        evidenceCoverage: COMPLETE_EVIDENCE,
         improvements: imps,
         permissionRequests: permReqs,
         outcome,
@@ -2615,6 +3088,11 @@ describe("renderReportHtml", () => {
             session: "prev-1",
             from: "2026-09-30T10:00:00.000Z",
             to: "2026-09-30T11:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             costCentsPer100Turns: 400,
           },
         ],
@@ -2704,7 +3182,9 @@ describe("renderReportHtml", () => {
       expect(html).toContain(
         '<details class="sec" id="sec-agents"><summary><h3>Agents</h3></summary>',
       );
-      expect(html).toContain("Tree: complete (0 of 0 counted agent items read;");
+      expect(html).toContain(
+        "Tree: complete (0 of 0 counted agent items read;",
+      );
       expect(html).toContain(
         "task counts are observed task-call attempts (not guaranteed successful)",
       );
@@ -2798,11 +3278,21 @@ describe("renderReportHtml", () => {
           {
             session: "s1",
             to: "2026-09-30T10:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             costCentsPer100Turns: 100,
           },
           {
             session: "s2",
             to: "2026-09-29T10:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             costCentsPer100Turns: 200,
           },
         ],
@@ -2845,7 +3335,9 @@ describe("renderReportHtml", () => {
       );
       expect(html).not.toContain("<h3>Agents</h3>");
       expect(html).not.toContain("For the maintainer");
-      expect(html).toContain("Decision recording was not measured for this session.");
+      expect(html).toContain(
+        "Decision recording was not measured for this session.",
+      );
       expect(html).toContain(
         "<h4>Main-session user rows</h4><p>Not measured.</p>",
       );
@@ -2869,8 +3361,12 @@ describe("renderReportHtml", () => {
         }),
       );
 
-      expect(html).toContain("Partial measurement: counts are observed lower bounds.");
-      expect(html).toContain("1800s wall time. Main-session idle timing: not measured.");
+      expect(html).toContain(
+        "Partial measurement: counts are observed lower bounds.",
+      );
+      expect(html).toContain(
+        "1800s wall time. Main-session idle timing: not measured.",
+      );
     });
     it("prioritizes high-impact pending decisions before the report's 50-item cap", () => {
       const lowItems = Array.from({ length: 50 }, (_, index) => ({
@@ -3055,6 +3551,7 @@ describe("renderReportHtml", () => {
 
     it("renders back link to indexHref and clickable trend headers when valid, omitting hostile hrefs", () => {
       const ledger = createLedgerFixture({
+        evidenceCoverage: COMPLETE_EVIDENCE,
         claims: [createClaim("coverage", { agentsCreated: 1, agentsRead: 1 })],
       });
       const html = renderReportHtml(ledger, {
@@ -3063,6 +3560,11 @@ describe("renderReportHtml", () => {
           {
             session: "prev0001-session",
             to: "2026-09-30T15:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             turns: 10,
             costCentsPer100Turns: 100,
             permissionAnswersPer100TurnsTenths: 0,
@@ -3077,6 +3579,11 @@ describe("renderReportHtml", () => {
           {
             session: "prev0002-session",
             to: "2026-09-29T15:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             turns: 10,
             costCentsPer100Turns: 200,
             permissionAnswersPer100TurnsTenths: 0,
@@ -3116,6 +3623,11 @@ describe("renderReportHtml", () => {
             {
               session: "prevbad1",
               to: "2026-09-30T15:00:00.000Z",
+              evidenceMode: "native-files",
+              coverage: "complete",
+              treeState: "complete",
+              evidenceState: "complete",
+              evidenceKnown: true,
               turns: 10,
               costCentsPer100Turns: 100,
               permissionAnswersPer100TurnsTenths: 0,
@@ -3140,6 +3652,7 @@ describe("renderReportHtml", () => {
 
     it("keeps all sections collapsed for a clean ledger (zero denials, zero error stops, zero act improvements)", () => {
       const cleanLedger = createLedgerFixture({
+        evidenceCoverage: COMPLETE_EVIDENCE,
         improvements: [makeActImprovement("cost-concentration", "watch")],
         permissionRequests: {
           asked: 2,
@@ -3209,6 +3722,11 @@ describe("renderReportHtml", () => {
           {
             session: "p1",
             to: "2026-09-29T10:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             turns: 10,
             costCentsPer100Turns: 100,
             permissionAnswersPer100TurnsTenths: 0,
@@ -3284,6 +3802,7 @@ describe("renderReportHtml", () => {
 
     it("wraps wide tables in .table-wrap and includes nowrap CSS rules", () => {
       const ledger = createLedgerFixture({
+        evidenceCoverage: COMPLETE_EVIDENCE,
         outcome: {
           source: "git",
           branch: "main",
@@ -3335,6 +3854,11 @@ describe("renderReportHtml", () => {
           {
             session: "p1",
             to: "2026-09-29T10:00:00.000Z",
+            evidenceMode: "native-files",
+            coverage: "complete",
+            treeState: "complete",
+            evidenceState: "complete",
+            evidenceKnown: true,
             turns: 10,
             costCentsPer100Turns: 100,
             permissionAnswersPer100TurnsTenths: 0,

@@ -72,6 +72,7 @@ async function createProjectWithSkills(workspace: string): Promise<void> {
 function createConsentRecord(
   allowedRoots: string[],
   storeDir: string,
+  allowedAgentRecordRoots?: string[],
 ): ConsentRecord {
   return {
     schemaVersion: 1,
@@ -79,6 +80,7 @@ function createConsentRecord(
     grantedAt: new Date().toISOString(),
     storeRoot: storeDir,
     allowedSourceRoots: allowedRoots,
+    ...(allowedAgentRecordRoots === undefined ? {} : { allowedAgentRecordRoots }),
     storageRiskAcknowledged: true,
   };
 }
@@ -160,9 +162,11 @@ const nodeModulesDir = path.resolve(currentFileDir, "../node_modules");
 async function startStdioClient(
   workspace: string,
   configHome: string,
+  extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<Client> {
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    ...extraEnv,
     XDG_CONFIG_HOME: configHome,
     APPDATA: configHome,
     MCP_TRANSPORT: "stdio",
@@ -212,8 +216,14 @@ describe("retrospective vertical slice — real server over stdio", () => {
     );
     await writeConsent(createConsentRecord([allowed], store), consentFile);
 
-    // Connect client over stdio
-    const client = await startStdioClient(workspace, configHome);
+    const sessionDir = path.join(allowed, path.basename(workspace));
+    const sessionFile = path.join(sessionDir, "slice-session.jsonl");
+
+    // Connect client over stdio with the host-selected session path
+    const client = await startStdioClient(workspace, configHome, {
+      PI_SESSION_FILE: sessionFile,
+      PI_SESSION_ID: "slice-sess-1",
+    });
 
     // 1. Tool list contains both new tools on stdio
     const tools = await client.listTools();
@@ -229,8 +239,6 @@ describe("retrospective vertical slice — real server over stdio", () => {
     const afterCall = Date.now();
 
     // Now write the synthetic session JSONL containing this exact call window
-    const sessionDir = path.join(allowed, path.basename(workspace));
-    const sessionFile = path.join(sessionDir, "slice-session.jsonl");
     await writeSessionFile(sessionFile, [
       sessionHeader({ id: "slice-sess-1", cwd: workspace }),
       ompMcpToolCall({
@@ -305,7 +313,10 @@ describe("retrospective vertical slice — real server over stdio", () => {
     //     and append its call/result rows to the session file. Those rows are genuine new substantive work,
     //     which by the checkpoint definition changes the checkpoint, yielding a new report for the new state.
     await client.close();
-    const client2 = await startStdioClient(workspace, configHome);
+    const client2 = await startStdioClient(workspace, configHome, {
+      PI_SESSION_FILE: sessionFile,
+      PI_SESSION_ID: "slice-sess-1",
+    });
 
     const beforeRestart = Date.now();
     await client2.callTool({ name: "list_categories", arguments: {} });
@@ -414,7 +425,7 @@ describe("retrospective vertical slice — real server over stdio", () => {
     ).not.toContain(RETROSPECTIVE_NUDGE_TEXT);
   });
 
-  it("in a fresh process with no tracked call or project without skills, prepare_retrospective returns fixed not-substantive text and writes nothing to store", async () => {
+  it("in a fresh process with no tracked call or session binding, prepare_retrospective returns fixed unavailable text and writes nothing to store", async () => {
     const root = await temporaryDirectory();
     const workspace = path.join(root, "workspace");
     const store = path.join(root, "store");
@@ -440,7 +451,9 @@ describe("retrospective vertical slice — real server over stdio", () => {
     const text = extractToolText(
       res as { content: Array<{ type: string; text: string }> },
     );
-    expect(text).toBe("Retrospective skipped: session is not substantive.");
+    expect(text).toBe(
+      "Retrospective skipped: no trusted host session binding or explicit local selection was available; no session content was read.",
+    );
 
     // Store remains completely untouched
     const storeExists = await fs.stat(store).catch(() => null);
@@ -490,15 +503,18 @@ describe("retrospective vertical slice — real server over stdio", () => {
     );
     await writeConsent(createConsentRecord([allowed], store), consentFile);
 
-    const client = await startStdioClient(workspace, configHome);
+    const sessionDir = path.join(allowed, path.basename(workspace));
+    const sessionFile = path.join(sessionDir, "child-session.jsonl");
+    const client = await startStdioClient(workspace, configHome, {
+      PI_SESSION_FILE: sessionFile,
+      PI_SESSION_ID: "child-worker-1",
+    });
 
-    // Track a call so the server observation exists to bind with
+    // Track a call so the server observation exists even though identity is
+    // supplied by host metadata.
     const beforeCall = Date.now();
     await client.callTool({ name: "list_categories", arguments: {} });
     const afterCall = Date.now();
-
-    const sessionDir = path.join(allowed, path.basename(workspace));
-    const sessionFile = path.join(sessionDir, "child-session.jsonl");
     await writeSessionFile(sessionFile, [
       sessionHeader({
         id: "child-worker-1",
@@ -532,6 +548,164 @@ describe("retrospective vertical slice — real server over stdio", () => {
       const generations = await fs.readdir(store);
       expect(generations).toEqual([]);
     }
+  });
+
+  it("collects a bound stdio session, records an outcome, and publishes all views with a missing child gap", async () => {
+    const root = await temporaryDirectory();
+    const workspace = path.join(root, "workspace");
+    const store = path.join(root, "store");
+    const allowed = path.join(root, "allowed-sessions");
+    const records = path.join(root, "agent-records");
+    const configHome = path.join(root, "config");
+    await fs.mkdir(allowed, { recursive: true });
+    await fs.mkdir(records, { recursive: true });
+    await fs.mkdir(configHome, { recursive: true });
+    await createProjectWithSkills(workspace);
+
+    const consentFile = consentFilePath(
+      { XDG_CONFIG_HOME: configHome, APPDATA: configHome },
+      process.platform,
+    );
+    await writeConsent(
+      createConsentRecord([allowed], store, [records]),
+      consentFile,
+    );
+    const sessionFile = path.join(allowed, "stdio-main.jsonl");
+    const client = await startStdioClient(workspace, configHome, {
+      PI_SESSION_FILE: sessionFile,
+      PI_SESSION_ID: "stdio-main-1",
+    });
+    const beforeCall = Date.now();
+    await client.callTool({ name: "list_categories", arguments: {} });
+    const afterCall = Date.now();
+    await writeSessionFile(sessionFile, [
+      sessionHeader({ id: "stdio-main-1", cwd: workspace }),
+      ompMcpToolCall({
+        callId: "c_stdio",
+        tool: "list_categories",
+        timestamp: new Date(beforeCall - 50).toISOString(),
+      }),
+      toolResult({
+        callId: "c_stdio",
+        timestamp: new Date(afterCall + 50).toISOString(),
+      }),
+    ]);
+    const recordBucket = path.join(records, "bucket");
+    await fs.mkdir(recordBucket, { recursive: true });
+    await fs.writeFile(
+      path.join(recordBucket, "agent-root-01.json"),
+      JSON.stringify({
+        id: "agent-root-01",
+        provider: "omp",
+        persistence: { sessionId: "stdio-main-1" },
+        labels: {},
+      }),
+    );
+    await fs.writeFile(
+      path.join(recordBucket, "agent-child-01.json"),
+      JSON.stringify({
+        id: "agent-child-01",
+        provider: "omp",
+        persistence: { sessionId: "stdio-child-1" },
+        labels: { "paseo.parent-agent-id": "agent-root-01" },
+      }),
+    );
+    const outcome = await client.callTool({
+      name: "record_outcome",
+      arguments: {
+        check_id: "11111111-1111-4111-8111-111111111111",
+        attempt_id: "22222222-2222-4222-8222-222222222222",
+        outcome: "passed",
+      },
+    });
+    expect(
+      extractToolText(
+        outcome as { content: Array<{ type: string; text: string }> },
+      ),
+    ).toContain("Outcome record accepted.");
+
+    const prepared = await client.callTool({
+      name: "prepare_retrospective",
+      arguments: { title: "synthetic stdio collection" },
+    });
+    const text = extractToolText(
+      prepared as { content: Array<{ type: string; text: string }> },
+    );
+    expect(text).toContain("Retrospective prepared");
+    const summaryPath = text.match(/Summary:\s*(\S+)/)?.[1];
+    const ledgerPath = text.match(/Ledger:\s*(\S+)/)?.[1];
+    const htmlPath = text.match(/Report \(HTML, open in a browser\):\s*(\S+)/)?.[1];
+    expect(summaryPath).toBeTruthy();
+    expect(ledgerPath).toBeTruthy();
+    expect(htmlPath).toBeTruthy();
+    const ledger = JSON.parse(await fs.readFile(ledgerPath!, "utf8")) as {
+      inventory: { expected: number; read: number };
+      outcomeEvidence: {
+        state: string;
+        attempts: number;
+        declared: { passed: number; failed: number };
+      };
+    };
+    expect(ledger.inventory).toMatchObject({ expected: 2, read: 1 });
+    expect(ledger.outcomeEvidence).toMatchObject({
+      state: "declared",
+      attempts: 1,
+      declared: { passed: 1, failed: 0 },
+    });
+    const summary = await fs.readFile(summaryPath!, "utf8");
+    const html = await fs.readFile(htmlPath!, "utf8");
+    expect(summary).toContain("declared passed 1, failed 0");
+    expect(html).toContain("<h4>Declared outcomes</h4>");
+    expect(html).toContain("<td>1</td><td>0</td><td>0</td>");
+    expect(await fs.readFile(path.join(store, "outcomes", "records.v2.jsonl"), "utf8")).toContain(
+      '"outcome":"passed"',
+    );
+
+    const replay = await client.callTool({
+      name: "prepare_retrospective",
+      arguments: { title: "synthetic stdio collection" },
+    });
+    const replayText = extractToolText(
+      replay as { content: Array<{ type: string; text: string }> },
+    );
+    expect(replayText).toContain("Retrospective already prepared");
+    expect(replayText.match(/artifact id: ([^,)]+)/)?.[1]).toBe(
+      text.match(/artifact id: ([^,)]+)/)?.[1],
+    );
+
+    const secondOutcome = await client.callTool({
+      name: "record_outcome",
+      arguments: {
+        check_id: "33333333-3333-4333-8333-333333333333",
+        attempt_id: "44444444-4444-4444-8444-444444444444",
+        outcome: "failed",
+      },
+    });
+    expect(
+      extractToolText(
+        secondOutcome as { content: Array<{ type: string; text: string }> },
+      ),
+    ).toContain("Outcome record accepted.");
+    const secondPrepared = await client.callTool({
+      name: "prepare_retrospective",
+      arguments: { title: "synthetic stdio collection" },
+    });
+    const secondText = extractToolText(
+      secondPrepared as { content: Array<{ type: string; text: string }> },
+    );
+    expect(secondText).toContain("Retrospective prepared");
+    expect(secondText).not.toContain("Retrospective already prepared");
+    expect(secondText.match(/artifact id: ([^,)]+)/)?.[1]).not.toBe(
+      text.match(/artifact id: ([^,)]+)/)?.[1],
+    );
+    const secondLedgerPath = secondText.match(/Ledger:\s*(\S+)/)?.[1];
+    const secondLedger = JSON.parse(
+      await fs.readFile(secondLedgerPath!, "utf8"),
+    ) as { outcomeEvidence: { attempts: number; declared: { failed: number } } };
+    expect(secondLedger.outcomeEvidence).toMatchObject({
+      attempts: 2,
+      declared: { failed: 1 },
+    });
   });
 
   it("consent absent returns fixed disabled text and leaves store untouched", async () => {

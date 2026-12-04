@@ -53,7 +53,23 @@ The reader accepts only documented structural fields. New retrospective fields a
 | User-row attribution and steering | structured user-role rows | distinguish row categories | bounded attribution bucket and boolean; user-role rows are not inferred human turns |
 | Row ordering and timestamps | structured rows | failure streaks, durations and permission latency | timestamps and derived counts; missing timestamps are not zero |
 | Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
+| Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
 | Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
+
+Outcome records are read from the private store under the consented store root, not from arbitrary
+transcript fields. The store contains only validated hashed references, the passed/failed
+declaration and optional explicit retry/verification references; it is filtered to the bound
+session tree before projection.
+
+The local store-health count reports malformed or overlong lines without exposing their contents.
+It is separate from tree-scoped outcome evidence and is excluded from checkpoint identity and the
+MCP receipt. Any reported corruption makes outcome capture incomplete; the summary and HTML report
+show `store health: N unattributable lines`. The count is store-wide and does not reveal which
+session produced a corrupt line.
+
+Duplicate-attempt detection and append are not atomic across concurrent producers. Two simultaneous
+submissions may both append the same attempt before either sees the other; later projection can
+therefore contain both records.
 
 The host normally writes original tool arguments into its session transcript before retrospective
 processing. The stored label in that source transcript may therefore remain unredacted. Redaction
@@ -83,15 +99,17 @@ the session source roots.
 Session transcripts are read only inside the recorded source roots; optional Paseo records are read
 only inside the separately recorded agent-record roots. Repository activity metrics are read from
 git in the session folder outside source roots as disclosed at consent. The consent text is version
-`5`; existing version 1–4 records fail closed with reason `version` and require the human to enable
-again. Consent version 5 does not itself enable consent on any machine.
+`6`; existing version 1–5 records fail closed with reason `version` and require the human to enable
+again. Consent version 6 does not itself enable consent on any machine.
 
 The consent file remains owner-only and fail-closed. Missing, malformed, unknown-key, unsafe,
 permissive, linked or unsupported-version records never authorize reads.
 
 **What the tool returns.** `prepare_retrospective` returns a small fixed-text result: the state,
 counts, the artifact id and the three file paths (`summary.md`, `ledger.json`, `report.html`). It never
-returns transcript text, a claim sentence or a report body.
+returns transcript text, a claim sentence or a report body. `record_outcome` returns only a fixed
+acceptance, duplicate, conflict or refusal sentence; it never echoes an id, outcome, reference or
+record. These tools are registered on stdio only.
 
 ## Explicit manifest path (`ags retrospective prepare`)
 
@@ -161,9 +179,9 @@ session files only inside the recorded source roots and writes only under the re
 Repository activity metrics (commit and file counts) are read from git in the session's working folder,
 which is outside the listed source roots, as explicitly disclosed in consent text version 2 and later.
 
-The consent text is version `5`. Existing records at versions 1–4 are disabled with reason `version`
-and require a human to run `ags retrospective enable` again. Version 5 permits optional agent-record
-roots; it does not grant consent on a machine automatically.
+The consent text is version `6`. Existing records at versions 1–5 are disabled with reason `version`
+and require a human to run `ags retrospective enable` again. Version 6 permits local agent-declared
+outcome records through `record_outcome`; it does not grant consent on a machine automatically.
 
 The file is owner-only, and the reader fails closed. Each of these is a disabled state, never an
 enabled state built from guessed data:
@@ -202,8 +220,14 @@ timestamps establish `time.wallSeconds`. When a bounded failure-state cap sets
 `failureRuns.truncated`, reported runs and longest streaks are observed lower bounds. That signal
 warning does not by itself make file or tree coverage partial.
 
-The engine does not collect typed completion/check outcomes, retry codes, or verification result
-codes. User-role message counts are not claims about human turns; rows may be host notifications.
+The engine collects typed check outcomes only when an agent explicitly records them through
+`record_outcome`. The store keeps hashed session, check and attempt references with a passed or
+failed declaration and optional explicit retry/verification references. The actor is derived from
+the trusted host session environment, never from tool arguments. A successful tool invocation is
+not proof that a check passed; a retry or verification link exists only when both sides use the same
+explicit ids inside the same bound session tree. A verification link additionally requires a
+matching non-null check reference; a different actor alone, an absent target, or an unknown check
+reference is not linked. Missing records remain unknown, never zero or passed. User-role message counts are not claims about human turns; rows may be host notifications.
 
 - Thinking, private reasoning, and system or developer prompt content.
 - Message bodies, raw stdout/stderr, and arbitrary tool arguments. The only argument exception is

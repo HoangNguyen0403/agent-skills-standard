@@ -31,6 +31,7 @@ import { SessionTracker } from "../src/services/SessionTracker";
 import { SkillIndex } from "../src/services/SkillIndex";
 import { loadPolicyView } from "../src/services/PolicyIndex";
 
+import { renderRunResultText } from "../src/tools/retrospective";
 const temporaryRoots: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
@@ -172,6 +173,42 @@ function normalizeVolatileText(text: string): string {
 }
 
 describe("retrospective MCP tools and nudge", () => {
+  it("labels tracker-only delegation, failures, and error stops as not measured", () => {
+    const text = renderRunResultText({
+      resultVersion: 1,
+      state: "prepared",
+      evidenceMode: "tracker-only",
+      artifactId: "synthetic-artifact",
+      coverage: "partial",
+      fullyRead: 0,
+      sessions: 0,
+      knownSessions: null,
+      gappedSessions: null,
+      missingSources: null,
+      inaccessibleSources: null,
+      incompleteReads: null,
+      unresolvedLaunches: null,
+      counts: {
+        agentsCreated: 0,
+        sessionsLinked: 0,
+        failedToolCalls: 0,
+        errorStops: 0,
+        claims: 0,
+        hypotheses: 0,
+      },
+      viewPaths: {
+        summary: "/tmp/summary.md",
+        ledger: "/tmp/ledger.json",
+        reportHtml: "/tmp/report.html",
+      },
+    });
+    expect(text).toContain("delegation and session links not measured");
+    expect(text).toContain("failed tool calls not measured");
+    expect(text).toContain("error stops not measured");
+    expect(text).not.toContain("0 failed tool calls");
+    expect(text).not.toContain("0 error stops");
+  });
+
   it("disabled consent returns exactly the fixed disabled sentence, empty nudge, and byte-identical audit/cost output to baseline context", async () => {
     const root = await temporaryDirectory();
     const projectRoot = path.join(root, "workspace");
@@ -500,7 +537,7 @@ describe("retrospective MCP tools and nudge", () => {
     };
     const notSubstantiveRes = await prepareRetrospective(notSubstantiveCtx);
     expect(notSubstantiveRes.content[0].text).toContain(
-      "Retrospective skipped: session is not substantive.",
+      "Retrospective skipped: no trusted host session binding or explicit local selection was available; no session content was read.",
     );
     expect(notSubstantiveRes.content[0].text).not.toContain(sentinel);
 
@@ -543,7 +580,11 @@ describe("retrospective MCP tools and nudge", () => {
       transport: "stdio",
       consentPath,
     };
+    delete process.env.PI_SESSION_ID;
+    delete process.env.PASEO_AGENT_ID;
+    process.env.PI_SESSION_FILE = childFile;
     const childRes = await prepareRetrospective(childCtx);
+    delete process.env.PI_SESSION_FILE;
     expect(childRes.content[0].text).toContain(
       "Retrospective skipped: current session is a child or worker session.",
     );
@@ -551,12 +592,12 @@ describe("retrospective MCP tools and nudge", () => {
     await fs.rm(childFile);
 
     // 4. ambiguous-session state (two candidates with identical scores)
-    const ambig1 = path.join(allowed, "ambig1.jsonl");
-    const ambig2 = path.join(allowed, "ambig2.jsonl");
+    const ambig1 = path.join(allowed, "ambiguous-0001.jsonl");
+    const ambig2 = path.join(allowed, "copy_ambiguous-0001.jsonl");
     const ambigTs = new Date(now - 30_000).toISOString();
     const ambigResTs = new Date(now + 10000).toISOString();
     await writeSessionFile(ambig1, [
-      sessionHeader({ id: "ambig-1", cwd: workspace, sentinel }),
+      sessionHeader({ id: "ambiguous-0001", cwd: workspace, sentinel }),
       ompMcpToolCall({
         callId: "c_a1",
         tool: "load_skills_for_files",
@@ -566,7 +607,7 @@ describe("retrospective MCP tools and nudge", () => {
       toolResult({ callId: "c_a1", timestamp: ambigResTs, sentinel }),
     ]);
     await writeSessionFile(ambig2, [
-      sessionHeader({ id: "ambig-2", cwd: workspace, sentinel }),
+      sessionHeader({ id: "ambiguous-0001", cwd: workspace, sentinel }),
       ompMcpToolCall({
         callId: "c_a2",
         tool: "load_skills_for_files",
@@ -590,7 +631,11 @@ describe("retrospective MCP tools and nudge", () => {
       transport: "stdio",
       consentPath,
     };
+    delete process.env.PI_SESSION_FILE;
+    delete process.env.PASEO_AGENT_ID;
+    process.env.PI_SESSION_ID = "ambiguous-0001";
     const ambigRes = await prepareRetrospective(ambigCtx);
+    delete process.env.PI_SESSION_ID;
     expect(ambigRes.content[0].text).toContain(
       "Retrospective aborted: candidate session binding is ambiguous.",
     );
@@ -626,6 +671,9 @@ describe("retrospective MCP tools and nudge", () => {
       retrospectiveMark: { preparedAtProgress: 0 },
       consentPath,
     };
+    delete process.env.PI_SESSION_ID;
+    delete process.env.PASEO_AGENT_ID;
+    process.env.PI_SESSION_FILE = validSessionFile;
     const prepRes = await prepareRetrospective(validCtx);
     expect(prepRes.content[0].text).toContain("Retrospective prepared");
     expect(prepRes.content[0].text).toContain("Coverage:");
@@ -638,6 +686,7 @@ describe("retrospective MCP tools and nudge", () => {
 
     // 6. already-prepared state
     const alreadyRes = await prepareRetrospective(validCtx);
+    delete process.env.PI_SESSION_FILE;
     expect(alreadyRes.content[0].text).toContain(
       "Retrospective already prepared",
     );
@@ -816,7 +865,8 @@ describe("retrospective MCP tools and nudge", () => {
     await index.load();
 
     const now = Date.now();
-    await writeSessionFile(path.join(allowed, "valid-session.jsonl"), [
+    const validSessionFile = path.join(allowed, "valid-session.jsonl");
+    await writeSessionFile(validSessionFile, [
       sessionHeader({ id: "valid-1", cwd: workspace }),
       ompMcpToolCall({
         callId: "c_valid",
@@ -849,6 +899,9 @@ describe("retrospective MCP tools and nudge", () => {
       consentPath,
     };
 
+    delete process.env.PI_SESSION_ID;
+    delete process.env.PASEO_AGENT_ID;
+    process.env.PI_SESSION_FILE = validSessionFile;
     const prepared = await prepareRetrospective(ctx);
     expect(prepared.content[0].text).toContain("Retrospective prepared");
     expect(ctx.retrospectiveMark?.preparedAtProgress).toBe(20);
@@ -949,6 +1002,12 @@ describe("retrospective MCP tools and nudge", () => {
     expect(registeredTools["prepare_retrospective"].description).toContain(
       "Pass `title` = one line saying what this session was for; it is shown as agent-supplied and unverified",
     );
+    expect(registeredTools["prepare_retrospective"].description).toContain(
+      "Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before fallback.",
+    );
+    expect(registeredTools["prepare_retrospective"].description).toContain(
+      "with no activity it returns `unavailable-session`",
+    );
   });
   it("registers the agent-declared decision tool on stdio with strict input and fixed results", async () => {
     const server = await buildServer(
@@ -998,7 +1057,6 @@ describe("retrospective MCP tools and nudge", () => {
     expect(invalid.content[0].text).toContain("Invalid decision fields");
     expect(invalid.content[0].text).not.toContain("rejected");
   });
-
 
   it("retrospective nudge text contains the title instruction", () => {
     expect(RETROSPECTIVE_NUDGE_TEXT).toContain(

@@ -11,6 +11,8 @@ import {
   writeConsent,
   type ConsentRecord,
 } from "../src/retrospective/consent";
+import { resolveManifestNodes } from "../src/retrospective/manifest-ingress";
+import { RetrospectiveError } from "../src/retrospective/errors";
 import { discoverSession } from "../src/retrospective/discovery";
 import { prepareV2 } from "../src/retrospective/prepare";
 import {
@@ -19,24 +21,25 @@ import {
   runRetrospective,
   type RunDeps,
 } from "../src/retrospective/run";
+import { renderRunResultText } from "../src/tools/retrospective";
 import { buildLedger } from "../src/retrospective/ledger";
 import { renderSummary } from "../src/retrospective/views/summary";
 import { renderReportHtml } from "../src/retrospective/views/report-html";
 import { runRetrospectiveCli } from "../src/retrospective-cli";
 import { SessionTracker } from "../src/services/SessionTracker";
 import { readGitOutcome } from "../src/retrospective/outcome";
+import {
+  appendOutcomeRecord,
+  loadOutcomeEvidence,
+  outcomeTreeRef,
+} from "../src/retrospective/outcome-store";
 import { loadPreviousReports } from "../src/retrospective/trend";
 
 vi.mock("../src/retrospective/outcome", () => ({
-  readGitOutcome: vi.fn(
-    async (
-      _input: { cwd: string | null; from: string; to: string },
-      _signal: AbortSignal,
-    ) => ({
-      source: "unavailable" as const,
-      reason: "not-measured" as const,
-    }),
-  ),
+  readGitOutcome: vi.fn(async () => ({
+    source: "unavailable" as const,
+    reason: "not-measured" as const,
+  })),
 }));
 
 vi.mock("../src/retrospective/trend", () => ({
@@ -323,18 +326,35 @@ async function publishManualGeneration(
   const discovery = await discoverSession(fixture.consentRecord, {
     workspace: fixture.workspaceDir,
     toolCalls: fixture.tracker.observedToolCalls(),
+    selection: { kind: "explicit", absolutePath: fixture.mainFile },
   });
   if (discovery.state !== "bound") {
     throw new Error(`Fixture did not bind a session: ${discovery.state}`);
   }
+  const { evidence: outcomeEvidence } = await loadOutcomeEvidence({
+    storeRoot: fixture.storeRoot,
+    treeRef: outcomeTreeRef(discovery.manifest.main.sessionId),
+    boundSessions: discovery.nodes
+      .filter(
+        (node) =>
+          node.disposition === "local-allowed" && node.state === "readable",
+      )
+      .map((node) => node.key),
+    cutoff: discovery.manifest.cutoff,
+  });
+  const outcomeDigest = crypto
+    .createHash("sha256")
+    .update(JSON.stringify(outcomeEvidence))
+    .digest("hex")
+    .slice(0, 32);
   const checkpointId = evidenceCheckpointId({
     mode: "native",
-    nodes: discovery.manifest.nodes.map((node) => ({
+    nodes: discovery.nodes.map((node) => ({
       key: node.key,
       parent: node.parent,
       disposition: node.disposition,
-      label: node.label ?? null,
-      format: node.source?.format ?? null,
+      label: node.label,
+      format: node.absolutePath === null ? null : ("omp" as const),
       state: "read" as const,
     })),
     evidence: {
@@ -344,6 +364,15 @@ async function publishManualGeneration(
         size: child.size,
         mtimeMs: child.mtimeMs,
       })),
+      outcomeDigest,
+      enumeration: {
+        coverage: discovery.coverage,
+        taskAgentsCreated: discovery.taskAgentsCreatedCount,
+        taskAgentsRead: discovery.taskAgentsReadCount,
+        hostAgentsCreated: discovery.hostAgentsCreatedCount,
+        hostAgentsRead: discovery.hostAgentsReadCount,
+        skippedRows: discovery.skippedRows,
+      },
     },
     unlinked: discovery.unlinkedAgents,
   });
@@ -380,6 +409,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: "/test/workspace",
       consentPath,
+      hostEnv: {},
     };
 
     const result = await runRetrospective(deps, new AbortController().signal);
@@ -393,7 +423,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(storeExists).toBe(false);
   });
 
-  it("not-substantive (tracker with zero events) returns not-substantive with no store write", async () => {
+  it("zero tracker events without a binding returns unavailable-session with no store write", async () => {
     const root = await makeTempDir("ags-run-not-substantive-");
     const storeRoot = path.join(root, "store");
     const consentPath = path.join(root, "consent.json");
@@ -405,10 +435,11 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: "/test/workspace",
       consentPath,
+      hostEnv: {},
     };
 
     const result = await runRetrospective(deps, new AbortController().signal);
-    expect(result).toEqual({ resultVersion: 1, state: "not-substantive" });
+    expect(result).toEqual({ resultVersion: 1, state: "unavailable-session" });
 
     const storeExists = await fsp
       .lstat(storeRoot)
@@ -435,6 +466,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: path.join(root, "workspace-empty"),
       consentPath,
+      hostEnv: {},
     };
 
     const result = await runRetrospective(deps, new AbortController().signal);
@@ -445,6 +477,8 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(result.coverage).toBe("partial");
     expect(result.sessions).toBe(0);
     expect(result.fullyRead).toBe(0);
+    expect(result.knownSessions).toBeNull();
+    expect(result.gappedSessions).toBeNull();
 
     const summaryContent = await fsp.readFile(result.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
@@ -470,6 +504,49 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(htmlContent).toContain(
       '<a class="nav-back" href="../../../../index.html">← All sessions</a>',
     );
+  });
+
+  it("reports a byte-capped native main as an incomplete read, not a known gap", async () => {
+    const root = await makeTempDir("ags-run-capped-main-");
+    const sessionsDir = path.join(root, "sessions");
+    const storeRoot = path.join(root, "store");
+    const consentPath = path.join(root, "consent.json");
+    const mainId = "main-capped";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.writeFile(
+      mainFile,
+      [
+        sessionHeader({ id: mainId, cwd: root }),
+        lineJson({
+          type: "message",
+          id: "capped-turn",
+          timestamp: "2026-11-16T15:22:00.000Z",
+          message: { role: "assistant", content: "synthetic work" },
+        }),
+      ].join(""),
+      { mode: 0o600 },
+    );
+    await writeConsent(createConsentRecord(storeRoot, [sessionsDir]), consentPath);
+
+    const result = await runRetrospective(
+      {
+        tracker: new SessionTracker(),
+        workspace: root,
+        consentPath,
+        hostEnv: { PI_SESSION_FILE: mainFile, PI_SESSION_ID: mainId },
+        limits: { maxBytes: 200 },
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+    const text = renderRunResultText(result);
+    expect(text).toContain(
+      "0/1 fully read; 1 not fully read: 0 missing sources, 0 inaccessible sources, 1 incomplete reads",
+    );
+    expect(text).not.toContain("0 known gaps");
+    expect(text).toContain("Observed-only counts:");
   });
 
   it("prepared then a second identical call returns already-prepared with identical artifact and paths", async () => {
@@ -499,6 +576,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: tracker1,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
     };
 
     const res1 = await runRetrospective(deps1, new AbortController().signal);
@@ -532,6 +610,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: tracker2,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
     };
 
     const res2 = await runRetrospective(deps2, new AbortController().signal);
@@ -570,12 +649,12 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     const callTs = new Date(atMs - 50).toISOString();
     const resTs = new Date(atMs + 50).toISOString();
 
-    for (const sid of ["cand-1", "cand-2"]) {
-      const file = path.join(sessionsDir, `${sid}.jsonl`);
+    for (const name of ["candidate-0001.jsonl", "other_candidate-0001.jsonl"]) {
+      const file = path.join(sessionsDir, name);
       await fsp.writeFile(
         file,
         [
-          sessionHeader({ id: sid, cwd: workspaceDir }),
+          sessionHeader({ id: "candidate-0001", cwd: workspaceDir }),
           ompMcpToolCall({
             callId: "c1",
             tool: "get_skill",
@@ -594,6 +673,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      hostEnv: { PI_SESSION_ID: "candidate-0001" },
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -632,6 +712,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: childFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -669,6 +750,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
       afterSnapshot: async () => {
         // Mutate/replace bytes
         await fsp.writeFile(
@@ -729,6 +811,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
       afterSnapshot: async () => {
         // Append bytes after snapshot
         await fsp.appendFile(
@@ -818,6 +901,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
         tracker: fixture.tracker,
         workspace: fixture.workspaceDir,
         consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
         afterSnapshot: async () => {
           await fsp.rename(childFile, movedChildFile);
           await fsp.writeFile(
@@ -860,6 +944,101 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(ledger.coverage).toBe("partial");
   });
 
+  it("records outcome evidence in the persisted ledger and replays unchanged evidence", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-outcome-evidence-",
+      "sess-outcome-evidence",
+    );
+    const deps: RunDeps = {
+      tracker: fx.tracker,
+      workspace: fx.workspaceDir,
+      consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
+    };
+
+    const first = await runRetrospective(deps, new AbortController().signal);
+    expect(first.state).toBe("prepared");
+    if (first.state !== "prepared") return;
+    const firstLedger = JSON.parse(
+      await fsp.readFile(first.viewPaths.ledger, "utf8"),
+    ) as {
+      outcomeEvidence: {
+        capture: string;
+        attempts: number;
+        state: string;
+      };
+    };
+    expect(firstLedger.outcomeEvidence.capture).toBe("empty");
+    expect(firstLedger.outcomeEvidence.attempts).toBe(0);
+    expect(JSON.stringify(firstLedger.outcomeEvidence)).not.toContain(
+      "sess-outcome-evidence",
+    );
+
+    const appended = await appendOutcomeRecord({
+      storeRoot: fx.storeRoot,
+      env: { PI_SESSION_ID: "sess-outcome-evidence" },
+      revalidateConsent: async () => true,
+      outcome: {
+        check_id: "11111111-1111-4111-8111-111111111111",
+        attempt_id: "22222222-2222-4222-8222-222222222222",
+        outcome: "failed",
+      },
+    });
+    expect(appended.state).toBe("recorded");
+
+    const second = await runRetrospective(deps, new AbortController().signal);
+    expect(second.state).toBe("prepared");
+    if (second.state !== "prepared") return;
+    expect(second.artifactId).not.toBe(first.artifactId);
+    const { evidence: checkpointOutcome } = await loadOutcomeEvidence({
+      storeRoot: fx.storeRoot,
+      treeRef: outcomeTreeRef("sess-outcome-evidence"),
+      boundSessions: [
+        { hostId: "local", sessionId: "sess-outcome-evidence" },
+      ],
+      cutoff: null,
+    });
+    expect(checkpointOutcome.treeRef).toBe(
+      outcomeTreeRef("sess-outcome-evidence"),
+    );
+    expect(JSON.stringify(checkpointOutcome)).not.toContain(
+      "sess-outcome-evidence",
+    );
+    const checkpointInput = {
+      outcomeDigest: crypto
+        .createHash("sha256")
+        .update(JSON.stringify(checkpointOutcome))
+        .digest("hex")
+        .slice(0, 32),
+    };
+    expect(JSON.stringify(checkpointInput)).not.toContain(
+      "sess-outcome-evidence",
+    );
+    const secondLedger = JSON.parse(
+      await fsp.readFile(second.viewPaths.ledger, "utf8"),
+    ) as {
+      outcomeEvidence: {
+        capture: string;
+        attempts: number;
+        declared: { failed: number };
+      };
+    };
+    expect(secondLedger.outcomeEvidence.capture).toBe("declared");
+    expect(secondLedger.outcomeEvidence.attempts).toBe(1);
+    expect(secondLedger.outcomeEvidence.declared.failed).toBe(1);
+    expect(JSON.stringify(secondLedger.outcomeEvidence)).not.toContain(
+      "sess-outcome-evidence",
+    );
+    expect(await fsp.readFile(first.viewPaths.ledger, "utf8")).not.toBe(
+      await fsp.readFile(second.viewPaths.ledger, "utf8"),
+    );
+
+    const replay = await runRetrospective(deps, new AbortController().signal);
+    expect(replay.state).toBe("already-prepared");
+    if (replay.state !== "already-prepared") return;
+    expect(replay.artifactId).toBe(second.artifactId);
+  });
+
   it("aborted signal returns failed ABORTED and writes no generation", async () => {
     const root = await makeTempDir("ags-run-abort-");
     const storeRoot = path.join(root, "store");
@@ -888,6 +1067,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      hostEnv: {},
     };
 
     const res = await runRetrospective(deps, controller.signal);
@@ -933,6 +1113,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -971,6 +1152,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
     };
 
     const res1 = await runRetrospective(deps, new AbortController().signal);
@@ -1063,6 +1245,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
       tamperLedger: (ledger) => {
         const tamperedClaims = ledger.claims.map((claim) => {
           if (claim.template === "coverage") {
@@ -1114,6 +1297,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: path.join(root, "workspace-empty"),
       consentPath,
+      hostEnv: {},
       tamperLedger: (ledger) => {
         const tamperedClaims = ledger.claims.map((claim) => {
           if (claim.template === "coverage") {
@@ -1138,7 +1322,6 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       code: "LEDGER_INVALID",
     });
 
-    const storeSessionsDir = path.join(storeRoot, "sessions");
     const sessionsExist = await fsp
       .lstat(storeRoot)
       .then(() => true)
@@ -1155,6 +1338,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res1 = await runRetrospective(deps, new AbortController().signal);
@@ -1191,6 +1375,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fixture.tracker,
       workspace: fixture.workspaceDir,
       consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
     };
     vi.doMock("../src/retrospective/contracts", () => ({
       ...contracts,
@@ -1240,6 +1425,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res1 = await runRetrospective(deps, new AbortController().signal);
@@ -1291,6 +1477,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res1 = await runRetrospective(deps, new AbortController().signal);
@@ -1319,6 +1506,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1377,6 +1565,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1393,6 +1582,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
       afterSnapshot: async () => {
         await removeConsent(fx.consentPath);
       },
@@ -1415,6 +1605,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
       afterSnapshot: async () => {
         await writeConsent(
           { ...fx.consentRecord, storeRoot: movedRoot },
@@ -1453,6 +1644,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: path.join(root, "workspace-empty"),
       consentPath,
+      hostEnv: {},
       beforePublish: async () => {
         await removeConsent(consentPath);
       },
@@ -1478,6 +1670,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
       afterSnapshot: async () => {
         controller.abort(new Error("caller aborted mid-run"));
       },
@@ -1506,6 +1699,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
       limits: { maxMillis: 0 },
     };
 
@@ -1561,7 +1755,12 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     await fsp.appendFile(mainFile, hostRows.join(""), { mode: 0o600 });
 
     const res1 = await runRetrospective(
-      { tracker: tracker1, workspace: workspaceDir, consentPath },
+      {
+        tracker: tracker1,
+        workspace: workspaceDir,
+        consentPath,
+        sessionPath: mainFile,
+      },
       new AbortController().signal,
     );
     expect(res1.state).toBe("prepared");
@@ -1597,7 +1796,12 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker2.record(event);
     }
     const res2 = await runRetrospective(
-      { tracker: tracker2, workspace: workspaceDir, consentPath },
+      {
+        tracker: tracker2,
+        workspace: workspaceDir,
+        consentPath,
+        sessionPath: mainFile,
+      },
       new AbortController().signal,
     );
     expect(res2.state).toBe("already-prepared");
@@ -1615,6 +1819,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1701,6 +1906,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1760,6 +1966,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1823,6 +2030,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1886,6 +2094,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -1966,6 +2175,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2036,6 +2246,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2115,6 +2326,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2231,6 +2443,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2249,6 +2462,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
       title: "  Fix <bug> in `parser`\nand update  ",
     };
 
@@ -2283,6 +2497,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2319,6 +2534,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      hostEnv: {},
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2346,6 +2562,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2390,6 +2607,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker,
       workspace: workspaceDir,
       consentPath,
+      sessionPath: mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2480,6 +2698,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2572,6 +2791,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2681,6 +2901,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2717,6 +2938,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       tracker: fx.tracker,
       workspace: fx.workspaceDir,
       consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
@@ -2808,6 +3030,52 @@ describe("explicit manifest preparation ingress", () => {
       home: root,
     });
   }
+
+  it("stops manifest header reads when consent is revoked between sources", async () => {
+    const root = await makeTempDir("ags-manifest-revoked-");
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+    const mainId = "manifest-revoke-main";
+    const childId = "manifest-revoke-child";
+    const mainFile = path.join(sessionsDir, "main.jsonl");
+    const childFile = path.join(sessionsDir, "child.jsonl");
+    await writeTranscript(mainFile, mainId, workspaceDir);
+    await writeTranscript(childFile, childId, workspaceDir, mainId);
+    const manifest = manifestFor(mainId, [
+      {
+        key: { hostId: "local", sessionId: mainId },
+        parent: null,
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: mainFile },
+      },
+      {
+        key: { hostId: "local", sessionId: childId },
+        parent: { hostId: "local", sessionId: mainId },
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: childFile },
+      },
+    ]) as Parameters<typeof resolveManifestNodes>[0];
+    let guardCalls = 0;
+    const guard = async (): Promise<void> => {
+      guardCalls += 1;
+      if (guardCalls === 12) {
+        throw new RetrospectiveError("CONSENT_REVOKED", "synthetic revocation");
+      }
+    };
+
+    await expect(
+      resolveManifestNodes(
+        manifest,
+        createConsentRecord(path.join(root, "store"), [sessionsDir]),
+        "linux",
+        undefined,
+        guard,
+      ),
+    ).rejects.toMatchObject({ code: "CONSENT_REVOKED" });
+    expect(guardCalls).toBe(12);
+  });
 
   it("persists every declared actor, including missing and restricted ones, from the real CLI", async () => {
     const root = await makeTempDir("ags-manifest-ingress-");
@@ -2936,6 +3204,206 @@ describe("explicit manifest preparation ingress", () => {
     expect(html).toContain("default-src 'none'; style-src 'unsafe-inline'");
     expect(html).not.toContain("<script");
     expect(html).not.toContain("main-session-1");
+  });
+
+  it("loads typed outcome evidence for a manifest tree", async () => {
+    const root = await makeTempDir("ags-manifest-outcome-");
+    const storeRoot = path.join(root, "store");
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+    const mainId = "main-manifest-outcome";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    await writeTranscript(mainFile, mainId, workspaceDir);
+    const manifest = manifestFor(mainId, [
+      {
+        key: { hostId: "local", sessionId: mainId },
+        parent: null,
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: mainFile },
+      },
+    ]);
+    manifest.cutoff = new Date(Date.now() + 60_000).toISOString();
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(manifestPath, JSON.stringify(manifest), {
+      mode: 0o600,
+    });
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentFilePath({}, "linux", root),
+    );
+    const appended = await appendOutcomeRecord({
+      storeRoot,
+      env: { PI_SESSION_ID: mainId },
+      revalidateConsent: async () => true,
+      outcome: {
+        check_id: "33333333-3333-4333-8333-333333333333",
+        attempt_id: "44444444-4444-4444-8444-444444444444",
+        outcome: "passed",
+      },
+    });
+    expect(appended.state).toBe("recorded");
+
+    const cli = await runCli(root, ["prepare", "--manifest", manifestPath]);
+    expect(cli.code).toBe(0);
+    const payload = JSON.parse(cli.stdout) as {
+      state: string;
+      views: { ledger: string };
+    };
+    expect(payload.state).toBe("prepared");
+    const ledger = JSON.parse(
+      await fsp.readFile(payload.views.ledger, "utf8"),
+    ) as {
+      outcomeEvidence: {
+        capture: string;
+        attempts: number;
+        declared: { passed: number };
+      };
+    };
+    expect(ledger.outcomeEvidence.capture).toBe("declared");
+    expect(ledger.outcomeEvidence.attempts).toBe(1);
+    expect(ledger.outcomeEvidence.declared.passed).toBe(1);
+  });
+
+  it("keeps manifest outcome evidence and generation unchanged for declarations after cutoff", async () => {
+    const root = await makeTempDir("ags-manifest-outcome-cutoff-");
+    const storeRoot = path.join(root, "store");
+    const sessionsDir = path.join(root, "sessions");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    const mainId = "main-outcome-cutoff";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    await writeTranscript(mainFile, mainId, root);
+    const manifest = manifestFor(mainId, [
+      {
+        key: { hostId: "local", sessionId: mainId },
+        parent: null,
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: mainFile },
+      },
+    ]);
+    manifest.cutoff = new Date(Date.now() - 60_000).toISOString();
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(manifestPath, JSON.stringify(manifest), {
+      mode: 0o600,
+    });
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentFilePath({}, "linux", root),
+    );
+
+    const first = await runCli(root, ["prepare", "--manifest", manifestPath]);
+    expect(first.code).toBe(0);
+    const firstPayload = JSON.parse(first.stdout) as {
+      state: string;
+      artifactId: string;
+      counts: Record<string, number>;
+      views: { ledger: string };
+    };
+    const firstLedgerText = await fsp.readFile(
+      firstPayload.views.ledger,
+      "utf8",
+    );
+    const firstLedger = JSON.parse(firstLedgerText) as {
+      outcomeEvidence: { capture: string; attempts: number };
+    };
+    expect(firstLedger.outcomeEvidence.capture).toBe("empty");
+    expect(firstLedger.outcomeEvidence.attempts).toBe(0);
+
+    const appended = await appendOutcomeRecord({
+      storeRoot,
+      env: { PI_SESSION_ID: mainId },
+      revalidateConsent: async () => true,
+      outcome: {
+        check_id: "55555555-5555-4555-8555-555555555555",
+        attempt_id: "66666666-6666-4666-8666-666666666666",
+        outcome: "passed",
+      },
+    });
+    expect(appended.state).toBe("recorded");
+
+    const replay = await runCli(root, ["prepare", "--manifest", manifestPath]);
+    expect(replay.code).toBe(0);
+    const replayPayload = JSON.parse(replay.stdout) as {
+      state: string;
+      artifactId: string;
+      counts: Record<string, number>;
+      views: { ledger: string };
+    };
+    expect(replayPayload.state).toBe("already-prepared");
+    expect(replayPayload.artifactId).toBe(firstPayload.artifactId);
+    expect(replayPayload.counts).toEqual(firstPayload.counts);
+    expect(
+      await fsp.readFile(replayPayload.views.ledger, "utf8"),
+    ).toBe(firstLedgerText);
+  });
+
+  it("excludes typed outcome evidence for a known but unread manifest member", async () => {
+    const root = await makeTempDir("ags-manifest-outcome-unread-");
+    const storeRoot = path.join(root, "store");
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+    const mainId = "main-manifest-unread";
+    const missingId = "child-outcome-missing";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    await writeTranscript(mainFile, mainId, workspaceDir);
+    const manifest = manifestFor(mainId, [
+      {
+        key: { hostId: "local", sessionId: mainId },
+        parent: null,
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: mainFile },
+      },
+      {
+        key: { hostId: "local", sessionId: missingId },
+        parent: { hostId: "local", sessionId: mainId },
+        disposition: "local-allowed",
+        source: {
+          format: "omp",
+          absolutePath: path.join(sessionsDir, "never-written-child.jsonl"),
+        },
+      },
+    ]);
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(manifestPath, JSON.stringify(manifest), {
+      mode: 0o600,
+    });
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentFilePath({}, "linux", root),
+    );
+    const appended = await appendOutcomeRecord({
+      storeRoot,
+      env: { PI_SESSION_ID: missingId },
+      revalidateConsent: async () => true,
+      outcome: {
+        check_id: "55555555-5555-4555-8555-555555555555",
+        attempt_id: "66666666-6666-4666-8666-666666666666",
+        outcome: "failed",
+      },
+    });
+    expect(appended.state).toBe("recorded");
+
+    const cli = await runCli(root, ["prepare", "--manifest", manifestPath]);
+    expect(cli.code).toBe(0);
+    const payload = JSON.parse(cli.stdout) as {
+      state: string;
+      coverage: string;
+      views: { ledger: string };
+    };
+    expect(payload.state).toBe("prepared");
+    expect(payload.coverage).toBe("partial");
+    const ledger = JSON.parse(
+      await fsp.readFile(payload.views.ledger, "utf8"),
+    ) as {
+      inventory: { missing: number };
+      outcomeEvidence: { capture: string; attempts: number };
+    };
+    expect(ledger.inventory.missing).toBe(1);
+    expect(ledger.outcomeEvidence.capture).toBe("empty");
+    expect(ledger.outcomeEvidence.attempts).toBe(0);
   });
 
   it("excludes rows appended after the manifest cutoff from every count", async () => {
@@ -3123,6 +3591,86 @@ describe("explicit manifest preparation ingress", () => {
       error: { code: "SESSION_ID_MISMATCH" },
     });
   });
+
+  it.each(["omp", "codex"] as const)(
+    "aggregates %s manifest sources from the consent-validated open handle",
+    async (format) => {
+      const root = await makeTempDir(`ags-manifest-open-${format}-`);
+      const storeRoot = path.join(root, "store");
+      const sessionsDir = path.join(root, "sessions");
+      await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+      const mainId = `main-open-${format}`;
+      const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+      const header =
+        format === "omp"
+          ? `${sessionHeader({ id: mainId, cwd: root })}\n`
+          : `${JSON.stringify({ type: "session_meta", payload: { id: mainId } })}\n`;
+      const original =
+        format === "omp"
+          ? await writeTranscript(mainFile, mainId, root).then(() =>
+              fsp.readFile(mainFile, "utf8"),
+            )
+          : `${header}${JSON.stringify({
+              type: "event_msg",
+              timestamp: "2026-11-16T15:22:00.000Z",
+              payload: {
+                type: "tool_call",
+                id: "codex-call",
+                name: "load_skills_for_files",
+                arguments: { files: ["src"] },
+              },
+            })}\n${JSON.stringify({
+              type: "event_msg",
+              timestamp: "2026-11-16T15:22:01.000Z",
+              payload: { type: "turn_aborted" },
+            })}\n`;
+      if (format === "codex") {
+        await fsp.writeFile(mainFile, original, { mode: 0o600 });
+      }
+      const replacement = `${header}`;
+      const manifestPath = path.join(sessionsDir, "manifest.json");
+      await fsp.writeFile(
+        manifestPath,
+        JSON.stringify(
+          manifestFor(mainId, [
+            {
+              key: { hostId: "local", sessionId: mainId },
+              parent: null,
+              disposition: "local-allowed",
+              source: { format, absolutePath: mainFile },
+            },
+          ]),
+        ),
+        { mode: 0o600 },
+      );
+      const consentPath = consentFilePath({}, "linux", root);
+      await writeConsent(
+        createConsentRecord(storeRoot, [sessionsDir]),
+        consentPath,
+      );
+
+      const result = await runRetrospective(
+        {
+          tracker: new SessionTracker(),
+          workspace: root,
+          consentPath,
+          manifestPath,
+          platform: "linux",
+          afterSnapshot: async () => {
+            await fsp.rename(mainFile, `${mainFile}.original`);
+            await fsp.writeFile(mainFile, replacement, { mode: 0o600 });
+          },
+        },
+        new AbortController().signal,
+      );
+      expect(result.state).toBe("prepared");
+      if (result.state !== "prepared") return;
+      const ledger = JSON.parse(
+        await fsp.readFile(result.viewPaths.ledger, "utf8"),
+      ) as { days: Array<{ turns: number }> };
+      expect(ledger.days.some((day) => day.turns > 0)).toBe(true);
+    },
+  );
 
   it("keeps an empty declared source as a visible unread gap, never a zero-turn read", async () => {
     const root = await makeTempDir("ags-manifest-empty-");
@@ -3381,6 +3929,7 @@ describe("explicit manifest preparation ingress", () => {
         tracker: fx.tracker,
         workspace: fx.workspaceDir,
         consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
       },
       new AbortController().signal,
     );
@@ -3417,6 +3966,7 @@ describe("explicit manifest preparation ingress", () => {
         tracker: fx.tracker,
         workspace: fx.workspaceDir,
         consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
       },
       new AbortController().signal,
     );
@@ -3468,6 +4018,7 @@ describe("explicit manifest preparation ingress", () => {
         tracker: fx.tracker,
         workspace: fx.workspaceDir,
         consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
       },
       new AbortController().signal,
     );
@@ -3475,6 +4026,7 @@ describe("explicit manifest preparation ingress", () => {
     if (res.state !== "prepared") return;
     expect(res.coverage).toBe("partial");
 
+    expect(res.knownSessions).toBe(1);
     const ledger = JSON.parse(
       await fsp.readFile(res.viewPaths.ledger, "utf8"),
     ) as {
@@ -3800,6 +4352,7 @@ describe("explicit manifest preparation ingress", () => {
         tracker: fx.tracker,
         workspace: fx.workspaceDir,
         consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
       },
       new AbortController().signal,
     );
@@ -3828,6 +4381,7 @@ describe("explicit manifest preparation ingress", () => {
         tracker: fx.tracker,
         workspace: fx.workspaceDir,
         consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
       },
       new AbortController().signal,
     );

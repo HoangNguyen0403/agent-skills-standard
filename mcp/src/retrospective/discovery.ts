@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import os from "node:os";
+import type { Stats } from "node:fs";
 import path from "node:path";
 import { readAgentRecords, type AgentRecord } from "./agent-records";
 import type { ConsentRecord } from "./consent";
@@ -16,7 +16,12 @@ import {
   type NativeDirectory,
   type NativeIngressApi,
 } from "./native-ingress";
-import { createReadSource, type ReadSource } from "./read-source";
+import {
+  createReadSource,
+  guardReadSource,
+  type ReadGuard,
+  type ReadSource,
+} from "./read-source";
 import {
   SERVER_HOUSEKEEPING_TOOLS,
   extractServerToolName,
@@ -25,6 +30,85 @@ import {
 export type ServerObservation = {
   workspace: string;
   toolCalls: Array<{ tool: string; at: string }>;
+  /** Explicit root selection; host environment is read separately when absent. */
+  selection?: SessionSelection;
+};
+
+/** How the requested root was selected. Neither form authenticates identity. */
+export type SessionSelection =
+  | {
+      kind: "host";
+      sessionFile?: string;
+      sessionId?: string;
+      agentId?: string;
+    }
+  | { kind: "explicit"; absolutePath: string };
+
+/** The trusted-host environment fields a local stdio server may inherit. */
+export const HOST_SESSION_FILE_ENV = "PI_SESSION_FILE";
+export const HOST_SESSION_ID_ENV = "PI_SESSION_ID";
+export const HOST_AGENT_ID_ENV = "PASEO_AGENT_ID";
+
+function nonEmptyEnv(value: string | undefined): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * Reads the host-supplied selection fields. They are selectors, not
+ * authentication: every resolved source still has to pass the consent-root,
+ * regular-file and native-header checks before any content is read.
+ */
+export function hostSessionSelection(
+  env: NodeJS.ProcessEnv,
+): SessionSelection | null {
+  const sessionFile = nonEmptyEnv(env[HOST_SESSION_FILE_ENV]);
+  const sessionId = nonEmptyEnv(env[HOST_SESSION_ID_ENV]);
+  const agentId = nonEmptyEnv(env[HOST_AGENT_ID_ENV]);
+  if (sessionFile === null && sessionId === null && agentId === null) {
+    return null;
+  }
+  return {
+    kind: "host",
+    ...(sessionFile === null ? {} : { sessionFile }),
+    ...(sessionId === null ? {} : { sessionId }),
+    ...(agentId === null ? {} : { agentId }),
+  };
+}
+
+export type CollectionNodeState =
+  | "readable"
+  | "missing"
+  | "restricted"
+  | "unavailable"
+  | "remote-not-authorized";
+
+/** One known member of the requested session tree, read or not. */
+export type CollectionNode = {
+  key: { hostId: string; sessionId: string };
+  parent: { hostId: string; sessionId: string } | null;
+  disposition: LocalManifest["nodes"][number]["disposition"];
+  label: string | null;
+  state: CollectionNodeState;
+  absolutePath: string | null;
+};
+
+/**
+ * Frozen collection contract shared with report integration. `enumeration`
+ * describes whether every spawn edge could be followed; `readable`/gaps
+ * describe how many known members were actually read. They are deliberately
+ * separate: complete enumeration never implies every member was read.
+ */
+export type CollectionCoverage = {
+  enumeration: "complete" | "partial" | "not-measured";
+  expected: number;
+  readable: number;
+  missing: number;
+  restricted: number;
+  unavailable: number;
+  ambiguous: number;
+  truncatedBranches: number;
+  source: "agent-records" | "header-links" | "call-count" | "none";
+  selection: "host-provided" | "explicit-local";
 };
 
 export type Discovery =
@@ -46,19 +130,21 @@ export type Discovery =
       hostAgentsCreatedCount: number;
       taskAgentsReadCount: number;
       hostAgentsReadCount: number;
+      skippedRows: number;
       hostAgentsSource: "agent-records" | "call-count";
       hostAgentsTruncated: boolean;
       sourceHandles: ReadonlyMap<string, ReadSource>;
       unlinkedAgents: number;
       rootVerification: "unverified-root";
+      nodes: CollectionNode[];
+      coverage: CollectionCoverage;
     }
   | { state: "ambiguous-session"; candidates: number }
   | { state: "child-session" }
-  | { state: "no-evidence" };
+  | { state: "no-evidence" }
+  | { state: "unavailable-session" };
 
-const TOLERANCE_MS = 250;
 const MAX_TRACKED_CALL_IDS = 10_000;
-const MTIME_WINDOW_MS = 2_000;
 const ABORT_CHECK_LINES = 1_000;
 const READ_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_MAX_CALLS_PER_FILE = 200_000;
@@ -88,6 +174,15 @@ for (const tool of SERVER_HOUSEKEEPING_TOOLS) {
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
     throw new RetrospectiveError("ABORTED", "Session discovery was aborted");
+  }
+}
+
+function rethrowConsentRevoked(error: unknown): void {
+  if (
+    error instanceof RetrospectiveError &&
+    error.code === "CONSENT_REVOKED"
+  ) {
+    throw error;
   }
 }
 
@@ -195,6 +290,7 @@ class NativeTree {
     private readonly roots: readonly string[],
     private readonly isWin: boolean,
     private readonly signal: AbortSignal | undefined,
+    private readonly guard: ReadGuard | undefined,
   ) {}
 
   async close(): Promise<void> {
@@ -228,10 +324,9 @@ class NativeTree {
         },
       };
     } catch (directoryError) {
+      rethrowConsentRevoked(directoryError);
       throwIfAborted(this.signal);
       await this.closeOwnedDirectories(opened);
-      opened = [];
-      if (this.isMissing(directoryError)) return { kind: "missing" };
       try {
         const source = await this.openFile(target);
         if (!source) return { kind: "failed" };
@@ -251,6 +346,7 @@ class NativeTree {
           await source.close().catch(() => undefined);
         }
       } catch (fileError) {
+        rethrowConsentRevoked(fileError);
         throwIfAborted(this.signal);
         return this.isMissing(fileError)
           ? { kind: "missing" }
@@ -268,12 +364,15 @@ class NativeTree {
     let opened: NativeDirectory[] = [];
     let cursor: NativeCursor | undefined;
     try {
+      await this.guard?.();
       const directory = await this.openDirectory(target);
       opened = directory.owned;
       cursor = await this.api.openDirectoryStream(directory.capability);
+      await this.guard?.();
       const entries = emptyNativeEntryListing();
       while (true) {
         throwIfAborted(this.signal);
+        await this.guard?.();
         const requested = Math.min(
           64,
           MAX_DISCOVERY_ENTRIES - this.entriesVisited,
@@ -281,6 +380,7 @@ class NativeTree {
         );
         if (requested <= 0) return null;
         const batch = await this.api.readDirectoryBatch(cursor, requested);
+        await this.guard?.();
         throwIfAborted(this.signal);
         if (
           !Number.isSafeInteger(batch.visited) ||
@@ -305,6 +405,7 @@ class NativeTree {
         if (batch.visited === 0) return null;
       }
     } catch (error) {
+      rethrowConsentRevoked(error);
       throwIfAborted(this.signal);
       if (this.isMissing(error)) return emptyNativeEntryListing();
       return null;
@@ -320,6 +421,7 @@ class NativeTree {
     let transferred = false;
     let failure: unknown;
     try {
+      await this.guard?.();
       const parsed = this.resolve(target);
       const parent = await this.openDirectory(parsed.parent);
       opened = parent.owned;
@@ -327,6 +429,8 @@ class NativeTree {
         () => this.api.openRegularFile(parent.capability, parsed.name),
         this.signal,
       );
+      source = guardReadSource(source, this.guard);
+      await this.guard?.();
       transferred = true;
       return source;
     } catch (error) {
@@ -370,6 +474,7 @@ class NativeTree {
   private async openDirectory(
     target: string,
   ): Promise<{ capability: NativeDirectory; owned: NativeDirectory[] }> {
+    await this.guard?.();
     const absolute = path.resolve(target);
     const root = [...this.roots]
       .filter((candidate) => isPathInside(absolute, candidate, this.isWin))
@@ -452,9 +557,14 @@ type ParseOptions = {
 };
 
 type ParseOutcome =
-  | { kind: "parsed"; candidate: ParsedCandidate; bytes: number }
-  | { kind: "not-session" }
-  | { kind: "skipped" };
+  | {
+      kind: "parsed";
+      candidate: ParsedCandidate;
+      bytes: number;
+      skippedRows: number;
+    }
+  | { kind: "not-session"; skippedRows?: number }
+  | { kind: "skipped"; skippedRows?: number };
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
@@ -469,7 +579,10 @@ async function parseCandidateFile(
   source: ReadSource,
   options: ParseOptions,
 ): Promise<ParseOutcome> {
-  const stats = await source.stat().catch(() => null);
+  const stats = await source.stat().catch((error) => {
+    rethrowConsentRevoked(error);
+    return null;
+  });
   if (!stats || !stats.isFile()) return { kind: "skipped" };
   try {
     const size = stats.size;
@@ -496,6 +609,7 @@ async function parseCandidateFile(
     const pendingCalls = new Map<string, CandidateCall>();
     const housekeepingCallIds = new Set<string>();
     const nonHousekeepingCallIds = new Set<string>();
+    let skippedRows = 0;
 
     const processLine = (buffer: Buffer): void => {
       const line = buffer.toString("utf8");
@@ -508,10 +622,13 @@ async function parseCandidateFile(
           typeof parsed !== "object" ||
           parsed === null ||
           Array.isArray(parsed)
-        )
+        ) {
+          skippedRows += 1;
           return;
+        }
         row = parsed as Record<string, unknown>;
       } catch {
+        skippedRows += 1;
         return;
       }
 
@@ -598,10 +715,15 @@ async function parseCandidateFile(
                   }
                 }
               }
-              if (toolName === "create_agent") {
+              const hostToolName =
+                typeof item.name === "string" ? item.name : null;
+              if (
+                toolName === "create_agent" ||
+                hostToolName === "create_agent"
+              ) {
                 createdAgentsCount += 1;
                 hostAgentsCreatedCount += 1;
-              } else if (toolName === "task") {
+              } else if (toolName === "task" || hostToolName === "task") {
                 const taskCount =
                   typeof item.arguments === "object" &&
                   item.arguments !== null &&
@@ -661,7 +783,11 @@ async function parseCandidateFile(
           if (lineCount % ABORT_CHECK_LINES === 0) {
             throwIfAborted(options.signal);
           }
-          if (!tooLong) processLine(lineBuffer.subarray(0, lineLength));
+          if (!tooLong) {
+            processLine(lineBuffer.subarray(0, lineLength));
+          } else {
+            skippedRows += 1;
+          }
           lineLength = 0;
           tooLong = false;
         } else if (!tooLong) {
@@ -677,14 +803,18 @@ async function parseCandidateFile(
       position += bytesRead;
     }
 
-    if (position !== size) return { kind: "skipped" };
+    if (position !== size) return { kind: "skipped", skippedRows };
     throwIfAborted(options.signal);
-    if (!tooLong && lineLength > 0) {
+    if (tooLong) {
+      skippedRows += 1;
+    } else if (lineLength > 0) {
       processLine(lineBuffer.subarray(0, lineLength));
     }
 
-    if (!headerValid) return { kind: "not-session" };
-    if (headerConflict || sessionId === null) return { kind: "skipped" };
+    if (!headerValid) return { kind: "not-session", skippedRows };
+    if (headerConflict || sessionId === null) {
+      return { kind: "skipped", skippedRows };
+    }
 
     return {
       kind: "parsed",
@@ -702,198 +832,14 @@ async function parseCandidateFile(
         score: 0,
       },
       bytes: size,
+      skippedRows,
     };
-  } catch {
+  } catch (error) {
+    rethrowConsentRevoked(error);
     throwIfAborted(options.signal);
     return { kind: "skipped" };
   }
 }
-
-function computeWorkspaceSlugs(workspace: string): string[] {
-  const norm = path.resolve(workspace);
-  const home = os.homedir();
-  const slugs = new Set<string>();
-
-  const base = path.basename(norm);
-  if (base) slugs.add(base);
-
-  const noDrive = norm.replace(/^[a-zA-Z]:/, "");
-  const segments = noDrive.split(/[\\/]+/).filter(Boolean);
-  if (segments.length > 0) {
-    slugs.add(segments.join("-"));
-    slugs.add(`-${segments.join("-")}`);
-    slugs.add(`--${segments.join("-")}`);
-    slugs.add(`--${segments.join("-")}--`);
-  }
-
-  if (norm.startsWith(home)) {
-    const rel = path.relative(home, norm);
-    const relSegments = rel.split(/[\\/]+/).filter(Boolean);
-    if (relSegments.length > 0) {
-      slugs.add(relSegments.join("-"));
-      slugs.add(`-${relSegments.join("-")}`);
-      slugs.add(`--${relSegments.join("-")}`);
-    }
-  }
-
-  return Array.from(slugs);
-}
-
-type CandidateScan = {
-  files: string[];
-  nestedFiles: Set<string>;
-  failedScans: number;
-};
-
-async function findCandidateFiles(
-  tree: NativeTree,
-  allowedRoots: string[],
-  workspace: string,
-  isWin: boolean,
-  maxChildFiles: number,
-  signal: AbortSignal | undefined,
-): Promise<CandidateScan> {
-  const candidateFiles = new Set<string>();
-  const nestedFiles = new Set<string>();
-  let failedScans = 0;
-  const slugs = computeWorkspaceSlugs(workspace);
-
-  const collectJsonl = (
-    dirPath: string,
-    dirents: NativeEntryView[],
-    target: Set<string>,
-  ): void => {
-    for (const entry of dirents) {
-      if (!entry.isFile() || entry.isSymbolicLink()) continue;
-      if (!entry.name.endsWith(".jsonl")) continue;
-      const full = path.join(dirPath, entry.name);
-      if (isInsideAllowedRoots(full, allowedRoots, isWin)) target.add(full);
-    }
-  };
-
-  for (const root of allowedRoots) {
-    throwIfAborted(signal);
-    if (!isPathInside(root, root, isWin)) continue;
-    const rootInfo = await tree.stat(root);
-    if (rootInfo.kind === "failed") {
-      failedScans += 1;
-      continue;
-    }
-    if (rootInfo.kind === "missing") continue;
-    if (!rootInfo.stat.isDirectory() || rootInfo.stat.isSymbolicLink())
-      continue;
-
-    const dirents = await tree.readDirectory(root);
-    if (dirents === null) {
-      failedScans += 1;
-      continue;
-    }
-    collectJsonl(root, dirents, candidateFiles);
-    const subdirs = dirents.filter(
-      (entry) => entry.isDirectory() && !entry.isSymbolicLink(),
-    );
-
-    for (const sub of subdirs) {
-      throwIfAborted(signal);
-      const subPath = path.join(root, sub.name);
-      if (!isInsideAllowedRoots(subPath, allowedRoots, isWin)) continue;
-      const matchesSlug = slugs.some(
-        (slug) =>
-          slug === sub.name ||
-          (isWin && slug.toLowerCase() === sub.name.toLowerCase()),
-      );
-      if (!matchesSlug) continue;
-      const subDirents = await tree.readDirectory(subPath);
-      if (subDirents === null) {
-        failedScans += 1;
-        continue;
-      }
-      collectJsonl(subPath, subDirents, candidateFiles);
-    }
-
-    if (candidateFiles.size === 0) {
-      for (const sub of subdirs) {
-        throwIfAborted(signal);
-        const subPath = path.join(root, sub.name);
-        if (!isInsideAllowedRoots(subPath, allowedRoots, isWin)) continue;
-        const subDirents = await tree.readDirectory(subPath);
-        if (subDirents === null) {
-          failedScans += 1;
-          continue;
-        }
-        collectJsonl(subPath, subDirents, candidateFiles);
-      }
-    }
-  }
-
-  for (const filePath of Array.from(candidateFiles)) {
-    throwIfAborted(signal);
-    const siblingDir = filePath.slice(0, filePath.length - ".jsonl".length);
-    if (!isInsideAllowedRoots(siblingDir, allowedRoots, isWin)) continue;
-    const dirInfo = await tree.stat(siblingDir);
-    if (dirInfo.kind === "failed") {
-      failedScans += 1;
-      continue;
-    }
-    if (dirInfo.kind === "missing" || !dirInfo.stat.isDirectory()) continue;
-    const dirents = await tree.readDirectory(siblingDir);
-    if (dirents === null) {
-      failedScans += 1;
-      continue;
-    }
-    const nested = dirents
-      .filter(
-        (entry) =>
-          entry.isFile() &&
-          !entry.isSymbolicLink() &&
-          entry.name.endsWith(".jsonl"),
-      )
-      .map((entry) => path.join(siblingDir, entry.name))
-      .filter((full) => isInsideAllowedRoots(full, allowedRoots, isWin))
-      .sort();
-    for (const childPath of nested.slice(0, maxChildFiles)) {
-      nestedFiles.add(childPath);
-      candidateFiles.add(childPath);
-    }
-  }
-
-  const files: string[] = [];
-  for (const filePath of Array.from(candidateFiles).sort()) {
-    throwIfAborted(signal);
-    if (!isInsideAllowedRoots(filePath, allowedRoots, isWin)) continue;
-    const info = await tree.stat(filePath);
-    if (info.kind === "missing") continue;
-    if (info.kind === "failed") {
-      files.push(filePath);
-      continue;
-    }
-    if (info.stat.isFile() && !info.stat.isSymbolicLink()) files.push(filePath);
-  }
-  return { files, nestedFiles, failedScans };
-}
-
-async function resolveSiblingDir(
-  tree: NativeTree,
-  dirPath: string,
-  allowedRoots: string[],
-  isWin: boolean,
-): Promise<NativeEntryListing | null | undefined> {
-  if (!isInsideAllowedRoots(dirPath, allowedRoots, isWin)) return undefined;
-  const dirInfo = await tree.stat(dirPath);
-  if (dirInfo.kind === "missing") return undefined;
-  if (dirInfo.kind === "failed") return null;
-  if (!dirInfo.stat.isDirectory() || dirInfo.stat.isSymbolicLink()) {
-    return undefined;
-  }
-  return tree.readDirectory(dirPath);
-}
-
-type LinkedAgentSession = {
-  readonly record: AgentRecord;
-  readonly filePath: string;
-  readonly parentSessionId: string;
-  readonly handle: ReadSource;
-};
 
 type OpenedAgentSession = {
   readonly filePath: string;
@@ -952,7 +898,8 @@ async function findAgentSessionFiles(
         () => tree.openFile(filePath),
         signal,
       );
-    } catch {
+    } catch (error) {
+      rethrowConsentRevoked(error);
       throwIfAborted(signal);
       truncated = true;
       return;
@@ -1032,232 +979,1157 @@ async function findAgentSessionFiles(
       ),
     );
     files.clear();
+    for (const sessionId of sessionIds) ambiguousIds.add(sessionId);
   }
   return { files, ambiguousIds, truncated };
+
 }
 
-async function linkHostAgentSessions(
-  tree: NativeTree,
-  records: readonly AgentRecord[],
-  mainSessionId: string,
+const MAX_SESSION_HEADER_BYTES = 65_536;
+
+type SessionHeader = { id: string; parentSession: string | null };
+
+/** Reads only enough of one opened source to prove its native session header. */
+async function readSessionHeader(
+  source: ReadSource,
+): Promise<SessionHeader | null> {
+  const stats = await source.stat().catch((error) => {
+    rethrowConsentRevoked(error);
+    return null;
+  });
+  if (!stats || !stats.isFile() || stats.size === 0) return null;
+  const length = Math.min(stats.size, MAX_SESSION_HEADER_BYTES);
+  const buffer = Buffer.alloc(Number(length));
+  const { bytesRead } = await source.read(buffer, 0, buffer.length, 0);
+  const text = buffer.subarray(0, bytesRead).toString("utf8");
+  for (const line of text.split("\n")) {
+    if (line.trim().length === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return null;
+    }
+    const row = parsed as Record<string, unknown>;
+    if (row.type === "title" && row.v === 1) continue;
+    if (
+      row.type !== "session" ||
+      typeof row.id !== "string" ||
+      !SESSION_ID_PATTERN.test(row.id)
+    ) {
+      return null;
+    }
+    return {
+      id: row.id,
+      parentSession:
+        typeof row.parentSession === "string" ? row.parentSession : null,
+    };
+  }
+  return null;
+}
+
+type SpawnEdge = "agent-record" | "header-link";
+
+type KnownSession = {
+  readonly sessionId: string;
+  readonly filePath: string;
+  readonly handle: ReadSource;
+  readonly stat: Stats;
+  readonly parentSession: string | null;
+  readonly parentSessionId: string | null;
+  readonly edge: "root" | SpawnEdge;
+};
+
+type GapSession = {
+  readonly sessionId: string;
+  readonly parentSessionId: string;
+  readonly edge: SpawnEdge;
+  readonly state: "missing" | "restricted" | "unavailable";
+};
+
+function isSafeSelectionPath(
+  target: string,
   allowedRoots: readonly string[],
   isWin: boolean,
-  limits: DiscoveryLimits,
-  signal: AbortSignal | undefined,
-  recordsTruncated: boolean,
-  handleRegistry: Set<ReadSource>,
-): Promise<{
-  readonly linked: readonly LinkedAgentSession[];
-  readonly created: number;
-  readonly truncated: boolean;
-  readonly rootMatched: boolean;
-}> {
-  const roots = records.filter((record) => record.sessionId === mainSessionId);
-  if (roots.length !== 1) {
-    return {
-      linked: [],
-      created: 0,
-      truncated: recordsTruncated || records.length > 0,
-      rootMatched: false,
-    };
+): boolean {
+  return (
+    path.isAbsolute(target) &&
+    !target.includes("\0") &&
+    isInsideAllowedRoots(target, allowedRoots, isWin)
+  );
+}
+
+async function headerMatchesParent(
+  declared: string | null,
+  knownBySession: ReadonlyMap<string, KnownSession>,
+  knownByPath: ReadonlyMap<string, KnownSession>,
+): Promise<string | null> {
+  if (declared === null || declared.length === 0) return null;
+  if (!/[\\/]/.test(declared)) {
+    return knownBySession.has(declared) ? declared : null;
   }
-  const root = roots[0];
-  if (!root) {
-    return {
-      linked: [],
-      created: 0,
-      truncated: true,
-      rootMatched: false,
-    };
+  const absolute = path.isAbsolute(declared) ? path.resolve(declared) : null;
+  if (absolute !== null) {
+    return knownByPath.get(absolute)?.sessionId ?? null;
   }
-  const byParent = new Map<string, AgentRecord[]>();
-  const sessionIdsByAgentId = new Map<string, Set<string>>();
-  for (const record of records) {
-    const sessionIds = sessionIdsByAgentId.get(record.id) ?? new Set<string>();
-    sessionIds.add(record.sessionId);
-    sessionIdsByAgentId.set(record.id, sessionIds);
+  // A relative or path-like value may not establish ancestry by basename:
+  // another directory's file can share the stem.
+  return null;
+}
+
+/**
+ * A worker file may be stored under a directory named after its parent session
+ * stamp (`<stamp>.jsonl` beside `<stamp>/`). That location is bounded metadata,
+ * not a title or timestamp identity, and is enough to refuse promoting a worker
+ * whose own header omits `parentSession`.
+ */
+async function isNestedSessionLocation(
+  tree: NativeTree,
+  filePath: string,
+  allowedRoots: readonly string[],
+  isWin: boolean,
+): Promise<boolean> {
+  const directory = path.dirname(filePath);
+  const parent = path.dirname(directory);
+  if (path.resolve(parent) === path.resolve(directory)) return false;
+  const sibling = path.join(parent, `${path.basename(directory)}.jsonl`);
+  if (!isInsideAllowedRoots(sibling, allowedRoots, isWin)) return false;
+  const info = await tree.stat(sibling);
+  return info.kind === "ok" && info.stat.isFile();
+}
+
+/**
+ * Recovers one requested root and then follows evidenced spawn edges. The root
+ * comes from host-supplied selection or an explicit local path; a title,
+ * workspace folder or timing heuristic is never used as identity.
+ */
+async function collectSelectedTree(args: {
+  consent: ConsentRecord;
+  selection: SessionSelection;
+  clock: () => Date;
+  platform: NodeJS.Platform;
+  limits: DiscoveryLimits;
+  signal: AbortSignal | undefined;
+  tree: NativeTree;
+  nativeIngress: NativeIngressApi;
+  registry: Set<ReadSource>;
+  guard: ReadGuard | undefined;
+}): Promise<Discovery> {
+  const {
+    consent,
+    selection,
+    clock,
+    limits,
+    signal,
+    tree,
+    nativeIngress,
+    registry,
+    guard,
+  } = args;
+  const isWin = args.platform === "win32";
+  const allowedRoots = consent.allowedSourceRoots;
+  const sourceBudget = DEFAULT_LIMITS.sourceBytes;
+  const maxTreeMembers = Math.max(
+    1,
+    Math.min(MAX_AGENT_DESCENDANTS, limits.maxChildFiles, DEFAULT_LIMITS.nodes),
+  );
+  let bytesRead = 0;
+
+  const closeDropped = async (handle: ReadSource): Promise<void> => {
+    registry.delete(handle);
+    await handle.close().catch(() => undefined);
+  };
+
+  const parseOptions = (
+    maxBytes: number,
+  ): {
+    signal: AbortSignal | undefined;
+    lineBytes: number;
+    maxCallsPerFile: number;
+    maxCandidateBytes: number;
+    remainingTotalBytes: number;
+  } => ({
+    signal,
+    lineBytes: DEFAULT_LIMITS.lineBytes,
+    maxCallsPerFile: limits.maxCallsPerFile,
+    maxCandidateBytes: Math.min(maxBytes, limits.maxCandidateBytes),
+    remainingTotalBytes: Math.max(0, sourceBudget - bytesRead),
+  });
+
+  const agentRecordRoots = consent.allowedAgentRecordRoots ?? [];
+  const agentRecords = await readAgentRecords(agentRecordRoots, {
+    signal,
+    guard,
+    maxDirectories: MAX_AGENT_RECORD_DIRECTORIES,
+    maxRecords: MAX_AGENT_RECORDS,
+    maxRecordBytes: 65_536,
+    nativeIngress,
+  });
+
+  const root = await (async (): Promise<
+    | {
+        kind: "ok";
+        known: KnownSession;
+        candidate: ParsedCandidate;
+        skippedRows: number;
+      }
+    | {
+        kind: "refused";
+        result:
+          | { state: "unavailable-session" }
+          | { state: "ambiguous-session"; candidates: number }
+          | { state: "child-session" };
+      }
+  > => {
+    const selectedFile =
+      selection.kind === "explicit"
+        ? selection.absolutePath
+        : selection.sessionFile;
+    const declaredId =
+      selection.kind === "host" ? (selection.sessionId ?? null) : null;
+    const declaredAgentId =
+      selection.kind === "host" ? (selection.agentId ?? null) : null;
+
+    let record: AgentRecord | null = null;
+    const hasDirectSelection =
+      selectedFile !== undefined || declaredId !== null;
+    if (declaredAgentId !== null) {
+      const matches =
+        agentRecordRoots.length === 0
+          ? []
+          : agentRecords.records.filter(
+              (candidate) => candidate.id === declaredAgentId,
+            );
+      if (matches.length > 1) {
+        return {
+          kind: "refused",
+          result: { state: "ambiguous-session", candidates: matches.length },
+        };
+      }
+      record = matches[0] ?? null;
+      // An agent-record root that was not consented is not an identity
+      // failure when the host also supplied a direct file or session id.
+      if (record === null && !hasDirectSelection) {
+        return { kind: "refused", result: { state: "unavailable-session" } };
+      }
+      if (record) {
+        if (declaredId !== null && declaredId !== record.sessionId) {
+          return {
+            kind: "refused",
+            result: { state: "ambiguous-session", candidates: 2 },
+          };
+        }
+        if (record.parentAgentId !== null) {
+          return { kind: "refused", result: { state: "child-session" } };
+        }
+      }
+    }
+    const sessionId = record?.sessionId ?? declaredId;
+
+    let filePath: string | null = null;
+    let handle: ReadSource | null = null;
+    if (selectedFile !== undefined) {
+      if (!isSafeSelectionPath(selectedFile, allowedRoots, isWin)) {
+        return { kind: "refused", result: { state: "unavailable-session" } };
+      }
+      filePath = path.resolve(selectedFile);
+      handle = await tree.openFile(filePath).catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      });
+    } else if (sessionId !== null) {
+      const found = await findAgentSessionFiles(
+        tree,
+        new Set([sessionId]),
+        allowedRoots,
+        isWin,
+        signal,
+      );
+      if (found.ambiguousIds.has(sessionId) || found.truncated) {
+        return {
+          kind: "refused",
+          result: { state: "ambiguous-session", candidates: 2 },
+        };
+      }
+      const opened = found.files.get(sessionId);
+      if (opened) {
+        filePath = opened.filePath;
+        handle = opened.handle;
+      }
+    }
+    if (filePath !== null) {
+      if (await isNestedSessionLocation(tree, filePath, allowedRoots, isWin)) {
+        if (handle) await handle.close().catch(() => undefined);
+        return { kind: "refused", result: { state: "child-session" } };
+      }
+    }
+    if (handle === null || filePath === null) {
+      return { kind: "refused", result: { state: "unavailable-session" } };
+    }
+    registry.add(handle);
+    const stat = await handle.stat().catch((error) => {
+      rethrowConsentRevoked(error);
+      return null;
+    });
+    if (!stat || !stat.isFile()) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "unavailable-session" } };
+    }
+    const header = await readSessionHeader(handle).catch((error) => {
+      rethrowConsentRevoked(error);
+      return null;
+    });
+    if (header === null) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "unavailable-session" } };
+    }
+    if (sessionId !== null && header.id !== sessionId) {
+      await closeDropped(handle);
+      return {
+        kind: "refused",
+        result: { state: "ambiguous-session", candidates: 2 },
+      };
+    }
+    if (header.parentSession !== null) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "child-session" } };
+    }
+    if (record === null && agentRecordRoots.length > 0) {
+      const bySession = agentRecords.records.filter(
+        (candidate) => candidate.sessionId === header.id,
+      );
+      if (bySession.length > 1) {
+        await closeDropped(handle);
+        return {
+          kind: "refused",
+          result: { state: "ambiguous-session", candidates: bySession.length },
+        };
+      }
+      const boundRecord = bySession[0] ?? null;
+      if (boundRecord && boundRecord.parentAgentId !== null) {
+        await closeDropped(handle);
+        return { kind: "refused", result: { state: "child-session" } };
+      }
+    }
+    const parsed = await parseCandidateFile(
+      filePath,
+      handle,
+      parseOptions(limits.maxCandidateBytes),
+    );
+    if (
+      parsed.kind !== "parsed" ||
+      parsed.candidate.sessionIdentity === null ||
+      parsed.candidate.sessionIdentity !== header.id
+    ) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "unavailable-session" } };
+    }
+    bytesRead += parsed.bytes;
+    if (bytesRead > sourceBudget) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "unavailable-session" } };
+    }
+    return {
+      kind: "ok",
+      known: {
+        sessionId: header.id,
+        filePath: path.resolve(filePath),
+        handle,
+        stat,
+        parentSession: header.parentSession,
+        parentSessionId: null,
+        edge: "root",
+      },
+      candidate: parsed.candidate,
+      skippedRows: parsed.skippedRows,
+    };
+  })();
+
+  if (root.kind === "refused") return root.result;
+
+  const mainSessionId = root.known.sessionId;
+  const rootRecord =
+    agentRecords.records.find(
+      (candidate) => candidate.sessionId === mainSessionId,
+    ) ?? null;
+  if (rootRecord && rootRecord.parentAgentId !== null) {
+    return { state: "child-session" };
+  }
+
+  const knownBySession = new Map<string, KnownSession>([
+    [mainSessionId, root.known],
+  ]);
+  const knownByPath = new Map<string, KnownSession>([
+    [root.known.filePath, root.known],
+  ]);
+  const gaps: GapSession[] = [];
+  const gapIds = new Set<string>();
+  let truncatedBranches = 0;
+  let ambiguous = 0;
+  let headerTruncated = false;
+
+  const addGap = (gap: GapSession): void => {
+    if (gap.sessionId === mainSessionId || gapIds.has(gap.sessionId)) return;
+    gapIds.add(gap.sessionId);
+    gaps.push(gap);
+  };
+  const quarantineDescendants = async (parentSessionId: string): Promise<void> => {
+    const queue = [parentSessionId];
+    const visited = new Set<string>();
+    while (queue.length > 0) {
+      const parent = queue.shift();
+      if (parent === undefined || visited.has(parent)) continue;
+      visited.add(parent);
+      const children = [...knownBySession.values()].filter(
+        (known) => known.parentSessionId === parent,
+      );
+      for (const child of children) {
+        if (child.sessionId === mainSessionId) continue;
+        quarantinedSessionIds.add(child.sessionId);
+        queue.push(child.sessionId);
+        knownBySession.delete(child.sessionId);
+        knownByPath.delete(child.filePath);
+        await closeDropped(child.handle);
+        addGap({
+          sessionId: child.sessionId,
+          parentSessionId: parent,
+          edge: child.edge === "agent-record" ? "agent-record" : "header-link",
+          state: "unavailable",
+        });
+        truncatedBranches += 1;
+      }
+    }
+  };
+  const quarantinedSessionIds = new Set<string>();
+
+  const recordParents = new Map<string, Set<string | null>>();
+  for (const record of agentRecords.records) {
+    const parents =
+      recordParents.get(record.sessionId) ?? new Set<string | null>();
+    parents.add(record.parentAgentId);
+    recordParents.set(record.sessionId, parents);
+  }
+  for (const [sessionId, parents] of recordParents) {
+    if (parents.size > 1) {
+      quarantinedSessionIds.add(sessionId);
+      ambiguous += 1;
+    }
+  }
+  // 1. Follow host agent-record edges recursively when the root has a record.
+  const byParentAgent = new Map<string, AgentRecord[]>();
+  const sessionIdsByAgent = new Map<string, Set<string>>();
+  for (const record of agentRecords.records) {
+    const ids = sessionIdsByAgent.get(record.id) ?? new Set<string>();
+    ids.add(record.sessionId);
+    sessionIdsByAgent.set(record.id, ids);
     if (record.parentAgentId === null) continue;
-    const children = byParent.get(record.parentAgentId) ?? [];
-    children.push(record);
-    byParent.set(record.parentAgentId, children);
+    const siblings = byParentAgent.get(record.parentAgentId) ?? [];
+    siblings.push(record);
+    byParentAgent.set(record.parentAgentId, siblings);
   }
-  for (const children of byParent.values()) {
-    children.sort((left, right) => left.id.localeCompare(right.id));
+  for (const siblings of byParentAgent.values()) {
+    siblings.sort((left, right) => left.id.localeCompare(right.id));
   }
-
-  const queue: Array<{ record: AgentRecord; depth: number }> = [];
-  const visited = new Set([root.id]);
-  let truncated =
-    recordsTruncated ||
-    Array.from(sessionIdsByAgentId.values()).some((values) => values.size > 1);
-  for (const record of byParent.get(root.id) ?? []) {
-    if (visited.has(record.id)) {
-      truncated = true;
-      continue;
-    }
-    if (queue.length >= MAX_AGENT_DESCENDANTS) {
-      truncated = true;
-      continue;
-    }
-    visited.add(record.id);
-    queue.push({ record, depth: 1 });
+  if (rootRecord && sessionIdsByAgent.get(rootRecord.id)?.size !== 1) {
+    truncatedBranches += 1;
   }
 
-  for (let index = 0; index < queue.length; index += 1) {
-    throwIfAborted(signal);
-    const current = queue[index];
-    if (!current) continue;
-    const children = byParent.get(current.record.id) ?? [];
+  const agentQueue: Array<{
+    record: AgentRecord;
+    parentSessionId: string;
+    parentAgentId: string;
+    depth: number;
+  }> = [];
+  const seenAgents = new Set<string>(
+    rootRecord === null ? [] : [rootRecord.id],
+  );
+  if (rootRecord) {
+    for (const child of byParentAgent.get(rootRecord.id) ?? []) {
+      if (seenAgents.has(child.id)) {
+        truncatedBranches += 1;
+        continue;
+      }
+      if (agentQueue.length >= maxTreeMembers) {
+        truncatedBranches += 1;
+        break;
+      }
+      seenAgents.add(child.id);
+      agentQueue.push({
+        record: child,
+        parentSessionId: mainSessionId,
+        parentAgentId: rootRecord.id,
+        depth: 1,
+      });
+    }
+  }
+
+  // Expand the whole recorded lineage before opening any file, so a
+  // grandchild record is never mistaken for a header-only child.
+  for (let index = 0; index < agentQueue.length; index += 1) {
+    const item = agentQueue[index];
+    if (!item) continue;
+    const children = byParentAgent.get(item.record.id) ?? [];
     if (children.length === 0) continue;
-    if (current.depth >= MAX_AGENT_DEPTH) {
-      truncated = true;
+    if (item.depth >= MAX_AGENT_DEPTH) {
+      truncatedBranches += children.length;
       continue;
     }
     for (const child of children) {
-      if (visited.has(child.id)) {
-        truncated = true;
+      if (seenAgents.has(child.id)) {
+        truncatedBranches += 1;
         continue;
       }
-      if (queue.length >= MAX_AGENT_DESCENDANTS) {
-        truncated = true;
-        break;
+      if (agentQueue.length >= maxTreeMembers) {
+        truncatedBranches += 1;
+        continue;
       }
-      visited.add(child.id);
-      queue.push({ record: child, depth: current.depth + 1 });
+      seenAgents.add(child.id);
+      agentQueue.push({
+        record: child,
+        parentSessionId: item.record.sessionId,
+        parentAgentId: item.record.id,
+        depth: item.depth + 1,
+      });
     }
   }
 
-  const created = queue.length;
-  const descendants = queue;
-  const validSessionIds = new Set(
-    descendants
-      .filter(
-        ({ record }) =>
-          sessionIdsByAgentId.get(record.id)?.size === 1 &&
-          record.provider === SUPPORTED_HOST_SESSION_PROVIDER &&
-          record.sessionId !== mainSessionId,
-      )
-      .map(({ record }) => record.sessionId),
-  );
-  if (validSessionIds.size !== descendants.length) truncated = true;
-  if (validSessionIds.size === 0) {
-    return { linked: [], created, truncated, rootMatched: true };
-  }
-  const sessionFiles = await findAgentSessionFiles(
+  const agentSessionIds = new Set<string>();
+  for (const item of agentQueue) agentSessionIds.add(item.record.sessionId);
+  const agentFiles = await findAgentSessionFiles(
     tree,
-    validSessionIds,
+    agentSessionIds,
     allowedRoots,
     isWin,
     signal,
   );
-  truncated ||= sessionFiles.truncated;
+  headerTruncated ||= agentFiles.truncated;
 
-  const linked: LinkedAgentSession[] = [];
-  const linkedSessionIds = new Set([mainSessionId]);
-  const linkedAgentSessions = new Map<string, string>();
-  let bytesRead = 0;
-  try {
-    for (const item of descendants) {
-      throwIfAborted(signal);
-      const parentAgentId = item.record.parentAgentId;
-      const openedFile = sessionFiles.files.get(item.record.sessionId);
-      if (
-        item.record.provider !== SUPPORTED_HOST_SESSION_PROVIDER ||
-        sessionIdsByAgentId.get(item.record.id)?.size !== 1 ||
-        item.record.sessionId === mainSessionId ||
-        !openedFile ||
-        linkedSessionIds.has(item.record.sessionId) ||
-        (parentAgentId !== root.id &&
-          (parentAgentId === null || !linkedAgentSessions.has(parentAgentId)))
-      ) {
-        truncated = true;
-        if (openedFile) {
-          sessionFiles.files.delete(item.record.sessionId);
-          await openedFile.handle.close().catch(() => undefined);
-        }
+  for (const item of agentQueue) {
+    throwIfAborted(signal);
+    const record = item.record;
+    if (record.sessionId === mainSessionId) {
+      truncatedBranches += 1;
+      continue;
+    }
+    if (knownBySession.has(record.sessionId) || gapIds.has(record.sessionId)) {
+      if (record.parentAgentId !== item.parentAgentId) {
+        ambiguous += 1;
+      }
+      continue;
+    }
+    const children = byParentAgent.get(record.id) ?? [];
+    if (quarantinedSessionIds.has(record.sessionId)) {
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "unavailable",
+      });
+      truncatedBranches += children.length;
+      continue;
+    }
+    if (quarantinedSessionIds.has(item.parentSessionId)) {
+      quarantinedSessionIds.add(record.sessionId);
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "unavailable",
+      });
+      truncatedBranches += 1 + children.length;
+      continue;
+    }
+    if (
+      record.provider !== SUPPORTED_HOST_SESSION_PROVIDER ||
+      sessionIdsByAgent.get(record.id)?.size !== 1
+    ) {
+      quarantinedSessionIds.add(record.sessionId);
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "unavailable",
+      });
+      truncatedBranches += children.length;
+      continue;
+    }
+    if (agentFiles.ambiguousIds.has(record.sessionId)) {
+      quarantinedSessionIds.add(record.sessionId);
+      ambiguous += 1;
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "unavailable",
+      });
+      truncatedBranches += children.length;
+      continue;
+    }
+    const opened = agentFiles.files.get(record.sessionId);
+    if (!opened) {
+      quarantinedSessionIds.add(record.sessionId);
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "missing",
+      });
+      truncatedBranches += children.length;
+      continue;
+    }
+    if (knownByPath.has(path.resolve(opened.filePath))) {
+      await closeDropped(opened.handle);
+      continue;
+    }
+    const stat = await opened.handle.stat().catch((error) => {
+      rethrowConsentRevoked(error);
+      return null;
+    });
+    const header = await readSessionHeader(opened.handle).catch((error) => {
+      rethrowConsentRevoked(error);
+      return null;
+    });
+    if (!stat || !stat.isFile() || header === null) {
+      quarantinedSessionIds.add(record.sessionId);
+      await closeDropped(opened.handle);
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "unavailable",
+      });
+      truncatedBranches += children.length;
+      continue;
+    }
+    if (header.id !== record.sessionId) {
+      quarantinedSessionIds.add(record.sessionId);
+      await closeDropped(opened.handle);
+      addGap({
+        sessionId: record.sessionId,
+        parentSessionId: item.parentSessionId,
+        edge: "agent-record",
+        state: "unavailable",
+      });
+      truncatedBranches += children.length;
+      continue;
+    }
+    if (header.parentSession !== null) {
+      const declaredParent = await headerMatchesParent(
+        header.parentSession,
+        knownBySession,
+        knownByPath,
+      );
+      if (declaredParent !== item.parentSessionId) {
+        quarantinedSessionIds.add(record.sessionId);
+        await closeDropped(opened.handle);
+        addGap({
+          sessionId: record.sessionId,
+          parentSessionId: item.parentSessionId,
+          edge: "agent-record",
+          state: "unavailable",
+        });
+        ambiguous += 1;
+        truncatedBranches += children.length;
         continue;
       }
-      sessionFiles.files.delete(item.record.sessionId);
-      let retained = false;
-      try {
-        const parsed = await parseCandidateFile(
-          openedFile.filePath,
-          openedFile.handle,
-          {
-            signal,
-            lineBytes: DEFAULT_LIMITS.lineBytes,
-            maxCallsPerFile: limits.maxCallsPerFile,
-            maxCandidateBytes: DEFAULT_LIMITS.sourceBytes,
-            remainingTotalBytes: Math.max(
-              0,
-              DEFAULT_LIMITS.sourceBytes - bytesRead,
-            ),
-          },
-        );
-        if (
-          parsed.kind !== "parsed" ||
-          parsed.candidate.sessionIdentity !== item.record.sessionId
-        ) {
-          truncated = true;
-          continue;
-        }
-        bytesRead += parsed.bytes;
-        if (bytesRead > DEFAULT_LIMITS.sourceBytes) {
-          truncated = true;
-          continue;
-        }
-        const parentSessionId =
-          item.record.parentAgentId === root.id
-            ? mainSessionId
-            : linkedAgentSessions.get(item.record.parentAgentId ?? "");
-        if (!parentSessionId) {
-          truncated = true;
-          continue;
-        }
-        linkedSessionIds.add(item.record.sessionId);
-        linked.push({
-          record: item.record,
-          filePath: openedFile.filePath,
-          parentSessionId,
-          handle: openedFile.handle,
-        });
-        linkedAgentSessions.set(item.record.id, item.record.sessionId);
-        handleRegistry.add(openedFile.handle);
-        retained = true;
-      } finally {
-        if (!retained) await openedFile.handle.close().catch(() => undefined);
+    }
+    if (knownBySession.size >= maxTreeMembers) {
+      quarantinedSessionIds.add(record.sessionId);
+      await closeDropped(opened.handle);
+      truncatedBranches += 1 + children.length;
+      continue;
+    }
+    registry.add(opened.handle);
+    const known: KnownSession = {
+      sessionId: header.id,
+      filePath: path.resolve(opened.filePath),
+      handle: opened.handle,
+      stat,
+      parentSession: header.parentSession,
+      parentSessionId: item.parentSessionId,
+      edge: "agent-record",
+    };
+    knownBySession.set(header.id, known);
+    knownByPath.set(known.filePath, known);
+  }
+
+  // 2. Follow declared parent headers from known members, including nested
+  // reviewers and background workers that have no agent record.
+  const scannedDirs = new Set<string>();
+  const seenHeaderPaths = new Set<string>();
+  const dirQueue: string[] = [];
+  const queueDirsFor = (known: KnownSession): void => {
+    const dir = path.dirname(known.filePath);
+    const stem = path.basename(known.filePath, ".jsonl");
+    for (const candidate of [
+      dir,
+      path.join(dir, stem),
+      path.join(dir, known.sessionId),
+    ]) {
+      if (
+        isSafeSelectionPath(candidate, allowedRoots, isWin) &&
+        !scannedDirs.has(candidate)
+      ) {
+        dirQueue.push(candidate);
       }
     }
-  } finally {
-    await Promise.all(
-      [...sessionFiles.files.values()].map(({ handle }) =>
-        handle.close().catch(() => undefined),
-      ),
-    );
-    sessionFiles.files.clear();
+  };
+  for (const known of knownBySession.values()) queueDirsFor(known);
+
+  while (dirQueue.length > 0) {
+    throwIfAborted(signal);
+    const dir = dirQueue.shift();
+    if (dir === undefined || scannedDirs.has(dir)) continue;
+    scannedDirs.add(dir);
+    const entries = await tree.readDirectory(dir, MAX_AGENT_SESSION_ENTRIES);
+    if (entries === null) {
+      headerTruncated = true;
+      truncatedBranches += 1;
+      continue;
+    }
+    for (const entry of entries) {
+      throwIfAborted(signal);
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.name.endsWith(".jsonl")) continue;
+      const filePath = path.resolve(path.join(dir, entry.name));
+      const headerFileSessionId = AGENT_SESSION_SUFFIX.exec(entry.name)?.[1];
+      if (
+        seenHeaderPaths.has(filePath) ||
+        knownByPath.has(filePath) ||
+        (headerFileSessionId !== undefined &&
+          quarantinedSessionIds.has(headerFileSessionId))
+      )
+        continue;
+      if (knownBySession.size >= maxTreeMembers) {
+        headerTruncated = true;
+        truncatedBranches += 1;
+        break;
+      }
+      const handle = await tree.openFile(filePath).catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      });
+      if (handle === null) {
+        headerTruncated = true;
+        truncatedBranches += 1;
+        continue;
+      }
+      const header = await readSessionHeader(handle).catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      });
+      if (header === null) {
+        await handle.close().catch(() => undefined);
+        continue;
+      }
+      if (quarantinedSessionIds.has(header.id) || gapIds.has(header.id)) {
+        await handle.close().catch(() => undefined);
+        continue;
+      }
+      const existing = knownBySession.get(header.id);
+      if (existing) {
+        await handle.close().catch(() => undefined);
+        if (existing.filePath === filePath) continue;
+        if (existing.edge === "root") {
+          return { state: "ambiguous-session", candidates: 2 };
+        }
+        quarantinedSessionIds.add(header.id);
+        ambiguous += 1;
+        headerTruncated = true;
+        await closeDropped(existing.handle);
+        knownBySession.delete(header.id);
+        knownByPath.delete(existing.filePath);
+        if (existing.parentSessionId !== null) {
+          addGap({
+            sessionId: header.id,
+            parentSessionId: existing.parentSessionId,
+            edge: existing.edge,
+            state: "unavailable",
+          });
+        }
+        await quarantineDescendants(header.id);
+        truncatedBranches += 1;
+        continue;
+      }
+      const parentSessionId = await headerMatchesParent(
+        header.parentSession,
+        knownBySession,
+        knownByPath,
+      );
+      if (parentSessionId === null) {
+        await handle.close().catch(() => undefined);
+        continue;
+      }
+      const stat = await handle.stat().catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      });
+      if (!stat || !stat.isFile()) {
+        await handle.close().catch(() => undefined);
+        headerTruncated = true;
+        truncatedBranches += 1;
+        continue;
+      }
+      registry.add(handle);
+      const known: KnownSession = {
+        sessionId: header.id,
+        filePath,
+        handle,
+        stat,
+        parentSession: header.parentSession,
+        parentSessionId,
+        edge: "header-link",
+      };
+      knownBySession.set(header.id, known);
+      knownByPath.set(filePath, known);
+      queueDirsFor(known);
+    }
   }
-  return { linked, created, truncated, rootMatched: true };
+
+  for (const [sessionId, opened] of agentFiles.files) {
+    if (knownBySession.get(sessionId)?.handle === opened.handle) continue;
+    await closeDropped(opened.handle);
+  }
+  agentFiles.files.clear();
+
+  // 3. Build one roster ordered from main downward; gaps stay visible.
+  const orderedKnown: KnownSession[] = [];
+  const seenOrdered = new Set<string>();
+  const orderQueue = [mainSessionId];
+  while (orderQueue.length > 0) {
+    const id = orderQueue.shift();
+    if (id === undefined || seenOrdered.has(id)) continue;
+    seenOrdered.add(id);
+    const known = knownBySession.get(id);
+    if (known) orderedKnown.push(known);
+    const children = [...knownBySession.values()]
+      .filter((candidate) => candidate.parentSessionId === id)
+      .sort((left, right) => left.sessionId.localeCompare(right.sessionId));
+    for (const child of children) orderQueue.push(child.sessionId);
+  }
+  for (const known of [...knownBySession.values()]) {
+    if (seenOrdered.has(known.sessionId)) continue;
+    quarantinedSessionIds.add(known.sessionId);
+    knownBySession.delete(known.sessionId);
+    knownByPath.delete(known.filePath);
+    await closeDropped(known.handle);
+    headerTruncated = true;
+    truncatedBranches += 1;
+  }
+  const orderedGaps: GapSession[] = [];
+  const reachableSessions = new Set(seenOrdered);
+  const pendingGaps = gaps
+    .filter((gap) => !knownBySession.has(gap.sessionId))
+    .sort((left, right) => left.sessionId.localeCompare(right.sessionId));
+  while (pendingGaps.length > 0) {
+    let progressed = false;
+    for (let index = pendingGaps.length - 1; index >= 0; index -= 1) {
+      const gap = pendingGaps[index];
+      if (!gap || !reachableSessions.has(gap.parentSessionId)) continue;
+      orderedGaps.push(gap);
+      reachableSessions.add(gap.sessionId);
+      pendingGaps.splice(index, 1);
+      progressed = true;
+    }
+    if (!progressed) {
+      truncatedBranches += pendingGaps.length;
+      headerTruncated = true;
+      break;
+    }
+  }
+
+  const hostId = "local";
+  const mainNode = {
+    key: { hostId, sessionId: mainSessionId },
+    parent: null,
+    disposition: "local-allowed" as const,
+    label: null,
+    state: "readable" as const,
+    absolutePath: root.known.filePath,
+  };
+  const nodes: CollectionNode[] = [mainNode];
+  const manifestNodes: LocalManifest["nodes"] = [
+    {
+      key: mainNode.key,
+      parent: null,
+      disposition: "local-allowed",
+      source: { format: "omp", absolutePath: root.known.filePath },
+    },
+  ];
+  for (const known of orderedKnown) {
+    if (known.sessionId === mainSessionId) continue;
+    if (
+      known.parentSessionId === null ||
+      !seenOrdered.has(known.parentSessionId)
+    ) {
+      throw new RetrospectiveError(
+        "UNSAFE_SESSION_LINEAGE",
+        "Readable session is not linked to the selected root",
+      );
+    }
+    const parentSessionId = known.parentSessionId;
+    const node: CollectionNode = {
+      key: { hostId, sessionId: known.sessionId },
+      parent: { hostId, sessionId: parentSessionId },
+      disposition: "local-allowed",
+      label: null,
+      state: "readable",
+      absolutePath: known.filePath,
+    };
+    nodes.push(node);
+    manifestNodes.push({
+      key: node.key,
+      parent: node.parent,
+      disposition: node.disposition,
+      source: { format: "omp", absolutePath: known.filePath },
+    });
+  }
+  for (const gap of orderedGaps) {
+    const parentSessionId = gap.parentSessionId;
+    const disposition =
+      gap.state === "restricted"
+        ? ("restricted" as const)
+        : ("unavailable" as const);
+    const node: CollectionNode = {
+      key: { hostId, sessionId: gap.sessionId },
+      parent: { hostId, sessionId: parentSessionId },
+      disposition,
+      label: null,
+      state: gap.state,
+      absolutePath: null,
+    };
+    nodes.push(node);
+    manifestNodes.push({
+      key: node.key,
+      parent: node.parent,
+      disposition,
+      source: null,
+    });
+  }
+
+  const readableCount = nodes.filter(
+    (node) => node.state === "readable",
+  ).length;
+  const countState = (state: CollectionNodeState): number =>
+    nodes.filter((node) => node.state === state).length;
+  type EdgeCounts = { linked: number; read: number };
+  type SettledChildren = Record<SpawnEdge, EdgeCounts>;
+  const settledChildrenByParent = new Map<string, SettledChildren>();
+  const childrenForParent = (parentSessionId: string): SettledChildren => {
+    let children = settledChildrenByParent.get(parentSessionId);
+    if (!children) {
+      children = {
+        "agent-record": { linked: 0, read: 0 },
+        "header-link": { linked: 0, read: 0 },
+      };
+      settledChildrenByParent.set(parentSessionId, children);
+    }
+    return children;
+  };
+  for (const known of orderedKnown) {
+    if (known.parentSessionId === null || known.edge === "root") continue;
+    const edgeCounts = childrenForParent(known.parentSessionId)[known.edge];
+    edgeCounts.linked += 1;
+    edgeCounts.read += 1;
+  }
+  for (const gap of orderedGaps) {
+    childrenForParent(gap.parentSessionId)[gap.edge].linked += 1;
+  }
+
+  let taskRead = 0;
+  let hostRead = 0;
+  let knownHostIdentities = 0;
+  let headerLinked = 0;
+  for (const children of settledChildrenByParent.values()) {
+    taskRead += children["header-link"].read;
+    headerLinked += children["header-link"].linked;
+    hostRead += children["agent-record"].read;
+    knownHostIdentities += children["agent-record"].linked;
+  }
+  const launchCandidates = new Map<string, ParsedCandidate>([
+    [mainSessionId, root.candidate],
+  ]);
+  let launchDataComplete = root.skippedRows === 0;
+  let skippedRows = root.skippedRows;
+  for (const known of orderedKnown) {
+    if (known === root.known) continue;
+    const parsed = await parseCandidateFile(
+      known.filePath,
+      known.handle,
+      parseOptions(limits.maxCandidateBytes),
+    );
+    skippedRows += parsed.skippedRows ?? 0;
+    if (parsed.skippedRows !== 0) launchDataComplete = false;
+    if (parsed.kind !== "parsed" || parsed.candidate.sessionId !== known.sessionId) {
+      launchDataComplete = false;
+      continue;
+    }
+    bytesRead += parsed.bytes;
+    if (bytesRead > sourceBudget) {
+      launchDataComplete = false;
+      break;
+    }
+    launchCandidates.set(known.sessionId, parsed.candidate);
+  }
+  let observedHostCreated = 0;
+  let taskCreated = 0;
+  let hostUnresolved = 0;
+  let taskUnresolved = 0;
+  for (const parent of orderedKnown) {
+    const candidate = launchCandidates.get(parent.sessionId);
+    if (!candidate) {
+      launchDataComplete = false;
+      continue;
+    }
+    observedHostCreated += candidate.hostAgentsCreatedCount;
+    taskCreated += candidate.taskAgentsCreatedCount;
+    const children = settledChildrenByParent.get(parent.sessionId);
+    const taskLinked = children?.["header-link"].linked ?? 0;
+    const hostLinked = children?.["agent-record"].linked ?? 0;
+    taskUnresolved += Math.max(
+      0,
+      candidate.taskAgentsCreatedCount - taskLinked,
+    );
+    hostUnresolved += Math.max(
+      0,
+      candidate.hostAgentsCreatedCount - hostLinked,
+    );
+  }
+  const hostCreated = Math.max(knownHostIdentities, observedHostCreated);
+  const unlinked = taskUnresolved + hostUnresolved;
+  const selectionKind =
+    selection.kind === "explicit" ? "explicit-local" : "host-provided";
+  // Complete enumeration means every known spawn edge was followed. A known
+  // member may still be missing or unreadable: that is a read gap, not an
+  // enumeration gap, and stays visible as `readable < expected`.
+  const completeEnumeration =
+    !headerTruncated &&
+    agentRecords.gaps === 0 &&
+    !agentRecords.truncated &&
+    ambiguous === 0 &&
+    truncatedBranches === 0 &&
+    launchDataComplete &&
+    taskUnresolved === 0 &&
+    hostUnresolved === 0 &&
+    (hostCreated === 0 || agentRecords.records.length > 0);
+  const source: CollectionCoverage["source"] =
+    rootRecord !== null
+      ? "agent-records"
+      : headerLinked > 0
+        ? "header-links"
+        : root.candidate.taskAgentsCreatedCount > 0
+          ? "call-count"
+          : "none";
+  const coverage: CollectionCoverage = {
+    enumeration: completeEnumeration ? "complete" : "partial",
+    expected: nodes.length,
+    readable: readableCount,
+    missing: countState("missing"),
+    restricted: countState("restricted"),
+    unavailable: countState("unavailable"),
+    ambiguous,
+    truncatedBranches,
+    source,
+    selection: selectionKind,
+  };
+
+  const lastSubId = root.candidate.lastSubstantiveEventId ?? mainSessionId;
+  const checkpointId = crypto
+    .createHash("sha256")
+    .update(`${EVIDENCE_SEMANTICS_REVISION}:${mainSessionId}:${lastSubId}`)
+    .digest("hex")
+    .slice(0, 32);
+  const manifest: LocalManifest = {
+    schemaVersion: 1,
+    provenance: selection.kind === "explicit" ? "user-supplied" : "host-local",
+    main: { hostId, sessionId: mainSessionId },
+    checkpointId,
+    cutoff: clock().toISOString(),
+    nodes: manifestNodes,
+  };
+  localManifestSchema.parse(manifest);
+
+  const childKnown = orderedKnown.filter(
+    (known) => known.sessionId !== mainSessionId,
+  );
+  childKnown.sort((left, right) => left.filePath.localeCompare(right.filePath));
+  const sourceHandles = new Map<string, ReadSource>([
+    [root.known.filePath, root.known.handle],
+  ]);
+  const childSessions = childKnown.map((known) => {
+    sourceHandles.set(known.filePath, known.handle);
+    return {
+      absolutePath: known.filePath,
+      sessionId: known.sessionId,
+      size: known.stat.size,
+      mtimeMs: known.stat.mtimeMs,
+    };
+  });
+
+  return {
+    state: "bound",
+    manifest,
+    mainFile: root.known.filePath,
+    childFiles: childKnown.map((known) => known.filePath),
+    childSessions,
+    createdAgentsCount: taskCreated + hostCreated,
+    taskAgentsCreatedCount: taskCreated,
+    hostAgentsCreatedCount: hostCreated,
+    taskAgentsReadCount: taskRead,
+    hostAgentsReadCount: hostRead,
+    skippedRows,
+    hostAgentsSource: rootRecord === null ? "call-count" : "agent-records",
+    sourceHandles,
+    hostAgentsTruncated: !completeEnumeration || headerTruncated,
+    unlinkedAgents: unlinked,
+    rootVerification: "unverified-root",
+    nodes,
+    coverage,
+  };
 }
 
-/**
- * A child file is linked only when its own header names the bound main session
- * as parent — by session id, by main file path, or by the main file's stem.
- * Being inside a sibling directory is a location, not a lineage proof.
- */
-function provesDeclaredParent(
-  declared: string | null,
-  mainSessionId: string,
-  mainFilePath: string,
-): boolean {
-  if (declared === null || declared.length === 0) return false;
-  // A bare session id may prove lineage by identity. A path-like value must
-  // resolve to exactly the bound main file; a shared basename proves nothing.
-  if (SESSION_ID_PATTERN.test(declared) && !/[\\/]/.test(declared)) {
-    return declared === mainSessionId;
+async function collectWithDefaults(
+  consent: ConsentRecord,
+  observation: ServerObservation,
+  clock: () => Date,
+  platform: NodeJS.Platform,
+  limits: Partial<DiscoveryLimits> | undefined,
+  signal: AbortSignal | undefined,
+  tree: NativeTree,
+  nativeIngress: NativeIngressApi,
+  sourceHandleRegistry: Set<ReadSource>,
+  guard: ReadGuard | undefined,
+): Promise<Discovery> {
+  throwIfAborted(signal);
+  if (
+    !consent ||
+    !Array.isArray(consent.allowedSourceRoots) ||
+    consent.allowedSourceRoots.length === 0 ||
+    !observation ||
+    typeof observation.workspace !== "string" ||
+    observation.selection === undefined
+  ) {
+    return { state: "no-evidence" };
   }
-  return path.isAbsolute(declared)
-    ? path.resolve(declared) === path.resolve(mainFilePath)
-    : false;
+  return collectSelectedTree({
+    consent,
+    selection: observation.selection,
+    clock,
+    platform,
+    limits: { ...DEFAULT_DISCOVERY_LIMITS, ...(limits ?? {}) },
+    signal,
+    tree,
+    nativeIngress,
+    registry: sourceHandleRegistry,
+    guard,
+  });
 }
 
 export async function discoverSession(
@@ -1268,6 +2140,7 @@ export async function discoverSession(
   limits?: Partial<DiscoveryLimits>,
   signal?: AbortSignal,
   sourceHandleRegistry?: Set<ReadSource>,
+  guard?: ReadGuard,
 ): Promise<Discovery> {
   throwIfAborted(signal);
   if (
@@ -1289,11 +2162,12 @@ export async function discoverSession(
     consent.allowedSourceRoots,
     isWin,
     signal,
+    guard,
   );
   const localSources = new Set<ReadSource>();
   let completed = false;
   try {
-    const result = await discoverSessionWithTree(
+    const result = await collectWithDefaults(
       consent,
       observation,
       clock,
@@ -1303,7 +2177,9 @@ export async function discoverSession(
       tree,
       loaded.api,
       localSources,
+      guard,
     );
+    await guard?.();
     const retained =
       result.state === "bound"
         ? new Set(result.sourceHandles.values())
@@ -1330,491 +2206,4 @@ export async function discoverSession(
     }
     await tree.close();
   }
-}
-
-async function discoverSessionWithTree(
-  consent: ConsentRecord,
-  observation: ServerObservation,
-  clock: () => Date,
-  platform: NodeJS.Platform,
-  limits: Partial<DiscoveryLimits> | undefined,
-  signal: AbortSignal | undefined,
-  tree: NativeTree,
-  nativeIngress: NativeIngressApi,
-  sourceHandleRegistry: Set<ReadSource>,
-): Promise<Discovery> {
-  throwIfAborted(signal);
-
-  if (
-    !consent ||
-    !Array.isArray(consent.allowedSourceRoots) ||
-    consent.allowedSourceRoots.length === 0 ||
-    !observation ||
-    typeof observation.workspace !== "string"
-  ) {
-    return { state: "no-evidence" };
-  }
-
-  const effectiveLimits: DiscoveryLimits = {
-    ...DEFAULT_DISCOVERY_LIMITS,
-    ...(limits ?? {}),
-  };
-
-  const isWin = platform === "win32";
-  const scan = await findCandidateFiles(
-    tree,
-    consent.allowedSourceRoots,
-    observation.workspace,
-    isWin,
-    effectiveLimits.maxChildFiles,
-    signal,
-  );
-  throwIfAborted(signal);
-
-  const candidateFilePaths = scan.files;
-  let unscorableCount = scan.failedScans;
-
-  if (candidateFilePaths.length === 0) {
-    if (unscorableCount > 0) {
-      return { state: "ambiguous-session", candidates: unscorableCount };
-    }
-    return { state: "no-evidence" };
-  }
-
-  if (candidateFilePaths.length > effectiveLimits.maxCandidateFiles) {
-    return {
-      state: "ambiguous-session",
-      candidates: candidateFilePaths.length,
-    };
-  }
-
-  const records = observation.toolCalls ?? [];
-  let earliestRecordMs = Number.POSITIVE_INFINITY;
-  for (const rec of records) {
-    const recTime = Date.parse(rec.at);
-    if (!Number.isNaN(recTime) && recTime < earliestRecordMs) {
-      earliestRecordMs = recTime;
-    }
-  }
-  const mtimeWindowStart = Number.isFinite(earliestRecordMs)
-    ? earliestRecordMs - MTIME_WINDOW_MS
-    : Number.NEGATIVE_INFINITY;
-
-  let totalCandidateBytes = 0;
-  const parsedCandidates: ParsedCandidate[] = [];
-  const parsedSources = new Map<string, ReadSource>();
-
-  for (const filePath of candidateFilePaths) {
-    throwIfAborted(signal);
-    if (!isInsideAllowedRoots(filePath, consent.allowedSourceRoots, isWin)) {
-      continue;
-    }
-    let source: ReadSource | null = null;
-    try {
-      source = await tree.openFile(filePath);
-      if (!source) {
-        unscorableCount += 1;
-        continue;
-      }
-      sourceHandleRegistry.add(source);
-      const stat = await source.stat();
-      if (!stat.isFile()) {
-        sourceHandleRegistry.delete(source);
-        await source.close().catch(() => undefined);
-        continue;
-      }
-      if (stat.mtimeMs < mtimeWindowStart) {
-        sourceHandleRegistry.delete(source);
-        await source.close().catch(() => undefined);
-        continue;
-      }
-      const outcome = await parseCandidateFile(filePath, source, {
-        signal,
-        lineBytes: DEFAULT_LIMITS.lineBytes,
-        maxCallsPerFile: effectiveLimits.maxCallsPerFile,
-        maxCandidateBytes: effectiveLimits.maxCandidateBytes,
-        remainingTotalBytes:
-          effectiveLimits.maxTotalBytes - totalCandidateBytes,
-      });
-      if (outcome.kind === "not-session") {
-        sourceHandleRegistry.delete(source);
-        await source.close().catch(() => undefined);
-        continue;
-      }
-      if (outcome.kind === "skipped") {
-        unscorableCount += 1;
-        sourceHandleRegistry.delete(source);
-        await source.close().catch(() => undefined);
-        continue;
-      }
-      totalCandidateBytes += outcome.bytes;
-      parsedCandidates.push(outcome.candidate);
-      parsedSources.set(path.resolve(filePath), source);
-    } catch {
-      throwIfAborted(signal);
-      unscorableCount += 1;
-      if (source) {
-        sourceHandleRegistry.delete(source);
-        await source.close().catch(() => undefined);
-      }
-    }
-  }
-  throwIfAborted(signal);
-
-  const sessionIdsSeen = new Set<string>();
-  for (const candidate of parsedCandidates) {
-    if (sessionIdsSeen.has(candidate.sessionId)) {
-      return {
-        state: "ambiguous-session",
-        candidates: parsedCandidates.length,
-      };
-    }
-    sessionIdsSeen.add(candidate.sessionId);
-  }
-
-  if (parsedCandidates.length === 0) {
-    if (unscorableCount > 0) {
-      return {
-        state: "ambiguous-session",
-        candidates: unscorableCount,
-      };
-    }
-    return { state: "no-evidence" };
-  }
-
-  for (const candidate of parsedCandidates) {
-    let score = 0;
-    for (const rec of records) {
-      const recTime = Date.parse(rec.at);
-      if (Number.isNaN(recTime)) continue;
-
-      const hasMatch = candidate.calls.some((call) => {
-        if (call.tool !== rec.tool) return false;
-        if (Number.isNaN(call.callTs)) return false;
-        const start = call.callTs - TOLERANCE_MS;
-        const end =
-          (call.resultTs !== null && !Number.isNaN(call.resultTs)
-            ? call.resultTs
-            : call.callTs) + TOLERANCE_MS;
-        return recTime >= start && recTime <= end;
-      });
-
-      if (hasMatch) {
-        score += 1;
-      }
-    }
-    candidate.score = score;
-  }
-
-  const maxScore = Math.max(0, ...parsedCandidates.map((c) => c.score));
-  const topCandidates =
-    maxScore > 0 ? parsedCandidates.filter((c) => c.score === maxScore) : [];
-
-  // Never bound when an unscorable candidate exists, because it might tie or beat the highest score.
-  if (unscorableCount > 0) {
-    return {
-      state: "ambiguous-session",
-      candidates: topCandidates.length + unscorableCount,
-    };
-  }
-
-  if (maxScore === 0) {
-    return { state: "no-evidence" };
-  }
-
-  if (topCandidates.length > 1) {
-    return { state: "ambiguous-session", candidates: topCandidates.length };
-  }
-  const winner = topCandidates[0];
-  if (!winner.sessionIdentity) {
-    return { state: "ambiguous-session", candidates: 1 };
-  }
-  const mainSessionId = winner.sessionIdentity;
-
-  // A nested OMP sub-agent file, or any file whose header claims a parent, is a
-  // verified child: the caller is a worker, not the session's root.
-  if (winner.parentSession !== null || scan.nestedFiles.has(winner.filePath)) {
-    return { state: "child-session" };
-  }
-
-  const childFiles: string[] = [];
-  const childSessionByPath = new Map<string, string>();
-  const taskSessionIds = new Set<string>();
-  const seenChildPaths = new Set<string>();
-  let unprovenChildren = 0;
-  const baseWithoutExt = winner.filePath.replace(/\.jsonl$/i, "");
-  const siblingDirsToCheck = [
-    baseWithoutExt,
-    path.join(path.dirname(winner.filePath), mainSessionId),
-  ];
-  let taskAgentsReadCount = 0;
-
-  for (const sibDir of siblingDirsToCheck) {
-    if (childFiles.length >= effectiveLimits.maxChildFiles) {
-      break;
-    }
-    const dirents = await resolveSiblingDir(
-      tree,
-      sibDir,
-      consent.allowedSourceRoots,
-      isWin,
-    );
-    if (dirents === null) {
-      return { state: "ambiguous-session", candidates: 1 };
-    }
-    if (dirents === undefined) continue;
-    const names = dirents
-      .filter(
-        (entry) =>
-          entry.isFile() &&
-          !entry.isSymbolicLink() &&
-          entry.name.endsWith(".jsonl"),
-      )
-      .map((entry) => entry.name)
-      .sort();
-    for (const name of names) {
-      if (childFiles.length >= effectiveLimits.maxChildFiles) break;
-      const childPath = path.join(sibDir, name);
-      if (
-        childFiles.includes(childPath) ||
-        !isInsideAllowedRoots(childPath, consent.allowedSourceRoots, isWin)
-      ) {
-        continue;
-      }
-      if (seenChildPaths.has(childPath)) continue;
-      seenChildPaths.add(childPath);
-      let source: ReadSource | null = null;
-      let child: ParseOutcome = { kind: "skipped" };
-      try {
-        source = await tree.openFile(childPath);
-        if (!source) continue;
-        sourceHandleRegistry.add(source);
-        const stat = await source.stat();
-        if (stat.isFile()) {
-          child = await parseCandidateFile(childPath, source, {
-            signal,
-            lineBytes: DEFAULT_LIMITS.lineBytes,
-            maxCallsPerFile: effectiveLimits.maxCallsPerFile,
-            maxCandidateBytes: effectiveLimits.maxCandidateBytes,
-            remainingTotalBytes:
-              effectiveLimits.maxTotalBytes - totalCandidateBytes,
-          });
-        }
-      } catch {
-        throwIfAborted(signal);
-        child = { kind: "skipped" };
-      }
-      if (
-        child.kind !== "parsed" ||
-        !source ||
-        child.candidate.sessionIdentity === null ||
-        child.candidate.sessionIdentity === mainSessionId ||
-        !provesDeclaredParent(
-          child.candidate.parentSession,
-          mainSessionId,
-          winner.filePath,
-        )
-      ) {
-        unprovenChildren += 1;
-        if (source) {
-          sourceHandleRegistry.delete(source);
-          await source.close().catch(() => undefined);
-        }
-        continue;
-      }
-      if (taskSessionIds.has(child.candidate.sessionIdentity)) {
-        sourceHandleRegistry.delete(source);
-        await source.close().catch(() => undefined);
-        continue;
-      }
-      totalCandidateBytes += child.bytes;
-      childFiles.push(childPath);
-      taskSessionIds.add(child.candidate.sessionIdentity);
-      childSessionByPath.set(childPath, child.candidate.sessionIdentity);
-      parsedSources.set(path.resolve(childPath), source);
-      taskAgentsReadCount += 1;
-    }
-  }
-  childFiles.sort();
-
-  let hostAgentsReadCount = 0;
-  let hostAgentsTruncated = false;
-  let hostAgentsSource: "agent-records" | "call-count" = "call-count";
-  const agentRecordRoots = consent.allowedAgentRecordRoots ?? [];
-  const agentRecords = await readAgentRecords(agentRecordRoots, {
-    signal,
-    maxDirectories: MAX_AGENT_RECORD_DIRECTORIES,
-    maxRecords: MAX_AGENT_RECORDS,
-    maxRecordBytes: 65_536,
-    nativeIngress,
-  });
-  const hostLinks = await linkHostAgentSessions(
-    tree,
-    agentRecords.records,
-    mainSessionId,
-    consent.allowedSourceRoots,
-    isWin,
-    effectiveLimits,
-    signal,
-    agentRecords.truncated || agentRecords.gaps > 0,
-    sourceHandleRegistry,
-  );
-  const linkedHostSessionIds = new Set(
-    hostLinks.linked.map((link) => link.record.sessionId),
-  );
-  for (const taskPath of [...childFiles]) {
-    const sessionId = childSessionByPath.get(taskPath);
-    if (!sessionId || !linkedHostSessionIds.has(sessionId)) continue;
-    childFiles.splice(childFiles.indexOf(taskPath), 1);
-    childSessionByPath.delete(taskPath);
-    taskSessionIds.delete(sessionId);
-    const source = parsedSources.get(path.resolve(taskPath));
-    if (source) {
-      parsedSources.delete(path.resolve(taskPath));
-      sourceHandleRegistry.delete(source);
-      await source.close().catch(() => undefined);
-    }
-    taskAgentsReadCount = Math.max(0, taskAgentsReadCount - 1);
-  }
-  const sourceHandles = new Map<string, ReadSource>();
-  const mainSource = parsedSources.get(path.resolve(winner.filePath));
-  if (!mainSource) {
-    return { state: "ambiguous-session", candidates: 1 };
-  }
-  sourceHandles.set(path.resolve(winner.filePath), mainSource);
-  const hostSourceHandles = new Map<string, ReadSource>();
-  if (hostLinks.rootMatched) {
-    hostAgentsSource = "agent-records";
-    for (const link of hostLinks.linked) {
-      if (
-        childFiles.length >= effectiveLimits.maxChildFiles ||
-        taskSessionIds.has(link.record.sessionId)
-      ) {
-        hostAgentsTruncated = true;
-        if (sourceHandleRegistry.delete(link.handle)) {
-          await link.handle.close().catch(() => undefined);
-        }
-        continue;
-      }
-      if (childFiles.includes(link.filePath)) {
-        if (sourceHandleRegistry.delete(link.handle)) {
-          await link.handle.close().catch(() => undefined);
-        }
-        continue;
-      }
-      childFiles.push(link.filePath);
-      childSessionByPath.set(link.filePath, link.record.sessionId);
-      hostSourceHandles.set(path.resolve(link.filePath), link.handle);
-      hostAgentsReadCount += 1;
-    }
-  }
-  for (const childPath of childFiles) {
-    const absolute = path.resolve(childPath);
-    const source =
-      hostSourceHandles.get(absolute) ?? parsedSources.get(absolute);
-    if (source) sourceHandles.set(absolute, source);
-  }
-
-  const hostAgentsCreatedCount = hostLinks.rootMatched
-    ? hostLinks.created
-    : winner.hostAgentsCreatedCount;
-  hostAgentsTruncated ||=
-    hostLinks.truncated ||
-    hostLinks.linked.length > hostAgentsReadCount ||
-    hostAgentsReadCount < hostAgentsCreatedCount ||
-    (hostLinks.rootMatched &&
-      winner.hostAgentsCreatedCount > hostAgentsCreatedCount);
-  const unlinkedAgents =
-    Math.max(0, winner.taskAgentsCreatedCount - taskAgentsReadCount) +
-    Math.max(0, hostAgentsCreatedCount - hostAgentsReadCount) +
-    unprovenChildren;
-
-  const lastSubId = winner.lastSubstantiveEventId ?? mainSessionId;
-  const checkpointId = crypto
-    .createHash("sha256")
-    .update(`${EVIDENCE_SEMANTICS_REVISION}:${mainSessionId}:${lastSubId}`)
-    .digest("hex")
-    .slice(0, 32);
-
-  const cutoff = clock().toISOString();
-  const hostId = "local";
-  const manifestNodes: LocalManifest["nodes"] = [
-    {
-      key: { hostId, sessionId: mainSessionId },
-      parent: null,
-      disposition: "local-allowed",
-      source: {
-        format: "omp",
-        absolutePath: path.resolve(winner.filePath),
-      },
-    },
-  ];
-  for (const childPath of childFiles) {
-    const childSessionId = childSessionByPath.get(childPath);
-    if (!childSessionId) continue;
-    const hostLink = hostLinks.linked.find(
-      (link) => link.record.sessionId === childSessionId,
-    );
-    manifestNodes.push({
-      key: { hostId, sessionId: childSessionId },
-      parent: {
-        hostId,
-        sessionId: hostLink?.parentSessionId ?? mainSessionId,
-      },
-      disposition: "local-allowed",
-      source: {
-        format: "omp",
-        absolutePath: path.resolve(childPath),
-      },
-    });
-  }
-
-  const manifest: LocalManifest = {
-    schemaVersion: 1,
-    provenance: "host-local",
-    main: { hostId, sessionId: mainSessionId },
-    checkpointId,
-    cutoff,
-    nodes: manifestNodes,
-  };
-
-  localManifestSchema.parse(manifest);
-  const childSessions: Extract<Discovery, { state: "bound" }>["childSessions"] =
-    [];
-  for (const childPath of childFiles) {
-    const absolutePath = path.resolve(childPath);
-    const source = sourceHandles.get(absolutePath);
-    const sessionId = childSessionByPath.get(childPath);
-    if (!source || !sessionId) {
-      throw new RetrospectiveError(
-        "NATIVE_SOURCE_UNAVAILABLE",
-        "Discovered child metadata is unavailable",
-      );
-    }
-    const stat = await source.stat();
-    childSessions.push({
-      absolutePath,
-      sessionId,
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-    });
-  }
-
-  return {
-    state: "bound",
-    manifest,
-    mainFile: path.resolve(winner.filePath),
-    childFiles: childFiles.map((p) => path.resolve(p)),
-    childSessions,
-    createdAgentsCount: winner.taskAgentsCreatedCount + hostAgentsCreatedCount,
-    taskAgentsCreatedCount: winner.taskAgentsCreatedCount,
-    hostAgentsCreatedCount,
-    taskAgentsReadCount,
-    hostAgentsReadCount,
-    hostAgentsSource,
-    sourceHandles,
-    hostAgentsTruncated,
-    unlinkedAgents,
-    rootVerification: "unverified-root",
-  };
 }

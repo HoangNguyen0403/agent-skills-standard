@@ -186,9 +186,18 @@ Why no persistence:
 The retrospective tools are an explicit exception to the server's ordinary project-file read-only
 behavior. With a human-managed consent record, they read allowlisted session data from consented
 roots, optionally read four fields from separately consented Paseo agent-record roots, and publish
-private report generations under the consented store root. Consent version 5 is required for the
-new agent-record read surface; existing older consent records fail closed until a human re-enables.
-This opt-in flow does not persist ordinary MCP session-tracker state.
+private report generations under the consented store root. Consent version 6 is required for the
+agent-record read surface and the hashed `record_outcome` store; existing older consent records fail
+closed until a human re-enables. This opt-in flow does not persist ordinary MCP session-tracker
+state.
+
+`record_outcome` is the one retrospective tool that writes session evidence. It accepts canonical
+UUID v4 check/attempt ids plus a passed/failed declaration and an optional explicit retry or
+verification reference, derives the actor from the trusted host session environment, hashes every
+identifier, and appends to a private bounded JSONL store under the consented store root. It never
+stores a command, message, output, label, path or raw id, never echoes record data in its receipt,
+and is registered on stdio only. A successful invocation is not proof a check passed; links require
+explicit ids inside the same bound session tree.
 
 `record_decision` is stateless: its handler validates the structured input and returns a fixed
 receipt without writing a file or retaining arguments in process state. The host transcript is the

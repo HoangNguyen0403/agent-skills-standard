@@ -279,6 +279,11 @@ type ViewLedgerInput = {
   permissionRequests?: LedgerPermissionRequests | null;
   failureRuns?: Ledger["failureRuns"];
   time?: Ledger["time"];
+  evidenceCoverage?: Ledger["evidenceCoverage"];
+  versions?: Ledger["versions"];
+  candidates?: Ledger["candidates"];
+  outcomeEvidence?: Ledger["outcomeEvidence"];
+  outcomeStoreHealth?: Ledger["outcomeStoreHealth"];
 };
 
 function viewLedger(input: ViewLedgerInput = {}): Ledger {
@@ -346,6 +351,11 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     time: input.time ?? null,
     decisions: null,
     otherAgents: input.otherAgents ?? null,
+    evidenceCoverage: input.evidenceCoverage,
+    versions: input.versions,
+    candidates: input.candidates,
+    outcomeEvidence: input.outcomeEvidence,
+    outcomeStoreHealth: input.outcomeStoreHealth,
     improvements: input.improvements ?? [],
     label: input.label ?? null,
     models: input.models ?? [],
@@ -375,7 +385,9 @@ describe("retrospective summary view v3", () => {
       }),
     );
 
-    expect(summary).toContain("Partial measurement: counts are observed lower bounds.");
+    expect(summary).toContain(
+      "Partial measurement: counts are observed lower bounds.",
+    );
     expect(summary).toContain("1800s wall; main idle timing: not measured");
   });
 
@@ -404,7 +416,9 @@ describe("retrospective summary view v3", () => {
     expect(lines[0]).toContain(
       "Tree: partial (40 of 50 observed agents read; created counts use observed task/create_agent calls and may include failures)",
     );
-    expect(lines[0]).toContain("Delegation: 40 worker files read of 50 estimated workers");
+    expect(lines[0]).toContain(
+      "Delegation: 40 worker files read of 50 estimated workers",
+    );
     expect(lines[1]).toBe(
       "Scope: session abcdef12 | 2026-10-01T00:00:00.000Z to 2026-10-28T23:59:59.000Z",
     );
@@ -422,7 +436,9 @@ describe("retrospective summary view v3", () => {
     expect(completeLines[0]).toContain(
       "Tree: partial (2 of 3 observed agents read; created counts use observed task/create_agent calls and may include failures)",
     );
-    expect(completeLines[0]).toContain("Delegation: 2 worker files read of 3 estimated workers");
+    expect(completeLines[0]).toContain(
+      "Delegation: 2 worker files read of 3 estimated workers",
+    );
     const declaredSummary = renderSummary(
       viewLedger({
         coverageValues: {
@@ -461,9 +477,9 @@ describe("retrospective summary view v3", () => {
       "Scope: session abcdef12 | 2026-10-01T10:00:00.000Z to 2026-10-01T11:00:00.000Z",
     );
 
-    const partialLines = renderSummary(viewLedger({ coverage: "partial" })).split(
-      "\n",
-    );
+    const partialLines = renderSummary(
+      viewLedger({ coverage: "partial" }),
+    ).split("\n");
     expect(partialLines[0]).toMatch(/^Coverage: partial \|/);
 
     const trackerSummary = renderSummary(
@@ -477,6 +493,17 @@ describe("retrospective summary view v3", () => {
     expect(trackerLines[0]).toBe(
       "Coverage: partial | Tree: not measured | Evidence: tracker only (no session files read) | Root: n/a | Delegation: n/a | Cutoff: 2026-10-01T12:00:00.000Z",
     );
+    expect(trackerSummary).toContain(
+      "Observed: delegation not measured (tracker only; no session files read).",
+    );
+    expect(trackerSummary).toContain(
+      "Guardrails: not measured (tracker only; no session files read).",
+    );
+    expect(trackerSummary).toContain(
+      "Coverage: not measured (tracker only; no session files read).",
+    );
+    expect(trackerSummary).not.toContain("no permission-response attempts");
+    expect(trackerSummary).not.toContain("0 worker files read of 0");
 
     const noSessionSummary = renderSummary(viewLedger({ session: null }));
     const noSessionLines = noSessionSummary.split("\n");
@@ -609,9 +636,7 @@ describe("retrospective summary view v3", () => {
     expect(bottomLineIdx).toBeGreaterThan(-1);
     const bottomLine = lines[bottomLineIdx + 1] ?? "";
     expect(bottomLine).toMatch(/^Observed: main \+ 2 workers/);
-    expect(bottomLine).toContain(
-      "2 worker files read of 5 estimated workers",
-    );
+    expect(bottomLine).toContain("2 worker files read of 5 estimated workers");
     expect(bottomLine).toContain(
       "5 recorded permission response attempts (1 requested deny).",
     );
@@ -797,7 +822,9 @@ describe("retrospective summary view v3", () => {
 
     const guardrailsLine = lines[scoreIdx + 1] ?? "";
     expect(guardrailsLine).toContain("5 recorded permission response attempts");
-    expect(guardrailsLine).toContain("4 requested allow, 1 requested deny, 0 other");
+    expect(guardrailsLine).toContain(
+      "4 requested allow, 1 requested deny, 0 other",
+    );
     expect(guardrailsLine).toContain("host application is not recorded");
     expect(guardrailsLine).toContain("2 ask-tool calls");
     expect(guardrailsLine).not.toContain("to a human");
@@ -814,16 +841,14 @@ describe("retrospective summary view v3", () => {
       "Tracker (this session): 1 of 3 lookups matched nothing; 2 skill bodies returned.",
     );
     const coverageLine =
-      lines
-        .slice(scoreIdx + 1)
-        .find((line) => line.startsWith("Coverage:")) ?? "";
+      lines.slice(scoreIdx + 1).find((line) => line.startsWith("Coverage:")) ??
+      "";
     expect(coverageLine).toMatch(/\b2 worker files read of 5\b/);
     expect(coverageLine).toContain("2 sessions read in full");
     expect(coverageLine).toMatch(/estimated workers|declared workers/);
     const outcomeLine =
-      lines
-        .slice(scoreIdx + 1)
-        .find((line) => line.startsWith("Outcome:")) ?? "";
+      lines.slice(scoreIdx + 1).find((line) => line.startsWith("Outcome:")) ??
+      "";
     expect(outcomeLine).toBe(
       "Outcome: not measured (not measured for this run).",
     );
@@ -867,20 +892,16 @@ describe("retrospective summary view v3", () => {
     const scoreIdx = lines.indexOf("## Scorecards");
     expect(scoreIdx).toBeGreaterThan(-1);
 
-    expect(lines[scoreIdx + 1]).toContain(
-      "no permission-response attempts",
-    );
+    expect(lines[scoreIdx + 1]).toContain("no permission-response attempts");
     const absentCoverageLine =
-      lines
-        .slice(scoreIdx + 1)
-        .find((line) => line.startsWith("Coverage:")) ?? "";
+      lines.slice(scoreIdx + 1).find((line) => line.startsWith("Coverage:")) ??
+      "";
     expect(absentCoverageLine).toMatch(/\b2 worker files read of 2\b/);
     expect(absentCoverageLine).toContain("1 session read in full");
     expect(absentCoverageLine).toMatch(/estimated workers|declared workers/);
     const outcomeLine =
-      lines
-        .slice(scoreIdx + 1)
-        .find((line) => line.startsWith("Outcome:")) ?? "";
+      lines.slice(scoreIdx + 1).find((line) => line.startsWith("Outcome:")) ??
+      "";
     expect(outcomeLine).toBe(
       "Outcome: not measured (not measured for this run).",
     );
@@ -996,7 +1017,9 @@ describe("retrospective summary view v3", () => {
     expect(guardrailTitle).toContain("other");
     const guardrailSaw = lines[doNextIdx + 2] ?? "";
     expect(guardrailSaw).toContain("respond_to_permission call attempts");
-    expect(guardrailSaw).toMatch(/actor.*not measured|provenance.*not measured/i);
+    expect(guardrailSaw).toMatch(
+      /actor.*not measured|provenance.*not measured/i,
+    );
     expect(guardrailSaw).toContain("host application is not recorded");
     expect(guardrailSaw).not.toContain("orchestrator answered");
     const guardrailChange = lines[doNextIdx + 3] ?? "";
@@ -1585,7 +1608,9 @@ describe("retrospective summary view v3", () => {
 
     const singularSummary = renderSummary(singularLedger);
     const singularLines = singularSummary.split("\n");
-    const lookupLine = singularLines.find((line) => line.startsWith("AGS lookups:"));
+    const lookupLine = singularLines.find((line) =>
+      line.startsWith("AGS lookups:"),
+    );
     expect(lookupLine).toMatch(/\b1 skill body\b/);
     expect(lookupLine).toMatch(/\b1 distinct skill\b/);
     expect(lookupLine).toMatch(/\b1 of 1 lookup\b/);
@@ -1984,8 +2009,9 @@ describe("retrospective summary view v3", () => {
       expect(lines[2]).toBe(
         "Title: Refactor session retrospective MCP server (agent-supplied, unverified)",
       );
-      expect(lines[3]).toBe("");
-      expect(lines[4]).toBe("## Bottom line");
+      const bottom = lines.indexOf("## Bottom line");
+      expect(bottom).toBeGreaterThan(2);
+      expect(lines[bottom - 1]).toBe("");
     });
 
     it("omits Title line when ledger.label is null", () => {
@@ -1996,7 +2022,9 @@ describe("retrospective summary view v3", () => {
       const lines = summary.split("\n");
       expect(lines[1]).toContain("Scope:");
       expect(lines[2]).toBe("");
-      expect(lines[3]).toBe("## Bottom line");
+      const bottom = lines.indexOf("## Bottom line");
+      expect(bottom).toBeGreaterThan(2);
+      expect(lines[bottom - 1]).toBe("");
       expect(summary).not.toContain("Title:");
     });
     it("keeps absent session-signal measurements visibly unmeasured", () => {
@@ -2005,6 +2033,294 @@ describe("retrospective summary view v3", () => {
       expect(summary).toContain("User activity: not measured.");
       expect(summary).toContain("Time: not measured.");
       expect(summary).toContain("Decisions: not measured.");
+    });
+
+    it("renders evidence coverage, capture gaps, versions and candidates with explicit counts", () => {
+      const ledger = viewLedger({
+        evidenceCoverage: {
+          root: "unverified-root",
+          confidence: "complete",
+          provenance: "observed-native",
+          known: true,
+          state: "partial",
+          descendants: {
+            created: 3,
+            read: 2,
+            gapped: 1,
+            unlinked: 0,
+            restricted: 0,
+            unavailable: 0,
+            missing: 1,
+            remote: 0,
+          },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            gapped: 0,
+            source: "call-count",
+            truncated: false,
+          },
+          partialReasons: ["inventory-gap"],
+          captureFailures: {
+            restrictedActors: 0,
+            unavailableActors: 0,
+            missingActors: 1,
+            remoteActors: 0,
+            unlinkedActors: 1,
+            truncatedHostInventory: false,
+            skippedLines: 0,
+          },
+        },
+        outcomeStoreHealth: { corruptLines: 2 },
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: null,
+          workflows: [{ id: "build", version: null }],
+          skills: [],
+          tools: [{ id: "read", version: "1.0.0" }],
+          omitted: 1,
+        },
+        candidates: [
+          {
+            id: "0123456789abcdef",
+            rule: "coverage-gap",
+            level: "watch",
+            situation: {
+              rule: "coverage-gap",
+              values: { gaps: 1 },
+              evidence: [],
+              claimIds: [],
+            },
+            provenance: "partial",
+            scope: {
+              evidenceMode: "native-files",
+              coverage: "partial",
+              treeState: "partial",
+              comparable: false,
+              key: "native-files|partial|partial|not-comparable|coverage-gap",
+            },
+            prevention: "session-linkage-repair",
+            heldOutCheck: "unread-child-coverage",
+            observations: 1,
+            status: "proposed",
+            adoption: "not-authorized",
+          },
+        ],
+      });
+
+      const summary = renderSummary(ledger);
+      expect(summary).toContain(
+        "Evidence coverage: partial (enumeration confidence complete; provenance observed-native; inventory known; root unverified); descendants 2 of 3 descendants read, 1 gapped; host agents 0 of 0 host agents read; partial reasons: inventory-gap.",
+      );
+      expect(summary).toContain(
+        "Capture gaps (not agent-performance findings): 1 unread or unlinked actor (1 missing).",
+      );
+      expect(summary).toContain(
+        "Local store health at preparation time: 2 corrupt lines.",
+      );
+      expect(summary).toContain(
+        "Versions (native-files): server unknown; workflows 1, skills 0, tools 1; 1 entry omitted. Null versions are unknown.",
+      );
+      expect(summary).toContain(
+        "Candidates: 1 proposed candidate (0 measured, 1 partial, 0 not measured; 0 comparable-scope; 0 measured ACT); none adopted.",
+      );
+    });
+
+    it("normalizes older coverage records without provenance or confidence", () => {
+      const summary = renderSummary(
+        viewLedger({
+          evidenceCoverage: {
+            root: "unverified-root",
+            known: true,
+            state: "complete",
+            descendants: {
+              created: 0,
+              read: 0,
+              gapped: 0,
+              unlinked: 0,
+              restricted: 0,
+              unavailable: 0,
+              missing: 0,
+              remote: 0,
+            },
+            hostAgents: {
+              created: 0,
+              read: 0,
+              gapped: 0,
+              source: "call-count",
+              truncated: false,
+            },
+            partialReasons: [],
+            captureFailures: {
+              restrictedActors: 0,
+              unavailableActors: 0,
+              missingActors: 0,
+              remoteActors: 0,
+              unlinkedActors: 0,
+              truncatedHostInventory: false,
+              skippedLines: 0,
+            },
+          } as NonNullable<Ledger["evidenceCoverage"]>,
+        }),
+      );
+
+      expect(summary).toContain(
+        "enumeration confidence not-measured; provenance not-measured",
+      );
+      expect(summary).not.toContain("undefined");
+    });
+
+    it("renders declared outcome evidence as a declaration, never a verified failure", () => {
+      const summary = renderSummary(
+        viewLedger({
+          outcomeEvidence: {
+            state: "declared",
+            capture: "declared",
+            attempts: 3,
+            omitted: 1,
+            complete: false,
+            declared: { passed: 1, failed: 2, unknown: 1 },
+            sources: {
+              observed: 1,
+              agentDeclaration: 2,
+              attributedCorrection: 1,
+              unknown: 1,
+            },
+            invocations: { ok: 2, error: 1, missing: 1 },
+            retries: {
+              total: 2,
+              sameCheck: 1,
+              differentCheck: 1,
+              unresolvedCheck: 0,
+            },
+            verifications: {
+              total: 2,
+              separateActor: 1,
+              sameActor: 1,
+              checkMismatch: 0,
+              unresolved: 1,
+              declaredPassed: 1,
+              declaredFailed: 1,
+            },
+          },
+        }),
+      );
+
+      expect(summary).toContain(
+        "Outcome evidence: declared (partial; 1 record omitted; 3 attempts); declared passed 1, failed 2 (agent declaration, not a verified failure), unknown 1;",
+      );
+      expect(summary).toContain(
+        "verifications 2 (separate declared actor 1 — not proof of independent verification, same actor 1, check mismatch 0, unresolved 1, declared passed 1, declared failed 1).",
+      );
+    });
+
+    it("renders measured-empty outcome evidence without implying zero failures", () => {
+      const summary = renderSummary(
+        viewLedger({
+          outcomeEvidence: {
+            state: "measured-empty",
+            capture: "empty",
+            attempts: 0,
+            omitted: 0,
+            complete: true,
+            declared: { passed: 0, failed: 0, unknown: 0 },
+            sources: {
+              observed: 0,
+              agentDeclaration: 0,
+              attributedCorrection: 0,
+              unknown: 0,
+            },
+            invocations: { ok: 0, error: 0, missing: 0 },
+            retries: {
+              total: 0,
+              sameCheck: 0,
+              differentCheck: 0,
+              unresolvedCheck: 0,
+            },
+            verifications: {
+              total: 0,
+              separateActor: 0,
+              sameActor: 0,
+              checkMismatch: 0,
+              unresolved: 0,
+              declaredPassed: 0,
+              declaredFailed: 0,
+            },
+          },
+        }),
+      );
+
+      expect(summary).toContain(
+        "Outcome evidence: measured empty (complete); no structured outcome records were captured. This is not evidence of zero failures.",
+      );
+    });
+
+    it("renders tracker-only evidence, versions and candidates as unknown rather than zero", () => {
+      const summary = renderSummary(
+        viewLedger({
+          evidenceMode: "tracker-only",
+          evidenceCoverage: {
+            root: "not-applicable",
+            confidence: "not-measured",
+            provenance: "not-measured",
+            known: false,
+            state: "not-measured",
+            descendants: {
+              created: 0,
+              read: 0,
+              gapped: 0,
+              unlinked: 0,
+              restricted: 0,
+              unavailable: 0,
+              missing: 0,
+              remote: 0,
+            },
+            hostAgents: {
+              created: 0,
+              read: 0,
+              gapped: 0,
+              source: "call-count",
+              truncated: false,
+            },
+            partialReasons: [],
+            captureFailures: {
+              restrictedActors: 0,
+              unavailableActors: 0,
+              missingActors: 0,
+              remoteActors: 0,
+              unlinkedActors: 0,
+              truncatedHostInventory: false,
+              skippedLines: 0,
+            },
+          },
+          versions: {
+            state: "not-measured",
+            collectionMode: "tracker-only",
+            server: null,
+            workflows: [],
+            skills: [],
+            tools: [],
+            omitted: 0,
+          },
+          candidates: [],
+        }),
+      );
+
+      expect(summary).toContain(
+        "Outcome evidence: not measured (no structured outcome record); declared outcomes and verifications are unknown, not zero.",
+      );
+      expect(summary).toContain(
+        "Evidence coverage: not measured (enumeration confidence not-measured; provenance not-measured; root not applicable). Counts are unknown, not zero.",
+      );
+      expect(summary).toContain(
+        "Capture gaps (not agent-performance findings): not measured.",
+      );
+      expect(summary).toContain(
+        "Versions: not measured (unknown, not zero or absent).",
+      );
+      expect(summary).toContain("Candidates: not measured.");
+      expect(summary).not.toContain("0 of 0");
     });
 
     it("renders Tool failures scorecard line with top 3 toolRows and plural tool calls", () => {
@@ -3019,7 +3335,9 @@ describe("retrospective summary view v3", () => {
       const guardIdx = lines.findIndex((l) => l.startsWith("Guardrails:"));
       expect(guardIdx).toBeGreaterThan(-1);
       const cappedLine = lines[guardIdx + 1] ?? "";
-      expect(cappedLine).toMatch(/^Permission requests: 30 requests from 3 agents/);
+      expect(cappedLine).toMatch(
+        /^Permission requests: 30 requests from 3 agents/,
+      );
       expect(cappedLine).toMatch(/2 unanswered/);
       expect(cappedLine).toContain("bash 10");
       expect(cappedLine).toContain("edit 8");
@@ -3069,7 +3387,9 @@ describe("retrospective summary view v3", () => {
       expect(summary).not.toContain("/Users/");
       expect(summary).not.toContain("/secret/");
       expect(summary).not.toContain("sk-test-123");
-      expect(summary).toMatch(/^Permission requests: 2 requests? from 1 agent/m);
+      expect(summary).toMatch(
+        /^Permission requests: 2 requests? from 1 agent/m,
+      );
       expect(summary).toContain("bash 2");
       expect(summary).toContain("sed 2");
     });

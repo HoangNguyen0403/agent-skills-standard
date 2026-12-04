@@ -25,8 +25,9 @@ availability or runtime support is implied.
 
 Deterministic local rules over an allowlisted structured projection. Supported signals include file
 and delegation-tree coverage, user-role row counts and attribution/steering, assistant stop reasons,
-same-tool failure streaks, durations and timed permission latency, usage counters, and validated
-decision records.
+same-tool failure streaks, durations and timed permission latency, usage counters, validated
+decision records, and allowlisted workflow/skill/tool version metadata when the projection supplies
+it.
 
 | Evidence state | Meaning |
 | --- | --- |
@@ -41,9 +42,25 @@ tool does. A choice needs a validated `record_decision` event to be counted; the
 are agent-declared and unverified. Labels appear only in local ledger/report, never in the tool
 receipt. A decision record does not grant authority or approval.
 
-Not collected: typed completion/check outcomes, retry codes, or verification-result codes. The
-projection cannot establish root cause, intent, semantic quality, approval validity, or why an
-agent chose an action. Missing measurement is never zero.
+Typed check outcomes, retry links and verification links are collected only from the optional local
+`record_outcome` producer, under renewed interactive consent and an actor reference bound to the
+collector's host and session identity. When that projection is absent or unreadable, values are
+`not measured`, never zero or inferred from a successful invocation. A readable store with no
+matching declaration is `measured-empty`, also not proof of zero failures; a declared `failed` is an
+agent declaration, not a verified failure. Retry and verification links use only explicit opaque
+references. A verification link requires an existing target attempt and the same non-null check
+reference. Distinct trusted actor refs on that match are reported as `separateActor` — structural
+declared independence, never proof of a tool-observed independent verification. Same-actor stays
+separate; check-mismatch and unresolved are legacy buckets that stay zero under the current rule.
+Store corruption is reported separately as local store health and prevents outcome capture from
+being marked complete. The projection cannot establish root cause, intent, semantic quality,
+approval validity, or why an agent chose an action.
+
+Coverage is reported as root plus descendants with the frozen enumeration confidence (`complete`,
+`partial`, `not-measured`) and a separate provenance (`observed-native`, `declared`, `inferred`,
+`not-measured`). Complete enumeration does not mean every member was read: a known child can stay
+unread with a known/read/gapped count and an unknown outcome, and it never becomes a behavioral
+finding. Capture failures are not agent-performance metrics.
 
 ## Outputs and boundaries
 
@@ -51,6 +68,7 @@ agent chose an action. Missing measurement is never zero.
 - Never load the full report back into model context or carry report text through a hosted tool channel. A human deliberately opens local artifacts.
 - Processing is local and deterministic: zero model calls, zero outbound requests, zero automatic retries, and one concurrent run per session.
 - Preparation never appends to `AGENTS_LEARNING.md`, personal memory, skill loaders, routing configuration or adoption state. Those are separate authorized steps.
+- A redacted learning candidate identifies a structured situation, a fixed prevention code and a held-out-check code, plus a comparable scope and evidence/claim references. It carries no transcript text, command, path, message or free-form label. Its status stays `proposed` and its adoption `not-authorized`; repetition is not approval. Candidates with different scope keys are never grouped or compared, and nothing is auto-adopted.
 - A decision record is evidence, not approval or permission. Its count and optional label are agent-declared and unverified.
 - The preparer never executes transcript commands, follows embedded URLs or paths, loads includes, invokes agents or mutates skills.
 
