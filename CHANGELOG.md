@@ -24,10 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recent Releases
 
+- **2026-12-04**: [`[mcp-v0.9.0]`](#mcp-v090---2026-12-04) (MCP Server)
 - **2026-11-26**: [`[cli-v2.8.0]`](#cli-v280---2026-11-26) (CLI Tool) · [`[common-v2.9.12]` `[workflows-v2.1.7]` `[golang-v1.3.12]` `[dart-v1.3.8]` `[java-v1.3.8]` `[javascript-v1.3.7]` `[kotlin-v1.3.6]` `[php-v1.3.10]` `[python-v1.0.4]` `[quality-engineering-v1.6.5]` `[swift-v1.3.11]` `[typescript-v1.3.6]`](#common-v2912-workflows-v217-golang-v1312-dart-v138-java-v138-javascript-v137-kotlin-v136-php-v1310-python-v104-quality-engineering-v165-swift-v1311-typescript-v136---2026-11-26) (Skill & Workflow Packs / Language Categories)
 - **2026-11-20**: [`[cli-v2.7.7]`](#cli-v277---2026-11-20) (CLI Tool) · [`[common-v2.9.11]` `[workflows-v2.1.6]` `[android-v1.5.4]` `[flutter-v1.8.6]` `[golang-v1.3.11]` `[java-v1.3.7]` `[laravel-v1.4.4]` `[nestjs-v1.4.10]` `[nextjs-v1.4.9]` `[php-v1.3.9]` `[python-v1.0.3]` `[react-v1.4.4]` `[specialists-v1.5.4]` `[spring-boot-v1.4.2]` `[swift-v1.3.10]`](#common-v2911-workflows-v216-android-v154-flutter-v186-golang-v1311-java-v137-laravel-v144-nestjs-v1410-nextjs-v149-php-v139-python-v103-react-v144-specialists-v154-spring-boot-v142-swift-v1310---2026-11-20) (Skill & Workflow Packs / Language Categories) · [`[Repository Tooling]`](#repository-tooling---2026-11-20)
 - **2026-11-17**: [`[mcp-v0.8.5]`](#mcp-v085---2026-11-17) (MCP Server) · [`[common-v2.9.9]` `[system-design-v1.2.8]`](#common-v299-system-design-v128---2026-11-17)
-- **Pending (no tag)**: [`[common-v2.10.0]` / `[workflows-v2.2.0]`](#common-v2100--workflows-v220---unreleased) · [`[csharp-v1.0.0]`](#csharp-v100---unreleased) · [`[unity-v1.0.0]`](#unity-v100---unreleased) · [`[mcp]`](#mcp---unreleased) (post-release source) · [`[Unreleased]`](#unreleased) (older aggregate notes)
+- **Pending (no tag)**: [`[common-v2.10.0]` / `[workflows-v2.2.0]`](#common-v2100--workflows-v220---unreleased) · [`[csharp-v1.0.0]`](#csharp-v100---unreleased) · [`[unity-v1.0.0]`](#unity-v100---unreleased) · [`[Unreleased]`](#unreleased) (older aggregate notes)
 - **2026-11-12**: [`[cli-v2.7.6]`](#cli-v276---2026-11-12) · [`[mcp-v0.8.4]`](#mcp-v084---2026-11-12) · [`[website-v0.1.0]`](#website-v010---2026-11-12) (Website)
 - **2026-11-11**: [`[cli-v2.7.5]`](#cli-v275---2026-11-11) · [`[mcp-v0.8.3]`](#mcp-v083---2026-11-11) · [`[common-v2.9.8]` `[workflows-v2.1.5]` `[flutter-v1.8.5]` `[quality-engineering-v1.6.4]` `[react-native-v1.5.4]` `[specialists-v1.5.3]` `[android-v1.5.3]` `[angular-v1.5.2]` `[ios-v1.5.1]` `[nestjs-v1.4.9]` `[nextjs-v1.4.8]` `[react-v1.4.3]` `[laravel-v1.4.3]` `[database-v1.4.3]` `[swift-v1.3.9]` `[php-v1.3.8]` `[dart-v1.3.7]` `[javascript-v1.3.6]` `[java-v1.3.6]` `[typescript-v1.3.5]` `[kotlin-v1.3.5]` `[golang-v1.3.10]` `[system-design-v1.2.7]` `[product-management-v1.0.4]` `[python-v1.0.2]` `[marketing-v1.0.1]`](#common-v298-workflows-v215-flutter-v185-quality-engineering-v164-react-native-v154-specialists-v153-android-v153-angular-v152-ios-v151-nestjs-v149-nextjs-v148-react-v143-laravel-v143-database-v143-swift-v139-php-v138-dart-v137-javascript-v136-java-v136-typescript-v135-kotlin-v135-golang-v1310-system-design-v127-product-management-v104-python-v102-marketing-v101---2026-11-11) · [`[Repository Tooling]`](#repository-tooling---2026-11-11)
 - **2026-11-06**: [`[mcp-v0.8.2]`](#mcp-v082---2026-11-06) (MCP Server) · [`[common-v2.9.5]` `[quality-engineering-v1.6.3]`](#common-v295-quality-engineering-v163---2026-11-06)
@@ -37,6 +38,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **2026-10-09**: [`[common-v2.8.7]`](#common-v287---2026-10-09) · [`[mcp-v0.7.0]`](#mcp-v070---2026-10-09) · [`[workflows-v1.1.5]`](#workflows-v115---2026-10-09)
 - **2026-10-07**: [`[cli-v2.6.6]` / `[mcp-v0.6.1]`](#cli-v266--mcp-v061---2026-10-07) · [`[common-v2.8.6]`](#common-v286---2026-10-07) · [`[golang-v1.3.9]`](#golang-v139---2026-10-07) · [`[react-v1.4.2]`](#react-v142---2026-10-07) · [`[workflows-v1.1.4]`](#workflows-v114---2026-10-07)
 - **Prior Releases**: See [Historical Archives](#historical-archives) (October 2026 and earlier)
+
+---
+
+## [mcp-v0.9.0] - 2026-12-04
+
+**Category**: MCP Server
+
+### Added
+
+- **Whole-session-tree retrospectives**: `prepare_retrospective` records the main session plus every sub-session and sub-agent it spawned, recursively. It finds the session from host metadata (`PI_SESSION_FILE`, `PI_SESSION_ID`) or `ags retrospective prepare --session <path>`, so a restarted server can still record earlier work. Missing, unreadable or unidentifiable descendants are reported as gaps, and coverage stays partial until every known launch is accounted for. Receipts report sessions fully read out of the known roster; tracker-only counts say "not measured" instead of zero. The result is `unavailable-session` for a selected source that can't be read, `ambiguous-session` for conflicting matches, and `no-native-evidence` for automatic preparation without session evidence.
+- **`record_outcome` tool (stdio only)**: agents can record a check attempt, retry or verification as passed or failed using opaque IDs. Records are stored locally as hashes; reports show them as agent declarations, never as independent verification. A declaration recorded after a report's cutoff never changes that report.
+- **Learning evidence in reports**: ledgers, Markdown and HTML reports now show coverage and its provenance, capture gaps (kept separate from agent-performance findings), the server version, proposed improvement candidates (never adopted automatically), and local outcome-store health. Index and trend keep missing legacy values unknown rather than zero.
+
+### Changed
+
+- **Consent v6**: retrospective collection now requires renewed consent via `ags retrospective enable`; earlier consent versions are refused. Consent is rechecked before each session read and immediately before each outcome write.
+- `load_skills_for_keywords` tool description and `keywords` schema now document normalized concepts associated with the requested work. Multiword concepts stay atomic (for Flutter CI/CD, `keywords: ["flutter cicd"]`) rather than being split into separate tokens. Matching still checks declared trigger phrases case-insensitively, exactly or at word boundaries; separate entries are not combined and the registry does not infer semantic associations.
 
 ---
 
@@ -161,23 +179,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **API consumer contracts (`common` 2.9.9)**: Added representation boundaries, conditional reads and writes, retry identity, stable cursor ordering, object-level authorization, and compatible evolution guidance; corrected `403` terminology and RFC 9745 deprecation-header syntax.
 - **System-design production contracts (1.2.8)**: Added concurrent-writer arbitration, bounded cache refill/waiter behavior and sizing, cross-category ownership routes, compliance intake, incident feedback, bounded delegated evidence, and review hooks. Candidate eval fixtures do not establish live model efficacy.
-
----
-
-## [mcp] - Unreleased
-
-**Category**: MCP Server
-
-### Added
-
-- **Whole-session-tree retrospectives**: `prepare_retrospective` records the main session plus every sub-session and sub-agent it spawned, recursively. It finds the session from host metadata (`PI_SESSION_FILE`, `PI_SESSION_ID`) or `ags retrospective prepare --session <path>`, so a restarted server can still record earlier work. Missing, unreadable or unidentifiable descendants are reported as gaps, and coverage stays partial until every known launch is accounted for. Receipts report sessions fully read out of the known roster; tracker-only counts say "not measured" instead of zero. The result is `unavailable-session` for a selected source that can't be read, `ambiguous-session` for conflicting matches, and `no-native-evidence` for automatic preparation without session evidence.
-- **`record_outcome` tool (stdio only)**: agents can record a check attempt, retry or verification as passed or failed using opaque IDs. Records are stored locally as hashes; reports show them as agent declarations, never as independent verification. A declaration recorded after a report's cutoff never changes that report.
-- **Learning evidence in reports**: ledgers, Markdown and HTML reports now show coverage and its provenance, capture gaps (kept separate from agent-performance findings), the server version, proposed improvement candidates (never adopted automatically), and local outcome-store health. Index and trend keep missing legacy values unknown rather than zero.
-
-### Changed
-
-- **Consent v6**: retrospective collection now requires renewed consent via `ags retrospective enable`; earlier consent versions are refused. Consent is rechecked before each session read and immediately before each outcome write.
-- `load_skills_for_keywords` tool description and `keywords` schema now document normalized concepts associated with the requested work. Multiword concepts stay atomic (for Flutter CI/CD, `keywords: ["flutter cicd"]`) rather than being split into separate tokens. Matching still checks declared trigger phrases case-insensitively, exactly or at word boundaries; separate entries are not combined and the registry does not infer semantic associations. This is post-`mcp-v0.8.5` source (`49afcf3b5`); `mcp/package.json` remains `0.8.5` and no newer tag exists.
 
 ---
 
