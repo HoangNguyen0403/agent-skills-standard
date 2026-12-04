@@ -3,6 +3,11 @@ export {
   recordDecision,
   recordDecisionSchema,
 } from "./decision";
+export {
+  RECORD_OUTCOME_DESCRIPTION,
+  recordOutcome,
+  recordOutcomeSchema,
+} from "./outcome";
 import { createHash } from "node:crypto";
 import fs from "fs-extra";
 import path from "path";
@@ -37,6 +42,8 @@ export interface ToolContext {
   transport?: "stdio" | "sse";
   retrospectiveMark?: { preparedAtProgress: number };
   consentPath?: string;
+  /** Trusted host environment; tests may inject it. Defaults to process.env. */
+  hostEnv?: NodeJS.ProcessEnv;
 }
 
 export interface ToolResult {

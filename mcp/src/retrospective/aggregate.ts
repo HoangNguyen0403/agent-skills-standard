@@ -3,7 +3,7 @@ import { sanitizeDecisionLabel } from "./decision-contract";
 import { IMPROVEMENT_THRESHOLDS } from "./improvements";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import type { ReadSource } from "./read-source";
+import { guardReadSource, type ReadGuard, type ReadSource } from "./read-source";
 import crypto from "node:crypto";
 import { DEFAULT_LIMITS, type NodeKey } from "./contracts";
 import { RetrospectiveError } from "./errors";
@@ -928,18 +928,21 @@ export type SourceLocation =
 export async function captureSnapshot(
   source: { node: NodeKey } & SourceLocation,
   maxBytes: number,
+  guard?: ReadGuard,
 ): Promise<SourceSnapshot> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     throw new RangeError("maxBytes must be a nonnegative integer");
   }
+  await guard?.();
   const ownsHandle = source.absolutePath !== undefined;
-  const handle =
+  const opened =
     source.absolutePath !== undefined
       ? await open(source.absolutePath, READ_FLAGS)
       : source.handle;
-  if (handle === undefined) {
+  if (opened === undefined) {
     throw new RetrospectiveError("SOURCE_UNAVAILABLE", "Source handle is missing");
   }
+  const handle = guardReadSource(opened, guard);
   try {
     const stats = await handle.stat();
     if (!stats.isFile()) {
@@ -972,7 +975,7 @@ export async function captureSnapshot(
       parserVersion: AGGREGATE_PARSER_VERSION,
     };
   } finally {
-    if (ownsHandle) await handle?.close().catch(() => undefined);
+    if (ownsHandle) await opened.close().catch(() => undefined);
   }
 }
 
@@ -985,6 +988,7 @@ export async function aggregateSession(
   snapshot: SourceSnapshot,
   limits: AggregateLimits,
   signal: AbortSignal,
+  guard?: ReadGuard,
 ): Promise<AggregatedSessionResult> {
   if (signal.aborted) {
     throw new RetrospectiveError("ABORTED", "Aggregate pass was aborted");
@@ -996,16 +1000,18 @@ export async function aggregateSession(
 
   let ownedHandle: ReadSource | undefined;
   try {
-    const handle =
+    await guard?.();
+    const opened =
       source.absolutePath !== undefined
         ? (ownedHandle = await open(source.absolutePath, READ_FLAGS))
         : source.handle;
-    if (handle === undefined) {
+    if (opened === undefined) {
       throw new RetrospectiveError(
         "SOURCE_UNAVAILABLE",
         "Source handle is missing",
       );
     }
+    const handle = guardReadSource(opened, guard);
     if (signal.aborted) {
       throw new RetrospectiveError("ABORTED", "Aggregate pass was aborted");
     }

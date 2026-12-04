@@ -168,8 +168,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Category**: MCP Server
 
+### Added
+
+- **Whole-session-tree retrospectives**: `prepare_retrospective` records the main session plus every sub-session and sub-agent it spawned, recursively. It finds the session from host metadata (`PI_SESSION_FILE`, `PI_SESSION_ID`) or `ags retrospective prepare --session <path>`, so a restarted server can still record earlier work. Missing, unreadable or unidentifiable descendants are reported as gaps, and coverage stays partial until every known launch is accounted for. Receipts report sessions fully read out of the known roster; tracker-only counts say "not measured" instead of zero. The result is `unavailable-session` for a selected source that can't be read, `ambiguous-session` for conflicting matches, and `no-native-evidence` for automatic preparation without session evidence.
+- **`record_outcome` tool (stdio only)**: agents can record a check attempt, retry or verification as passed or failed using opaque IDs. Records are stored locally as hashes; reports show them as agent declarations, never as independent verification. A declaration recorded after a report's cutoff never changes that report.
+- **Learning evidence in reports**: ledgers, Markdown and HTML reports now show coverage and its provenance, capture gaps (kept separate from agent-performance findings), the server version, proposed improvement candidates (never adopted automatically), and local outcome-store health. Index and trend keep missing legacy values unknown rather than zero.
+
 ### Changed
 
+- **Consent v6**: retrospective collection now requires renewed consent via `ags retrospective enable`; earlier consent versions are refused. Consent is rechecked before each session read and immediately before each outcome write.
 - `load_skills_for_keywords` tool description and `keywords` schema now document normalized concepts associated with the requested work. Multiword concepts stay atomic (for Flutter CI/CD, `keywords: ["flutter cicd"]`) rather than being split into separate tokens. Matching still checks declared trigger phrases case-insensitively, exactly or at word boundaries; separate entries are not combined and the registry does not infer semantic associations. This is post-`mcp-v0.8.5` source (`49afcf3b5`); `mcp/package.json` remains `0.8.5` and no newer tag exists.
 
 ---

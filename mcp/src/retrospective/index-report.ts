@@ -4,7 +4,12 @@ import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
 import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
 import { computeRates } from "./trend";
-import { escapeHtml, formatMoney, plural } from "./views/format";
+import {
+  CANDIDATE_RULE_LABELS,
+  escapeHtml,
+  formatMoney,
+  plural,
+} from "./views/format";
 import { REPORT_CSS } from "./views/report-html";
 
 export const INDEX_DEFAULT_DAYS = 30; // default window length (days, inclusive)
@@ -36,11 +41,58 @@ export type IndexRow = {
     agentsRead: number;
     agentsCreated: number;
   } | null;
-  turns: number;
-  costCents: number;
+  /** Evidence provenance read from the ledger; absent in older stored shapes. */
+  evidenceMode?: "native-files" | "tracker-only" | "unknown";
+  turns: number | null;
+  costCents: number | null;
+  /** False when the transcript was not measured for this session. */
+  costMeasured?: boolean;
   act: number;
   watch: number;
-  denied: number;
+  denied: number | null;
+  /** False when permission evidence was not measured for this session. */
+  deniedMeasured?: boolean;
+  /** Evidence-coverage state from the ledger's optional coverage record. */
+  evidenceState?: "complete" | "partial" | "not-measured" | "unknown";
+  /** Enumeration confidence: complete|partial|not-measured. */
+  evidenceConfidence?: string;
+  /** How the roster was obtained; separate from enumeration confidence. */
+  evidenceProvenance?: string;
+  evidenceKnown?: boolean;
+  /** Frozen collection projection when the ledger supplied one. */
+  evidenceCollection?: {
+    enumeration: string;
+    selection: string;
+    source: string;
+    expected: number;
+    readable: number;
+    missing: number;
+    restricted: number;
+    unavailable: number;
+    ambiguous: number;
+    truncatedBranches: number;
+  } | null;
+  /** Descendant plus host-agent totals; null when not recorded. */
+  evidenceRead?: number | null;
+  evidenceCreated?: number | null;
+  evidenceGapped?: number | null;
+  /** True only for complete, known, native populations; never for partial. */
+  comparablePopulation?: boolean;
+  versionsState?: "measured" | "not-measured" | "unknown";
+  outcomeEvidenceState?:
+    | "not-measured"
+    | "measured-empty"
+    | "invocation-only"
+    | "declared"
+    | "unknown";
+  outcomeEvidenceComplete?: boolean;
+  /** Agent-declared only; never a verified failure. Null when not declared. */
+  declaredFailed?: number | null;
+  /** Declared verification failures; not proof of independent verification. */
+  verificationDeclaredFailed?: number | null;
+  candidatesMeasured?: number | null;
+  candidatesPartial?: number | null;
+  candidatesNotMeasured?: number | null;
   decisions?: IndexDecisionCounts | null;
   decisionsHighPending?: number | null;
   generations: number; // how many reports exist for this session (latest is shown)
@@ -85,26 +137,24 @@ export type IndexResult = {
       medium: { rule: number; defaultPendingReview: number };
       low: { rule: number; defaultPendingReview: number };
     };
+    /**
+     * Sessions whose stored ledger records usage/permission evidence. Sessions
+     * outside these counts are unknown, not measured zero, so their absent
+     * values never enter a rate or total.
+     */
+    costMeasuredSessions?: number;
+    costNotMeasuredSessions?: number;
+    turnsMeasuredSessions?: number;
+    turnsNotMeasuredSessions?: number;
+    deniedMeasuredSessions?: number;
+    deniedNotMeasuredSessions?: number;
   }; // over ALL matched sessions
-  recurring: IndexRecurring[]; // over ALL matched sessions, sorted sessions desc, actSessions desc, rule asc
+  /** Matched sessions excluded from recurring counts as non-comparable. */
+  recurringExcludedSessions?: number;
+  recurring: IndexRecurring[]; // comparable sessions only, sorted sessions desc, actSessions desc, rule asc
 };
 
 const MAX_LEDGER_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
-
-const RULE_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  "guardrail-answers": "Permission answers",
-  "cost-concentration": "Main agent carries most of the cost",
-  "unguarded-edits": "Edits without a file lookup",
-  "lookup-misses": "Lookups that matched nothing",
-  "human-intervention": "Human interventions",
-  "repeated-permission-requests": "Repeated permission requests",
-  "agent-error-concentration": "Agents ending in errors",
-  "coverage-gap": "Delegation not observable",
-  "permission-timing-unmeasured": "Permission wait time not measured",
-  "tracker-not-measured": "Tracker numbers not measured",
-  "failure-run": "Repeated tool failures",
-  "decision-review-backlog": "High-impact decisions pending review",
-});
 
 const DESTINATION_LABELS: Readonly<Record<string, string>> = Object.freeze({
   "permission-setup": "permission setup",
@@ -294,9 +344,118 @@ const looseOutcomeSchema = z
   ])
   .optional();
 
+const storedCount = z.number().int().nonnegative();
+
+const looseEvidenceCoverageSchema = z
+  .object({
+    state: z.enum(["complete", "partial", "not-measured"]),
+    // Tolerate older stored values; the row normalizes unknown shapes rather
+    // than failing the whole ledger as unreadable.
+    confidence: z.string().max(32).optional(),
+    provenance: z
+      .enum(["observed-native", "declared", "inferred", "not-measured"])
+      .optional(),
+    known: z.boolean(),
+    descendants: z
+      .object({
+        created: storedCount,
+        read: storedCount,
+        gapped: storedCount,
+      })
+      .passthrough(),
+    hostAgents: z
+      .object({
+        created: storedCount,
+        read: storedCount,
+        gapped: storedCount,
+        truncated: z.boolean(),
+      })
+      .passthrough(),
+    partialReasons: z.array(z.string().min(1).max(48)).max(16),
+    collection: z
+      .object({
+        enumeration: z.enum(["complete", "partial", "not-measured"]),
+        selection: z.enum(["host-provided", "explicit-local"]),
+        source: z.enum(["agent-records", "header-links", "call-count", "none"]),
+        expected: storedCount,
+        readable: storedCount,
+        missing: storedCount,
+        restricted: storedCount,
+        unavailable: storedCount,
+        ambiguous: storedCount,
+        truncatedBranches: storedCount,
+      })
+      .passthrough()
+      .optional(),
+    captureFailures: z
+      .object({
+        restrictedActors: storedCount,
+        unavailableActors: storedCount,
+        missingActors: storedCount,
+        remoteActors: storedCount,
+        unlinkedActors: storedCount,
+        truncatedHostInventory: z.boolean(),
+        skippedLines: storedCount,
+      })
+      .passthrough(),
+  })
+  .passthrough()
+  .optional();
+
+const looseOutcomeEvidenceSchema = z
+  .object({
+    state: z.enum([
+      "not-measured",
+      "measured-empty",
+      "invocation-only",
+      "declared",
+    ]),
+    capture: z
+      .enum(["declared", "invocation-only", "empty", "unavailable"])
+      .nullable(),
+    attempts: storedCount,
+    omitted: storedCount,
+    complete: z.boolean(),
+    declared: z
+      .object({
+        passed: storedCount,
+        failed: storedCount,
+        unknown: storedCount,
+      })
+      .passthrough(),
+    verifications: z
+      .object({
+        total: storedCount,
+        separateActor: storedCount,
+        sameActor: storedCount,
+        checkMismatch: storedCount,
+        unresolved: storedCount,
+        declaredPassed: storedCount,
+        declaredFailed: storedCount,
+      })
+      .passthrough(),
+  })
+  .passthrough()
+  .optional();
+
+const looseCandidatesSchema = z
+  .array(
+    z
+      .object({
+        level: z.enum(["act", "watch"]),
+        provenance: z.enum(["measured", "partial", "not-measured"]),
+        scope: z.object({ comparable: z.boolean() }).passthrough().optional(),
+      })
+      .passthrough(),
+  )
+  .max(64)
+  .optional();
+
 const looseLedgerSchema = z
   .object({
     schemaVersion: z.number(),
+    evidenceMode: z.enum(["native-files", "tracker-only"]).optional(),
+    coverage: z.enum(["complete", "partial"]).optional(),
     session: z.string().nullable().optional(),
     label: z.string().nullable().optional(),
     cutoff: z.string().optional(),
@@ -308,6 +467,13 @@ const looseLedgerSchema = z
       })
       .passthrough()
       .optional(),
+    evidenceCoverage: looseEvidenceCoverageSchema,
+    outcomeEvidence: looseOutcomeEvidenceSchema,
+    versions: z
+      .object({ state: z.enum(["measured", "not-measured"]) })
+      .passthrough()
+      .optional(),
+    candidates: looseCandidatesSchema,
     folder: z
       .object({
         name: z.string(),
@@ -370,6 +536,7 @@ function asNumber(value: unknown): number | null {
     return value;
   }
   if (typeof value === "string") {
+    if (value.trim().length === 0) return null;
     const parsed = Number(value);
     if (Number.isFinite(parsed)) {
       return parsed;
@@ -378,37 +545,39 @@ function asNumber(value: unknown): number | null {
   return null;
 }
 
-function extractCostCents(ledger: ParsedLedger): number {
+function extractCostCents(ledger: ParsedLedger): number | null {
   const costDriversClaim = (ledger.claims ?? []).find(
-    (c) => c.template === "cost-drivers",
+    (claim) => claim.template === "cost-drivers",
   );
-  if (costDriversClaim && costDriversClaim.values) {
-    const costMain = asNumber(costDriversClaim.values.costCentsMain) ?? 0;
-    const costOthers = asNumber(costDriversClaim.values.costCentsOthers) ?? 0;
-    return costMain + costOthers;
+  if (costDriversClaim?.values) {
+    const costMain = asNumber(costDriversClaim.values.costCentsMain);
+    const costOthers = asNumber(costDriversClaim.values.costCentsOthers);
+    return costMain !== null && costOthers !== null
+      ? costMain + costOthers
+      : null;
   }
-  if (Array.isArray(ledger.agents)) {
-    let sum = 0;
-    for (const a of ledger.agents) {
-      sum += asNumber(a.costCents) ?? 0;
-    }
-    if (ledger.otherAgents && typeof ledger.otherAgents === "object") {
-      sum += asNumber(ledger.otherAgents.costCents) ?? 0;
-    }
-    return sum;
+  if (!Array.isArray(ledger.agents) || ledger.agents.length === 0) return null;
+  if (ledger.otherAgents === undefined) return null;
+
+  let sum = 0;
+  for (const agent of ledger.agents) {
+    const cost = asNumber(agent.costCents);
+    if (cost === null) return null;
+    sum += cost;
   }
-  return 0;
+  if (ledger.otherAgents !== null) {
+    const otherCost = asNumber(ledger.otherAgents.costCents);
+    if (otherCost === null) return null;
+    sum += otherCost;
+  }
+  return sum;
 }
 
-function extractDenied(ledger: ParsedLedger): number {
+function extractDenied(ledger: ParsedLedger): number | null {
   const permClaim = (ledger.claims ?? []).find(
-    (c) => c.template === "permission-answers",
+    (claim) => claim.template === "permission-answers",
   );
-  if (permClaim && permClaim.values) {
-    const deny = asNumber(permClaim.values.deny);
-    if (deny !== null) return deny;
-  }
-  return 0;
+  return asNumber(permClaim?.values.deny);
 }
 
 function formatOutcome(outcome: ParsedLedger["outcome"]): {
@@ -511,7 +680,14 @@ export async function collectIndex(
         medium: { rule: 0, defaultPendingReview: 0 },
         low: { rule: 0, defaultPendingReview: 0 },
       },
+      costMeasuredSessions: 0,
+      costNotMeasuredSessions: 0,
+      turnsMeasuredSessions: 0,
+      turnsNotMeasuredSessions: 0,
+      deniedMeasuredSessions: 0,
+      deniedNotMeasuredSessions: 0,
     },
+    recurringExcludedSessions: 0,
     recurring: [],
   };
 
@@ -686,6 +862,7 @@ export async function collectIndex(
 
     const matchedRows: IndexRow[] = [];
     const matchedLedgers: ParsedLedger[] = [];
+    const matchedComparable: boolean[] = [];
 
     for (const candidate of allCandidates) {
       const report = candidate.bestReport;
@@ -757,11 +934,103 @@ export async function collectIndex(
           ? {
               state:
                 legacyUnlinked === 0
-                  ? "complete" as const
-                  : "partial" as const,
+                  ? ("complete" as const)
+                  : ("partial" as const),
               agentsRead: legacyRead,
               agentsCreated: legacyCreated,
             }
+          : null;
+
+      const evidenceMode: "native-files" | "tracker-only" | "unknown" =
+        data.evidenceMode === "native-files" ||
+        data.evidenceMode === "tracker-only"
+          ? data.evidenceMode
+          : "unknown";
+      const treeState = treeCoverage?.state ?? "unknown";
+      const coverage = data.evidenceCoverage;
+      const evidenceState = coverage?.state ?? "unknown";
+      const recordedConfidence = coverage?.confidence;
+      const evidenceConfidence =
+        recordedConfidence === "complete" ||
+        recordedConfidence === "partial" ||
+        recordedConfidence === "not-measured"
+          ? recordedConfidence
+          : "unknown";
+      const evidenceProvenance = coverage?.provenance ?? "unknown";
+      const evidenceKnown = coverage?.known ?? false;
+      const evidenceCollection = coverage?.collection ?? null;
+      // Descendant counts already include host agents; hostAgents is a subset
+      // breakdown and must not be added again.
+      const evidenceRead = coverage ? coverage.descendants.read : null;
+      const evidenceCreated = coverage ? coverage.descendants.created : null;
+      const evidenceGapped = coverage ? coverage.descendants.gapped : null;
+      // A complete, known, native population with no capture gaps is the only
+      // population that certifies an absent claim as a measured zero and the
+      // only one safe for cross-session grouping. Legacy ledgers without the
+      // evidence record, partial runs, tracker-only runs, skipped lines and
+      // truncated host inventories stay unknown.
+      const comparablePopulation =
+        coverage !== undefined &&
+        coverage.state === "complete" &&
+        coverage.provenance !== undefined &&
+        coverage.provenance !== "not-measured" &&
+        coverage.known &&
+        evidenceMode === "native-files" &&
+        data.coverage === "complete" &&
+        treeState === "complete" &&
+        coverage.partialReasons.length === 0 &&
+        !coverage.captureFailures.truncatedHostInventory &&
+        coverage.captureFailures.skippedLines === 0;
+      const permClaimForRow = (data.claims ?? []).find(
+        (claim) => claim.template === "permission-answers",
+      );
+      const deniedMeasured =
+        denied !== null ||
+        (permClaimForRow !== undefined &&
+          asNumber(permClaimForRow.values.deny) !== null);
+
+      const candidates = data.candidates;
+      const candidatesMeasured =
+        candidates?.filter((candidate) => candidate.provenance === "measured")
+          .length ?? null;
+      const candidatesPartial =
+        candidates?.filter((candidate) => candidate.provenance === "partial")
+          .length ?? null;
+      const candidatesNotMeasured =
+        candidates === undefined
+          ? null
+          : candidates.length -
+            (candidatesMeasured ?? 0) -
+            (candidatesPartial ?? 0);
+      const decisionBasis = data.decisions?.byBasis;
+      const decisionImpact = data.decisions?.byImpact;
+      const decisions =
+        decisionBasis === undefined ||
+        decisionImpact?.high === undefined ||
+        decisionImpact.medium === undefined ||
+        decisionImpact.low === undefined
+          ? null
+          : {
+              byBasis: { ...decisionBasis },
+              byImpact: {
+                high: { ...decisionImpact.high },
+                medium: { ...decisionImpact.medium },
+                low: { ...decisionImpact.low },
+              },
+            };
+
+      const outcomeEvidence = data.outcomeEvidence;
+      const outcomeEvidenceState = outcomeEvidence?.state ?? "unknown";
+      // Declared failed is an agent declaration, never a verified failure. Only
+      // a declared-capture record supports either count; empty/not-measured
+      // records must not surface zeros as outcomes.
+      const declaredFailed =
+        outcomeEvidence !== undefined && outcomeEvidenceState === "declared"
+          ? outcomeEvidence.declared.failed
+          : null;
+      const verificationDeclaredFailed =
+        outcomeEvidence !== undefined && outcomeEvidenceState === "declared"
+          ? outcomeEvidence.verifications.declaredFailed
           : null;
 
       const row: IndexRow = {
@@ -779,42 +1048,41 @@ export async function collectIndex(
         title: data.label ?? null,
         outcome: outcomeData.outcome,
         treeCoverage,
-        decisions:
-          data.decisions?.byBasis && data.decisions.byImpact?.high
-            ? {
-                byBasis: {
-                  rule: data.decisions.byBasis.rule,
-                  defaultPendingReview: data.decisions.byBasis.defaultPendingReview,
-                },
-                byImpact: {
-                  high: { ...data.decisions.byImpact.high },
-                  medium: {
-                    ...(data.decisions.byImpact.medium ?? {
-                      rule: 0,
-                      defaultPendingReview: 0,
-                    }),
-                  },
-                  low: {
-                    ...(data.decisions.byImpact.low ?? {
-                      rule: 0,
-                      defaultPendingReview: 0,
-                    }),
-                  },
-                },
-              }
-            : null,
-        decisionsHighPending: data.decisions?.byImpact?.high?.defaultPendingReview ?? null,
+        evidenceMode,
+        evidenceState,
+        evidenceConfidence,
+        evidenceProvenance,
+        evidenceKnown,
+        evidenceCollection,
+        evidenceRead,
+        evidenceCreated,
+        evidenceGapped,
+        comparablePopulation,
+        versionsState: data.versions?.state ?? "unknown",
+        outcomeEvidenceState,
+        outcomeEvidenceComplete: outcomeEvidence?.complete,
+        declaredFailed,
+        verificationDeclaredFailed,
+        candidatesMeasured,
+        candidatesPartial,
+        candidatesNotMeasured,
+        decisions,
+        decisionsHighPending:
+          data.decisions?.byImpact?.high?.defaultPendingReview ?? null,
         turns,
         costCents,
+        costMeasured: costCents !== null,
         act,
         watch,
         denied,
+        deniedMeasured,
         generations: candidate.generations,
         reportHref,
       };
 
       matchedRows.push(row);
       matchedLedgers.push(data);
+      matchedComparable.push(comparablePopulation);
     }
 
     let totalTurns = 0;
@@ -824,6 +1092,12 @@ export async function collectIndex(
 
     let decisionsMeasuredSessions = 0;
     let decisionsNotMeasuredSessions = 0;
+    let costMeasuredSessions = 0;
+    let costNotMeasuredSessions = 0;
+    let turnsMeasuredSessions = 0;
+    let turnsNotMeasuredSessions = 0;
+    let deniedMeasuredSessions = 0;
+    let deniedNotMeasuredSessions = 0;
     const decisionsByBasis = { rule: 0, defaultPendingReview: 0 };
     const decisionsByImpact = {
       high: { rule: 0, defaultPendingReview: 0 },
@@ -831,10 +1105,25 @@ export async function collectIndex(
       low: { rule: 0, defaultPendingReview: 0 },
     };
     for (const row of matchedRows) {
-      totalTurns += row.turns;
-      totalCostCents += row.costCents;
+      if (row.turns === null) {
+        turnsNotMeasuredSessions += 1;
+      } else {
+        totalTurns += row.turns;
+        turnsMeasuredSessions += 1;
+      }
+      if (row.costCents === null || row.costMeasured === false) {
+        costNotMeasuredSessions += 1;
+      } else {
+        totalCostCents += row.costCents;
+        costMeasuredSessions += 1;
+      }
       totalAct += row.act;
-      totalDenied += row.denied;
+      if (row.denied === null || row.deniedMeasured === false) {
+        deniedNotMeasuredSessions += 1;
+      } else {
+        totalDenied += row.denied;
+        deniedMeasuredSessions += 1;
+      }
       if (row.decisions !== null && row.decisions !== undefined) {
         decisionsMeasuredSessions += 1;
         decisionsByBasis.rule += row.decisions.byBasis.rule;
@@ -860,6 +1149,12 @@ export async function collectIndex(
       decisionsNotMeasuredSessions,
       decisionsByBasis,
       decisionsByImpact,
+      costMeasuredSessions,
+      costNotMeasuredSessions,
+      turnsMeasuredSessions,
+      turnsNotMeasuredSessions,
+      deniedMeasuredSessions,
+      deniedNotMeasuredSessions,
     };
 
     type RecurringStat = {
@@ -869,8 +1164,15 @@ export async function collectIndex(
       actSessions: number;
     };
     const recurringMap = new Map<string, RecurringStat>();
+    let recurringExcludedSessions = 0;
 
-    for (const data of matchedLedgers) {
+    for (const [index, data] of matchedLedgers.entries()) {
+      if (matchedComparable[index] !== true) {
+        // Partial and not-measured populations are not equivalent to complete
+        // ones, so they never join a cross-session repetition count.
+        recurringExcludedSessions += 1;
+        continue;
+      }
       const sessionRules = new Map<
         string,
         { destination: string; hasAct: boolean }
@@ -931,6 +1233,7 @@ export async function collectIndex(
       newestDay,
       unreadable,
       totals,
+      recurringExcludedSessions,
       recurring,
     };
   } catch {
@@ -945,22 +1248,68 @@ export function renderIndexHtml(result: IndexResult): string {
 <p class="meta">${escapeHtml(result.query.since)} to ${escapeHtml(result.query.until)} &middot; Folder: ${escapeHtml(result.query.folder ?? "all")}</p>`;
   parts.push(headerHtml);
 
-  const costFormatted = `${escapeHtml(formatMoney(result.totals.costCents))} est.`;
+  const costNotMeasured = result.totals.costNotMeasuredSessions ?? 0;
+  const costMeasured =
+    result.totals.costMeasuredSessions ??
+    Math.max(0, result.totals.sessions - costNotMeasured);
+  const deniedNotMeasured = result.totals.deniedNotMeasuredSessions ?? 0;
+  const deniedMeasured =
+    result.totals.deniedMeasuredSessions ??
+    Math.max(0, result.totals.sessions - deniedNotMeasured);
+
+  const costValue =
+    costMeasured === 0 && costNotMeasured > 0
+      ? "not measured"
+      : `${escapeHtml(formatMoney(result.totals.costCents))} est.`;
+  const costNote =
+    costNotMeasured === 0
+      ? ""
+      : costMeasured === 0
+        ? `${plural(costNotMeasured, "session")} without usage evidence`
+        : `across ${costMeasured} of ${plural(result.totals.sessions, "session")}; ${costNotMeasured} not measured`;
+  const costSmall =
+    costNote === "" ? "" : `<small>${escapeHtml(costNote)}</small>`;
+
+  const deniedValue =
+    deniedMeasured === 0 && deniedNotMeasured > 0
+      ? "not measured"
+      : String(result.totals.denied);
+  const deniedNote =
+    deniedNotMeasured === 0
+      ? ""
+      : deniedMeasured === 0
+        ? `${plural(deniedNotMeasured, "session")} without permission evidence`
+        : `across ${deniedMeasured} of ${plural(result.totals.sessions, "session")}; ${deniedNotMeasured} not measured`;
+  const deniedSmall =
+    deniedNote === "" ? "" : `<small>${escapeHtml(deniedNote)}</small>`;
   const actClass = result.totals.act > 0 ? " red" : "";
-  const deniedClass = result.totals.denied > 0 ? " red" : "";
+  const deniedClass =
+    deniedMeasured > 0 && result.totals.denied > 0 ? " red" : "";
   const tilesHtml = `<div class="tiles">
 <div class="tile"><span>Sessions</span><b>${result.totals.sessions}</b></div>
-<div class="tile"><span>Estimated cost</span><b>${costFormatted}</b></div>
+<div class="tile"><span>Estimated cost</span><b>${costValue}</b>${costSmall}</div>
 <div class="tile${actClass}"><span>ACT items</span><b>${result.totals.act}</b></div>
-<div class="tile${deniedClass}"><span>Permission denials</span><b>${result.totals.denied}</b></div>
+<div class="tile${deniedClass}"><span>Permission denials</span><b>${escapeHtml(deniedValue)}</b>${deniedSmall}</div>
 </div>`;
   parts.push(tilesHtml);
+  if (costNotMeasured > 0 || deniedNotMeasured > 0) {
+    parts.push(
+      '<p class="hint">Sessions without native session-file coverage are excluded from measured totals; their absent counts are unknown, not zero.</p>',
+    );
+  }
   const measuredDecisionSessions = result.totals.decisionsMeasuredSessions;
   const decisionCoverage =
     measuredDecisionSessions === 0
       ? `Decision totals: not measured (${plural(result.totals.decisionsNotMeasuredSessions, "session")} unmeasured); unrecorded decisions are not counted.`
       : `Agent-declared and unverified decision counts (${measuredDecisionSessions} measured of ${result.totals.sessions} sessions; ${result.totals.decisionsNotMeasuredSessions} unmeasured, excluded): basis rule ${result.totals.decisionsByBasis.rule}, pending-review default ${result.totals.decisionsByBasis.defaultPendingReview}; impact high ${result.totals.decisionsByImpact.high.rule} rule / ${result.totals.decisionsByImpact.high.defaultPendingReview} default, medium ${result.totals.decisionsByImpact.medium.rule} / ${result.totals.decisionsByImpact.medium.defaultPendingReview}, low ${result.totals.decisionsByImpact.low.rule} / ${result.totals.decisionsByImpact.low.defaultPendingReview}.`;
   parts.push(`<p class="hint">${decisionCoverage}</p>`);
+
+  const recurringExcluded = result.recurringExcludedSessions ?? 0;
+  if (recurringExcluded > 0) {
+    parts.push(
+      `<p class="hint">Recurring rules count only comparable complete populations; ${plural(recurringExcluded, "matched session")} excluded as partial or not measured.</p>`,
+    );
+  }
 
   if (result.recurring.length > 0) {
     parts.push(renderRecurringTable(result.recurring, result.totals.sessions));
@@ -1053,7 +1402,7 @@ function renderRecurringTable(
 
   let rowsHtml = "";
   for (const item of sorted) {
-    const ruleLabel = RULE_LABELS[item.rule] ?? "other";
+    const ruleLabel = CANDIDATE_RULE_LABELS[item.rule] ?? "other";
     const destLabel = DESTINATION_LABELS[item.destination] ?? "other";
     const hasAct = item.actSessions > 0;
     const rowClass = hasAct ? "has-act" : "watch-only";
@@ -1101,9 +1450,16 @@ function renderMonthlySections(rows: IndexRow[]): string {
     const isOpen = monthIndex === 0;
     monthIndex++;
 
-    const monthCost = monthRows.reduce((sum, r) => sum + r.costCents, 0);
-    const monthAct = monthRows.reduce((sum, r) => sum + r.act, 0);
-    const summaryText = `${plural(monthRows.length, "session")}, ${formatMoney(monthCost)} est., ${monthAct} ACT`;
+    const monthCost = monthRows
+      .filter((row) => row.costCents !== null && row.costMeasured !== false)
+      .reduce((sum, row) => sum + (row.costCents ?? 0), 0);
+    const monthAct = monthRows.reduce((sum, row) => sum + row.act, 0);
+    const monthUnmeasured = monthRows.filter(
+      (row) => row.costCents === null || row.costMeasured === false,
+    ).length;
+    const monthCostNote =
+      monthUnmeasured > 0 ? ` (${monthUnmeasured} not measured)` : "";
+    const summaryText = `${plural(monthRows.length, "session")}, ${formatMoney(monthCost)} est.${monthCostNote}, ${monthAct} ACT`;
 
     let tableRows = "";
     for (const row of monthRows) {
@@ -1125,9 +1481,17 @@ function renderMonthlySections(rows: IndexRow[]): string {
 
       const branchContent = row.branch !== null ? escapeHtml(row.branch) : "-";
       const treeContent =
-        row.treeCoverage == null || row.treeCoverage.state === "not-measured"
+        row.evidenceState === "not-measured"
           ? "not measured"
-          : `${row.treeCoverage.agentsRead}/${row.treeCoverage.agentsCreated}`;
+          : row.evidenceState !== undefined &&
+              row.evidenceState !== "unknown" &&
+              row.evidenceRead != null &&
+              row.evidenceCreated != null
+            ? `${row.evidenceRead}/${row.evidenceCreated} (${row.evidenceState}, ${row.evidenceConfidence}, ${row.evidenceProvenance}${row.evidenceKnown ? "" : ", inventory unverified"})`
+            : row.treeCoverage == null ||
+                row.treeCoverage.state === "not-measured"
+              ? "not measured"
+              : `${row.treeCoverage.agentsRead}/${row.treeCoverage.agentsCreated} (legacy; tree ${row.treeCoverage.state}; confidence unknown)`;
 
       const rowClass = row.act > 0 ? "has-act" : "no-act";
       const actBadge =
@@ -1139,9 +1503,15 @@ function renderMonthlySections(rows: IndexRow[]): string {
           ? `<span class="badge watch">${row.watch}</span>`
           : '<span class="badge mute">0</span>';
       const deniedBadge =
-        row.denied > 0
-          ? `<span class="badge act">${row.denied}</span>`
-          : '<span class="badge mute">0</span>';
+        row.denied === null || row.deniedMeasured === false
+          ? '<span class="badge mute">not measured</span>'
+          : row.denied > 0
+            ? `<span class="badge act">${row.denied}</span>`
+            : '<span class="badge mute">0</span>';
+      const costContent =
+        row.costCents === null || row.costMeasured === false
+          ? "not measured"
+          : `${formatMoney(row.costCents)} est.`;
       const reportContent =
         row.reportHref !== null
           ? `<a class="open-btn" href="${escapeHtml(row.reportHref)}">Open report</a>`
@@ -1151,7 +1521,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
           ? "not measured"
           : String(row.decisionsHighPending);
 
-      tableRows += `<tr class="${rowClass}"><td class="date">${escapeHtml(row.day)}</td><td class="col-session">${sessionContent}</td><td class="col-folder">${folderContent}</td><td class="col-branch">${branchContent}</td><td class="num">${treeContent}</td><td class="outcome left">${escapeHtml(row.outcome)}</td><td class="money">${escapeHtml(formatMoney(row.costCents))} est.</td><td class="num">${decisionsContent}</td><td class="num">${actBadge}</td><td class="num">${watchBadge}</td><td class="num">${deniedBadge}</td><td class="action">${reportContent}</td></tr>\n`;
+      tableRows += `<tr class="${rowClass}"><td class="date">${escapeHtml(row.day)}</td><td class="col-session">${sessionContent}</td><td class="col-folder">${folderContent}</td><td class="col-branch">${branchContent}</td><td class="num">${treeContent}</td><td class="outcome left">${escapeHtml(row.outcome)}</td><td class="money">${escapeHtml(costContent)}</td><td class="num">${decisionsContent}</td><td class="num">${actBadge}</td><td class="num">${watchBadge}</td><td class="num">${deniedBadge}</td><td class="action">${reportContent}</td></tr>\n`;
     }
 
     sections.push(`<details class="sec"${isOpen ? " open" : ""}>
@@ -1159,7 +1529,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
 <div class="table-wrap">
 <table>
 <thead>
-<tr><th class="date">Date</th><th class="col-session">Session (agent-supplied)</th><th class="col-folder">Folder</th><th class="col-branch">Branch</th><th class="num">Tree read/created</th><th class="outcome left">Outcome</th><th class="money">Cost</th><th class="num">High-impact default pending review</th><th class="num">ACT</th><th class="num">WATCH</th><th class="num">Denied</th><th class="action">Report</th></tr>
+<tr><th class="date">Date</th><th class="col-session">Session (agent-supplied)</th><th class="col-folder">Folder</th><th class="col-branch">Branch</th><th class="num">Tree read/created (evidence)</th><th class="outcome left">Outcome</th><th class="money">Cost</th><th class="num">High-impact default pending review</th><th class="num">ACT</th><th class="num">WATCH</th><th class="num">Denied</th><th class="action">Report</th></tr>
 </thead>
 <tbody>
 ${tableRows}</tbody>

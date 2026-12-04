@@ -14,10 +14,11 @@ import {
 } from "./platform-private";
 
 /**
- * Version 5 adds the separately consented Paseo agent-record roots. Older
- * records still parse, then fail closed with reason "version".
+ * Version 6 adds local agent-declared outcome records written by the
+ * `record_outcome` tool. Older records still parse, then fail closed with
+ * reason "version".
  */
-export const CONSENT_TEXT_VERSION = "5";
+export const CONSENT_TEXT_VERSION = "6";
 
 export const CONSENT_TEXT = `Retrospective collection runs entirely on your local machine.
 Zero model calls and zero network requests are made.
@@ -25,6 +26,7 @@ All report files are stored with owner-only private permissions on disk.
 Transcripts and session events are read only from the explicitly listed source roots.
 Source root and unsupported-store paths are canonicalized (symlinks resolved) before consent, to refuse aliases that would make an unsupported store readable. This uses path metadata only; the check reads no transcript content.
 Agent records are read only from the listed agent-record roots. Four fields of each record are kept: agent id, provider, session id and parent agent id. They are used to find which sessions belong to one run.
+Outcomes recorded through this server's record_outcome tool are stored in the private store as hashed session, check and attempt references with passed or failed status. No command, message, output, label, path or raw session id is stored. The actor comes from the host session environment, not tool arguments. A recorded outcome is an agent declaration: it is not proof that a check passed, not human correction, and not independent approval. Records are read only under this consent and never sent over the network.
 Reports include decisions that agents recorded through this server's record_decision tool, with a short agent-written label. Secrets are removed from labels on a best-effort basis.
 Permission-request records include the requested command or title and its verdict. Command and label secret redaction is best-effort; unusual secrets can remain. Permission command text appears only in the ledger and HTML report, not in the summary or tool response.
 Reports also read commit and file counts from git in each session's working folder, which is outside the listed source roots. Commit messages, file names and file contents are not stored.

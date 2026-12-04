@@ -184,11 +184,237 @@ const storedDecisionsSchema = z
   })
   .nullable();
 
+const VERSION_VALUE = /^[vV]?[0-9][0-9A-Za-z.+_-]{0,63}$/;
+const SKILL_METADATA_ID =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\/[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
+const WORKFLOW_METADATA_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TOOL_METADATA_ID = /^[A-Za-z0-9._:-]{1,48}$/;
+const BOUNDED_REF = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+
+const storedVersionedMetadataSchema = (id: RegExp) =>
+  z.strictObject({
+    id: z.string().regex(id),
+    version: z.string().regex(VERSION_VALUE).nullable(),
+  });
+
+const storedOutcomeEvidenceSchema = z
+  .strictObject({
+    state: z.enum([
+      "not-measured",
+      "measured-empty",
+      "invocation-only",
+      "declared",
+    ]),
+    capture: z
+      .enum(["declared", "invocation-only", "empty", "unavailable"])
+      .nullable(),
+    attempts: count,
+    omitted: count,
+    complete: z.boolean(),
+    declared: z.strictObject({
+      passed: count,
+      failed: count,
+      unknown: count,
+    }),
+    sources: z.strictObject({
+      observed: count,
+      agentDeclaration: count,
+      attributedCorrection: count,
+      unknown: count,
+    }),
+    invocations: z.strictObject({
+      ok: count,
+      error: count,
+      missing: count,
+    }),
+    retries: z.strictObject({
+      total: count,
+      sameCheck: count,
+      differentCheck: count,
+      unresolvedCheck: count,
+    }),
+    verifications: z.strictObject({
+      total: count,
+      separateActor: count,
+      sameActor: count,
+      checkMismatch: count,
+      unresolved: count,
+      declaredPassed: count,
+      declaredFailed: count,
+    }),
+  })
+  .optional();
+
+const storedVersionsSchema = z
+  .strictObject({
+    state: z.enum(["measured", "not-measured"]),
+    collectionMode: z.enum(["native-files", "tracker-only"]),
+    server: z.string().regex(VERSION_VALUE).nullable(),
+    workflows: z
+      .array(storedVersionedMetadataSchema(WORKFLOW_METADATA_ID))
+      .max(64),
+    skills: z.array(storedVersionedMetadataSchema(SKILL_METADATA_ID)).max(64),
+    tools: z.array(storedVersionedMetadataSchema(TOOL_METADATA_ID)).max(64),
+    omitted: count,
+  })
+  .optional();
+
+const storedEvidenceCoverageSchema = z
+  .strictObject({
+    root: z.enum(["unverified-root", "not-applicable"]),
+    confidence: z.enum(["complete", "partial", "not-measured"]),
+    provenance: z.enum([
+      "observed-native",
+      "declared",
+      "inferred",
+      "not-measured",
+    ]),
+    known: z.boolean(),
+    state: z.enum(["complete", "partial", "not-measured"]),
+    descendants: z.strictObject({
+      created: count,
+      read: count,
+      gapped: count,
+      unlinked: count,
+      restricted: count,
+      unavailable: count,
+      missing: count,
+      remote: count,
+    }),
+    hostAgents: z.strictObject({
+      created: count,
+      read: count,
+      gapped: count,
+      source: z.enum(["agent-records", "call-count"]),
+      truncated: z.boolean(),
+    }),
+    collection: z
+      .strictObject({
+        enumeration: z.enum(["complete", "partial", "not-measured"]),
+        selection: z.enum(["host-provided", "explicit-local"]),
+        source: z.enum(["agent-records", "header-links", "call-count", "none"]),
+        expected: count,
+        readable: count,
+        missing: count,
+        restricted: count,
+        unavailable: count,
+        ambiguous: count,
+        truncatedBranches: count,
+      })
+      .optional(),
+    partialReasons: z
+      .array(
+        z.enum([
+          "size-ceiling",
+          "time-ceiling",
+          "unreadable-lines",
+          "unknown-time-exclusions",
+          "inventory-gap",
+          "host-inventory-truncated",
+          "coverage-partial",
+        ]),
+      )
+      .max(8),
+    captureFailures: z.strictObject({
+      restrictedActors: count,
+      unavailableActors: count,
+      missingActors: count,
+      remoteActors: count,
+      unlinkedActors: count,
+      truncatedHostInventory: z.boolean(),
+      skippedLines: count,
+    }),
+  })
+  .optional();
+
+const IMPROVEMENT_RULES = [
+  "guardrail-answers",
+  "cost-concentration",
+  "unguarded-edits",
+  "lookup-misses",
+  "human-intervention",
+  "repeated-permission-requests",
+  "agent-error-concentration",
+  "coverage-gap",
+  "permission-timing-unmeasured",
+  "tracker-not-measured",
+  "failure-run",
+  "decision-review-backlog",
+] as const;
+
+const storedCandidateSchema = z.strictObject({
+  id: z.string().regex(/^[0-9a-f]{16}$/),
+  rule: z.enum(IMPROVEMENT_RULES),
+  level: z.enum(["act", "watch"]),
+  situation: z.strictObject({
+    rule: z.enum(IMPROVEMENT_RULES),
+    values: z.record(
+      z.string().regex(/^[A-Za-z0-9._:-]{1,48}$/),
+      z.number().int(),
+    ),
+    evidence: z.array(z.string().regex(BOUNDED_REF)).max(64),
+    claimIds: z.array(z.string().regex(BOUNDED_REF)).max(16),
+  }),
+  provenance: z.enum(["measured", "partial", "not-measured"]),
+  scope: z.strictObject({
+    evidenceMode: z.enum(["native-files", "tracker-only"]),
+    coverage: z.enum(["complete", "partial"]),
+    treeState: z.enum(["complete", "partial", "not-measured"]),
+    comparable: z.boolean(),
+    key: z.string().regex(/^[A-Za-z0-9._:|-]{1,128}$/),
+  }),
+  prevention: z.enum([
+    "permission-policy-review",
+    "orchestration-routing-review",
+    "guard-required-before-edit",
+    "skill-trigger-review",
+    "clarification-contract-review",
+    "permission-allowlist-review",
+    "agent-route-isolation",
+    "session-linkage-repair",
+    "permission-timestamp-capture",
+    "tracker-session-binding",
+    "tool-setup-review",
+    "decision-review-queue",
+  ]),
+  heldOutCheck: z.enum([
+    "repeated-permission-request",
+    "delegated-cost-share",
+    "unguarded-edit-reproduction",
+    "lookup-keyword-miss",
+    "human-intervention-reduction",
+    "repeated-request-prevention",
+    "agent-error-reproduction",
+    "unread-child-coverage",
+    "permission-latency-measured",
+    "tracker-window-match",
+    "failure-run-recovery",
+    "pending-decision-resolution",
+  ]),
+  observations: z.number().int().positive(),
+  status: z.literal("proposed"),
+  adoption: z.literal("not-authorized"),
+});
+
+const storedCandidatesSchema = z
+  .array(storedCandidateSchema)
+  .max(32)
+  .optional();
+
 /** Strict version-2 fields shared by every stored-ledger reader. */
+const storedOutcomeStoreHealthSchema = z.strictObject({
+  corruptLines: z.number().int().nonnegative(),
+});
 export const storedLedgerV2FieldsSchema = z.strictObject({
   treeCoverage: storedTreeCoverageSchema,
   activity: storedActivitySchema,
   failureRuns: storedFailureRunsSchema,
   time: storedTimeSchema,
   decisions: storedDecisionsSchema,
+  // Additive and optional: version-2 ledgers written before these fields stay readable.
+  evidenceCoverage: storedEvidenceCoverageSchema,
+  versions: storedVersionsSchema,
+  outcomeEvidence: storedOutcomeEvidenceSchema,
+  outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),
+  candidates: storedCandidatesSchema,
 });

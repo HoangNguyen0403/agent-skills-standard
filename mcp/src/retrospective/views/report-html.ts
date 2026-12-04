@@ -1,9 +1,17 @@
-import type { LedgerImprovement } from "../improvements";
+import type { ImprovementCandidate, LedgerImprovement } from "../improvements";
 import type { Claim, Ledger, LedgerAgent } from "../ledger";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
-import { computeRates, type ReportContext, type SessionRates } from "../trend";
 import {
+  computeRates,
+  isComparableTrend,
+  type ReportContext,
+  type SessionRates,
+} from "../trend";
+import {
+  CANDIDATE_HELD_OUT_LABELS,
+  CANDIDATE_PREVENTION_LABELS,
+  CANDIDATE_RULE_LABELS,
   escapeHtml,
   formatMoney,
   formatRate,
@@ -284,8 +292,7 @@ const DECISION_BY_RULE: Record<string, string> = {
     "Decide: check the provider route before the next run?",
   "lookup-misses":
     "Decide: fix the trigger words and file patterns of the skills these lookups missed?",
-  "failure-run":
-    "Decide: inspect and fix the repeated tool failure source?",
+  "failure-run": "Decide: inspect and fix the repeated tool failure source?",
   "decision-review-backlog":
     "Decide: who reviews the agent-declared pending decisions before action?",
 };
@@ -302,7 +309,8 @@ const UNKNOWN_BY_RULE: Record<string, string> = {
   "agent-error-concentration": "the error category behind each stop",
   "lookup-misses": "which file types the empty lookups were for",
   "failure-run": "whether repeated tool failures share a root cause",
-  "decision-review-backlog": "whether a decision is approved or whether the label is accurate",
+  "decision-review-backlog":
+    "whether a decision is approved or whether the label is accurate",
 };
 export function formatTokensCompact(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return "0";
@@ -329,6 +337,17 @@ function countOf(values: Claim["values"] | undefined, key: string): number {
   if (!values) return 0;
   const value = values[key];
   return typeof value === "number" && !Number.isNaN(value) ? value : 0;
+}
+
+/**
+ * Tracker-only runs read no session files, so a missing claim means the signal
+ * was not measured rather than measured at zero.
+ */
+function treeIsUnmeasured(ledger: Ledger): boolean {
+  return (
+    ledger.evidenceMode === "tracker-only" ||
+    ledger.treeCoverage?.state === "not-measured"
+  );
 }
 
 function renderDelegationSegment(ledger: Ledger): string {
@@ -519,9 +538,7 @@ function renderHeader(
 
   metaParts.push(`Coverage: ${escapeHtml(ledger.coverage)}`);
   metaParts.push(`Evidence: ${escapeHtml(evidenceStr)}`);
-  metaParts.push(
-    `Tree: ${escapeHtml(renderDelegationSegment(ledger))}`,
-  );
+  metaParts.push(`Tree: ${escapeHtml(renderDelegationSegment(ledger))}`);
   metaParts.push(`Cutoff: ${escapeHtml(ledger.cutoff)}`);
 
   let titleHtml = "";
@@ -542,7 +559,11 @@ function renderBottomLine(
 ): string {
   const bottomLineParts: string[] = [];
 
-  if (coverageClaim) {
+  if (coverageClaim && treeIsUnmeasured(ledger)) {
+    bottomLineParts.push(
+      "Observed: delegation not measured (tracker only; no session files read).",
+    );
+  } else if (coverageClaim) {
     const created = countOf(coverageClaim.values, "agentsCreated");
     const observed = countOf(coverageClaim.values, "agentsRead");
     const agentsList = ledger.agents ?? [];
@@ -608,10 +629,12 @@ function renderTiles(
   costDriversClaim: Claim | undefined,
   permClaim: Claim | undefined,
 ): string {
+  const unmeasured = treeIsUnmeasured(ledger);
+
   // 1. Estimated cost
   let costTileClass = "";
-  let costTotalFormatted = "$0.00";
-  let costShareText = "none recorded";
+  let costTotalFormatted = unmeasured ? "n/a" : "$0.00";
+  let costShareText = unmeasured ? "not measured" : "none recorded";
 
   if (costDriversClaim) {
     const costCentsMain = countOf(costDriversClaim.values, "costCentsMain");
@@ -630,8 +653,8 @@ function renderTiles(
 
   // 2. Permission response attempts
   let permTileClass = "";
-  let permAnswersFormatted = "0";
-  let permDetailText = "none observed";
+  let permAnswersFormatted = unmeasured ? "n/a" : "0";
+  let permDetailText = unmeasured ? "not measured" : "none observed";
 
   if (permClaim) {
     const answers = countOf(permClaim.values, "answers");
@@ -639,12 +662,7 @@ function renderTiles(
     const other =
       typeof permClaim.values.other === "number"
         ? permClaim.values.other
-        : Math.max(
-            0,
-            answers -
-              countOf(permClaim.values, "allow") -
-              deny,
-          );
+        : Math.max(0, answers - countOf(permClaim.values, "allow") - deny);
     const asks = countOf(permClaim.values, "askCalls");
     permAnswersFormatted = String(answers);
     if (answers === 0) {
@@ -692,7 +710,7 @@ function renderTiles(
   let coverageFormatted = "n/a";
   let coverageDetailText = "not measured";
 
-  if (coverageClaim) {
+  if (coverageClaim && !unmeasured) {
     const created = countOf(coverageClaim.values, "agentsCreated");
     const observed = countOf(coverageClaim.values, "agentsRead");
     const workerLabel =
@@ -833,7 +851,8 @@ function renderManagerImprovementCard(imp: LedgerImprovement): string {
     case "failure-run": {
       title = `${val.runs ?? 0} same-tool failure runs; longest ${val.longest ?? 0}`;
       saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? "an unknown tool"}.`;
-      change = "inspect the tool setup and error category before changing routing";
+      change =
+        "inspect the tool setup and error category before changing routing";
       metric = "longest same-tool error run";
       valueStr = `${val.longest ?? 0}`;
       break;
@@ -841,7 +860,8 @@ function renderManagerImprovementCard(imp: LedgerImprovement): string {
     case "decision-review-backlog": {
       title = `${val.defaultPendingReview ?? 0} agent-declared decisions pending review`;
       saw = `${val.highImpactDefaultPendingReview ?? 0} were marked high impact. These records do not establish authorization.`;
-      change = "review the declared defaults before taking consequential action";
+      change =
+        "review the declared defaults before taking consequential action";
       metric = "high-impact pending decisions";
       valueStr = `${val.highImpactDefaultPendingReview ?? 0}`;
       break;
@@ -902,7 +922,9 @@ function renderMaintainerImprovements(
       const inventoryGaps = imp.values.inventoryGaps ?? 0;
       const unlinkedAgents = imp.values.unlinkedAgents ?? 0;
       const agentsCreated = imp.values.agentsCreated ?? 0;
-      const workerLabel = inventoryKnown ? "declared worker" : "estimated worker";
+      const workerLabel = inventoryKnown
+        ? "declared worker"
+        : "estimated worker";
       const text =
         inventoryGaps > 0
           ? `Declared inventory gap: ${plural(inventoryGaps, "entry unread or unlinked")}; created-agent linkage lower bound: ${unlinkedAgents} of ${agentsCreated} (session-linkage).`
@@ -1094,7 +1116,8 @@ function renderPermissionRequests(
     const basisDescription =
       permissionRequests.requestCountsBasis === "deduplicated-events"
         ? "deduplicated request-count basis"
-        : permissionRequests.requestCountsBasis === "raw-observations-may-duplicate"
+        : permissionRequests.requestCountsBasis ===
+            "raw-observations-may-duplicate"
           ? "raw observation basis (duplicates possible)"
           : "reported request-count basis";
     body += `<p>${plural(answeredWithoutRequest, "unmatched response request-ID entry", "unmatched response request-ID entries")} on the same ${basisDescription}; these do not represent unique unanswered requests.</p>\n`;
@@ -1132,12 +1155,14 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
   const sections: string[] = [];
   if (ledger.activity !== null) {
     const activity = ledger.activity;
-    const attribution = activity.userRows.byAttribution.length > 0
-      ? `<ul>${activity.userRows.byAttribution.map((entry) => `<li>${escapeHtml(entry.key)}: ${entry.count}</li>`).join("")}</ul>`
-      : "<p>No attribution keys recorded.</p>";
-    const stops = activity.stopReasons.length > 0
-      ? `<ul>${activity.stopReasons.map((entry) => `<li>${escapeHtml(entry.reason)}: ${entry.count}</li>`).join("")}</ul>`
-      : "<p>No stop reasons recorded.</p>";
+    const attribution =
+      activity.userRows.byAttribution.length > 0
+        ? `<ul>${activity.userRows.byAttribution.map((entry) => `<li>${escapeHtml(entry.key)}: ${entry.count}</li>`).join("")}</ul>`
+        : "<p>No attribution keys recorded.</p>";
+    const stops =
+      activity.stopReasons.length > 0
+        ? `<ul>${activity.stopReasons.map((entry) => `<li>${escapeHtml(entry.reason)}: ${entry.count}</li>`).join("")}</ul>`
+        : "<p>No stop reasons recorded.</p>";
     const activityRate =
       activity.userRowsPer100TurnsTenths === null
         ? "not measured"
@@ -1149,9 +1174,12 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
     sections.push("<h4>Main-session user rows</h4><p>Not measured.</p>");
   }
   if (ledger.failureRuns !== null) {
-    const rows = ledger.failureRuns.tools.map(
-      (entry) => `<tr><td>${escapeHtml(entry.tool)}</td><td>${entry.runs}</td><td>${entry.longest}</td></tr>`,
-    ).join("");
+    const rows = ledger.failureRuns.tools
+      .map(
+        (entry) =>
+          `<tr><td>${escapeHtml(entry.tool)}</td><td>${entry.runs}</td><td>${entry.longest}</td></tr>`,
+      )
+      .join("");
     const truncationNote = ledger.failureRuns.truncated
       ? " Partial measurement: counts are observed lower bounds."
       : "";
@@ -1161,13 +1189,16 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
   }
   if (ledger.time !== null) {
     const time = ledger.time;
-    const wall = time.wallSeconds === null ? "not measured" : `${time.wallSeconds}s`;
-    const latency = time.permissionLatency === null
-      ? "Not measured: no valid matched request/response pairs."
-      : `${time.permissionLatency.timed} matched pairs; median ${time.permissionLatency.medianSeconds}s; max ${time.permissionLatency.maxSeconds}s.`;
-    const mainTime = time.main === null
-      ? "Main-session idle timing: not measured."
-      : `Main-session idle gaps of at least ${time.main.idleGapMinSeconds}s: ${time.main.idleGaps}, ${time.main.idleSeconds}s total, longest ${time.main.longestGapSeconds}s.`;
+    const wall =
+      time.wallSeconds === null ? "not measured" : `${time.wallSeconds}s`;
+    const latency =
+      time.permissionLatency === null
+        ? "Not measured: no valid matched request/response pairs."
+        : `${time.permissionLatency.timed} matched pairs; median ${time.permissionLatency.medianSeconds}s; max ${time.permissionLatency.maxSeconds}s.`;
+    const mainTime =
+      time.main === null
+        ? "Main-session idle timing: not measured."
+        : `Main-session idle gaps of at least ${time.main.idleGapMinSeconds}s: ${time.main.idleGaps}, ${time.main.idleSeconds}s total, longest ${time.main.longestGapSeconds}s.`;
     sections.push(
       `<h4>Time and waits</h4><p>${wall} wall time. ${mainTime} Permission response latency: ${latency}</p>`,
     );
@@ -1205,12 +1236,17 @@ function renderDecisionRecords(ledger: Ledger): RenderedSection | null {
     };
   }
   const impacts = ["high", "medium", "low"] as const;
-  const rows = impacts.map((impact) => {
-    const count = decisions.byImpact[impact];
-    return `<tr><td>${impact}</td><td>${count.rule}</td><td>${count.defaultPendingReview}</td></tr>`;
-  }).join("");
+  const rows = impacts
+    .map((impact) => {
+      const count = decisions.byImpact[impact];
+      return `<tr><td>${impact}</td><td>${count.rule}</td><td>${count.defaultPendingReview}</td></tr>`;
+    })
+    .join("");
   const refs = decisions.ruleRefs
-    .map((entry) => `<tr><td>${escapeHtml(entry.ref)}</td><td>${entry.count}</td></tr>`)
+    .map(
+      (entry) =>
+        `<tr><td>${escapeHtml(entry.ref)}</td><td>${entry.count}</td></tr>`,
+    )
     .join("");
   const impactRank = { high: 0, medium: 1, low: 2 } as const;
   const pendingItems = [...decisions.items]
@@ -1220,7 +1256,10 @@ function renderDecisionRecords(ledger: Ledger): RenderedSection | null {
         impactRank[a.impact] - impactRank[b.impact] || a.at.localeCompare(b.at),
     )
     .slice(0, 50)
-    .map((item) => `<li><strong>${escapeHtml(item.impact)}</strong>, ${escapeHtml(item.agent)}, ${escapeHtml(item.at)}: ${escapeHtml(item.label)}</li>`)
+    .map(
+      (item) =>
+        `<li><strong>${escapeHtml(item.impact)}</strong>, ${escapeHtml(item.agent)}, ${escapeHtml(item.at)}: ${escapeHtml(item.label)}</li>`,
+    )
     .join("");
   const highPending = decisions.byImpact.high.defaultPendingReview;
   const body = `<p>Agent-declared and unverified records. The tool does not approve actions or prove authorization. ${decisions.total} recorded; ${decisions.irreversible} marked irreversible; ${decisions.rejected} rejected; ${decisions.unconfirmed} unconfirmed.</p>
@@ -1737,6 +1776,417 @@ function renderLookups(
   };
 }
 
+function renderEvidenceCoverage(ledger: Ledger): RenderedSection {
+  const coverage = ledger.evidenceCoverage;
+  const title = "<h3>Evidence coverage</h3>";
+  if (coverage === undefined) {
+    return {
+      html: wrapCollapsed(
+        title,
+        "not measured",
+        "<p>This ledger has no evidence-coverage record (legacy). Counts are unknown, not zero. Capture gaps are not agent-performance findings.</p>",
+        { id: "sec-evidence", open: false },
+      ),
+      nav: { id: "sec-evidence", label: "Evidence", badge: "not measured" },
+    };
+  }
+
+  const root =
+    coverage.root === "unverified-root" ? "unverified" : "not applicable";
+  // Older in-memory coverage records may predate these fields; never pass an
+  // absent value to escapeHtml or present it as measured.
+  const record = coverage as {
+    confidence?: string;
+    provenance?: string;
+  };
+  const confidence = record.confidence ?? "not-measured";
+  const provenance = record.provenance ?? "not-measured";
+  const meta = `<p>State: ${escapeHtml(coverage.state)} &middot; enumeration confidence: ${escapeHtml(confidence)} &middot; provenance: ${escapeHtml(provenance)} &middot; inventory: ${coverage.known ? "known" : "unverified"} &middot; root: ${escapeHtml(root)}</p>`;
+  if (coverage.state === "not-measured") {
+    return {
+      html: wrapCollapsed(
+        title,
+        "not measured",
+        `${meta}<p>Counts are unknown, not zero. Capture gaps are not agent-performance findings.</p>`,
+        { id: "sec-evidence", open: false },
+      ),
+      nav: { id: "sec-evidence", label: "Evidence", badge: "not measured" },
+    };
+  }
+
+  const descendants = coverage.descendants;
+  const host = coverage.hostAgents;
+  const countsTable = `<h4>Root and descendants</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Group</th><th>Created</th><th>Read</th><th>Gapped</th></tr></thead>
+<tbody>
+<tr><td>Descendants (main excluded)</td><td>${descendants.created}</td><td>${descendants.read}</td><td>${descendants.gapped}</td></tr>
+<tr><td>Host agents (${escapeHtml(host.source)})</td><td>${host.created}</td><td>${host.read}</td><td>${host.gapped}</td></tr>
+</tbody>
+</table>
+</div>
+`;
+  const collection = coverage.collection;
+  const collectionTable =
+    collection === undefined
+      ? ""
+      : `<h4>Collection coverage</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Field</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Enumeration</td><td>${escapeHtml(collection.enumeration)}</td></tr>
+<tr><td>Selection</td><td>${escapeHtml(collection.selection)}</td></tr>
+<tr><td>Source</td><td>${escapeHtml(collection.source)}</td></tr>
+<tr><td>Expected</td><td>${collection.expected}</td></tr>
+<tr><td>Readable</td><td>${collection.readable}</td></tr>
+<tr><td>Missing</td><td>${collection.missing}</td></tr>
+<tr><td>Restricted</td><td>${collection.restricted}</td></tr>
+<tr><td>Unavailable</td><td>${collection.unavailable}</td></tr>
+<tr><td>Ambiguous</td><td>${collection.ambiguous}</td></tr>
+<tr><td>Truncated branches</td><td>${collection.truncatedBranches}</td></tr>
+</tbody>
+</table>
+</div>
+`;
+  const reasons =
+    coverage.partialReasons.length > 0
+      ? `<p>Partial reasons: ${escapeHtml(coverage.partialReasons.join(", "))}</p>`
+      : "<p>No partial reasons recorded.</p>";
+  const gaps = coverage.captureFailures;
+  const gapRows = [
+    ["Restricted actors", gaps.restrictedActors],
+    ["Unavailable actors", gaps.unavailableActors],
+    ["Missing actors", gaps.missingActors],
+    ["Remote actors", gaps.remoteActors],
+    [
+      "Unlinked actors",
+      Math.max(
+        0,
+        gaps.unlinkedActors -
+          gaps.restrictedActors -
+          gaps.unavailableActors -
+          gaps.missingActors -
+          gaps.remoteActors,
+      ),
+    ],
+    ["Skipped lines", gaps.skippedLines],
+  ]
+    .map(
+      ([label, value]) =>
+        `<tr><td>${escapeHtml(String(label))}</td><td>${value}</td></tr>`,
+    )
+    .join("\n");
+  const gapsHtml = `<h4>Capture gaps (not agent-performance findings)</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Capture gap</th><th>Count</th></tr></thead>
+<tbody>
+${gapRows}
+<tr><td>Host inventory truncated</td><td>${gaps.truncatedHostInventory ? "yes" : "no"}</td></tr>
+</tbody>
+</table>
+</div>
+`;
+  const headline = `${coverage.state}; ${descendants.read} of ${plural(descendants.created, "descendant")} read`;
+  return {
+    html: wrapCollapsed(
+      title,
+      headline,
+      `${meta}${countsTable}${collectionTable}${reasons}${gapsHtml}`,
+      { id: "sec-evidence", open: coverage.state !== "complete" },
+    ),
+    nav: {
+      id: "sec-evidence",
+      label: "Evidence",
+      badge: coverage.state,
+      alert: coverage.state !== "complete",
+    },
+  };
+}
+
+function renderVersions(ledger: Ledger): RenderedSection {
+  const versions = ledger.versions;
+  const title = "<h3>Versions</h3>";
+  if (versions === undefined || versions.state === "not-measured") {
+    const mode =
+      versions === undefined
+        ? "no version record (legacy)"
+        : `${versions.collectionMode} run without version metadata`;
+    return {
+      html: wrapCollapsed(
+        title,
+        "not measured",
+        `<p>Versions were not measured (${escapeHtml(mode)}). An unknown version is not an absent or zero version.</p>`,
+        { id: "sec-versions", open: false },
+      ),
+      nav: { id: "sec-versions", label: "Versions", badge: "not measured" },
+    };
+  }
+
+  const table = (
+    label: string,
+    entries: ReadonlyArray<{ id: string; version: string | null }>,
+  ): string => {
+    if (entries.length === 0) {
+      return `<h4>${escapeHtml(label)}</h4><p>None measured.</p>`;
+    }
+    const shown = entries.slice(0, 20);
+    const rows = shown
+      .map(
+        (entry) =>
+          `<tr><td>${escapeHtml(entry.id)}</td><td>${entry.version === null ? "unknown" : escapeHtml(entry.version)}</td></tr>`,
+      )
+      .join("\n");
+    const omitted =
+      entries.length > shown.length
+        ? `<p>${entries.length - shown.length} more ${escapeHtml(label.toLowerCase())} entries not shown.</p>`
+        : "";
+    return `<h4>${escapeHtml(label)}</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Id</th><th>Version</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+</div>
+${omitted}`;
+  };
+
+  const omitted =
+    versions.omitted > 0
+      ? `<p>${plural(versions.omitted, "entry", "entries")} omitted for their id or version shape.</p>`
+      : "";
+  const body = `<p>Collection mode: ${escapeHtml(versions.collectionMode)} &middot; server: ${versions.server === null ? "unknown" : escapeHtml(versions.server)}</p>${table("Workflows", versions.workflows)}${table("Skills", versions.skills)}${table("Tools", versions.tools)}${omitted}`;
+  return {
+    html: wrapCollapsed(title, "measured", body, {
+      id: "sec-versions",
+      open: false,
+    }),
+    nav: {
+      id: "sec-versions",
+      label: "Versions",
+      badge: `${versions.workflows.length + versions.skills.length + versions.tools.length}`,
+    },
+  };
+}
+
+function renderCandidates(ledger: Ledger): RenderedSection {
+  const candidates = ledger.candidates as ImprovementCandidate[] | undefined;
+  const evidenceState = ledger.evidenceCoverage?.state;
+  const title = "<h3>Learning candidates</h3>";
+  const note =
+    "Redacted, code-generated candidates; no raw text, commands, messages or paths. Repetition is not approval and nothing is auto-adopted. Only comparable-scope candidates may be grouped across sessions.";
+  if (candidates === undefined) {
+    return {
+      html: wrapCollapsed(
+        title,
+        "not measured",
+        `<p>This ledger has no candidate record (legacy); candidate generation was not measured.</p>`,
+        { id: "sec-candidates", open: false },
+      ),
+      nav: {
+        id: "sec-candidates",
+        label: "Candidates",
+        badge: "not measured",
+      },
+    };
+  }
+  if (candidates.length === 0) {
+    const headline =
+      evidenceState === "not-measured" ? "not measured" : "none measured";
+    return {
+      html: wrapCollapsed(
+        title,
+        headline,
+        `<p>${evidenceState === "not-measured" ? "Candidate generation was not measured for this session." : "No candidates were generated from the measured signals."}</p><p>${note}</p>`,
+        { id: "sec-candidates", open: false },
+      ),
+      nav: { id: "sec-candidates", label: "Candidates", badge: headline },
+    };
+  }
+
+  const rows = candidates
+    .map((candidate) => {
+      const rule = CANDIDATE_RULE_LABELS[candidate.rule] ?? "Other rule";
+      const prevention =
+        CANDIDATE_PREVENTION_LABELS[candidate.prevention] ??
+        "Unnamed prevention";
+      const heldOut =
+        CANDIDATE_HELD_OUT_LABELS[candidate.heldOutCheck] ??
+        "Unnamed held-out check";
+      let level: string;
+      if (candidate.provenance === "measured") {
+        level =
+          candidate.level === "act"
+            ? '<span class="badge act">ACT</span>'
+            : '<span class="badge watch">WATCH</span>';
+      } else if (candidate.provenance === "partial") {
+        level = `<span class="badge mute">${escapeHtml(candidate.level)}, partial evidence</span>`;
+      } else {
+        level = '<span class="badge mute">not measured</span>';
+      }
+      const comparable = candidate.scope.comparable
+        ? '<span class="badge watch">comparable</span>'
+        : '<span class="badge mute">not comparable</span>';
+      return `<tr><td>${escapeHtml(rule)}</td><td>${level}</td><td>${escapeHtml(candidate.provenance)}</td><td>${candidate.observations}</td><td>${comparable}</td><td>${escapeHtml(prevention)}</td><td>${escapeHtml(heldOut)}</td></tr>`;
+    })
+    .join("\n");
+  const measured = candidates.filter(
+    (candidate) => candidate.provenance === "measured",
+  ).length;
+  const partial = candidates.filter(
+    (candidate) => candidate.provenance === "partial",
+  ).length;
+  const notMeasured = candidates.length - measured - partial;
+  const measuredAct = candidates.filter(
+    (candidate) =>
+      candidate.provenance === "measured" && candidate.level === "act",
+  ).length;
+  const body = `<p>${plural(candidates.length, "candidate")} proposed: ${measured} measured, ${partial} partial, ${notMeasured} not measured; ${measuredAct} measured ACT. Status is proposed and adoption is not authorized.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Rule</th><th>Level</th><th>Provenance</th><th>Observations</th><th>Scope</th><th>Prevention</th><th>Held-out check</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+</div>
+<p>${note}</p>`;
+  return {
+    html: wrapCollapsed(
+      title,
+      `${plural(candidates.length, "candidate")}`,
+      body,
+      {
+        id: "sec-candidates",
+        open: measuredAct > 0,
+      },
+    ),
+    nav: {
+      id: "sec-candidates",
+      label: "Candidates",
+      badge: String(candidates.length),
+      alert: measuredAct > 0,
+    },
+  };
+}
+
+function renderOutcomeStoreHealth(ledger: Ledger): RenderedSection | null {
+  const health = ledger.outcomeStoreHealth;
+  if (health == null) return null;
+  const count = health.corruptLines;
+  const body = `<p>Local store health at preparation time: ${count} corrupt lines. This committed-snapshot diagnostic is separate from tree-scoped outcome evidence.</p>`;
+  return {
+    html: wrapCollapsed(
+      "<h3>Local store health at preparation time</h3>",
+      `${count} corrupt lines`,
+      body,
+      { id: "sec-outcome-store-health", open: count > 0 },
+    ),
+    nav: {
+      id: "sec-outcome-store-health",
+      label: "Store health at preparation time",
+      badge: String(count),
+      alert: count > 0,
+    },
+  };
+}
+
+function renderOutcomeEvidence(ledger: Ledger): RenderedSection {
+  const evidence = ledger.outcomeEvidence;
+  const title = "<h3>Outcome evidence</h3>";
+  if (evidence === undefined) {
+    return {
+      html: wrapCollapsed(
+        title,
+        "not measured",
+        "<p>This ledger has no structured outcome record (legacy). Declared outcomes and verifications are unknown, not zero.</p>",
+        { id: "sec-outcome-evidence", open: false },
+      ),
+      nav: {
+        id: "sec-outcome-evidence",
+        label: "Outcome evidence",
+        badge: "not measured",
+      },
+    };
+  }
+  if (evidence.state === "not-measured") {
+    return {
+      html: wrapCollapsed(
+        title,
+        "not measured",
+        `<p>Outcome capture: ${escapeHtml(evidence.capture ?? "unknown")}. Declared outcomes and verifications are unknown, not zero failures.</p>`,
+        { id: "sec-outcome-evidence", open: false },
+      ),
+      nav: {
+        id: "sec-outcome-evidence",
+        label: "Outcome evidence",
+        badge: "not measured",
+      },
+    };
+  }
+
+  const completeness = evidence.complete
+    ? "complete"
+    : `partial; ${plural(evidence.omitted, "record")} omitted`;
+  const meta = `<p>State: ${escapeHtml(evidence.state)} &middot; capture: ${escapeHtml(evidence.capture ?? "unknown")} &middot; ${escapeHtml(completeness)} &middot; attempts: ${evidence.attempts}</p>`;
+  if (evidence.state === "measured-empty") {
+    return {
+      html: wrapCollapsed(
+        title,
+        "measured empty",
+        `${meta}<p>No structured outcome records were captured. This is not evidence of zero failures.</p>`,
+        { id: "sec-outcome-evidence", open: false },
+      ),
+      nav: {
+        id: "sec-outcome-evidence",
+        label: "Outcome evidence",
+        badge: "measured empty",
+      },
+    };
+  }
+
+  const declared = evidence.declared;
+  const sources = evidence.sources;
+  const invocations = evidence.invocations;
+  const retries = evidence.retries;
+  const verifications = evidence.verifications;
+  const declaredTable = `<h4>Declared outcomes</h4>
+<p>Failed is an agent declaration, not a verified failure; unknown is separate.</p>
+<div class="table-wrap"><table><thead><tr><th>Passed</th><th>Failed (declared)</th><th>Unknown</th></tr></thead><tbody><tr><td>${declared.passed}</td><td>${declared.failed}</td><td>${declared.unknown}</td></tr></tbody></table></div>`;
+  const sourcesTable = `<h4>Sources</h4>
+<div class="table-wrap"><table><thead><tr><th>Observed</th><th>Agent declaration</th><th>Attributed correction</th><th>Unknown</th></tr></thead><tbody><tr><td>${sources.observed}</td><td>${sources.agentDeclaration}</td><td>${sources.attributedCorrection}</td><td>${sources.unknown}</td></tr></tbody></table></div>`;
+  const invocationsTable = `<h4>Invocations</h4>
+<p>A successful invocation is not proof its underlying check passed.</p>
+<div class="table-wrap"><table><thead><tr><th>Ok</th><th>Error</th><th>Missing</th></tr></thead><tbody><tr><td>${invocations.ok}</td><td>${invocations.error}</td><td>${invocations.missing}</td></tr></tbody></table></div>`;
+  const retriesTable = `<h4>Retries</h4>
+<div class="table-wrap"><table><thead><tr><th>Total</th><th>Same check</th><th>Different check</th><th>Unresolved check</th></tr></thead><tbody><tr><td>${retries.total}</td><td>${retries.sameCheck}</td><td>${retries.differentCheck}</td><td>${retries.unresolvedCheck}</td></tr></tbody></table></div>`;
+  const verificationsTable = `<h4>Verifications</h4>
+<p>Separate declared actors, same actor, check mismatch, and unresolved checks are reported separately; a separate actor is not proof of independent verification. Declared passed and failed are agent declarations.</p>
+<div class="table-wrap"><table><thead><tr><th>Total</th><th>Separate declared actor</th><th>Same actor</th><th>Check mismatch</th><th>Unresolved</th><th>Declared passed</th><th>Declared failed</th></tr></thead><tbody><tr><td>${verifications.total}</td><td>${verifications.separateActor}</td><td>${verifications.sameActor}</td><td>${verifications.checkMismatch}</td><td>${verifications.unresolved}</td><td>${verifications.declaredPassed}</td><td>${verifications.declaredFailed}</td></tr></tbody></table></div>`;
+
+  const shouldOpen = declared.failed > 0 || verifications.declaredFailed > 0;
+  return {
+    html: wrapCollapsed(
+      title,
+      evidence.state === "declared"
+        ? `${escapeHtml(evidence.state)}; ${declared.failed} declared failed`
+        : `${escapeHtml(evidence.state)}; no declared outcomes`,
+      `${meta}${declaredTable}${sourcesTable}${invocationsTable}${retriesTable}${verificationsTable}`,
+      { id: "sec-outcome-evidence", open: shouldOpen },
+    ),
+    nav: {
+      id: "sec-outcome-evidence",
+      label: "Outcome evidence",
+      badge: evidence.state,
+      alert: shouldOpen,
+    },
+  };
+}
+
 function renderTrend(
   ledger: Ledger,
   context?: ReportContext,
@@ -1746,7 +2196,33 @@ function renderTrend(
   }
 
   const current = computeRates(ledger);
-  const prevList = context.previous.slice(0, 3);
+  const comparable = context.previous.filter((previous) =>
+    isComparableTrend(current, previous),
+  );
+  const skipped = context.previous.length - comparable.length;
+
+  if (comparable.length === 0) {
+    const reason =
+      current.evidenceMode !== "native-files"
+        ? "This session has no native session-file evidence"
+        : "No earlier report recorded the same evidence mode, coverage and tree state as this session";
+    const body = `<p>${escapeHtml(reason)}, so no cross-session rate comparison is made. ${escapeHtml(plural(skipped, "earlier report"))} omitted; their rates are unknown for this session's population, not zero.</p>\n`;
+    return {
+      html: wrapCollapsed(
+        "<h3>Compared with earlier reports for this folder</h3>",
+        "not comparable",
+        body,
+        { id: "sec-trend", open: false },
+      ),
+      nav: {
+        id: "sec-trend",
+        label: "Trend",
+        badge: "not comparable",
+      },
+    };
+  }
+
+  const prevList = comparable.slice(0, 3);
 
   const prevHeaders = prevList
     .map((p) => {
@@ -1835,7 +2311,11 @@ function renderTrend(
     rows += `<tr><td>${escapeHtml(m.label)}</td><td>${escapeHtml(curVal)}</td>${prevVals}</tr>\n`;
   }
 
-  const body = `<p>Earlier reports for the same folder; not necessarily the same task.</p>
+  const skippedNote =
+    skipped > 0
+      ? ` ${plural(skipped, "earlier report")} omitted because its evidence mode, coverage or tree state is not comparable.`
+      : "";
+  const body = `<p>Earlier reports for the same folder; not necessarily the same task. Only reports measured with the same evidence mode and coverage are compared.${skippedNote}</p>
 <div class="table-wrap">
 <table>
 <thead>
@@ -1850,7 +2330,10 @@ ${rows}</tbody>
 </table>
 </div>\n`;
 
-  const headline = `compared with ${plural(prevList.length, "earlier report")}`;
+  const headline =
+    skipped > 0
+      ? `compared with ${prevList.length} of ${plural(context.previous.length, "earlier report")}`
+      : `compared with ${plural(prevList.length, "earlier report")}`;
   return {
     html: wrapCollapsed(
       "<h3>Compared with earlier reports for this folder</h3>",
@@ -1895,8 +2378,7 @@ function renderAgentsTable(
   const displayed = agents.slice(0, 12);
   for (const a of displayed) {
     const trClass = a.label === "main" ? ' class="main"' : "";
-    const activeSpan =
-      a.activeSeconds === null ? "n/a" : `${a.activeSeconds}s`;
+    const activeSpan = a.activeSeconds === null ? "n/a" : `${a.activeSeconds}s`;
     body += `<tr${trClass}><td>${escapeHtml(a.label)}</td><td>${escapeHtml(a.kind)}</td><td>${escapeHtml(a.model)}</td><td>${a.turns}</td><td>${escapeHtml(activeSpan)}</td><td>${escapeHtml(formatMoney(a.costCents))}</td><td>${escapeHtml(formatTokensK(a.cacheReadPerTurn))}</td><td>${a.compactions}</td><td>${a.toolErrors}/${a.toolCalls}</td><td>${a.permissionAnswers}</td></tr>\n`;
   }
 
@@ -2093,8 +2575,13 @@ export function renderReportHtml(
     ),
     renderPermissionFriction(friction),
     renderSessionSignals(ledger),
+    renderEvidenceCoverage(ledger),
+    renderVersions(ledger),
+    renderCandidates(ledger),
     renderDecisionRecords(ledger),
     renderOutcome(vLedger.outcome),
+    renderOutcomeEvidence(ledger),
+    renderOutcomeStoreHealth(ledger),
     renderTimeline(vLedger.days),
     renderCostAndModels(
       vLedger,

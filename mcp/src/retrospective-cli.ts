@@ -56,6 +56,9 @@ export const USAGE = [
   "    only (never read, enumerated, or consented).",
   "  agent-skills-standard-mcp retrospective disable",
   "  agent-skills-standard-mcp retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]",
+  "  agent-skills-standard-mcp retrospective prepare --session <absolute>",
+  "    Selects one native session file inside a consented source root and follows",
+  "    its evidenced descendants. A worker session is refused, never promoted.",
   "  agent-skills-standard-mcp retrospective prepare --manifest <absolute>",
   "    Reads exactly the declared manifest nodes that resolve inside a consented",
   "    source root, then publishes a local summary, ledger and HTML report. A",
@@ -92,6 +95,7 @@ const OPTIONS = {
   until: { type: "string" },
   folder: { type: "string" },
   manifest: { type: "string" },
+  session: { type: "string" },
 } as const;
 
 type ValueKey = keyof typeof OPTIONS;
@@ -109,7 +113,7 @@ const ALLOWED: Record<Command, readonly ValueKey[]> = {
   disable: ["help"],
   "consent-status": ["help"],
   index: ["since", "until", "folder", "help"],
-  prepare: ["manifest", "help"],
+  prepare: ["manifest", "session", "help"],
 };
 
 type TranscriptStoreCandidate = {
@@ -380,12 +384,12 @@ async function resolveAllowedAgentRecordRoots(
 
   const compareRoots = [
     { lexical: storeRoot, canonical: await canonicalOrSelf(storeRoot) },
-    ...await Promise.all(
+    ...(await Promise.all(
       sourceRoots.map(async (root) => ({
         lexical: root,
         canonical: await canonicalOrSelf(root),
       })),
-    ),
+    )),
   ];
   const isWin = platform === "win32";
   for (let index = 0; index < roots.length; index += 1) {
@@ -601,8 +605,20 @@ async function runIndex(values: Values, io: CliIo): Promise<unknown> {
 
 async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
   const manifest = values.manifest;
-  if (typeof manifest !== "string" || manifest.length === 0) {
-    throw new UsageError("--manifest requires an absolute path.");
+  const session = values.session;
+  if (manifest !== undefined && session !== undefined) {
+    throw new UsageError("--manifest and --session are mutually exclusive.");
+  }
+  if (manifest === undefined && session === undefined) {
+    throw new UsageError("--manifest or --session requires an absolute path.");
+  }
+  if (
+    (manifest !== undefined && typeof manifest !== "string") ||
+    (session !== undefined && typeof session !== "string") ||
+    (typeof manifest === "string" && manifest.length === 0) ||
+    (typeof session === "string" && session.length === 0)
+  ) {
+    throw new UsageError("--manifest or --session requires an absolute path.");
   }
 
   const targetPath = consentFilePath(io.env, io.platform, io.home);
@@ -614,7 +630,9 @@ async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
         tracker: new SessionTracker(),
         workspace: process.cwd(),
         consentPath: targetPath,
-        manifestPath: manifest,
+        ...(typeof manifest === "string"
+          ? { manifestPath: manifest }
+          : { sessionPath: session as string }),
       },
       controller.signal,
     );
