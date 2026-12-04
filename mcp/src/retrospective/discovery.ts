@@ -1738,7 +1738,6 @@ async function collectSelectedTree(args: {
         await handle.close().catch(() => undefined);
         if (existing.filePath === filePath) continue;
         if (existing.edge === "root") {
-          ambiguous += 1;
           return { state: "ambiguous-session", candidates: 2 };
         }
         quarantinedSessionIds.add(header.id);
