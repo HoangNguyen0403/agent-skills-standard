@@ -32,7 +32,7 @@ metadata:
 ## 2. Drafting Phase (System of Record)
 
 - **Filesystem**: Ensure `docs/prd/` exists. Write spec to `docs/prd/prd-[slug].md` preserving slug from `docs/brd/brd-[slug].md`; in `brief` mode keep the approved ticket/session record instead of minting a PRD.
-- **Decision First**: Open with the decision brief: changes since approved revision, recommendation, impact if wrong, evidence and limitations, unresolved decision with owner and affected slice, exact approval sought, and independently ready slices. Put scope and requirement detail after it.
+- **Decision First**: Start with a plain-language Product Owner brief, roughly one screen or the workflow's tighter cap. State what changes for users, the recommendation and trade-off, what changed since approval, how success will be checked, and what is verified versus unknown. Name the exact decision, its owner, what it authorizes, and what still needs separate approval. State which work can proceed and which is held, by what, and why. Put IDs, technical detail, and full criteria below; brevity must not cut scope or safeguards.
 - **Templates & References**: Read `references/prd-template.md`. Load `references/requirements-modeling.md` on-demand for scope trees, decision tables, state/lifecycle, change impact, and delivery-mode sizing.
 - **Unknowns Classification**: Carry confirmed evidence (`confirmed(<source>)`) and explicit non-critical assumptions (`assumed(<hypothesis>)`). Blocking decisions (`blocked(<slice>, <owner>, <input>)`) name affected slice, consequence, owner, and required input—no unowned TBD at handoff.
 - **Scope & Traceability**: Assign stable `REQ-*` and `AC-*` IDs mapped to BRD objectives, in the one canonical requirements/AC table. Every in-scope leaf links to REQ/AC or an owned gap (`gap(<id>, <owner>, <input>)`). Define shared rules/functions canonically once; flows reference by ID/name without duplicate definitions.
@@ -45,7 +45,7 @@ metadata:
 ## 3. Verification Checklist (Mandatory)
 
 - [ ] **Delivery Mode**: recorded, separate from `snc_tier`; brief mode has an approval reference and no new formal IDs; sensitive change is extended with design and human gate.
-- [ ] **Decision First**: unresolved decisions and the exact approval sought appear before detail; no approval is implied by a status, filename, or label.
+- [ ] **Decision First**: Can the Product Owner decide without reading the technical detail? For an editorial rewrite, confirm scope, dependencies, requirements/AC IDs, and approval authority are unchanged. Preserve the approved revision and record any later sign-off against the revision it actually covers.
 - [ ] **Functional & Scope**: capabilities classified (in_scope/deferred/excluded)? Omitted capabilities raised for explicit disposition?
 - [ ] **Canonical Definitions**: shared rules/functions defined once; each AC defined once with its owner and single verification lane.
 - [ ] **Traceability**: every AC mapped to `REQ-*` and business objective?
