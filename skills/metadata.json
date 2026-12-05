@@ -881,8 +881,8 @@
       ]
     },
     "product-management": {
-      "version": "1.0.4",
-      "last_updated": "2026-11-11",
+      "version": "1.0.5",
+      "last_updated": "2026-12-05",
       "tag_prefix": "product-management-v",
       "owners": [
         "HoangNguyen0403"
