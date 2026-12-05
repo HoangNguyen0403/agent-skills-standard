@@ -360,6 +360,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Dependency consolidation and build fixes (pending release)**: Merged requested Dependabot patch bumps (#346, including the #345 subset) in one reviewed lockfile and pinned `setup-uv` to v10.4.0. The server TypeScript build config change for TS 6 and the website's post-tag Next.js 16.4.5→16.4.6 update remain pending; the website change contains tests but no application-source edits, and no deployment is claimed.
+- **Product requirements:** When a product owner asks for a shorter PRD, use a standalone plain-language page and link to the engineering appendix. Keep requirements, evidence, and approval boundaries in one place.
 
 ### Added
 
