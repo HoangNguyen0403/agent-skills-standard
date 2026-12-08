@@ -889,9 +889,9 @@
       ],
       "token_metrics": {
         "total_skills": 10,
-        "total_tokens": 14514,
-        "avg_tokens_per_skill": 1451,
-        "largest_skill": "product-requirements (2119 tokens)"
+        "total_tokens": 14613,
+        "avg_tokens_per_skill": 1461,
+        "largest_skill": "product-requirements (2218 tokens)"
       }
     },
     "marketing": {
