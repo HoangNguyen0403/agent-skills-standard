@@ -1175,8 +1175,8 @@ export class ConfigService {
   }
 
   /**
-   * Automatically re-enables skills that were previously excluded if their dependencies
-   * are now present in the project. Scans all categories.
+   * Discovers missing categories. Re-enables excluded skills in existing
+   * categories only when the project explicitly opts into auto mode.
    */
   reconcileDependencies(
     config: SkillConfig,
@@ -1263,8 +1263,8 @@ export class ConfigService {
         continue;
       }
 
-      // Existing category reconciliation
-      if (!category.exclude) continue;
+      // An existing exclusion is indistinguishable from a hand edit.
+      if (config.skills_mode !== 'auto' || !category.exclude) continue;
 
       const currentExclusions = new Set(category.exclude);
       const reenabled: string[] = [];

@@ -153,6 +153,8 @@ ags hooks uninstall              # Deregister the hook (keeps the script file)
 
 The `.skillsrc` file controls everything:
 
+Edit a category's `include` or `exclude`, then run `ags sync`. Keep the lockfile and the pinned ref; the skill must exist at that ref. Sync preserves exclusions by default. Set `skills_mode: auto` if you want dependency detection to re-enable excluded skills, or `skills_mode: explicit` to disable automatic category discovery as well.
+
 ```yaml
 registry: https://github.com/HoangNguyen0403/agent-skills-standard
 agents: [cursor, copilot, claude]

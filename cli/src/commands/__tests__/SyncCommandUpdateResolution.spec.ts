@@ -5,6 +5,7 @@ import inquirer from 'inquirer';
 import * as yaml from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../constants';
+import type { SkillConfig } from '../../models/config';
 import { GitHubTreeItem } from '../../models/types';
 import { ConfigService } from '../../services/ConfigService';
 import { DetectionService } from '../../services/DetectionService';
@@ -407,6 +408,61 @@ describe('SyncCommand version-update resolution refresh', () => {
     }
     await fs.remove(tempDir);
     vi.restoreAllMocks();
+  });
+
+  it('applies hand-edited filters at the same pinned ref with an existing lock', async () => {
+    publishReleases();
+    await writeConfig();
+    const ref = 'nestjs-v1.0.0';
+    const commit = '1'.repeat(40);
+    const security = 'nestjs-security';
+    const caching = 'nestjs-caching';
+    transport.publish(ref, commit, {
+      [`skills/nestjs/${security}/SKILL.md`]: skillMarkdown(security, 'auth'),
+      [`skills/nestjs/${caching}/SKILL.md`]: skillMarkdown(caching, 'cache'),
+    });
+    transport.publishManifest(ref, commit);
+    const configPath = path.join(tempDir, '.skillsrc');
+    const config = {
+      ...((await fs.readJson(configPath)) as SkillConfig),
+      skills_mode: undefined,
+      skills: { nestjs: { ref, include: [security] } },
+    };
+    await fs.writeJson(configPath, config);
+    await fs.writeJson(path.join(tempDir, 'package.json'), {
+      dependencies: { '@nestjs/passport': '1.0.0' },
+    });
+    const installed = (id: string): string =>
+      `.claude/skills/nestjs/${id}/SKILL.md`;
+    expect((await runCommand()).status).toBe('success');
+    expect(await fs.pathExists(installed(security))).toBe(true);
+    const originalLock = await fs.readFile(LOCKFILE_NAME);
+
+    const edited = {
+      ...config,
+      skills: {
+        nestjs: { ref, include: [security, caching], exclude: [security] },
+      },
+    };
+    await fs.writeJson(configPath, edited);
+    expect(await runCommand({ dryRun: true })).toMatchObject({
+      status: 'dry-run',
+      plan: {
+        added: expect.arrayContaining([installed(caching)]),
+        pruned: expect.arrayContaining([installed(security)]),
+      },
+    });
+    expect(await fs.readFile(LOCKFILE_NAME)).toEqual(originalLock);
+
+    expect((await runCommand()).status).toBe('success');
+    expect(await fs.pathExists(installed(security))).toBe(false);
+    expect(await fs.readFile(installed(caching), 'utf8')).toContain('cache');
+    expect((await fs.readJson(configPath)).skills).toEqual(edited.skills);
+    const lock = await fs.readJson(LOCKFILE_NAME);
+    expect(lock.entries[installed(security)]).toBeUndefined();
+    expect(lock.entries[installed(caching)].source).toBe(
+      `skill:nestjs/${caching}@${ref}`,
+    );
   });
 
   it('verifies accepted version updates against the new release manifests and records new provenance', async () => {
