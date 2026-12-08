@@ -5,10 +5,10 @@ yourself and decide what to change. Default behaviour: **zero model calls, zero 
 requests, zero automatic edits** to skills, workflows, memory or configuration.
 
 With the `agent-skills-standard` MCP server registered over stdio and a one-time human opt-in, the
-orchestrator calls `prepare_retrospective`. The server binds its own session file from its own
-recorded tool calls, counts what happened, and publishes `summary.md`, `ledger.json` and
-`report.html` into a private local store. Native discovery writes no manifest. An explicit,
-human-authored `LocalManifest` v1 can instead be supplied to the local CLI
+orchestrator calls `prepare_retrospective`. The server selects the main session from trusted host
+metadata, discovers the permitted local session tree, counts its structured evidence, and publishes
+`summary.md`, `ledger.json` and `report.html` into a private local store. Native discovery does not
+require a manifest. A human-authored `LocalManifest` v1 can instead be supplied to the local CLI
 (`ags retrospective prepare --manifest <absolute>`); it is declared scope, not authenticated host
 inventory.
 
@@ -32,8 +32,8 @@ roots; commit messages, file names, and hashes are never stored); the full table
 > `ags retrospective prepare --manifest` is unreleased source using the same consent, store and verifier.
 > The automatic completion-preparation extension through `get_session_cost` is a separate
 > unreleased source capability tracked in PR #295.
-> This diagnostic-signals plan is also **unreleased source work**: consent version 5 and
-> agent-record flags, ledger version 2, new diagnostic signals, `record_decision`, and the
+> This diagnostic-signals plan is also **unreleased source work**: consent version 6,
+> agent-record flags, local `record_outcome` records, ledger version 2, new diagnostic signals, `record_decision`, and the
 > native secure-ingress package/CI candidate are not part of the released 0.8.1 capability.
 > Darwin arm64/x64 and GNU/Linux glibc arm64/x64 are planned artifact targets; configuration or
 > source does not establish artifact availability, runtime support, release, machine activation, or
@@ -105,10 +105,15 @@ The record is `retrospective-consent.json`: POSIX
 and absolute, else `~/.config/agent-skills-standard/retrospective-consent.json`; on Windows
 `%APPDATA%\agent-skills-standard\retrospective-consent.json`.
 
-Consent text is version `5`. Version 5 permits optional Paseo agent-record roots and records four
+Consent text is version `6`. Version 6 permits optional Paseo agent-record roots, records four
 agent fields only (`id`, `provider`, `persistence.sessionId`, and
-`labels["paseo.parent-agent-id"]`). Existing version 1–4 records are disabled with reason `version`;
-the human must run `ags retrospective enable` again. Consent is not upgraded automatically.
+`labels["paseo.parent-agent-id"]`), and permits local agent-declared outcome records written through
+`record_outcome`. Outcome records keep hashed session, check and attempt references plus a
+passed/failed declaration and optional explicit retry/verification references; no command, message,
+output, label, path or raw identifier is stored. Existing version 1–5 records are disabled with
+reason `version`; the human must run `ags retrospective enable` again. Consent is not upgraded
+automatically.
+
 ### The nudge
 
 `audit_session_compliance` and `get_session_cost` append one fixed paragraph only when all three
@@ -126,15 +131,18 @@ output without this feature.
 | Tool | Arguments | Call it as |
 | --- | --- | --- |
 | `prepare_retrospective` | `title` (optional string, max 200 chars, displayed as "agent-supplied, unverified") | The orchestrator, or an agent with no assignment packet. A worker holding an assignment packet must not call it. Standalone direct invocation requires no prior `get_session_cost` call or active workflow. |
+| `record_outcome` | `check_id`, `attempt_id` (canonical UUID v4), `outcome` (`passed`/`failed`), optional `retry_of` or `verifies` (UUID v4) | The agent that ran the attempt. Declares its own outcome; not proof, human correction, independent approval or a tool-observed verdict. Actor comes from the trusted host session environment. |
 | `get_retrospective_status` | none | Anyone; returns consent state only, from the same fail-closed record. |
 | `prepare_retrospective_index` | `since` (optional YYYY-MM-DD), `until` (optional YYYY-MM-DD), `folder` (optional string, max 120 chars) | Anyone / orchestrator; housekeeping tool to generate `<storeRoot>/index.html` across stored sessions. Does not count toward substantive nudge calls. |
 
-All three are registered on the stdio transport only (`mcp/src/server.ts`), so they are absent from
+These tools are registered on the stdio transport only (`mcp/src/server.ts`), so they are absent from
 the SSE transport and from the HTTP server (`mcp/src/http.ts` pins `transport: "sse"`).
-`prepare_retrospective` finds the caller's own session file by matching the server's own recorded
-tool calls (tool name and receive time) against calls in session files inside the consented source
-roots, with a 250 ms tolerance. A tie, any unreadable, oversized or over-cap candidate, or a nested
-worker file yields `ambiguous-session` or `child-session` — never a guess, and no recency tiebreak.
+`prepare_retrospective` selects its root only from trusted host metadata
+(`PI_SESSION_FILE`, `PI_SESSION_ID`, or a consented Paseo agent record). The explicit CLI
+`--session <absolute path>` option is CLI-only; this MCP tool does not accept it. A title, workspace
+folder or timestamp is never identity. Every source still passes consent-root containment and native
+session-header verification. An ambiguous, unreadable or worker-originated root yields
+`ambiguous-session`, `unavailable-session` or `child-session` — never a guess or recency tiebreak.
 It then aggregates in one bounded streaming pass over a fixed, digest-checked prefix of each file,
 builds a claim ledger of fixed-template observations, and runs a deterministic verifier that must
 pass before publication. Zero model calls, zero network requests. Revoking consent mid-run stops
@@ -175,15 +183,26 @@ the declaration provenance and does not claim complete delegation unless every d
 read.
 
 ### Result states
+Manual preparation without a trusted native selector may use substantive tracker activity and publish an explicitly labelled
+`tracker-only` report. It does not bind native session evidence. With no selector and no substantive tracker activity, it
+returns `unavailable-session`. An empty tracker does not prevent trusted host metadata from binding an archived session.
+Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before tracker fallback.
+An explicit or host-selected source that is absent, cannot be opened, or exceeds candidate limits returns
+`unavailable-session`; conflicting identities, multiple matches or a truncated ID search return
+`ambiguous-session`. Automatic preparation with no selector evidence returns `no-native-evidence`; failed explicit
+or host selection keeps its selector result. Current version-6 consent is required; earlier consent versions fail closed
+and require interactive re-consent.
+
 
 | State | What it tells the operator |
 | --- | --- |
-| `prepared` | A new generation was published; the result carries the coverage, the counts, the artifact id and the three file paths (`summary.md`, `ledger.json`, `report.html`). |
+| `prepared` | A new generation was published; the result carries coverage, counts, artifact id, and paths. Manual preparation without native selection may be explicitly labelled `tracker-only` when tracker activity is substantive. |
 | `already-prepared` | A committed ledger already existed for this session; the result reports those published numbers instead of publishing again. |
-| `disabled` | Consent is off or unreadable (fail-closed); the agent is told to ask the user to run `ags retrospective enable`. |
-| `not-substantive` | The server's tracker recorded no tool calls, typically right after a restart; nothing is published. |
-| `ambiguous-session` | No unique session file could be bound (a tie, or an unreadable, oversized or over-cap candidate); nothing is published, and there is no recency tiebreak. |
+| `disabled` | Consent is missing, outdated or unreadable (fail-closed); current version-6 consent requires interactive `ags retrospective enable`. |
+| `unavailable-session` | An explicit or host-selected source was absent, could not be opened, or exceeded candidate limits; or manual preparation had no selector and no substantive tracker activity. Nothing is published. |
+| `ambiguous-session` | Conflicting identities, multiple matches, or a truncated ID search prevented unique selection. Nothing is published. |
 | `child-session` | The caller's session file belongs to a nested worker; nothing is published, because this tool is orchestrator-only. |
+| `no-native-evidence` | Automatic preparation had no selector evidence to bind a native main; it does not fall back to tracker-only. Failed explicit or host selection returns its selector result instead. |
 | `failed` | The run aborted with a stable code; nothing is published. |
 
 A published result contains only numbers, fixed words, the artifact id and the three file paths. It
@@ -198,9 +217,11 @@ Everything lands in the private store under the consented store root, in a `v2` 
 automatically.
 
 The current v2 store accepts ledger schema versions 1 and 2 without rewriting historical
-generations. Older ledgers may omit `inventory`, `permissionFriction`, and new diagnostic fields;
-missing evidence is not measured, never zero. Earlier two-file generations retain their original
-layout, and v1-format generations remain readable and deletable through the store API.
+generations. Older ledgers may omit `inventory`, `permissionFriction`, `evidenceCoverage`,
+`versions`, `candidates`, and other new diagnostic fields; missing evidence is not measured, never
+zero. The three additive v2 fields are optional in the stored schema, so a ledger written before
+they existed still parses. Earlier two-file generations retain their original layout, and
+v1-format generations remain readable and deletable through the store API.
 Genuinely malformed stored ledgers fail closed with `STORED_LEDGER_INVALID`. Every new run hashes
 an evidence-semantics revision into its checkpoint, so changed counting rules publish a new
 generation instead of joining an old one.
@@ -220,13 +241,51 @@ Each published generation in the v2 store produces **three local artifacts**:
 #### How to read the counts
 
 These distinctions hold across `summary.md`, `report.html` and `ledger.json`. The reports are a
-presentation of the committed ledger; the ledger schema and the meaning of its fields are unchanged.
+presentation of the committed ledger; additive metadata does not change the meaning of existing
+ledger fields.
 
 - **Files read versus worker inventory.** Header evidence coverage and tree coverage describe distinct
   evidence: observed task calls and host-agent records, or create_agent call attempts, do not prove
   successful worker creation. Delegation coverage uses declared worker inventory when known and
   labels fallback counts as estimates otherwise. Known inventory gaps remain explicit; estimates
   cannot distinguish failed spawn attempts from worker sessions outside searched directories.
+- **Root, descendants and capture gaps.** `ledger.evidenceCoverage` separates the root from its
+  descendants: `descendants.created`, `read`, `gapped`, `unlinked`, `restricted`, `unavailable`,
+  `missing` and `remote`, plus host-agent counts and `partialReasons`. `confidence` is the frozen
+  enumeration confidence (`complete`, `partial`, `not-measured`), while `provenance` says how the
+  roster was obtained (`observed-native`, `declared`, `inferred`, `not-measured`). Complete
+  enumeration means every known spawn edge was followed; it does not mean every member was read, so
+  `known:true` can coexist with `readable < expected` and `state:"partial"`. With a frozen
+  `collectionCoverage` projection, `collection` carries `enumeration`, `selection`, `source`,
+  `expected`, `readable`, `missing`, `restricted`, `unavailable`, `ambiguous` and
+  `truncatedBranches`; `descendants.gapped` is `expected - readable`. Without that projection,
+  `gapped` is `created - read` and `unlinked` is the residual gap. `descendants.created/read` mirror
+  `treeCoverage.agentsCreated/agentsRead`.
+  `captureFailures` mirrors those counts and adds truncated host inventory and skipped lines; it is
+  kept separate from agent-performance metrics. A `not-measured` state means its counts are unknown,
+  not zero, and skipped lines force a non-complete state.
+- **Version metadata.** `ledger.versions` reports an allowlisted server/workflow/skill/tool version
+  snapshot and the collection mode. Only version-shaped values and bounded ids are stored; an
+  absent projection yields `state: "not-measured"` and `null`/empty entries. A missing version is
+  unknown, never a measured zero, and arbitrary text is dropped.
+- **Typed outcome evidence.** `ledger.outcomeEvidence` is present only from the separately consented
+  local `record_outcome` store. `state:"not-measured"` means absent or unreadable, not zero failures;
+  `state:"measured-empty"` means the store was read with no matching declaration, also not proof of
+  zero failures. `state:"declared"` counts declared attempts: `failed` is an agent declaration, not
+  a verified failure, and `unknown` stays unknown. Retry and verification links come only from
+  explicit opaque references. A link exists only when the target attempt exists and both records
+  carry the same non-null check reference. `separateActor` is then a structural declared
+  relationship: distinct trusted actor refs with that matching check, not proof of a tool-observed
+  independent verification. `sameActor` stays separate; `checkMismatch` and `unresolved` are legacy
+  buckets and remain zero under the current link rule. Verifier outcomes are reported as
+  `declaredPassed`/`declaredFailed`. `complete:false` means omitted records limited the projection.
+- **Redacted learning candidates.** `ledger.candidates` lists deterministic, code-generated
+  candidates with a stable id, rule, numeric situation values, evidence/claim references, a
+  comparable-scope key (which includes the rule), a fixed prevention code, a held-out-check code,
+  `status: "proposed"` and `adoption: "not-authorized"`. No transcript text, command, path, message
+  or free-form label is carried. Repetition increments `observations`; it is not approval, and
+  preparation never adopts a candidate. Candidates from different `scope.key` populations are not
+  grouped or compared.
 - **Permission response attempts versus requests.** `permission-answers` counts recorded
   `respond_to_permission` tool-call attempts; it does not establish that the host applied a response.
   These attempt totals are separate from request-level counts.
@@ -363,7 +422,11 @@ external URLs, and full HTML escaping:
 #### `ledger.json` claims and evidence
 
 `ledger.json` holds verified facts, claims, day-model cells (up to 50 plus named cells), and committed
-counts. Every numeric claim value is backed by an evidence entry:
+counts. It also carries additive v2 metadata: `evidenceCoverage` (root/descendant enumeration and
+separate capture gaps), `versions` (allowlisted version snapshot or `not-measured`),
+`outcomeEvidence` (counts-only typed outcome projection), and `candidates` (redacted, proposed,
+never adopted). These fields are optional when reading older ledgers.
+Every numeric claim value is backed by an evidence entry:
 
 - Fixed-template claims: `coverage`, `error-stop-exposure`, `skill-usage`, `skill-trigger-timing`,
   `host-skill-reads`, `tool-errors`, `permission-answers`, `cost-drivers`, `routing-order`,
@@ -518,8 +581,11 @@ consent record existed to delete. It needs no terminal, but a human runs it; no 
 Nothing is deleted automatically. Earlier reports remain in the store unless you delete them;
 deleting the store directory removes stored reports.
 
-Reports published before a disable are not deleted, and the first call after a server restart
-makes a new report rather than editing an earlier one.
+Reports published before a disable are not deleted. A server restart resets the in-memory tracker.
+For native session sources, an unchanged evidence checkpoint is not published as a duplicate;
+changed evidence may publish a new immutable generation. Tracker-only collection starts a new
+process window and remains `not-substantive` until that process records tool calls. Preparation
+never rewrites or deletes an existing generation.
 
 ## Bounds you will hit
 
@@ -554,8 +620,9 @@ Failure output never echoes a filesystem or runtime message, a stack trace or fi
 
 ## Triggering a retrospective
 
-- **MCP-native:** the orchestrator calls `prepare_retrospective`. No manifest, no path
-  argument, no host panel. The server binds its own session file or reports why it cannot.
+- **MCP-native:** the orchestrator calls `prepare_retrospective`. No manifest or explicit path
+  argument; the server selects from trusted host metadata and binds the permitted session tree, or
+  reports why it cannot.
 - **Cross-session index:** run `ags retrospective index` from a terminal or invoke `prepare_retrospective_index` via MCP over stdio to regenerate `<storeRoot>/index.html`.
 - **Not part of this change:** the skill, workflow and rule text that would make an agent call
   `prepare_retrospective` on its own. That arrives after a value pilot, so today only this guide

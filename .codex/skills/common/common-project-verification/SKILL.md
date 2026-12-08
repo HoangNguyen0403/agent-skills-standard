@@ -30,6 +30,7 @@ Applies to all project-level verification kits, journey mapping, and maintenance
 - **Guaranteed cleanup and durable evidence**: Capture action, observable state, and side effects. Cleanup terminates run-owned processes only and guarantees evidence retention after success, failure, or doctor refusal.
 - **Scoped freshness**: Dependency or build changes invalidate intersecting journeys. Unrelated proof remains valid with explicit identity basis. Timestamp alone is never freshness.
 - **Discrepancy discipline**: Classify discrepancies as documentation drift, harness failure, or product regression. Never alter application code or weaken criteria during kit maintenance.
+- **Opt-in release regression**: only the exact first-line opener of three backticks followed immediately by `release-regression` declares obligations parsed by `scripts/reconcile/catalog.py`; its structured header accepts column-1 `Release case <ID>` ATX headings and known fields/list items, then closes on an exact three-backtick line. All following Markdown is ignored. The parser rejects malformed opted-in headers and does not discover cases through general Markdown fences or containers. Field and list bullets support `-`, `*`, and `+`. Case tags supplement, never replace, `@AC-n`; QA standards retain scenario and manual case authorship, and completeness needs an independent inventory.
 
 ## Verification Lifecycle
 
@@ -57,6 +58,6 @@ Applies to all project-level verification kits, journey mapping, and maintenance
 
 ## References
 
-- [Kit Contract](references/kit-contract.md) — Discovery, README contract, journey mapping, and resource ownership.
+- [Kit Contract](references/kit-contract.md) — Discovery, README contract, journey mapping, optional release regression cases and parser, and resource ownership.
 - [Maintenance & Freshness](references/maintenance.md) — Proof records, freshness rules, maintenance workflows, and gate integration.
 - **Launch audit**: For medium/high feature scope, follow the four-lane inventory, independent fresh-context, evidence, and fail-closed verdict contract in [Launch Audit](references/launch-audit.md). Never make these lanes mandatory for brief/low-tier work.

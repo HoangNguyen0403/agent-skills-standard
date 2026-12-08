@@ -166,7 +166,7 @@ describe("retrospective readConsent fail-closed behavior", () => {
     });
   });
 
-  it.each(["1", "2", "3", "4"])(
+  it.each(["1", "2", "3", "4", "5"])(
     "returns version for the previous consentTextVersion %s",
     async (version) => {
       const dir = await temporaryDirectory();

@@ -96,7 +96,7 @@ Rules:
 2. Use the order: goal, steps, output template.
 3. Do not pre-fill example data.
 4. Put heavy examples or checklists in `references/`.
-5. Keep requirement naming explicit: BRD-lite (`brainstorm-feature`), PRD (`plan-feature`), SRS/FRS (`design-solution`).
+5. Keep requirement naming explicit: BRD-lite (`sdlc-intake`), PRD (`plan-feature`), SRS/FRS (`design-solution`). `brainstorm` is standalone exploration and produces no BRD-lite or delivery state.
 6. Add to `DEFAULT_WORKFLOWS` only for the standard SDLC spine; add canonical source at `.agents/workflows/<name>.md`.
 7. Core SDLC workflows expose `Runtime Contract`, `Handoff Payload`, `Blocking Questions`, and `Next Workflow`.
 8. Run `pnpm audit:sdlc` after changes.
@@ -105,6 +105,7 @@ Rules:
 11. MCP workflow lookup reads the installed catalog from `.skills-lock.json`; if a lock exists but the catalog metadata is missing, lookup reports `unverified` and asks for a sync instead of falling back to local or native copies.
 12. Cloud operations stay on one entrypoint: `deploy-release` dispatches `setup|deploy|verify|monitor|diagnose|recover` (a genuinely omitted mode defaults to `deploy`) and the keyword-only `common-devops-operations` skill owns the shared MCP preflight, authorization, effect classification and reporting procedure. Provider MCP integrations are optional, consumer-owned setup described in `docs/mcp-integration-guide.md`; never add a provider-specific workflow, auto-install a provider driver or credential, or let guidance text stand in for host/IAM enforcement.
 13. Retiring a workflow ID requires migrating active callers, chaining and audit lists, and stating the explicit consumer configuration update with no forwarding alias. Historical reports, receipts and run records keep the retired ID unchanged; generated exports are regenerated through the normal sync/generation path, never hand-edited.
+14. Every delivery consumer-facing workflow loads `common-decision-discipline` and applies its `§8` continuation contract at entry and every handoff; `evals-run` stays internal-only. Standalone `brainstorm` instead consumes only `common-decision-discipline/references/explore-facilitation.md` so exploration never inherits approval, artifact, or continuation obligations. Keep the normative contract self-contained in the skill body so `get_skill` alone suffices, and never encode continuation as a printed successor name.
 
 ## 5. Cybersecurity packages and governed evolution
 
@@ -154,6 +155,7 @@ Rules:
   `<root>/.agents/workflows` (Antigravity/Kiro). Other agents export workflows to
   their native surfaces; no runtime scanner expansion is performed.
 - JSON routing maps `*.json` to `common` and `product-management`. `product-evidence` matches exclusively `docs/product/*/evidence.json`, while advanced PM skills are strictly keyword-only and never match `package.json` or unrelated JSON files.
+- Unity/C# routing: `*.cs` maps only to `csharp`; Unity is a separate opt-in category. Unity assets match `*.unity`, `*.prefab`, `*.asmdef`, `*.asmref`, `**/Assets/**/*.meta`, and `**/ProjectSettings/ProjectVersion.txt`, and qualified `Unity …` keywords. The `.meta`/`.txt` extension route only consults Unity; its narrow globs reject unpaired `*.meta` and `*.txt` paths. A `.cs` path cannot establish Unity intent, so MCP consumers supply a Unity keyword and no-MCP consumers read `<SKILLS>/unity/_INDEX.md` explicitly. Do not add Unity to the `cs` route.
 
 ## 7. Marketing packages and evidence-led campaign lifecycle
 
@@ -301,7 +303,7 @@ python3 skills/common/common-architecture-diagramming/scripts/render_drawio.py s
 python3 skills/common/common-architecture-diagramming/scripts/export_html.py skills/common/common-architecture-diagramming/assets/fixtures/component.spec.json --output-dir /tmp/component-package/
 ```
 
-Inspect the rendered image in draw.io and open `/tmp/component-package/index.html` locally to visually inspect both light and dark themes at 100% zoom, not only XML or geometry checks. Refresh golden files only after an intentional renderer change (`UPDATE_GOLDEN=1 python3 -m unittest test_fixtures` from the scripts directory), then verify without the update flag. Never acknowledge overwriting a manually edited diagram without first reconciling its semantic changes into the spec. Detailed offline bundle specifications and security boundaries are documented in `skills/common/common-architecture-diagramming/references/offline-export.md`.
+Inspect the rendered image in draw.io and open `/tmp/component-package/index.html` locally to visually inspect both light and dark themes at 100% zoom, not only XML or geometry checks. Confirm the escaped semantic transcript keeps node ids, sublabels, group labels and relationship direction readable with images disabled, at a narrow viewport and in print/PDF projection; split views rather than shrink labels. When mapping an imported source, state selected pages/layers, source-to-spec identities, preserved direction and grouping, and explicit omissions; unresolved items stay listed instead of pruned and no conversion is described as lossless. Refresh golden files only after an intentional renderer change (`UPDATE_GOLDEN=1 python3 -m unittest test_fixtures` from the scripts directory), then verify without the update flag. Never acknowledge overwriting a manually edited diagram without first reconciling its semantic changes into the spec. Detailed offline bundle specifications and security boundaries are documented in `skills/common/common-architecture-diagramming/references/offline-export.md`.
 
 For database query performance and N+1 query amplification changes, run the stdlib Python regression suite and real SQLite smoke fixture:
 
@@ -372,6 +374,12 @@ The public `pnpm generate-indices` command uses the candidate coordinator. Run
 recursion.
 By default, unchanged existing outputs may be checked without creating an
 ownership manifest; differing outputs without trusted ownership are refused.
+Fresh checkouts carry no `.skills-lock.json` manifest, so when the public
+`pnpm calculate-tokens` metrics are stale, synchronize them before guarded
+generation so the owning script reconciles `skills/metadata.json`. That
+synchronization is a prerequisite only: it grants no ownership and does not
+authorize changed aggregates or configurations, and unchanged ownership guards
+still govern every generated aggregate update.
 For declared CLI-managed outputs, `pnpm generate-indices` accepts provenance
 when destination bytes match their recorded ownership digest or equal the
 repository `HEAD` blob, persisting refreshed digests into `.skills-lock.json`
@@ -453,7 +461,7 @@ Host-level actor-scoped tool authorization, task/turn ownership, process managem
 
 We use specialized scripts for releasing components independently:
 
-- `pnpm release-cli`: Bumps `cli/package.json` and updates `CHANGELOG.md`.
+- `pnpm release-cli`: Bumps the CLI version surfaces (`cli/package.json`, `cli/src/index.ts`), regenerates the three tracked `preedit-skill-loader.js` hook copies (`.claude/`, `.github/`, `.codex/`) from the canonical `UNIVERSAL_SKILL_LOADER_JS` template, and updates `CHANGELOG.md`. Version preparation fails closed when the template has no `ags-hook-version` marker; `pnpm exec tsx scripts/release/sync-generated-hooks.cli.ts` repairs stale copies to the version in `cli/package.json` without a release.
 - `pnpm release-all-skills`: Syncs and pushes git tags for newly bumped versions in `skills/metadata.json` (`categories` and `releases`).
 - `pnpm release-server`: Releases the backend component.
 - `pnpm release:manifest --tag <tag> [--out <file>]`: Rebuilds the deterministic `MANIFEST.json` locally for any release tag.

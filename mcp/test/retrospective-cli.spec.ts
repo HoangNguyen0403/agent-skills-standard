@@ -11,7 +11,12 @@ import {
   USAGE,
   type CliIo,
 } from "../src/retrospective-cli";
-import { CONSENT_TEXT, consentFilePath } from "../src/retrospective/consent";
+import {
+  CONSENT_TEXT,
+  CONSENT_TEXT_VERSION,
+  consentFilePath,
+  writeConsent,
+} from "../src/retrospective/consent";
 /**
  * Behavioral tests for the packaged retrospective CLI.
  *
@@ -120,6 +125,13 @@ describe("retrospective CLI usage errors", () => {
     const run = runCli(["disable", "--nope"]);
     expect(run.status).toBe(2);
     expect(run.stdout).toBe("");
+  });
+
+  it("requires exactly one of --manifest or --session for prepare", () => {
+    expect(runCli(["prepare"]).status).toBe(2);
+    expect(
+      runCli(["prepare", "--manifest", "/a", "--session", "/b"]).status,
+    ).toBe(2);
   });
 
   it("exits 2 for a flag that belongs to another command", () => {
@@ -360,8 +372,10 @@ describe("retrospective CLI consent commands", () => {
 
     expect(enabled.code).toBe(0);
     expect(rejected.code).toBe(2);
-    expect(JSON.parse((await runRetrospectiveCli(["consent-status"], io)).stdout)
-      .allowedAgentRecordRoots).toEqual([]);
+    expect(
+      JSON.parse((await runRetrospectiveCli(["consent-status"], io)).stdout)
+        .allowedAgentRecordRoots,
+    ).toEqual([]);
   });
 
   it("proposes the Paseo default only when it is a real directory", async () => {
@@ -955,6 +969,9 @@ describe("retrospective CLI consent commands", () => {
     expect(written).toContain("canonicalized (symlinks resolved)");
     expect(written).toContain("This uses path metadata only");
     expect(written).toContain("the check reads no transcript content");
+    expect(written).toContain("record_outcome");
+    expect(written).toContain("hashed session, check and attempt references");
+    expect(written).toContain("not human correction");
   });
 
   it.skipIf(process.platform === "win32")(
@@ -1166,5 +1183,74 @@ describe("retrospective CLI index", () => {
     expect(typeof parsed.unreadable).toBe("number");
     expect(parsed.since).toBe("2026-10-01");
     expect(parsed.until).toBe("2026-10-31");
+  });
+});
+
+describe("explicit local session selection", () => {
+  it("prepares one selected native session through the CLI entry point", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const store = path.join(root, "store");
+    const config = path.join(root, "config");
+    const workspace = path.join(root, "workspace");
+    await fs.mkdir(sessions, { recursive: true });
+    await fs.mkdir(config, { recursive: true });
+    const sessionFile = path.join(sessions, "selected-0001.jsonl");
+    await fs.writeFile(
+      sessionFile,
+      [
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: "selected-0001",
+          timestamp: "2026-11-01T12:00:00.000Z",
+          cwd: workspace,
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "turn-1",
+          timestamp: "2026-11-01T12:01:00.000Z",
+          message: { role: "assistant", content: "work" },
+        }),
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    const env = { XDG_CONFIG_HOME: config };
+    const platform: NodeJS.Platform = "linux";
+    await writeConsent(
+      {
+        schemaVersion: 1,
+        consentTextVersion: CONSENT_TEXT_VERSION,
+        grantedAt: "2026-11-01T12:00:00.000Z",
+        storeRoot: store,
+        allowedSourceRoots: [sessions],
+        allowedAgentRecordRoots: [],
+        storageRiskAcknowledged: true,
+      },
+      consentFilePath(env, platform, root),
+    );
+    const io: CliIo = {
+      isTTY: false,
+      ask: async () => "",
+      write: () => {},
+      env,
+      platform,
+      home: root,
+    };
+
+    const outcome = await runRetrospectiveCli(
+      ["prepare", "--session", sessionFile],
+      io,
+    );
+    expect(outcome.code).toBe(0);
+    const payload = JSON.parse(outcome.stdout) as {
+      state: string;
+      evidenceMode: string;
+      sessions: number;
+    };
+    expect(payload.state).toBe("prepared");
+    expect(payload.evidenceMode).toBe("native-files");
+    expect(payload.sessions).toBe(1);
   });
 });

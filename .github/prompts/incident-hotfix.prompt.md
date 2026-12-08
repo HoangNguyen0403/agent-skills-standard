@@ -27,6 +27,7 @@ Goal: Stop user-facing harm immediately, then hand off to root-cause discipline 
 
 ## Runtime Contract
 - Use only for production incidents or urgent regressions with active user-facing harm; non-urgent bugs go directly to `dev-fix`.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: incident signal (alert, report, or error spike) plus a proposed mitigation path (rollback, flag, or config revert).
 - Block the mutation — while continuing safe scoped analysis and escalation — when identity is unresolved, organizational authority or an unexpired approval grant is missing, the required MCP capability is absent or disconnected, the grant is expired or revoked, or host enforcement of the approved scope cannot be verified. Never invent an emergency exception, self-approve, broaden a role, or retry an uncertain write without reconciling state.
 - Security-forensic and containment work retains `cyber-triage` authority and custody requirements.
@@ -61,7 +62,7 @@ Goal: Stop user-facing harm immediately, then hand off to root-cause discipline 
 <!-- Emit the record below only for feature-linked work, replacing `feature_status` with the prior evidenced value; omit it when lifecycle is unknown. Choose routing from the actual outcome; a blocked or unstable incident uses `null` and records the pending action in `next_action`. -->
 
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: incident-hotfix, feature_status: partially_implemented, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: dev-fix, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: incident-hotfix, feature_status: "[prior evidenced status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 
 ## Next Workflow
 dev-fix | verify-work | retro-learn

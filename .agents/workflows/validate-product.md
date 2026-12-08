@@ -24,6 +24,7 @@ Goal: Validate prioritized product hypotheses through bounded experiments and pr
 ## Runtime Contract
 
 - Use when critical product hypotheses or assumptions must be tested before committing delivery capacity.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: initiative `slug`, scoped critical `HYP`, primary `MET`, finite bounds, and learning authorization; carry forward parent `operator_profile` (infer per `common-operator-profile` if unstated, never ask).
 - Return BLOCKED only when experiment bounds/stop rules are uncontainable or required host authorization is denied. Missing test execution or runtime packages yields proposal-only output with `missing_evidence`, not BLOCKED.
 
@@ -47,7 +48,7 @@ Goal: Validate prioritized product hypotheses through bounded experiments and pr
 ## Results & Evidence Analysis
 ## Decision Recommendation & Next Steps
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: validate-product, feature_status: requirements_ready, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: plan-feature, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: validate-product, feature_status: "[carried from parent handoff]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 ## Next Workflow
 plan-feature | implementation-readiness | discover-product | retro-learn | validate-product
 ## Cost Report

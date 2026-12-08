@@ -23,6 +23,9 @@ import {
   type PermissionRequestTally,
 } from "../src/retrospective/ledger";
 import { MAX_COMMAND_CHARS } from "../src/retrospective/permission-requests";
+import type { CoverageInventory } from "../src/retrospective/contracts";
+import { storedLedgerV2FieldsSchema } from "../src/retrospective/ledger-v2";
+import type { OutcomeEvidence } from "../src/retrospective/outcome-evidence";
 import type { SkillUsageSnapshot } from "../src/services/SessionTracker";
 
 function createZeroLookups(): LookupStats {
@@ -248,6 +251,51 @@ const DEFAULT_INPUT: LedgerInput = {
   outcome: { source: "unavailable", reason: "not-measured" },
 };
 
+function outcomeEvidenceFixture(
+  overrides: Partial<OutcomeEvidence> = {},
+): OutcomeEvidence {
+  return {
+    revision: "outcome-evidence-v1",
+    treeRef: "tree-ref-1",
+    capture: "declared",
+    attempts: [
+      {
+        attemptRef: "attempt-1",
+        actorRef: "actor-1",
+        checkRef: "check-1",
+        retryOf: null,
+        verifies: null,
+        source: "agent-declaration",
+        invocation: "missing",
+        outcome: "failed",
+      },
+      {
+        attemptRef: "attempt-2",
+        actorRef: "actor-2",
+        checkRef: "check-1",
+        retryOf: "attempt-1",
+        verifies: null,
+        source: "agent-declaration",
+        invocation: "missing",
+        outcome: "passed",
+      },
+      {
+        attemptRef: "attempt-3",
+        actorRef: "actor-2",
+        checkRef: "check-1",
+        retryOf: null,
+        verifies: "attempt-1",
+        source: "agent-declaration",
+        invocation: "missing",
+        outcome: "passed",
+      },
+    ],
+    invocationCounts: { ok: 0, error: 0, missing: 0 },
+    omitted: 0,
+    ...overrides,
+  };
+}
+
 /** Tree with two measured sessions; the main session made three skill lookups. */
 function skillTree(overrides: Partial<TreeAggregate> = {}): TreeAggregate {
   return createTreeFixture({
@@ -357,7 +405,6 @@ function skillUsageFixture(
 }
 
 describe("retrospective ledger", () => {
-
   it("separates observed task and host creation calls in tree coverage", () => {
     const input: LedgerInput = {
       ...DEFAULT_INPUT,
@@ -448,6 +495,635 @@ describe("retrospective ledger", () => {
     });
     expect(independentDeficits.treeCoverage.unlinked).toBe(1);
     expect(independentDeficits.treeCoverage.state).toBe("partial");
+  });
+
+  it("reports root and descendant coverage with capture gaps separate from agent performance", () => {
+    const inventory: CoverageInventory = {
+      provenance: "declared-user",
+      known: true,
+      expected: 3,
+      linked: 2,
+      read: 1,
+      missing: 1,
+      restricted: 1,
+      unavailable: 0,
+      remote: 0,
+      unlinked: 0,
+      actors: [
+        {
+          label: "main",
+          parentLabel: null,
+          disposition: "local-allowed",
+          state: "read",
+          token: "aaaaaaaa",
+          turns: 10,
+        },
+        {
+          label: "child-missing",
+          parentLabel: "main",
+          disposition: "unavailable",
+          state: "missing",
+          token: "bbbbbbbb",
+          turns: null,
+        },
+        {
+          label: "child-restricted",
+          parentLabel: "main",
+          disposition: "restricted",
+          state: "restricted",
+          token: "cccccccc",
+          turns: null,
+        },
+      ],
+    };
+    const input: LedgerInput = {
+      ...DEFAULT_INPUT,
+      inventory,
+      treeCoverage: {
+        task: { created: 2, read: 0 },
+        hostAgents: {
+          created: 1,
+          read: 0,
+          source: "agent-records",
+          truncated: false,
+        },
+      },
+    };
+    const ledger = buildLedger(input);
+
+    expect(ledger.evidenceCoverage).toEqual({
+      root: "unverified-root",
+      confidence: "complete",
+      provenance: "declared",
+      known: true,
+      state: "partial",
+      descendants: {
+        created: 3,
+        read: 0,
+        gapped: 3,
+        unlinked: 1,
+        restricted: 1,
+        unavailable: 0,
+        missing: 1,
+        remote: 0,
+      },
+      hostAgents: {
+        created: 1,
+        read: 0,
+        gapped: 1,
+        source: "agent-records",
+        truncated: false,
+      },
+      partialReasons: ["inventory-gap"],
+      captureFailures: {
+        restrictedActors: 1,
+        unavailableActors: 0,
+        missingActors: 1,
+        remoteActors: 0,
+        unlinkedActors: 1,
+        truncatedHostInventory: false,
+        skippedLines: 0,
+      },
+    });
+    // Capture categories are disjoint and mirror the descendant counts.
+    expect(ledger.evidenceCoverage!.captureFailures.restrictedActors).toBe(
+      ledger.evidenceCoverage!.descendants.restricted,
+    );
+    expect(ledger.evidenceCoverage!.captureFailures.missingActors).toBe(
+      ledger.evidenceCoverage!.descendants.missing,
+    );
+    expect(ledger.evidenceCoverage!.captureFailures.unlinkedActors).toBe(
+      ledger.evidenceCoverage!.descendants.unlinked,
+    );
+    const captureBreakdown =
+      ledger.evidenceCoverage!.descendants.restricted +
+      ledger.evidenceCoverage!.descendants.unavailable +
+      ledger.evidenceCoverage!.descendants.missing +
+      ledger.evidenceCoverage!.descendants.remote +
+      ledger.evidenceCoverage!.descendants.unlinked;
+    expect(captureBreakdown).toBeLessThanOrEqual(
+      ledger.evidenceCoverage!.descendants.gapped,
+    );
+    // Capture gaps are not agent performance: agent rows still come from measured sessions.
+    expect(ledger.agents).toHaveLength(2);
+    expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+    expect(
+      verifyLedger(
+        {
+          ...ledger,
+          evidenceCoverage: {
+            ...ledger.evidenceCoverage!,
+            captureFailures: {
+              ...ledger.evidenceCoverage!.captureFailures,
+              missingActors: 0,
+            },
+          },
+        },
+        input,
+      ).ok,
+    ).toBe(false);
+
+    const complete = buildLedger({
+      ...DEFAULT_INPUT,
+      inventory: {
+        provenance: "declared-user",
+        known: true,
+        expected: 1,
+        linked: 1,
+        read: 1,
+        missing: 0,
+        restricted: 0,
+        unavailable: 0,
+        remote: 0,
+        unlinked: 0,
+        actors: [
+          {
+            label: "main",
+            parentLabel: null,
+            disposition: "local-allowed",
+            state: "read",
+            token: "aaaaaaaa",
+            turns: 10,
+          },
+        ],
+      },
+      agentsCreated: 0,
+      sessionsLinked: 0,
+      unlinkedAgents: 0,
+      treeCoverage: {
+        task: { created: 0, read: 0 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+    });
+    expect(complete.evidenceCoverage).toMatchObject({
+      confidence: "complete",
+      provenance: "declared",
+      known: true,
+      state: "complete",
+      descendants: { created: 0, read: 0, gapped: 0 },
+      partialReasons: [],
+      captureFailures: { skippedLines: 0 },
+    });
+  });
+
+  it("treats skipped lines as a capture failure, never a complete state", () => {
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: {
+        ...DEFAULT_INPUT.tree!,
+        skippedLines: 3,
+      },
+    });
+    expect(ledger.evidenceCoverage).toMatchObject({
+      state: "partial",
+      captureFailures: { skippedLines: 3 },
+    });
+    expect(ledger.evidenceCoverage?.partialReasons).toContain(
+      "unreadable-lines",
+    );
+  });
+
+  it("projects frozen collection coverage without equating complete enumeration with full reads", () => {
+    const input: LedgerInput = {
+      ...DEFAULT_INPUT,
+      unlinkedAgents: 0,
+      agentsCreated: 1,
+      sessionsLinked: 1,
+      treeCoverage: {
+        task: { created: 1, read: 0 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "agent-records",
+          truncated: false,
+        },
+      },
+      collectionCoverage: {
+        enumeration: "complete",
+        expected: 2,
+        readable: 1,
+        missing: 1,
+        restricted: 0,
+        unavailable: 0,
+        ambiguous: 0,
+        truncatedBranches: 0,
+        source: "agent-records",
+        selection: "host-provided",
+      },
+      inventory: {
+        provenance: "observed-native",
+        known: true,
+        expected: 2,
+        linked: 1,
+        read: 1,
+        missing: 1,
+        restricted: 0,
+        unavailable: 0,
+        remote: 0,
+        unlinked: 0,
+        actors: [],
+      },
+    };
+    const ledger = buildLedger(input);
+
+    expect(ledger.coverage).toBe("partial");
+    expect(ledger.evidenceCoverage).toMatchObject({
+      confidence: "complete",
+      provenance: "observed-native",
+      known: true,
+      state: "partial",
+      descendants: {
+        created: 1,
+        read: 0,
+        gapped: 1,
+        missing: 1,
+        unlinked: 0,
+      },
+      collection: {
+        enumeration: "complete",
+        selection: "host-provided",
+        source: "agent-records",
+        expected: 2,
+        readable: 1,
+        missing: 1,
+        restricted: 0,
+        unavailable: 0,
+        ambiguous: 0,
+        truncatedBranches: 0,
+      },
+    });
+    expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+  });
+
+  it("keeps tracker-only coverage not-measured and emits no child-outcome lesson", () => {
+    const trackerOnly = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: null,
+      mainSessionId: null,
+      evidenceMode: "tracker-only",
+      rootVerification: "not-applicable",
+      agentsCreated: 0,
+      sessionsLinked: 0,
+      unlinkedAgents: 0,
+    });
+    expect(trackerOnly.evidenceCoverage).toMatchObject({
+      root: "not-applicable",
+      confidence: "not-measured",
+      provenance: "not-measured",
+      known: false,
+      state: "not-measured",
+      descendants: { created: 0, read: 0, gapped: 0, unlinked: 0 },
+    });
+
+    const inventory: CoverageInventory = {
+      provenance: "declared-host",
+      known: true,
+      expected: 2,
+      linked: 1,
+      read: 1,
+      missing: 1,
+      restricted: 0,
+      unavailable: 0,
+      remote: 0,
+      unlinked: 0,
+      actors: [
+        {
+          label: "main",
+          parentLabel: null,
+          disposition: "local-allowed",
+          state: "read",
+          token: "aaaaaaaa",
+          turns: 10,
+        },
+        {
+          label: "child-unread",
+          parentLabel: "main",
+          disposition: "unavailable",
+          state: "missing",
+          token: "bbbbbbbb",
+          turns: null,
+        },
+      ],
+    };
+    const inaccessibleChild = buildLedger({
+      ...DEFAULT_INPUT,
+      inventory,
+      treeCoverage: {
+        task: { created: 1, read: 0 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+      // A parent that created a child cannot read its file, so only the parent
+      // session is in the measured tree.
+      tree: {
+        ...DEFAULT_INPUT.tree!,
+        sessions: 1,
+        nodes: [createNodeUsage(0)],
+        skillLoad: {
+          nodes: [
+            {
+              ordinal: 0,
+              isMain: true,
+              measured: true,
+              skillLoadCalls: 0,
+              callsBeforeFirstSkillLoad: null,
+              hostSkillReadCalls: 0,
+              callsBeforeFirstSkillAccess: null,
+            },
+          ],
+          omittedNodes: 0,
+        },
+      },
+      unlinkedAgents: 0,
+      agentsCreated: 1,
+      sessionsLinked: 1,
+    });
+    expect(inaccessibleChild.evidenceCoverage).toMatchObject({
+      known: true,
+      state: "partial",
+      descendants: { created: 1, read: 0, gapped: 1, missing: 1 },
+    });
+    expect(inaccessibleChild.treeCoverage.unlinked).toBe(0);
+    // The child has no measured outcome and must not produce a behavioral lesson.
+    expect(inaccessibleChild.agents).toHaveLength(1);
+    expect(
+      inaccessibleChild.candidates?.some(
+        (candidate) =>
+          candidate.rule === "agent-error-concentration" ||
+          candidate.rule === "failure-run",
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts only allowlisted version metadata and never leaks private values", () => {
+    const input: LedgerInput = {
+      ...DEFAULT_INPUT,
+      versions: {
+        server: "1.2.3",
+        skills: [
+          { id: "typescript/typescript-language", version: "1.0.0" },
+          { id: "PRIVATE_SECRET_PAYLOAD", version: "2.0.0" },
+        ],
+        workflows: [{ id: "dev-fix", version: null }],
+        tools: [
+          { id: "read", version: "2.0" },
+          { id: "write", version: "private text" },
+        ],
+      },
+    };
+    const ledger = buildLedger(input);
+
+    expect(ledger.versions).toEqual({
+      state: "measured",
+      collectionMode: "native-files",
+      server: "1.2.3",
+      workflows: [{ id: "dev-fix", version: null }],
+      skills: [{ id: "typescript/typescript-language", version: "1.0.0" }],
+      tools: [
+        { id: "read", version: "2.0" },
+        { id: "write", version: null },
+      ],
+      omitted: 2,
+    });
+    expect(JSON.stringify(ledger)).not.toContain("PRIVATE_SECRET_PAYLOAD");
+    expect(JSON.stringify(ledger)).not.toContain("private text");
+
+    const unmeasured = buildLedger(DEFAULT_INPUT);
+    expect(unmeasured.versions).toMatchObject({
+      state: "not-measured",
+      server: null,
+      workflows: [],
+      skills: [],
+      tools: [],
+    });
+  });
+
+  it("emits redacted proposed candidates without adoption", () => {
+    const ledger = buildLedger(DEFAULT_INPUT);
+    expect(ledger.evidenceCoverage).toMatchObject({
+      state: "partial",
+      descendants: { created: 4, read: 3, gapped: 1, unlinked: 1 },
+    });
+    const candidate = ledger.candidates?.find(
+      (entry) => entry.rule === "coverage-gap",
+    );
+    expect(candidate).toMatchObject({
+      rule: "coverage-gap",
+      prevention: "session-linkage-repair",
+      heldOutCheck: "unread-child-coverage",
+      status: "proposed",
+      adoption: "not-authorized",
+      observations: 1,
+      provenance: "partial",
+    });
+    expect(candidate?.scope.comparable).toBe(false);
+    expect(candidate?.scope.key).toBe(
+      "native-files|complete|partial|not-comparable|coverage-gap",
+    );
+    expect(candidate?.situation.values).toEqual({
+      agentsCreated: 4,
+      unlinkedAgents: 1,
+    });
+    expect(JSON.stringify(ledger.candidates)).not.toMatch(/[\u0000-\u001f]/);
+  });
+
+  it("keeps pre-additive version-2 stored ledgers readable and rejects unsafe additive values", () => {
+    const base = buildLedger(DEFAULT_INPUT);
+    const legacy = {
+      treeCoverage: base.treeCoverage,
+      activity: null,
+      failureRuns: null,
+      time: null,
+      decisions: null,
+    };
+    expect(storedLedgerV2FieldsSchema.safeParse(legacy).success).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...legacy,
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: "private text",
+          workflows: [],
+          skills: [],
+          tools: [],
+          omitted: 0,
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("projects declared outcomes and explicit links without inventing failure counts", () => {
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      outcomeEvidence: outcomeEvidenceFixture(),
+    });
+    expect(ledger.outcomeEvidence).toEqual({
+      state: "declared",
+      capture: "declared",
+      attempts: 3,
+      omitted: 0,
+      complete: true,
+      declared: { passed: 2, failed: 1, unknown: 0 },
+      sources: {
+        observed: 0,
+        agentDeclaration: 3,
+        attributedCorrection: 0,
+        unknown: 0,
+      },
+      invocations: { ok: 0, error: 0, missing: 0 },
+      retries: {
+        total: 1,
+        sameCheck: 1,
+        differentCheck: 0,
+        unresolvedCheck: 0,
+      },
+      verifications: {
+        total: 1,
+        separateActor: 1,
+        sameActor: 0,
+        checkMismatch: 0,
+        unresolved: 0,
+        declaredPassed: 1,
+        declaredFailed: 0,
+      },
+    });
+
+    const empty = buildLedger({
+      ...DEFAULT_INPUT,
+      outcomeEvidence: outcomeEvidenceFixture({
+        capture: "empty",
+        attempts: [],
+      }),
+    });
+    expect(empty.outcomeEvidence).toMatchObject({
+      state: "measured-empty",
+      capture: "empty",
+      attempts: 0,
+      complete: true,
+      declared: { passed: 0, failed: 0, unknown: 0 },
+    });
+
+    const unavailable = buildLedger({
+      ...DEFAULT_INPUT,
+      outcomeEvidence: outcomeEvidenceFixture({
+        capture: "unavailable",
+        attempts: [],
+      }),
+    });
+    expect(unavailable.outcomeEvidence).toMatchObject({
+      state: "not-measured",
+      capture: "unavailable",
+      complete: false,
+    });
+
+    const partial = buildLedger({
+      ...DEFAULT_INPUT,
+      outcomeEvidence: outcomeEvidenceFixture({ omitted: 2 }),
+    });
+    expect(partial.outcomeEvidence).toMatchObject({
+      state: "declared",
+      omitted: 2,
+      complete: false,
+    });
+    const corruptStore = buildLedger({
+      ...DEFAULT_INPUT,
+      outcomeEvidence: outcomeEvidenceFixture(),
+      outcomeStoreHealth: { corruptLines: 2 },
+    });
+    expect(corruptStore.outcomeEvidence).toMatchObject({ complete: true });
+    expect(corruptStore.outcomeStoreHealth).toEqual({ corruptLines: 2 });
+
+    expect(buildLedger(DEFAULT_INPUT).outcomeEvidence).toMatchObject({
+      state: "not-measured",
+      capture: null,
+    });
+    expect(
+      buildLedger({
+        ...DEFAULT_INPUT,
+        tree: null,
+        mainSessionId: null,
+        evidenceMode: "tracker-only",
+        rootVerification: "not-applicable",
+        outcomeEvidence: null,
+      }).outcomeEvidence,
+    ).toMatchObject({ state: "not-measured", capture: null });
+    expect(
+      verifyLedger(
+        {
+          ...ledger,
+          outcomeEvidence: {
+            ...ledger.outcomeEvidence!,
+            attempts: 4,
+          },
+        },
+        {
+          ...DEFAULT_INPUT,
+          outcomeEvidence: outcomeEvidenceFixture(),
+        },
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("does not link verification on mismatched or unknown checks or absent targets", () => {
+    const target = outcomeEvidenceFixture().attempts[0]!;
+    const verifier = (
+      overrides: Partial<OutcomeEvidence["attempts"][number]> = {},
+    ): OutcomeEvidence["attempts"][number] => ({
+      attemptRef: "attempt-verifier",
+      actorRef: "actor-2",
+      checkRef: "check-1",
+      retryOf: null,
+      verifies: "attempt-1",
+      source: "agent-declaration",
+      invocation: "missing",
+      outcome: "passed",
+      ...overrides,
+    });
+    const projections: Array<{
+      name: string;
+      attempt: OutcomeEvidence["attempts"][number];
+    }> = [
+      {
+        name: "mismatched check",
+        attempt: verifier({ checkRef: "check-2" }),
+      },
+      {
+        name: "unknown verifier check",
+        attempt: verifier({ checkRef: null }),
+      },
+      {
+        name: "absent target",
+        attempt: verifier({ verifies: "attempt-missing" }),
+      },
+    ];
+
+    for (const { attempt } of projections) {
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        outcomeEvidence: outcomeEvidenceFixture({
+          attempts: [target, attempt],
+        }),
+      });
+      expect(ledger.outcomeEvidence?.verifications).toEqual({
+        total: 0,
+        separateActor: 0,
+        sameActor: 0,
+        checkMismatch: 0,
+        unresolved: 0,
+        declaredPassed: 0,
+        declaredFailed: 0,
+      });
+    }
   });
 
   it("builds expected claims, counts, and evidence ids from a two-model fixture", () => {
@@ -546,7 +1222,6 @@ describe("retrospective ledger", () => {
       },
     ]);
     expect(ledger.otherAgents).toBeNull();
-
 
     const coverageClaim = claimFor(ledger.claims, "coverage");
     expect(coverageClaim.template).toBe("coverage");
@@ -1050,7 +1725,8 @@ describe("retrospective ledger", () => {
     };
 
     const ledger = buildLedger(input);
-    const topCell = claimFor(ledger.claims, "error-stop-exposure").values.topCell;
+    const topCell = claimFor(ledger.claims, "error-stop-exposure").values
+      .topCell;
     expect(topCell).toBe("2026-10-01|model-qualifying");
 
     const allLowTurnsInput: LedgerInput = {
@@ -1078,9 +1754,7 @@ describe("retrospective ledger", () => {
     expect(allLowErrorClaim.values.topCellErrorStops).toBeUndefined();
     expect(allLowErrorClaim.values.topCellTurns).toBeUndefined();
     // No eligible top cell, but the 2 error stops still name a busiest cell.
-    expect(allLowErrorClaim.values.busiestCell).toBe(
-      "2026-10-01|model-low",
-    );
+    expect(allLowErrorClaim.values.busiestCell).toBe("2026-10-01|model-low");
     expect(allLowErrorClaim.supporting).toEqual([
       "agg:tree:errorStops",
       "agg:tree:assistantTurns",
@@ -1117,10 +1791,7 @@ describe("retrospective ledger", () => {
     expect(ledger.session).toBeNull();
     expect(ledger.cells).toEqual([]);
     const coverageClaim = claimFor(ledger.claims, "coverage");
-    const delegationClaim = claimFor(
-      ledger.claims,
-      "delegation-accounting",
-    );
+    const delegationClaim = claimFor(ledger.claims, "delegation-accounting");
     expect(coverageClaim.coverage).toBe("partial");
     expect(coverageClaim.values).toEqual({
       sessions: 0,
@@ -2215,7 +2886,10 @@ describe("retrospective ledger", () => {
   });
 
   it("counts the created agents that were read and clamps at zero", () => {
-    const coverageClaim = claimFor(buildLedger(DEFAULT_INPUT).claims, "coverage");
+    const coverageClaim = claimFor(
+      buildLedger(DEFAULT_INPUT).claims,
+      "coverage",
+    );
     expect(coverageClaim.values.agentsRead).toBe(3);
 
     const clamped = claimFor(
@@ -2512,10 +3186,10 @@ describe("retrospective ledger", () => {
     expect(ledger.time?.wallSeconds).toBe(1800);
     expect(ledger.time?.main).toBeNull();
     expect(ledger.failureRuns?.truncated).toBe(true);
-    expect(ledger.claims.find((claim) => claim.template === "turn-activity")?.values)
-      .not.toHaveProperty("userRowsPer100TurnsTenths");
+    expect(
+      ledger.claims.find((claim) => claim.template === "turn-activity")?.values,
+    ).not.toHaveProperty("userRowsPer100TurnsTenths");
   });
-
 
   describe("new observation claims (contract 2.3)", () => {
     it("builds permission-answers claim when answers, asks, or aborted stops exist, and omits it on zero", () => {

@@ -17,6 +17,8 @@ on:
       - 'react-v*'
       - 'react-native-v*'
       - 'java-v*'
+      - 'csharp-v*'
+      - 'unity-v*'
       - 'kotlin-v*'
       - 'spring-boot-v*'
       - 'android-v*'

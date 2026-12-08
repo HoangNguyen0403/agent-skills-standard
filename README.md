@@ -61,7 +61,7 @@ npx agent-skills-standard@latest sync
 ```
 
 > [!TIP]
-> **Published Version vs. Source Target**: The published `@latest` package may differ from source development (`2.7.4` in this repository checkout). Verify your installed build with `ags --version` and review [Release & PATH Notes](cli/README.md#release-and-path-notes). In supported CLI builds, use `ags skills` for interactive category management.
+> **Published Version vs. Source Target**: The published `@latest` package may differ from source development (`2.7.8` in this repository checkout). Verify your installed build with `ags --version` and review [Release & PATH Notes](cli/README.md#release-and-path-notes). In supported CLI builds, use `ags skills` for interactive category management.
 
 ---
 
@@ -83,6 +83,16 @@ custom_skills:
   - path: "./.skills/my-custom-rule.md"
     triggers: ["*.ts", "keyword"]
 ```
+
+C# / .NET is opt-in. Select the `csharp` category in `.skillsrc`; until its first published tag exists, pin a reviewed commit SHA instead of a tag:
+
+```yaml
+skills:
+  csharp:
+    ref: <reviewed-commit-sha>
+```
+
+A SHA pins skill acquisition, not routing metadata. `ags sync` still reads `skills/metadata.json` from the registry's default branch. That default branch must already contain the C# `cs`/`csproj` routes and `csharp-language` base-skill entry; otherwise the generated router has no C# file row even though the pinned commit contains the skills. Confirm both before using a SHA-pinned install.
 
 User modifications to owned files are preserved by default (`.skills-lock.json` v2). For the complete configuration schema (`custom_skills`, `workflows`, `mcp`), safe sync options, dry runs, backups, and uninstallation, see [CLI Configuration & Commands](cli/README.md#configuration).
 
@@ -114,7 +124,7 @@ Agent Skills Standard syncs native slash commands, prompts, and agent configurat
 
 | Stage | Workflow | Primary Output |
 | :--- | :--- | :--- |
-| **Route & Plan** | `sdlc`, `brainstorm-feature`, `plan-feature` | Direction briefs, PRDs, task slices |
+| **Explore, Route & Plan** | `brainstorm`, `sdlc`, `sdlc-intake`, `plan-feature` | Exploratory synthesis, direction briefs, PRDs, task slices |
 | **Design & Architecture** | `design-solution`, `review-system-design` | Architecture specs, contracts, ADRs |
 | **Readiness & Code** | `implementation-readiness`, `implement-feature`, `dev-fix` | Verified prerequisites, TDD implementation |
 | **Review & Security** | `code-review`, `security-test`, `pentest` | Security findings, review handoffs |

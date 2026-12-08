@@ -4,158 +4,63 @@ description: "Unified developer workflow for fixing bugs. Analyzes issue-tracker
 
 # Dev-Fix — Bug Remediation
 
-Goal: Take a bug ticket from root-cause analysis through a locally-verified PR/MR, enforcing a strict **Propose -> Approve -> Verify** cycle.
+Goal: Take a bug ticket from root-cause analysis through a locally-verified PR/MR, scaling process to the lane's `delivery_mode` and `snc_tier`.
 
 ## Input
 
 `/dev-fix <issue-url-or-key>`
 
+## Lane Selection
+
+Score with `common-task-complexity-routing`; carry `delivery_mode` from `sdlc` when present, else derive it from risk. The sensitive-change floor still applies.
+
+| Lane (`delivery_mode`) | `snc_tier` | Artifacts | Approval / readiness | Verification | Review |
+| --- | --- | --- | --- | --- | --- |
+| `brief` | `low` | none; root cause, test, evidence in PR/MR body | none; no readiness gate | failing regression test -> fix -> focused tests + lint; visual QE only if the bug is visual | `fast` code-review |
+| `standard` | `medium` | plan inline in PR/MR or one plan file | self-review; readiness only if requirements are ambiguous | TDD + self-review; visual QE for visual bugs and all UI fixes | `deep` code-review |
+| `extended` | `high` | plan file + task list + walkthrough | HARD STOP + readiness | TDD + independent reviewers; visual QE for visual bugs and all UI fixes | `deep` code-review + independent reviewers (`specialist-architecture-guard`, `specialist-security-reviewer` when relevant) + human approval before merge |
+
+`brief` creates no files under `docs/` and needs no worktree; worktree is required for `extended` and optional for `standard`.
+
 ## Workflow
 
-### Step 0: Environment Prep (Turbo)
+1. **Research**: read the ticket from a configured tracker integration or exported text and extract reproduce steps, expected result, and actual result; tracker access is read-only. Cross-check code and docs, then state the root-cause hypothesis, proposed changes, and verification plan. No code change before steps, expected result, and hypothesis are explicit.
+2. **Plan by lane**: `brief` keeps the plan in the PR/MR body, `standard` inline or in one plan file, `extended` in the plan and task templates. Score `snc_tier`/`model_tier`; `extended` stops at readiness and writes code only after READY or approved PARTIAL. `standard` self-reviews and needs readiness only for ambiguous requirements.
+3. **Implement (TDD)**: branch per lane; `extended` tracks slices in the task list. Use `common-tdd` or `@specialist-tdd-implementer` when sub-agents are supported: failing regression test -> fix -> GREEN, characterizing legacy behavior only when needed. Follow `common-best-practices` and service `AGENTS.md`; run the smallest foreground single-run target with a project timeout or 120-second fallback before escalating.
+4. **Verify locally**: reproduce with the failing test, then focused tests + lint. Run visual QE for visual bugs in any lane and for all `standard`/`extended` UI fixes (dev server, `quality-engineering-playwright-cli` for web or `quality-engineering-appium-mcp` for mobile, its preflight, then the first driver rung): replay the repro steps against the reviewed revision and capture after snapshots. Fix sub-3px regressions only for these visual bugs. Record evidence where the lane keeps artifacts; no success claim without fresh local evidence. Recompute with `pnpm snc:diff --declared <snc_tier>` and apply a higher tier's gates before merge.
+5. **Deliver**: commit message via `caveman-commit`; the PR/MR body always carries root cause, test changed, evidence, and the source issue link; `extended` writes the walkthrough. Run the lane's review gate: no lane is review-free.
 
-// turbo
+## Artifact Templates
 
-1. **Sync Registry**: `git pull origin main` in the standard repo.
+Load `references/pr-audit-workflow-templates.md` from installed `common/common-workflow-writing` or flattened `common-common-workflow-writing`: resolve `<SKILLS>` to the active provider skills root, checking nested providers (for example `.claude/skills` or `.codex/skills`) and flattened providers (for example `.kiro/skills`). Use its plan, task-list, and walkthrough shapes. Fall back to `skills/common/common-workflow-writing` only when that source tree exists.
 
-### Step 1: Research & Discovery (Implementation Plan Phase)
-
-> [!TIP]
-> **Sub-Agent Delegation**: If your platform supports sub-agents, delegate ticket extraction to `specialist-jira-analyst` and context lookup to `specialist-codebase-scout`. If sub-agents are NOT supported, execute these steps yourself.
-
-1.  **Analyze Ticket**: Use installed Jira/GitHub/GitLab/ADO MCP first; otherwise use exported ticket text. Extract `Reproduce steps`, `Expected Result`, and `Actual Result`.
-2.  **Cross-Check Context**: Use knowledge-base MCP when configured; otherwise use local code search. Locate relevant code.
-3.  **Create Implementation Plan**:
-    - Use the **Implementation Plan Template** below.
-    - Initialize project-local `docs/prd/prd-plan-[slug].md`.
-    - **Goal**: Clear description of the root cause.
-    - **Proposed Changes**: Exact files and logic to be modified.
-    - **Verification Plan**: Detail which QE skill will be used to verify the fix _locally_ before PR.
-    - Do not propose code changes until repro steps, expected result, and root cause hypothesis are explicit.
-    - **SNC**: score per `common-task-complexity-routing`; record `snc_tier`/`model_tier` in the plan.
-4.  **HARD STOP**: Request user approval for the implementation plan. Mandatory at `snc_tier=high`; `medium` requires self-review first; `low` may skip approval in autonomous mode only.
-5.  **Readiness Gate**: Run `implementation-readiness`; code only after READY or approved PARTIAL.
-
-### Step 2: Implementation (TDD Phase)
-
-> [!TIP]
-> **Sub-Agent Delegation**: For the actual fix, delegate the TDD loop to `specialist-tdd-implementer`. If sub-agents are NOT supported, execute the TDD loop yourself using the TDD skill matched in `AGENTS.md`.
-
-1.  **Worktree Branching**: Create a new worktree for the fix using `git worktree add ../<ticket-key> -b fix/<ticket-key>` and `cd` into it.
-2.  **Task Tracking**:
-    - Use the **Task Template** below.
-    - Initialize project-local `docs/srs/srs-task-list-[slug].md`.
-3.  **Code**: Implement the fix using `common-tdd` or the `@specialist-tdd-implementer` sub-agent. Follow `common-best-practices` and service-specific `AGENTS.md` rules.
-    - Use `common-tdd`: strict RED first for new behavior; for legacy fixes, characterize only when needed and reproduce the intended change as RED without deleting unrelated implementation.
-    - Record the Test Intent Record and run the smallest foreground, single-run target with a project timeout or 120-second fallback before escalating.
-
-### Step 3: Local Verification (Enterprise Standard)
-
-Do NOT rely on "it builds" — verify the fix against the issue reproduction steps.
-
-1.  **Launch Dev Server**: Run the local dev environment for the service.
-2.  **Execute QE Audit**:
-    - **Web**: Load `quality-engineering-playwright-cli`. Run its preflight, take the first driver rung (CLI, else Playwright MCP). Run the reproduction steps. Capture "After" snapshots.
-    - **Mobile**: Load `quality-engineering-appium-mcp`. Run its preflight, take the first driver rung (local device, else cloud). Run the reproduction steps.
-3.  **Final Verdict**: Compare results against the issue `Expected Result`. If any sub-3px regressions exist, fix them now.
-    - No success claim without fresh local evidence in `docs/srs/srs-walkthrough-[slug].md`.
-
-### Step 4: Deliver PR
-
-1.  **Commit**: Generate a commit message using `caveman-commit`.
-2.  **PR/MR Details**: Draft provider-appropriate PR/MR notes and link the source issue.
-3.  **Walkthrough**:
-    - Use the **Walkthrough Template** below.
-    - Create project-local `docs/srs/srs-walkthrough-[slug].md` with evidence of the local verification.
-
----
+## Outcome Report
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: dev-fix, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+## Next Workflow
+verify-work | verify-bug | null
 
 ## Runtime Contract
 - Use for bug tickets that need root-cause remediation and a PR/MR.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: issue URL/key or exported ticket text with reproduce steps.
+- Lane defaults: `brief` = failing test + focused verification + PR/MR body evidence; `standard` = self-reviewed inline plan; `extended` = full plan, readiness, task list, walkthrough.
 - Accepts a `test-loop` `REAL_BUG_DO_NOT_HEAL` handoff as the ticket input: the healer's `TEST:` and `EVIDENCE:` lines plus the failing AC are the reproduce steps.
 - Return BLOCKED only when repro steps, expected result, or root-cause hypothesis cannot be established.
 
 ## Handoff Payload
-- `slug`, `operator_profile` (carried, not re-inferred), `snc_tier`, `model_tier`, implementation plan path, task list path, walkthrough path, PR/MR link, outcome report, next workflow.
+- `slug`, `operator_profile` (carried, not re-inferred), `delivery_mode`, `snc_tier`, `model_tier`, plan/task-list/walkthrough paths (omit paths the lane does not create), PR/MR link, outcome report, next workflow.
 
 ## Blocking Questions
 - Ask max 3 at a time with a recommended default and 2-3 options.
 
-## Artifact Templates
+## Anti-Patterns
 
-### Implementation Plan Template
-
-```md
-# Implementation Plan: [Name]
-
-## Goal
-
-## Proposed Changes
-
-## Task Slices
-
-| Slice   | Scope   | Verification   |
-| ------- | ------- | -------------- |
-| [slice] | [scope] | [verification] |
-
-## Risks
-
-## Verification Plan
-
-## Next Workflow
-implementation-readiness
-```
-
-### Task Template
-
-```md
-# Task: [Name]
-
-## Scope
-
-## Checklist
-
-- [ ] [task]
-
-## Decisions
-
-## Evidence
-
-## Next Workflow
-verify-work
-```
-
-### Walkthrough Template
-
-```md
-# Walkthrough: [Name]
-
-## Scope
-
-## Acceptance Criteria
-
-## Evidence
-
-| Check   | Result              | Evidence   |
-| ------- | ------------------- | ---------- |
-| [check] | [PASS/FAIL/BLOCKED] | [evidence] |
-
-## Risks
-
-## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: dev-fix, feature_status: implemented, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: verify-work, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
-
-## Next Workflow
-verify-bug | verify-work
-```
+- **No Blind Implementation**: Never write code before the lane's plan and gates are satisfied.
+- **No Tracker Writes**: A ticket read never authorizes a comment, upload, label, transition, or delete.
+- **No Process Inflation**: `brief` creates no files under `docs/`, worktrees, readiness gates, or HARD STOPs.
+- **No Orphan Sessions**: Always `close` browser/appium sessions used during verification.
+- **No unproven success**: "I checked it manually" is not evidence; record it where the lane requires.
 
 ## Cost Report
 
 Call `get_session_cost(workflow="dev-fix")` before final handoff.
-
-## Anti-Patterns
-
-- **No Blind Implementation**: Never write code before the implementation plan is approved.
-- **No Orphan Sessions**: Always `close` browser/appium sessions used during verification.
-- **No skipping local verify**: "I checked it manually" is not enough. Provide snapshots/logs in the project-local `docs/srs/srs-walkthrough-[slug].md`.

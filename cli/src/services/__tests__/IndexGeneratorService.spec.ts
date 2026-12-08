@@ -1,5 +1,7 @@
 import fs from 'fs-extra';
 import * as yaml from 'js-yaml';
+import type * as FsExtraModule from 'fs-extra';
+import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IndexContentBuilder } from '../IndexContentBuilder';
 import { IndexGeneratorServiceImpl } from '../IndexGeneratorServiceImpl';
@@ -145,24 +147,20 @@ describe('IndexGeneratorService', () => {
       expect(dataRows.length).toBe(0);
     });
 
-    it('should include the mandatory Pre-Write Audit Log section', async () => {
+    it('should instruct loading matched skills without an audit ritual', async () => {
       (fs.pathExists as any).mockResolvedValue(false);
       const result = await service.generate('/skills');
-      expect(result).toContain(
-        '### **1. The Pre-Write Audit Log (Mandatory)**',
-      );
-      expect(result).toContain('Before invoking any file-editing tool');
-      expect(result).toContain('1. **Skills Identified**');
-      expect(result).toContain('2. **Explicit Audit**');
-      expect(result).toContain('3. **No-Skill Justification**');
+      expect(result).toContain('Load the `SKILL.md` for every matched skill');
+      expect(result).toContain('load_skills_for_files');
+      expect(result).not.toContain('Pre-Write Audit Log');
+      expect(result).not.toContain('Self-Scan');
+      expect(result).not.toContain('Zero-Trust');
     });
 
-    it('should include the mandatory action table in the header', async () => {
+    it('should include the action table in the header', async () => {
       (fs.pathExists as any).mockResolvedValue(false);
       const result = await service.generate('/skills');
-      expect(result).toContain(
-        '## ⚡ How to Find and Use This Index (Mandatory)',
-      );
+      expect(result).toContain('## ⚡ How to Find and Use This Index');
       expect(result).toContain(
         '> [!IMPORTANT] PATH RESOLUTION (Cross-Platform)',
       );
@@ -172,7 +170,10 @@ describe('IndexGeneratorService', () => {
       expect(result).toContain(
         'Call `view_file` on `<BASE_DIR>/[Skill ID]/SKILL.md`',
       );
-      expect(result).toContain('Indirect phrasing still counts');
+      expect(result).toContain(
+        'The caller associates concepts with requested work; the registry matches declared phrases and does not infer relationships between separate terms.',
+      );
+      expect(result).toContain('keep each multiword concept atomic');
     });
 
     it('should skip if parsing fails', async () => {
@@ -856,14 +857,18 @@ describe('IndexGeneratorService', () => {
       expect(result).toContain('common/_INDEX.md');
     });
 
-    it('should contain Zero-Trust directive', async () => {
+    it('should state the load-before-edit rule without prompt-only shouting', async () => {
       (fs.pathExists as any).mockResolvedValue(true);
       (fs.readdir as any).mockResolvedValue(['common']);
       (fs.readFile as any).mockRejectedValue(new Error('ENOENT'));
 
       const result = await service.assembleRouterIndex('/skills');
-      expect(result).toContain('Zero-Trust');
+      expect(result).toContain('before editing');
       expect(result).toContain('SKILL.md');
+      expect(result).toContain('No project-specific skills applicable');
+      expect(result).not.toContain('Zero-Trust');
+      expect(result).not.toContain('Pre-Write Audit Log');
+      expect(result).not.toContain('[!CRITICAL]');
     });
 
     it('should contain Global Token Optimization directive', async () => {
@@ -892,6 +897,62 @@ describe('IndexGeneratorService', () => {
       const result = await service.assembleRouterIndex('/skills');
       expect(result).toContain('`*_test.go`');
       expect(result).not.toContain('`*._test.go`');
+    });
+
+    it('routes C# source and project files only when csharp is installed', async () => {
+      const actualFs = await vi.importActual<typeof FsExtraModule>('fs-extra');
+      const skillsDir = path.resolve(__dirname, '../../../../skills');
+
+      vi.mocked(fs.pathExists).mockImplementation((target) =>
+        actualFs.pathExists(String(target)) as never,
+      );
+      vi.mocked(fs.readdir).mockImplementation(
+        (target) => actualFs.readdir(String(target)) as never,
+      );
+      vi.mocked(fs.readFile).mockImplementation(
+        (target) => actualFs.readFile(String(target), 'utf8') as never,
+      );
+
+      const selected = await service.assembleRouterIndex(skillsDir, [
+        'common',
+        'csharp',
+      ]);
+      expect(selected).toContain(
+        '| `*.cs`, `*.csproj` | `<SKILLS>/csharp/_INDEX.md` |',
+      );
+
+      const unselected = await service.assembleRouterIndex(skillsDir, [
+        'common',
+      ]);
+      expect(unselected).not.toContain('csharp/_INDEX.md');
+      expect(unselected).not.toContain('`*.csproj`');
+    });
+
+    it('generates the C# category index from real skill content', async () => {
+      const actualFs = await vi.importActual<typeof FsExtraModule>('fs-extra');
+      const actualYaml = await vi.importActual<typeof yaml>('js-yaml');
+      const skillsDir = path.resolve(__dirname, '../../../../skills');
+
+      vi.mocked(yaml.load).mockImplementation(
+        (text) => actualYaml.load(String(text)) as never,
+      );
+      vi.mocked(fs.pathExists).mockImplementation((target) =>
+        actualFs.pathExists(String(target)) as never,
+      );
+      vi.mocked(fs.readdir).mockImplementation(
+        (target) => actualFs.readdir(String(target)) as never,
+      );
+      vi.mocked(fs.readFile).mockImplementation(
+        (target) => actualFs.readFile(String(target), 'utf8') as never,
+      );
+
+      const result = await service.generateCategoryIndex(skillsDir, 'csharp');
+
+      expect(result).toContain('| **csharp-language** | `**/*.cs`');
+      expect(result).toContain('| csharp-tooling | `**/*.csproj`');
+      expect(result).toContain('csharp-testing');
+      expect(result).toContain('## Keyword Match');
+      expect(result).toContain('| **csharp-async** |');
     });
 
     it('should not exceed 30 lines for the router', async () => {
@@ -1312,6 +1373,161 @@ describe('IndexGeneratorService', () => {
       // No extension rows, but catch-all must still be rendered
       expect(result).toContain('## Agent Skills Index');
       expect(result).toContain('common/_INDEX.md');
+    });
+  });
+
+  describe('Unity/C# registry routing', () => {
+    const unityRouting = {
+      cs: ['csharp'],
+      unity: ['unity'],
+      prefab: ['unity'],
+      asmdef: ['unity'],
+      asmref: ['unity'],
+      meta: ['unity'],
+      txt: ['unity'],
+    };
+
+    const mockRouterCategories = (categories: string[]) => {
+      (fs.pathExists as any).mockImplementation(
+        async (p: string) =>
+          p === '/agents/skills' ||
+          categories.includes(p.split('/').pop() ?? ''),
+      );
+      (fs.readdir as any).mockResolvedValue(categories);
+      (fs.readFile as any).mockRejectedValue(new Error('ENOENT'));
+    };
+
+    it('routes *.cs to the C# index only', async () => {
+      mockRouterCategories(['csharp', 'unity', 'common']);
+      service.withMetadata({ file_routing: unityRouting });
+
+      const result = await service.assembleRouterIndex('/agents/skills');
+      const csRow = result.split('\n').find((line) => line.includes('`*.cs`'));
+
+      expect(csRow).toBeDefined();
+      expect(csRow).toContain('<SKILLS>/csharp/_INDEX.md');
+      expect(csRow).not.toContain('unity/_INDEX.md');
+    });
+
+    it('exposes Unity asset routes without an .asset or .cs route', async () => {
+      mockRouterCategories(['csharp', 'unity', 'common']);
+      service.withMetadata({ file_routing: unityRouting });
+
+      const result = await service.assembleRouterIndex('/agents/skills');
+      const unityRow = result
+        .split('\n')
+        .find((line) => line.includes('unity/_INDEX.md'));
+
+      expect(unityRow).toBeDefined();
+      for (const pattern of [
+        '`*.unity`',
+        '`*.prefab`',
+        '`*.asmdef`',
+        '`*.asmref`',
+        '`*.meta`',
+        '`*.txt`',
+      ]) {
+        expect(unityRow).toContain(pattern);
+      }
+      expect(result).not.toContain('*.asset');
+      expect(unityRow).not.toContain('*.cs`');
+    });
+
+    it('keeps the C# broad glob in File Match only for the base skill', async () => {
+      (fs.pathExists as any).mockImplementation(
+        async (p: string) => p.includes('SKILL.md') || p.endsWith('csharp'),
+      );
+      (fs.readdir as any).mockResolvedValue(['csharp-language']);
+      (fs.readFile as any).mockImplementation(async (p: string) => {
+        if (p.includes('metadata.json')) throw new Error('ENOENT');
+        return '---\nname: csharp-language\ndescription: C#\nmetadata:\n  triggers:\n    files: ["**/*.cs"]\n    keywords: [csharp]\n---\n## **Priority: P0**';
+      });
+      (yaml.load as any).mockReturnValue({
+        name: 'csharp-language',
+        description: 'C#',
+        metadata: { triggers: { files: ['**/*.cs'], keywords: ['csharp'] } },
+      });
+      service.withMetadata({
+        broad_globs: ['**/*.cs'],
+        base_language_skills: { csharp: 'csharp-language' },
+      });
+
+      const result = await service.generateCategoryIndex(
+        '/agents/skills',
+        'csharp',
+      );
+
+      expect(result).toContain('## File Match');
+      expect(result).toContain('**csharp-language**');
+      expect(result).toContain('`**/*.cs`');
+      expect(result).not.toContain('## Keyword Match');
+    });
+
+    it('classifies Unity skills by narrow file triggers and qualified keywords', async () => {
+      (fs.pathExists as any).mockImplementation(
+        async (p: string) => p.includes('SKILL.md') || p.endsWith('unity'),
+      );
+      (fs.readdir as any).mockResolvedValue([
+        'unity-core',
+        'unity-lifecycle',
+        'unity-performance',
+        'unity-serialization-assets',
+        'unity-testing-builds',
+      ]);
+      const skills: Record<string, { files: string[]; keywords: string[] }> = {
+        'unity-core': {
+          files: ['**/ProjectSettings/ProjectVersion.txt'],
+          keywords: ['Unity project'],
+        },
+        'unity-lifecycle': {
+          files: [],
+          keywords: ['Unity lifecycle'],
+        },
+        'unity-performance': {
+          files: [],
+          keywords: ['Unity profiling'],
+        },
+        'unity-serialization-assets': {
+          files: ['**/*.unity', '**/*.prefab', '**/Assets/**/*.meta'],
+          keywords: ['Unity serialization'],
+        },
+        'unity-testing-builds': {
+          files: ['**/*.asmdef', '**/*.asmref'],
+          keywords: ['Unity Play Mode tests'],
+        },
+      };
+      (fs.readFile as any).mockImplementation(async (p: string) => {
+        if (p.includes('metadata.json')) throw new Error('ENOENT');
+        const id = Object.keys(skills).find((skill) => p.includes(skill));
+        return id ? `---\nname: ${id}\n---\n## **Priority: P1**` : '';
+      });
+      (yaml.load as any).mockImplementation((content: string) => {
+        const id = Object.keys(skills).find((skill) => content.includes(skill));
+        const triggers = id ? skills[id] : { files: [], keywords: [] };
+        return {
+          name: id ?? 'unknown',
+          metadata: { triggers },
+        };
+      });
+      service.withMetadata({
+        broad_globs: ['**/*.cs'],
+        base_language_skills: { csharp: 'csharp-language' },
+      });
+
+      const result = await service.generateCategoryIndex(
+        '/agents/skills',
+        'unity',
+      );
+
+      expect(result).toContain('## File Match');
+      expect(result).toContain('`**/ProjectSettings/ProjectVersion.txt`');
+      expect(result).toContain('`**/Assets/**/*.meta`');
+      expect(result).toContain('unity-serialization-assets');
+      expect(result).toContain('unity-testing-builds');
+      expect(result).toContain('## Keyword Match');
+      expect(result).toContain('unity-lifecycle');
+      expect(result).toContain('unity-performance');
+      expect(result).not.toContain('.cs`');
     });
   });
 });

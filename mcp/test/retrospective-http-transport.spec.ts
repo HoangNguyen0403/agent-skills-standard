@@ -79,6 +79,7 @@ describe("MCP HTTP surface and retrospective tools", () => {
 
     const names = await listToolNamesThroughHttp();
     expect(names).not.toContain("record_decision");
+    expect(names).not.toContain("record_outcome");
     expect(names).not.toContain("prepare_retrospective");
     expect(names).not.toContain("get_retrospective_status");
     expect(names).not.toContain("prepare_retrospective_index");
@@ -89,6 +90,7 @@ describe("MCP HTTP surface and retrospective tools", () => {
 
     const names = await listToolNamesThroughHttp();
     expect(names).not.toContain("record_decision");
+    expect(names).not.toContain("record_outcome");
     expect(names).not.toContain("prepare_retrospective");
     expect(names).not.toContain("get_retrospective_status");
     expect(names).not.toContain("prepare_retrospective_index");

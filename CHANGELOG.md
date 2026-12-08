@@ -9,32 +9,157 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [Unreleased](#unreleased) — Pending source changes and release candidates
 - [Release Streams](#release-streams) — Independent package and category tag prefixes
-- [Recent Releases](#recent-releases) — Dated releases from October – November 2026
+- [Recent Releases](#recent-releases) — Dated releases from October – November 2026, plus pending source changes
 - [Historical Archives](#historical-archives) — Collapsible archive (`2026-10` and earlier, back to `v1.0.0`)
 
 ### Release Streams
 
 - **CLI Tool** (`cli-v*`): `agent-skills-standard` (`ags`) CLI package
 - **MCP Server** (`mcp-v*`): `agent-skills-standard-mcp` server package
+- **Website** (`website-v*`): Website package release tags
+- **Feedback Server** (`server-v*`): Feedback Server releases tagged for the Render deployment workflow
 - **Skill & Workflow Packs** (`<category>-v*`, `workflows-v*`, `specialists-v*`): Versioned categories, workflows, and specialists
 - **Tooling** (`tooling`): Repository CI, evaluation, benchmark, and trace tooling
 - **Unified (Legacy)** (`v1.0.0`–`v2.1.3`): Pre-split unified monorepo releases
 
 ### Recent Releases
 
-- **2026-11-06**: [`[mcp-v0.8.2]`](#mcp-v082---2026-11-06) (MCP Server)
-- **Pending**: [`[Unreleased]`](#unreleased)
+- **2026-12-04**: [`[mcp-v0.9.0]`](#mcp-v090---2026-12-04) (MCP Server)
+- **2026-11-26**: [`[cli-v2.8.0]`](#cli-v280---2026-11-26) (CLI Tool) · [`[common-v2.9.12]` `[workflows-v2.1.7]` `[golang-v1.3.12]` `[dart-v1.3.8]` `[java-v1.3.8]` `[javascript-v1.3.7]` `[kotlin-v1.3.6]` `[php-v1.3.10]` `[python-v1.0.4]` `[quality-engineering-v1.6.5]` `[swift-v1.3.11]` `[typescript-v1.3.6]`](#common-v2912-workflows-v217-golang-v1312-dart-v138-java-v138-javascript-v137-kotlin-v136-php-v1310-python-v104-quality-engineering-v165-swift-v1311-typescript-v136---2026-11-26) (Skill & Workflow Packs / Language Categories)
+- **2026-11-20**: [`[cli-v2.7.7]`](#cli-v277---2026-11-20) (CLI Tool) · [`[common-v2.9.11]` `[workflows-v2.1.6]` `[android-v1.5.4]` `[flutter-v1.8.6]` `[golang-v1.3.11]` `[java-v1.3.7]` `[laravel-v1.4.4]` `[nestjs-v1.4.10]` `[nextjs-v1.4.9]` `[php-v1.3.9]` `[python-v1.0.3]` `[react-v1.4.4]` `[specialists-v1.5.4]` `[spring-boot-v1.4.2]` `[swift-v1.3.10]`](#common-v2911-workflows-v216-android-v154-flutter-v186-golang-v1311-java-v137-laravel-v144-nestjs-v1410-nextjs-v149-php-v139-python-v103-react-v144-specialists-v154-spring-boot-v142-swift-v1310---2026-11-20) (Skill & Workflow Packs / Language Categories) · [`[Repository Tooling]`](#repository-tooling---2026-11-20)
+- **2026-11-17**: [`[mcp-v0.8.5]`](#mcp-v085---2026-11-17) (MCP Server) · [`[common-v2.9.9]` `[system-design-v1.2.8]`](#common-v299-system-design-v128---2026-11-17)
+- **Pending (no tag)**: [`[common-v2.10.0]` / `[workflows-v2.2.0]`](#common-v2100--workflows-v220---unreleased) · [`[csharp-v1.0.0]`](#csharp-v100---unreleased) · [`[unity-v1.0.0]`](#unity-v100---unreleased) · [`[Unreleased]`](#unreleased) (older aggregate notes)
+- **2026-11-12**: [`[cli-v2.7.6]`](#cli-v276---2026-11-12) · [`[mcp-v0.8.4]`](#mcp-v084---2026-11-12) · [`[website-v0.1.0]`](#website-v010---2026-11-12) (Website)
+- **2026-11-11**: [`[cli-v2.7.5]`](#cli-v275---2026-11-11) · [`[mcp-v0.8.3]`](#mcp-v083---2026-11-11) · [`[common-v2.9.8]` `[workflows-v2.1.5]` `[flutter-v1.8.5]` `[quality-engineering-v1.6.4]` `[react-native-v1.5.4]` `[specialists-v1.5.3]` `[android-v1.5.3]` `[angular-v1.5.2]` `[ios-v1.5.1]` `[nestjs-v1.4.9]` `[nextjs-v1.4.8]` `[react-v1.4.3]` `[laravel-v1.4.3]` `[database-v1.4.3]` `[swift-v1.3.9]` `[php-v1.3.8]` `[dart-v1.3.7]` `[javascript-v1.3.6]` `[java-v1.3.6]` `[typescript-v1.3.5]` `[kotlin-v1.3.5]` `[golang-v1.3.10]` `[system-design-v1.2.7]` `[product-management-v1.0.4]` `[python-v1.0.2]` `[marketing-v1.0.1]`](#common-v298-workflows-v215-flutter-v185-quality-engineering-v164-react-native-v154-specialists-v153-android-v153-angular-v152-ios-v151-nestjs-v149-nextjs-v148-react-v143-laravel-v143-database-v143-swift-v139-php-v138-dart-v137-javascript-v136-java-v136-typescript-v135-kotlin-v135-golang-v1310-system-design-v127-product-management-v104-python-v102-marketing-v101---2026-11-11) · [`[Repository Tooling]`](#repository-tooling---2026-11-11)
+- **2026-11-06**: [`[mcp-v0.8.2]`](#mcp-v082---2026-11-06) (MCP Server) · [`[common-v2.9.5]` `[quality-engineering-v1.6.3]`](#common-v295-quality-engineering-v163---2026-11-06)
 - **2026-11-05**: [`[cli-v2.7.4]`](#cli-v274---2026-11-05) · [`[mcp-v0.8.1]`](#mcp-v081---2026-11-05) · [`[cli-v2.7.3]`](#cli-v273---2026-11-05)
 - **2026-11-04**: [`[cli-v2.7.2]`](#cli-v272---2026-11-04)
-- **2026-10-21**: [`[common-v2.9.0]` `[workflow-v1.1.6]` `[system-design-v1.2.4]` `[quality-engineering-v1.6.1]` `[product-management-v1.0.1]`](#common-v290-workflow-v116-system-design-v124-quality-engineering-v161-product-management-v101---2026-10-21)
+- **2026-10-21**: [`[common-v2.9.0]` `[workflows-v1.1.6]` `[system-design-v1.2.4]` `[quality-engineering-v1.6.1]` `[product-management-v1.0.1]`](#common-v290-workflows-v116-system-design-v124-quality-engineering-v161-product-management-v101---2026-10-21)
 - **2026-10-09**: [`[common-v2.8.7]`](#common-v287---2026-10-09) · [`[mcp-v0.7.0]`](#mcp-v070---2026-10-09) · [`[workflows-v1.1.5]`](#workflows-v115---2026-10-09)
 - **2026-10-07**: [`[cli-v2.6.6]` / `[mcp-v0.6.1]`](#cli-v266--mcp-v061---2026-10-07) · [`[common-v2.8.6]`](#common-v286---2026-10-07) · [`[golang-v1.3.9]`](#golang-v139---2026-10-07) · [`[react-v1.4.2]`](#react-v142---2026-10-07) · [`[workflows-v1.1.4]`](#workflows-v114---2026-10-07)
 - **Prior Releases**: See [Historical Archives](#historical-archives) (October 2026 and earlier)
 
 ---
 
+## [cli-v2.8.1] - 2026-12-04
 
-## [mcp-v0.8.5] - Unreleased
+**Category**: CLI Tool
+
+### Added
+- feat(skills): add opt-in Unity guidance
+- feat(skills): add opt-in C# and .NET guidance
+
+### Maintenance
+- chore(release): mcp-v0.9.0
+- chore(deps): consolidate dependency bumps (#358)
+
+## [mcp-v0.9.0] - 2026-12-04
+
+**Category**: MCP Server
+
+### Added
+
+- **Whole-session-tree retrospectives**: `prepare_retrospective` records the main session plus every sub-session and sub-agent it spawned, recursively. It finds the session from host metadata (`PI_SESSION_FILE`, `PI_SESSION_ID`) or `ags retrospective prepare --session <path>`, so a restarted server can still record earlier work. Missing, unreadable or unidentifiable descendants are reported as gaps, and coverage stays partial until every known launch is accounted for. Receipts report sessions fully read out of the known roster; tracker-only counts say "not measured" instead of zero. The result is `unavailable-session` for a selected source that can't be read, `ambiguous-session` for conflicting matches, and `no-native-evidence` for automatic preparation without session evidence.
+- **`record_outcome` tool (stdio only)**: agents can record a check attempt, retry or verification as passed or failed using opaque IDs. Records are stored locally as hashes; reports show them as agent declarations, never as independent verification. A declaration recorded after a report's cutoff never changes that report.
+- **Learning evidence in reports**: ledgers, Markdown and HTML reports now show coverage and its provenance, capture gaps (kept separate from agent-performance findings), the server version, proposed improvement candidates (never adopted automatically), and local outcome-store health. Index and trend keep missing legacy values unknown rather than zero.
+
+### Changed
+
+- **Consent v6**: retrospective collection now requires renewed consent via `ags retrospective enable`; earlier consent versions are refused. Consent is rechecked before each session read and immediately before each outcome write.
+- `load_skills_for_keywords` tool description and `keywords` schema now document normalized concepts associated with the requested work. Multiword concepts stay atomic (for Flutter CI/CD, `keywords: ["flutter cicd"]`) rather than being split into separate tokens. Matching still checks declared trigger phrases case-insensitively, exactly or at word boundaries; separate entries are not combined and the registry does not infer semantic associations.
+
+---
+
+## [cli-v2.8.0] - 2026-11-26
+
+**Category**: CLI Tool
+
+### Changed
+
+- Generated CLI instructions now describe associated concepts and keep multiword concepts atomic (for example, `keywords: ["flutter cicd"]`), rather than splitting them into separate tokens.
+- CLI workflow discovery, registry constants, and generated surfaces follow the `brainstorm-feature` → `sdlc-intake` cutover and standalone `brainstorm` workflow. See the dated [workflows-v2.1.7 release](#common-v2912-workflows-v217-golang-v1312-dart-v138-java-v138-javascript-v137-kotlin-v136-php-v1310-python-v104-quality-engineering-v165-swift-v1311-typescript-v136---2026-11-26) for the migration details.
+
+### Maintenance
+
+- Version bumped to `2.8.0`; release tag `cli-v2.8.0` is dated 2026-11-26. npm publication is not asserted by this changelog.
+- Release-hook source copies are regenerated by `pnpm release-cli` from the canonical template, including the tracked repair entry; this is repository release tooling, not a separate CLI runtime feature.
+
+## [common-v2.9.12] [workflows-v2.1.7] [golang-v1.3.12] [dart-v1.3.8] [java-v1.3.8] [javascript-v1.3.7] [kotlin-v1.3.6] [php-v1.3.10] [python-v1.0.4] [quality-engineering-v1.6.5] [swift-v1.3.11] [typescript-v1.3.6] - 2026-11-26
+
+**Category**: Skill & Workflow Packs / Language Categories
+
+### Changed
+
+- **Language and backend currency remediation (`golang` 1.3.12, `common` 2.9.12, `java` 1.3.8, `kotlin` 1.3.6, `swift` 1.3.11, `javascript` 1.3.7, `typescript` 1.3.6, `php` 1.3.10, `python` 1.0.4, `dart` 1.3.8; reviewed 2026-11-26)**: Currencies are reviewed upstream references, not consumer minimums, and no category floor was raised. Go wrapping is a caller-contract decision with `errors.Join`/`AsType` version gates and typed context keys; `common` aligns the nested error envelope and export semantics. Java separates stable virtual threads from opt-in preview `StructuredTaskScope`, corrects monitor-pinning guidance and the LTS set; Kotlin stops swallowing cancellation and gates 2.4 backing fields; Swift drops the value-type/thread-safety implication, requires `Sendable` stored-property review and describes `Task { }` as unstructured. JavaScript preserves `.cjs`/ESM loader contracts and selective promisification; TypeScript adds a compiler/runtime/tool-peer preflight and stops assuming an LSP diagnostic tool. Python separates 3.14 deferred annotations from future-stringized ones and requires explicit text encodings; PHP replaces the invalid scalar intersection example and separates readonly/version semantics; Dart removes `assert` as production null proof and gates primary constructors at 3.13.
+- **Outcome-driven guidance (tagged source, no live activation)**: Skill/workflow authoring and worker dispatch now carry observable outcomes, bounded method autonomy, required evidence and evidence-backed correction/stop conditions while retaining authority, review and TDD obligations. Configured host mirrors and `implement-feature` wrappers were regenerated. Flutter CI/CD keyword retrieval uses the atomic associated concept `keywords: ["flutter cicd"]`; actual caller normalization and model efficacy remain unmeasured. The source is included in the 2026-11-26 tags, but no live model activation, adoption, or efficacy proof is claimed.
+- **Workflow identity (`workflows` 2.1.7)**: Renamed `brainstorm-feature` to `sdlc-intake` and added standalone `brainstorm` for lifecycle-neutral exploration without a mandatory artifact, feature status, or automatic successor. The old command is retired without a forwarding alias; active routes, audit lists, CLI defaults, docs, and generated exports use the new identity. Historical briefs, run records, and sealed evidence remain readable with the retired identifier; explicit consumer configurations must replace `brainstorm-feature`. Evidence-derived human and machine routes for `sdlc-intake` are aligned; its machine handoff derives status and successor from evidence, and pending approval or required high-tier sign-off yields `null`.
+- **Workflow prompt audit (`verify-bug`)**: The workflow defaults to a terminal verdict without tracker writes. Each separately authorized tracker write requires a fresh preflight against the exact issue.
+- **Offline diagram export (`common-architecture-diagramming`)**: Exported HTML now includes an escaped semantic transcript of node and relationship details plus unresolved or omitted elements, inside the existing CSP-constrained page. Import-fidelity accounting and destination-readability guidance are documented.
+- **Quality engineering (`quality-engineering` 1.6.5)**: Updated the index wording to the associated-concept keyword contract and changed the business-analysis reference from `brainstorm-feature` to `sdlc-intake`.
+- **Python async aliases (`python` 1.0.4)**: Async keyword aliases are stack-qualified.
+- **Skill-authoring budget (`common` 2.9.12)**: Skill size is an editorial budget, not a behavior-quality claim; guidance favors compact, actionable prose and caps `SKILL.md` at 100 lines.
+- **Offline outcome verification**: Repository-only checks validate finite contracts, skill artifacts, and synthetic Jira policy cases. They do not verify evidence-resolved lifecycle outcomes or captured agent actions, call Jira/providers/networks, or establish live-model efficacy.
+
+### Maintenance
+
+- Patch versions bumped for the `brainstorm-feature` → `sdlc-intake` cutover and standalone `brainstorm` workflow. `common` and workflow bodies keep their prior obligations; behavioral qualification is tracked separately. Tags `common-v2.9.12`, `workflows-v2.1.7`, and the language-category tags in the heading are dated 2026-11-26.
+
+---
+
+## [cli-v2.7.7] - 2026-11-20
+
+**Category**: CLI Tool
+
+### Added
+- feat: right-size process and enforce skill loading (#343)
+- `ags init` writes the `CONSTITUTION.md` template only when the file is absent.
+- feat(retro): add retrospective diagnostics and safe agent lineage (#333)
+
+### Fixed
+- fix(mcp): preserve retrospective evidence integrity (#331)
+
+### Changed
+
+- **Enforced skill loading (CLI hooks)**: With `ags hooks install --enforce` (Claude Code), the pre-edit hook blocks edits without a prior `load_skills_for_files` call in `transcript_path`; it fails open with a warning when no transcript exists. Secret deny-list and policy rules run before the harness-directory skip; `AGS_POLICY_BYPASS` waives policy rules only.
+- **Generated instructions**: Removed Zero-Trust/CRITICAL wording, the Pre-Write Audit Log ritual, and the mandatory state machine from `AGENTS.md`, category indices, and agent rule files.
+
+### Maintenance
+- chore(deps): consolidate dependabot minor/patch bumps with jsdom 31 and hono advisory fixes (#328)
+
+## [common-v2.9.11] [workflows-v2.1.6] [android-v1.5.4] [flutter-v1.8.6] [golang-v1.3.11] [java-v1.3.7] [laravel-v1.4.4] [nestjs-v1.4.10] [nextjs-v1.4.9] [php-v1.3.9] [python-v1.0.3] [react-v1.4.4] [specialists-v1.5.4] [spring-boot-v1.4.2] [swift-v1.3.10] - 2026-11-20
+
+**Category**: Common Skills / Workflow Pack
+
+### Added
+
+- `common-decision-discipline` §8 Continuation: one self-contained, once-per-run handoff contract returned in the skill body, covering opt-in precedence (`autonomous|channel` plus explicit `auto_continue=true`), actual-result successor selection, task/scope/authority and specialized-gate validation, `continue | paused | terminal | stage_only` outcomes, carried task context, capability-gap pauses, no-progress detection, recovery reconciliation, and evidence honesty.
+- Canonical entry/handoff reference to that contract in every consumer-facing workflow except the internal-only `evals-run`.
+- **Ownership Contract (`common-best-practices`)**: Added explicit ownership guidance for shared artifacts and generated outputs.
+
+### Changed
+
+- A successor named only in `recommended_next_workflow`, or whose body was read but not executed, is no longer treated as continuation; eligible successors are executed and their settled outcome recorded.
+- **Process right-sizing (`dev-fix`, `implement-feature`)**: `dev-fix` selects a `brief | standard | extended` lane from `delivery_mode`/`snc_tier`; the brief lane creates no `docs/` artifacts, worktree, or readiness gate but keeps `fast` code-review. `implement-feature` adds a per-slice freshness check (`BLOCKED-STALE`) bound to `supersedes_approval` lineage in `common-decision-discipline`. Removed the consumer-irrelevant `git pull origin main` step from `dev-fix`.
+- **Learning log lifecycle (`common-learning-log`)**: Caps the active `AGENTS_LEARNING.md` at 20 curated entries and archives prior entries verbatim in `docs/learning/AGENTS_LEARNING_ARCHIVE.md`.
+- Anti-slop rules for testing skills were consolidated in `common-tdd/references/anti-slop-rules.md` (A1–A14); stack testing skills retain only their deltas.
+
+### Upgrade notes
+- Generated native mirrors were regenerated through the configured public producers and unchanged ownership guards, with strict adoption independently proving a retained local producer base. Ownership checks and canonical skill/workflow semantics were unchanged by the mirror regeneration itself; `workflows-v2.1.6` also includes the contract changes above. Verification is tracked in PR #340. Tags `common-v2.9.11` and `workflows-v2.1.6` are dated 2026-11-20.
+
+
+## [Repository Tooling] - 2026-11-20
+
+**Category**: Repository CI, evaluation, benchmark, and trace tooling; source changes present in the 2026-11-20 tagged snapshot, with no separate package release.
+
+### Added
+
+- `pnpm snc:diff --declared <tier>` recomputes Spread/Novelty/Centrality from the real diff, including untracked files, and exits 1 when the computed tier exceeds the declaration. Evals reports separate executable (L3) outcomes from transcript-assertion metrics.
+- Added an opt-in NVIDIA SkillEvaluator adapter (`skillevaluator==1.0.1`): static Tier 1 needs no key; LLM and dedup tiers require an NVIDIA Build key. `INCOMPLETE` is never reported as a pass; Tier 3 is not wired.
+- Added Agent Factory M1–M3 controls: PR trace/ADR conventions, a report-only PR gate, read-only delivery observations and control bands. Live GitHub runs, ruleset enforcement, and period-spanning DORA coverage remain unverified or unavailable.
+- Evals gate now reports per-case baseline regressions without changing gate outcome or exit status; a case flip is a signal to inspect, not a verdict.
+---
+
+## [mcp-v0.8.5] - 2026-11-17
 
 **Category**: MCP Server
 
@@ -43,26 +168,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Consent-bound `ags retrospective prepare --manifest <absolute>` for explicit local session inventories, with a full delegation roster and visible missing, restricted, unavailable, and remote actors.
 - Permission-friction reporting with deduplicated actor/request identities, cross-session answer joins, bounded timing evidence, and explicit unknown approver provenance.
 
+- Added retrospective diagnostic signals, consent text v5, optional agent-record roots, ledger v2, stateless `record_decision`, and the `ags-mcp-dispatch-usage` executable. Pinned Darwin arm64/x64 and GNU/Linux glibc arm64/x64 native assets with secretless read-only CI are configured targets only: Gate-C execution, release, activation, adoption, and efficacy remain unverified or unauthorized. Older consent versions are disabled until users explicitly re-consent; schema-1 ledgers remain readable by the new reader in the supported store layout, while older readers may reject schema 2.
+- Added a manual, private JSONL convention for reviewing, tracking actions and recording benefits against one exact retrospective generation. It adds no CLI command, index badge, API, schema validator, automatic freshness check, or measured-savings claim; the register remains outside the worktree and consented store.
+
 ### Fixed
 
 - Recognize title-prefixed native OMP sessions; reject non-session journals and conflicting session identities, and require declared parent linkage rather than directory proximity.
 - Keep incomplete or unknown actor inventories and unsupported permission telemetry partial instead of reporting complete zero activity.
-- Align permission totals and breakdowns across the ledger, summary, and HTML report; distinguish raw command observations from unique requests.
+- Align permission totals and breakdowns across the ledger, summary, and HTML report. Coverage labels use declared worker inventory when known and estimates otherwise, preserving upstream tree-coverage lineage and call-attempt caveats. Permission totals count tool-call attempts. With complete capture, request/tool/program totals and categories deduplicate actor+request identities across nodes using the earliest valid timestamped response (ties keep the first observed); incomplete capture falls back to raw observations that may duplicate. `answeredWithoutRequest` follows that basis, while command rows remain raw per-node observations and unmatched observations are not unique unanswered requests. `other` and `unanswered` remain visible; host application and answering-actor provenance are not measured.
 - Generate fresh immutable reports when inventory, source snapshots, cutoff, or evidence semantics change, while retaining historical-ledger readability.
 
 ### Upgrade notes
 
-- Prepared version `0.8.5` and synchronized the CLI's default MCP pin. Publication is pending the `mcp-v0.8.5` release tag; installed servers require an upgrade and host restart to use the new code.
+- Tagged `mcp-v0.8.5` on 2026-11-17 and synchronized the CLI's default MCP pin. Installed servers require an upgrade and host restart. Existing retrospective consent records from older consent-text versions are disabled until the user explicitly re-consents. npm publication is not re-verified here.
 - Automatic Paseo/OMP dispatcher capture is not included. Explicit manifests supply declared inventory; native discovery keeps unknown delegation scope visible.
 
+## [common-v2.9.9] [system-design-v1.2.8] - 2026-11-17
+
+**Category**: Common Skills / System Design
+
+### Added
+
+- **API consumer contracts (`common` 2.9.9)**: Added representation boundaries, conditional reads and writes, retry identity, stable cursor ordering, object-level authorization, and compatible evolution guidance; corrected `403` terminology and RFC 9745 deprecation-header syntax.
+- **System-design production contracts (1.2.8)**: Added concurrent-writer arbitration, bounded cache refill/waiter behavior and sizing, cross-category ownership routes, compliance intake, incident feedback, bounded delegated evidence, and review hooks. Candidate eval fixtures do not establish live model efficacy.
+
 ---
+
+## [common-v2.10.0] / [workflows-v2.2.0] - Unreleased
+
+**Category**: Common Skills / Workflow Pack
+
+### Added
+
+- **Release QA regression (`release-regression`, `workflows`)**: Opt-in release checks for projects with a verification catalog. Reconciles automated and manual evidence against the exact candidate and reviewed case inventory, then reports what passed, failed, or did not run. Select `release-regression` by name or set `workflows: true`; it is not installed by default. Includes generated Claude, Copilot, and Codex commands and verification-kit copies for supported hosts. Adopted deploy-bearing releases require a successful matching closure; unadopted projects keep their existing release process. At most one authorized manual reminder goes to the existing release item per candidate; report publication, UAT, and deployment remain separate decisions.
+
+- `common-mobile-store-release`: reusable Android and iOS release setup for Flutter, React Native, and native apps. Configure Fastlane, scoped signing and store credentials, internal TestFlight and Google Play distribution, and approved promotion of the exact tested production build.
+- `common-mobile-store-provisioning`: inventory and reuse existing Apple and Google app records and signing resources before requesting approval for missing setup; keep provisioning separate from uploads and release.
+- `common-firebase-push-setup`: isolate dev and prod Firebase projects, hand off APNs credentials to the authorized owner, scope sender permissions, and gate a single-device dev test separately from setup.
+- **Choice-first comparisons for Stitch design, product discovery, and marketing (`common` 2.10.0, `workflows` 2.2.0)**: Open Stitch, product discovery, and marketing choices now compare real open directions or drafts before any generation or write, while a settled direction or single evidenced path is stated once without invented alternatives; layout comparisons require explicit A/B approval and hold task, content, requested device, and design system constant, `create-stitch-design` keeps the family age gate whenever required work is age-dependent and never defaults a required age band, and `review-stitch-design` states that preference or selection clears no blocker and authorizes no write. `discover-product` compares each candidate problem or first slice against the current method or do-nothing with who it helps, exclusions, assumptions, a disconfirming observation, and `confirmed`/`inference`/`assumption`/`unknown` tags, while `marketing-campaign` compares draft messages for the same audience and next action with shared facts and caveats, naming what each emphasizes, what it omits, and the proof still needed and keeping DIY/no action as the audience baseline; either choice stays proposal-only, substantiates no claim or demand, and authorizes no posting, spend, or campaign state change. The shared method stays UI-neutral in `common-decision-discipline/references/explore-facilitation.md`, Stitch-specific fields stay in `common-stitch-design/references/prompting.md`, and `common-stitch-design/evals/operator-comparison.md` remains a manually graded current-versus-candidate resource; offline scenarios and prose checks do not establish model behavior, consumer UX, or live Stitch outcomes.
+
+---
+
+## [csharp-v1.0.0] - Unreleased
+
+**Category**: C# / .NET
+
+### Added
+
+- Opt-in `csharp` category with four skills: `csharp-language` (the single base skill for `**/*.cs`), `csharp-async`, `csharp-testing`, and `csharp-tooling`. Guidance covers records, nullable reference types, pattern matching, file-scoped namespaces, async/cancellation, xUnit/NUnit/MSTest and EF Core test strategy, and `.csproj`/MSBuild/analyzer configuration.
+- Routing adds `cs` and `csproj` file extensions to the generated router. The category is not installed by default; select `csharp` in `.skillsrc`. Until a `csharp-v*` tag exists, pin a reviewed commit SHA; the SHA pins skill acquisition, while `ags sync` still reads routing metadata from the registry default branch.
+
+### Upgrade notes
+
+- `skills/metadata.json` declares `csharp` `1.0.0` (last updated 2026-12-02). No `csharp-v*` tag exists, so this source is unreleased.
+
+---
+
+## [unity-v1.0.0] - Unreleased
+
+**Category**: Unity
+
+### Added
+
+- Opt-in `unity` category with five skills: `unity-core`, `unity-lifecycle`, `unity-performance`, `unity-serialization-assets`, and `unity-testing-builds`. Guidance covers project version and API compatibility, domain reload and subscription lifetime, Player profiling and allocations, serialization migration, and Play/Edit Mode test assemblies with IL2CPP build stripping.
+- Routing adds Unity project paths (`ProjectVersion.txt`, scenes, prefabs, `.meta`, `asmdef`, `asmref`). The category is not installed by default; select `unity` in `.skillsrc`.
+
+### Upgrade notes
+
+- `skills/metadata.json` declares `unity` `1.0.0` (last updated 2026-12-02). No `unity-v*` tag exists, so this source is unreleased.
 
 ## [cli-v2.7.6] - 2026-11-12
 
 **Category**: CLI Tool
 
 ### Added
-- feat(cli): support standalone ags mcp upgrade via npm version discovery (#324)
+- Added `ags mcp upgrade [--dry-run] [--via <mode>]` to reconcile the MCP integration with the effective pin: project `.skillsrc` `mcp.version`, or the running CLI's `MCP_COMPATIBLE_VERSION` when no project pin exists. A mismatched global `ags-mcp` is replaced with `agent-skills-standard-mcp@<target>` and re-probed; failure returns nonzero with a manual `npm i -g` command. Enabled project/user configs are updated at their configured scope with existing per-file consent prompts; `--via` applies only to that run. If global mode is selected without a readable global `ags-mcp`, the command returns `GLOBAL_MCP_NOT_FOUND` before file or npm changes.
 
 ### Maintenance
 - chore(release): mcp-v0.8.4
@@ -72,7 +252,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Category**: MCP Server
 
 ### Added
-- feat(mcp): improve retrospective diagnostic HTML UI/UX and navigation (#323)
+- Improved retrospective `index.html` and `report.html` layout and cross-report navigation while retaining the zero-JS CSP, HTML escaping, and no external URLs. Added overflow-safe tables, ACT/WATCH/Denied badges and sorting, open-report links, a pure-CSS ACT-only filter, report section navigation, and safe relative links to earlier reports.
+
+## [website-v0.1.0] - 2026-11-12
+
+**Category**: Website
+
+### Release intent
+
+- Tagged `website-v0.1.0` for package version `0.1.0` with Next.js `16.4.5`. The deployment workflow runs for `website-v*` tags and targets Cloudflare Pages after verification; successful production deployment is not verified here.
+- Tagged website source includes the refined landing-page hero, readable real-rule excerpt, and init/sync setup steps. Production deployment is not verified.
 
 ## [cli-v2.7.5] - 2026-11-11
 
@@ -106,6 +295,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - chore(deps): combine dependency version bumps (#303, #304, #305) (#312)
 - chore: update agent-skills-standard-mcp version to 0.8.2 in configuration files
 
+
+## [common-v2.9.8] [workflows-v2.1.5] [flutter-v1.8.5] [quality-engineering-v1.6.4] [react-native-v1.5.4] [specialists-v1.5.3] [android-v1.5.3] [angular-v1.5.2] [ios-v1.5.1] [nestjs-v1.4.9] [nextjs-v1.4.8] [react-v1.4.3] [laravel-v1.4.3] [database-v1.4.3] [swift-v1.3.9] [php-v1.3.8] [dart-v1.3.7] [javascript-v1.3.6] [java-v1.3.6] [typescript-v1.3.5] [kotlin-v1.3.5] [golang-v1.3.10] [system-design-v1.2.7] [product-management-v1.0.4] [python-v1.0.2] [marketing-v1.0.1] - 2026-11-11
+
+**Category**: Skill & Workflow Packs / Language Categories
+
+### Added
+
+- **Product-grounded design review (`common` 2.9.8, `workflows` 2.1.5)**: Added evidence-led Stitch review criteria for product proof, claim discipline, screen identity/currentness, verified downloads, screenshot limits, and partial-review reporting. Review scopes audience, task, and devices before loading relevant family/mobile/accessibility guidance.
+- **Common UI and guardrail guidance (2.9.8)**: Added task-first composition, semantic design tokens, contextual color and composited contrast rules; separated functional smoke checks, human visual review, and model-efficacy acceptance. Guardrail guidance adds evaluation checkpoints, authority lifecycle states, and incremental human-evaluation rubrics.
+- **Optional MCP security assessment**: Added an opt-in workflow and keyword-loaded Common skill for supplied MCP artifacts, with pinned OWASP MCP01–MCP10 mapping, sanitized examples, preserved blocked-retest history, and offline/no-clobber boundaries. Native-host execution and model behavior remain NOT RUN.
+- **System design (`system-design` 1.2.7; `specialists` 1.5.3)**: Added system-architect role discovery, registry-backed framework navigation, architecture decision guidance, and a canonical HLD document standard.
+- **Database and diagrams**: Added a local SQLite N+1 amplification fixture under `database` 1.4.3, corresponding mitigation and evaluation guidance under `system-design` 1.2.7, and a self-contained offline architecture-diagram HTML export with strict CSP.
+- **Decision quality and project verification (`common` 2.9.8, `workflows` 2.1.5)**: Added decision-evidence fidelity and stronger brainstorm intake; introduced `common-project-verification` and lifecycle references for readiness/verification, plus two-digit formal AC identifiers. The bounded repository proof remains `PROOF_INCOMPLETE`; no external pilot, live workflow execution, UAT, or release readiness is claimed.
+- **Product and marketing guidance**: Added demonstrable feature-slicing guidance (`product-management` 1.0.4), creator-video editorial/evaluation guidance (`marketing` 1.0.1), and brainstorm research-quality scenarios. Baseline evaluations and maintainer rubric acceptance remain pending.
+
+### Changed
+
+- Pinned Next.js codemod invocations to verified `15.0.8` and aligned exact-version examples while preserving incremental-major upgrade requirements.
+- Removed redundant response-anchor and remediation-anchor padding across 122 skill files in 22 tagged categories while preserving normative requirements and security guardrails.
+- Clarified and compressed `sdlc` and `brainstorm-feature` workflow prose while preserving outcome schemas, handoff payloads, and validation constraints.
+
+## [Repository Tooling] - 2026-11-11
+
+**Category**: Repository evaluation and generation tooling; source changes present in the 2026-11-11 tagged snapshot, with no separate package release.
+
+### Added
+
+- Calibrated offline SL2 eval assertions and added discriminator tests for compliant paraphrases, missing obligations, and keyword-rich wrong answers. These establish finite scorer-control calibration only, not model efficacy or remote CI status.
+- Added heuristic task-anchoring checks to `evals:queue`, a deterministic learning-candidate ledger, the standalone L3 skill-evaluator CLI, and a generation fix that creates the before-state archive directory when outputs and lockfile are new.
+- The bounded project-verification record remains `PROOF_INCOMPLETE` (30 harness checks passed; one unexercised and three manual). No external pilot, live readiness workflow, UAT, or release readiness is claimed.
+
+## [common-v2.9.5] [quality-engineering-v1.6.3] - 2026-11-06
+
+**Category**: Common Skills / Quality Engineering
+
+### Changed
+
+- **Session retrospective completion (`common` 2.9.5)**: With user consent on local stdio MCP, `get_session_cost` can report completion readiness using role and settled task counts. Automatic SDLC completion and standalone `prepare_retrospective` remain distinct routes; the feature makes no model calls or external uploads.
+- **Playwright testing references (`quality-engineering` 1.6.3)**: Added deterministic `locator.all()` collection-readiness guidance and parallel-worker/account isolation rules for scenario-owned mutable data and auth-state evidence.
 ## [mcp-v0.8.2] - 2026-11-06
 
 **Stream**: MCP Server · **Category**: MCP Server
@@ -129,57 +357,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Stream**: Unreleased
 
-### Fixed
-
-- **API consumer contracts (`common` 2.9.9)**: Added representation boundaries, conditional reads and writes, retry identity, stable cursor ordering, object-level authorization, and compatible evolution guidance; corrected `403` terminology and RFC 9745 deprecation-header syntax.
-- **System-design contracts (`system-design` 1.2.8)**: Added concurrent-writer arbitration, bounded cache refill/waiter behavior and sizing, cross-category ownership routes, compliance intake, incident feedback, bounded delegated evidence, and review hooks. Candidate eval fixtures do not establish live model efficacy.
-- **Next.js (`nextjs-upgrade`, Category v1.4.8)**: Pinned `@next/codemod` invocations across upgrade workflow, guidelines, and anti-patterns to exact verified release `15.0.8` (replacing the floating `@latest` selector), added explicit pin policy and migration context, and aligned eval examples with exact target version syntax (`upgrade 14.2.35` / `upgrade 15.0.8`) preserving incremental-major upgrade requirements (#314).
-- **Evals (`android` `1.5.3`, `common` `2.9.8`, SL2 assertion repair)**: Updated canonical eval assertions across seven cases (`android-testing` eval 1, `android-architecture` eval 1, `android-compose-migration` eval 1, `android-concurrency` eval 2, `common-api-design` evals 2–3, `common-architecture-diagramming` eval 1) to calibrate offline `checkAssertion` discrimination across compliant paraphrases, missing-obligation answers, and keyword-rich wrong answers (`sl2-android-discriminators.test.ts` and `sl2-common-discriminators.test.ts`); these checks establish finite control calibration under `v1`/`v2` scorer semantics only and do not establish model efficacy, mirror generation, or remote CI status, with skill bodies, triggers, pressure scenarios, scorer logic, and retained run artifacts unchanged.
-
-### Added
-- **MCP retrospective diagnostic signals and native packaging (source candidate, unreleased)**: Consent text v5, optional Paseo agent-record roots, ledger v2, diagnostic signals, stateless `record_decision`, a pinned four-target native asset package/verifier, and secretless read-only native CI configuration. Darwin arm64/x64 and GNU/Linux glibc arm64/x64 are configured targets only; Gate-C platform/package execution, release, activation, adoption, and efficacy remain unverified or unauthorized. Older consent versions require human re-consent; schema-1 ledgers remain readable by the new reader in the supported store layout, with missing fields not measured and no rewrite; older readers may reject schema 2. No live evaluation or efficacy claim.
-
-- **Evals (`evals:gate` per-case flip report)**: The gate outcome now carries a report-only `caseComparison` against the run's own declared `baselineRunId`, naming every comparable case-arm that passed in the baseline and fails now, with arm and failed assertions, plus counts for fail-to-pass, unchanged, added, removed, excluded, protocol-mismatch, protocol-unresolved and definition-changed. States are `compared`, `no-baseline` and `unavailable` (with a reason naming unreadable evidence); every read is contained, so `ok`, breaches, trend and the exit code are unchanged for every input. Case identity and effective-protocol resolution reuse the manifest builder, scorer and impact planner rules instead of copying them. Each arm is one trial, so a flip is a signal to inspect, not a verdict.
-- **Evals (`evals:queue`, SL1 source candidate)**: Updated `buildRemediationQueue` to resolve each failed `eval` and `pressure` assertion against its case `prompt` and retained `expected_output` (empty when absent, preserving `contains_any` values containing commas) and flag task-unanchored `contains`/`contains_any` failures as `invalid/brittle assertion` after compromised-arm, trigger-boundary, `file_reference`, and `Priority:` checks; added `--out <file>` output selection with per-classification counts and generated `benchmarks/evals/assertion-triage-all-v2.6.0.json` without modifying `benchmarks/evals/remediation-queue.json`. This task-anchoring classification is a heuristic task-anchoring signal, not semantic assertion-invalidity proof, and inherited `regex`/`not_contains` guidance heuristics remain unchanged.
-- Added a deterministic learning-candidate ledger and proof-reference integrity check; references do not authenticate approval.
-- **Brainstorm research-quality preparation (source candidate)**: Added a demand-loaded direction-quality rubric, portable per-run cost schema with measured/unknown examples, and synthetic frozen scenarios with separate environment and grader guidance. Existing intake behaviour is unchanged; baseline evaluations and maintainer rubric acceptance remain pending.
-- **Generator first publication**: Create the before-state archive directory even when all outputs and the lockfile are new; retain no-clobber proof writes. Added a real generation/apply/parity regression.
-- **Common & Workflows (Product-Grounded Stitch Design Review, `common` `2.9.7`, `workflows` `2.1.4`)**: Added a product-specific judgement protocol to `common-ui-design/references/human-direction.md` (demonstrated product proof, copy claim discipline, composition/evidence hierarchy, justified conventions, evidence separated from taste) and a new `common-stitch-design/references/review-evidence.md` for screen identity/currentness, verified on-disk downloads, audit false-GREEN prevention, screenshot evidence limits, and partial-review reporting. `review-stitch-design` now scopes audience, task, and devices first, loads family/mobile/accessibility guidance only when relevant, reports per-criterion coverage instead of a fabricated aggregate score, and keeps the original-screen, approval, and justified no-change branches.
-- **Common (UI Quality Standards & Visual Review, Category v2.9.6)**: Added task-first composition, semantic design-system tokens, contextual color harmony, and composited background contrast rules across `common-ui-design` and `common-web-visual-testing`, separating functional smoke verification, human visual review, and model-efficacy acceptance.
-- **Website**: Refined the landing-page hero hierarchy and real-rule excerpt readability, and surfaced the existing init/sync commands in the setup steps.
-- feat(evals): add standalone L3 skill evaluator CLI (`evals:l3`), manifest validator, independent host grant verification, and atomic evidence management (`scripts/evals/l3/`).
-- **Common & Workflows (Optional MCP Security Assessment, S1 Source Delivery)**: Added optional workflow `.agents/workflows/mcp-security-assessment.md` (enabled in authoring `.skillsrc`; `DEFAULT_WORKFLOWS` unchanged) and keyword-only `skills/common/common-mcp-security-assessment` (`SKILL.md`, demand-loaded `references/owasp-mcp-mapping.md`, `references/assessment-report.md`, `references/consumer-cases.md`, inert sanitized `assets/consumer-cases/`, and authoring-only `evals/evals.json`). Guidance reuses `cyber-authorization` and `cyber-evidence` to assess supplied MCP artifacts against pinned OWASP MCP01–MCP10 (`165fe0f78ef104459237b4a8e0f6e78db9b02391`, noting the upstream `LICENSE.md` CC BY-SA 4.0 vs `index.md`/`README.md` CC BY-NC-SA 4.0 attribution conflict), keeps coverage separate from canonical findings, preserves blocked-retest history, and requires host-enforced offline/no-clobber bounds. Native-host invocation, model semantics, and host effect/no-clobber acceptance remain `NOT RUN` (no live MCP target, scanner engine, or model experiment executed).
-- **System Design & Architecture (Role Discovery and Decision Guidance)**: Added broad `system architect` role discovery routing to `system-design-methodology`, introduced a compact registry-backed category navigation guide (`system-design/references/framework-map.md`), and reconciled architecture guidance across `specialist-system-architect`, `system-design-estimation`, and `system-design-principles` to support direct recommendation of single viable options without padded alternatives, surface-relevant scoping for inputs/estimation without fabricating backend metrics, and concrete-variation justification for abstractions like Strategy/Factory.
-- **Common (Evidence-Backed Guardrail Assurance, Category v2.9.6)**: Updated `common-agent-guardrails` and `common-llm-security` with portable guidance and demand-loaded references for the five evaluation checkpoints, authority lifecycle states, incremental human evaluation rubrics, and comparison protocol.
-- **Static offline architecture diagram export (`common-architecture-diagramming`)**: Added standalone `export_html.py`, which packages an architecture diagram spec into a self-contained local bundle (`spec.json`, light/dark `.drawio`, `index.html`) with embedded base64 PNGs and a strict CSP, so the diagram opens with no network access and no page scripts.
-- **Evidence-based N+1 query amplification diagnostic fixture (`database-query-performance`, `database` `1.4.2`)**: Added a real local SQLite smoke fixture and test suite (`scripts/nplus1_smoke.py`, `scripts/test_nplus1_smoke.py`) that shows executable high fan-out versus aggregate query shapes rather than asserting fan-out in prose. Conceptual distinctions stay in `references/nplus1-diagnosis.md`.
-- **System design data architecture and review guidance (`system-design`, `system-design` `1.2.6`)**: Added N+1 query amplification mitigation guidance in database scaling references, updated mistake tables, and aligned semantic evaluation criteria.
-- **Decision and evidence fidelity (implemented; delivery review pending)**: Strengthened selected decision/evidence controls inside existing guidance instead of adding a workflow. `common-decision-discipline` gains supplied-fact preservation, unresolved-conflict routing, predecessor-summary provenance and consequential claim-binding rules plus the new `references/decision-evidence-fidelity.md` manual rubrics; `code-review` and `verify-work` now separate inspected evidence from claimed evidence and require criterion-bound receipts with `NOT RUN` lane reporting. Eval cases 5 and 9 of `common-decision-discipline` now declare a finite ordered envelope with whole-answer and scenario-value predicates, graded by the unchanged production `checkAssertion` under semantics v1 and v2 (`scripts/evals/decision-fidelity.test.ts`), so recited approval language cannot conceal an unsafe action. Trace/outcome ID grammar accepts approved namespaced two-digit formal IDs (`REQ-CT-01`, `AC-CT-12`) while historical qualified sources stay three-or-more digits, with source-context validity precedence so a recognized source column cannot manufacture canonical scope; `scripts/outcome/schema.ts` reuses the pure grammar from `scripts/trace/types.ts`. The generated catalog adds an explicit `provenance.kind: local-authoring` variant for locally authored entries, with remote attribution fields absent, prior-origin identity preserved, strict mixed-provenance/path/digest/native-binding validation retained, and one shared read-only candidate plus a no-config gate for lock check and apply. Backward-compatible for existing remote entries, but older CLI or MCP readers without variant support may reject local entries fail-closed. Verification: parent-observed focused RED→GREEN, original affected suites 477/38/61, final catalog/eligibility controls 8/8, generator suite 95/95, CLI suite 1555/1555 in 71 files, MCP suite 979 pass with 4 skips in 983 across 33 files, actual root generation PASS with nothing copied, root parity `--check` PASS, and actual same-root source MCP consumer PASS at `2026-11-06T02:08:52.757Z` matching the decision skill plus both workflow bodies. Finite response, document, export and retrieval checks are not semantic safety or live efficacy. Catalog version 1 carries 32 configured entries, all `local-authoring`, with unchanged generated content. Known open items are reported, not waived: CLI typecheck FAIL with 17 diagnostics and unconfirmed baseline (MCP typecheck PASS), a Vite native-config-loader warning, CLI fixtures emitting git-not-repository messages while exiting zero, four NOT RUN skips (three Windows-only tests, one unconditional performance skip), and pending fresh audits, delivery review, live comparison, human acceptance, merge and release. Only a freshly launched source-server child was exercised; persistent MCP processes are not updated. Run record: `artifacts/runs/critical-thinking-agent-workflows/20261105-implement-feature.json` (`implemented`).
-- **Project verification readiness, scoped proof and two-digit AC trace (source candidate; `common` `2.9.6`, `workflows` `2.1.2`)**:
-  - **Reusable guidance**: Added keyword-only `common-project-verification` skill (single SKILL.md under the 100-line standard, opt-in triggers only, no broad globs) with `references/kit-contract.md` (discovery, project README contract, journey mapping, execution ordering, single-driver ownership, evidence retention) and `references/maintenance.md` (proof-record fields, dependency-scoped freshness, discrepancy triage, clean/changed/blocked coverage rules, gate integration). Project commands and recipes stay project-owned; public guidance carries no host, account or credential recipes.
-  - **Lifecycle consumption**: `implementation-readiness` and `verify-work` gained thin kit references using the installed logical skill id, not a checkout-relative path. Readiness keeps prerequisites and partial readiness; verify-work keeps its driver ladder and PASS/FAIL/BLOCKED semantics; affected stale proof cannot PASS while unrelated applicable evidence is retained. No supplied kit remains non-blocking when equivalent instructions suffice, while an explicitly supplied but missing reference blocks only its dependent scope with an exact gap and accountable owner.
-  - **AC width compatibility**: Formal AC grammar widened to `/^AC-\d{2,}$/` in `scripts/outcome/schema.ts` and `scripts/trace/types.ts`; BRD-OBJ/REQ/SRS patterns, the qualified historical AC grammar, and exact-string identity are unchanged (AC-01 and AC-001 stay distinct nodes). The broken trace fixture seed moved to genuinely invalid `AC-1`; negative coverage retained.
-  - **Observed verification**: The corrected parent-run repository proof included the root `LICENSE` plus three skill resources, byte-identical across two consumer agents, with 14 lock paths. Two distinct oracles are reported separately: the kit's own preflight (readiness oracle) was healthy with 12 checks, while the separate consumer `ags doctor` CLI reported 7 checks — 4 ok, 1 warn, 0 fail, 2 skip — and left 17 consumer files unchanged. The immutable bounded run remains `PROOF_INCOMPLETE`: 30 harness checks passed, 0 failed, 0 blocked, 1 unexercised and 3 manual; 103,388-byte evidence remained byte-identical after owned cleanup. The refusal probe allowed no actions. Focused outcome/trace suites remain 51/51, 37/37 and 62/62; generation contract 87/87; design receipt audits PASS. Parent final reproof after the SRS source-pin refresh remains pending.
-  - **Boundaries and gaps**: Repository CLI/API proof only; no external project pilot, fresh-agent rediscovery, genuine product-regression demonstration, actual readiness/verify-work workflow execution, automatic freshness enforcement, or UAT/release readiness is claimed. AC-level evidence and partial/unexercised decisions are recorded in the SRS, not inferred from harness-check counts. Generation is current: the plain apply and bounded recovery were refused (retained as history), then a human-authorized rehearsal proved the pinned-base producer reproduces the current bytes, and the released in-place adoption published 31 paths total: 30 generated outputs plus the ownership manifest; the follow-up check passed. Component source reviews for K, G and T are APPROVE. No release, publication, merge or deployment authority is inferred.
-- **Product Management (Demonstrable Feature Slicing)**: Added canonical feature slicing standard and horizontal regrouping guidance in `plan-feature` workflow and `product-requirements` skill reference (`references/feature-slicing.md`). Guidance requires that every feature increment deliver an independently demonstrable behavioral outcome through a real producer-to-consumer path, while classifying non-feature work into explicit, verified exceptions (prerequisite, research, mechanical_refactor) with concrete verification and dependencies.
-- **Marketing (Creator Video Editorial & Offline Evaluation v1.0.1)**: Added optional creator video editorial guidance (`marketing-demo-video/references/creator-editorial.md`) and offline evaluation contract (`marketing-demo-video/references/creator-evaluation.md`) covering YouTube channel positioning, packaging (title/thumbnail pairs), long-form narrative scripting, standalone Shorts repurposing with language-aware durations, descriptions with natural search phrasing, and retention reviews (separating editorial hypotheses from observed analytics). Integrated optional ingress in `marketing-demo-video` and `marketing-content-strategy` resolving standard and flattened layouts with capability gap reporting on missing guides. Added negative/edge creator evals and companion candidate fixtures (`creator-editorial-candidates.json`), and corrected the demo video caption eval to mandate WebVTT (.vtt) captions with SubRip (.srt) auxiliary-only.
-- **System Design (`system-design-document`)**: Added canonical architecture document standard setting reviewer requirements for HLD deliverables (resolved items moving to Decisions table, declared decision owners, data movement arrow direction, top-to-bottom HLD hierarchy under 15 boxes with single identity layer, single-capability modules and screen mapping, uniform ETL option comparisons, explicit config vs admin UI, and docx/pdf export rules with fixed table layouts and visual verification).
-- **Workflows & Common (`brainstorm-feature` & `common-decision-discipline`)**: Strengthened brainstorm intake decision quality with structured intent playback (preserving user goals and exclusions with explicit success examples/anti-goals without invented rationale), consequential question elicitation (grounded in context, batching at most 3 independent decisions), selective exploration and recommendation-challenge with strongest objections and reversal conditions, a compact ≤250-word approval card, and a preapproval planner-critical guess check separating resolved, exposed, and builder-delegated decisions (`common` `2.9.6`, `workflows` `2.1.3`).
-- **Common (Session Retrospective Completion)**: Added automatic completion readiness triggering to `get_session_cost` with declared role and settled task counts (`completion={role: 'orchestrator', activeTasks: 0, pendingTasks: 0}`) when user consent is enabled on local stdio MCP transport. Documented dual invocation routes (automatic at SDLC completion vs standalone direct `prepare_retrospective` without workflow prerequisites), while preserving privacy boundaries (zero model calls, zero external uploads, owner-only private store) (#295).
-- **Quality Engineering (Testing Reference Improvements)**: Added deterministic Playwright collection readiness rules (`locator.all()` contract-based completion vs retrying assertions) and parallel worker/account isolation lifecycle guidance with scenario-owned mutable data and auth-state proof boundaries (`quality-engineering-selector-stability`, `quality-engineering-playwright-pom-generation`, `quality-engineering-test-plan-authoring`).
-- **Cybersecurity (Offline Access-Control Worked Recipe)**: Added a demand-loaded offline recipe to `cyber-scoped-validation` that teaches tenant-aware access-control review from supplied synthetic artifacts, with an original twenty-case permissions matrix, two pure example functions (deliberately vulnerable and fixed), and a native Node behavior test. The recipe records pinned-upstream dispositions for Claude-Red, including a verified counterexample to its Neo4j CVE mapping, and keeps finding statuses, blocked-retest handling and the no-evasion boundary on the existing `cyber-evidence` contracts. Offline and supplied-evidence only: no lab activation, no change to ADR-019 gates, no new adapter, and no claim of provider acceptance, reduced refusals, deployed-system proof or host isolation.
-- **CLI (`ags mcp upgrade`)**: Added `ags mcp upgrade [--dry-run] [--via <mode>]` to move the MCP integration to the effective pin — `mcp.version` from `.skillsrc` when the project pins one, otherwise the `MCP_COMPATIBLE_VERSION` compiled into the running CLI, so `ags upgrade` remains the only way to move that default. A detected global `ags-mcp` on a different version is replaced with `agent-skills-standard-mcp@<target>` and re-probed (nonzero exit plus the manual `npm i -g` line on failure); enabled project/user configs are rewritten at the configured scope with the existing per-file consent prompts, and `--via` overrides the launch mode for that run only. When the effective launch mode is `global` and no readable global `ags-mcp` exists, the command refuses with `GLOBAL_MCP_NOT_FOUND` before modifying any files or issuing npm commands.
-
 ### Changed
 
-- **Skills (Token Optimization & Eval-Anchor Removal across 22 categories)**: Removed redundant `response-anchor` phrases and repeated remediation-anchor padding across 122 skill files in 22 categories (`android` `1.5.3`, `angular` `1.5.2`, `common` `2.9.8`, `dart` `1.3.7`, `database` `1.4.3`, `flutter` `1.8.5`, `golang` `1.3.10`, `ios` `1.5.1`, `java` `1.3.6`, `javascript` `1.3.6`, `kotlin` `1.3.5`, `laravel` `1.4.3`, `nestjs` `1.4.9`, `nextjs` `1.4.8`, `php` `1.3.8`, `product-management` `1.0.4`, `python` `1.0.2`, `quality-engineering` `1.6.4`, `react` `1.4.3`, `react-native` `1.5.4`, `swift` `1.3.9`, `typescript` `1.3.5`), reducing context load and token footprint while strictly preserving all normative requirements, Core Rule Anchors, and security guardrails.
-- **Workflows (`sdlc` & `brainstorm-feature`, `workflows` `2.1.5`)**: Clarified and compressed workflow prose in `.agents/workflows/sdlc.md` and `.agents/workflows/brainstorm-feature.md`, making tie-break routing precedence explicit while preserving all Outcome template schemas, machine handoff payloads, and validation constraints.
-- **MCP (Session Retrospective HTML UI/UX & Navigation)**: Improved `index.html` and `report.html` layout, visual hierarchy, and cross-report navigation while preserving strict zero-JS CSP (`default-src 'none'; style-src 'unsafe-inline'`), full HTML escaping, and zero external URLs. `index.html` adds `.table-wrap` overflow containers, non-wrapping date/money/count/action cells with clean text wrapping for session/folder/branch columns, `ACT` vs `WATCH only` priority badges/sorting in `Recurring problems`, `ACT`/`WATCH`/`Denied` row badges, `Open report` action buttons, and a pure-CSS `Show ACT sessions only` filter toggle. `report.html` adds a top `<nav class="top-nav">` bar (`← All sessions` `../../../../index.html` relative back-link when rendered in store layout + `#sec-*` section jump pills with `:target` highlight), smart `<details open>` defaults for flagged sections, clickable relative links on `Compared with earlier reports` headers when resolvable inside the store root, and `.table-wrap` overflow-safe tables.
-- **Documentation (`docs/session-retrospective.md`, issue: review follow-through)**: Added a manual, private JSONL convention for keeping review, action and benefit records against one exact retrospective generation — token/generation locator, digest with capture provenance, separate review/action/benefit states, independent-review versus duplicate handling, append-only corrections, and hand-checked current/stale/unavailable/unknown currentness — plus findings-to-next-task guidance that links the existing routing and handoff contracts instead of restating them. Documentation only: no CLI command, index badge, API, schema validator, automatic freshness or measured saving is added, and the register lives outside the worktree and the consented store.
+- **Dependency consolidation and build fixes (pending release)**: Merged requested Dependabot patch bumps (#346, including the #345 subset) in one reviewed lockfile and pinned `setup-uv` to v10.4.0. The server TypeScript build config change for TS 6 and the website's post-tag Next.js 16.4.5→16.4.6 update remain pending; the website change contains tests but no application-source edits, and no deployment is claimed.
+- **Product requirements:** When a product owner asks for a shorter PRD, use a standalone plain-language page and link to the engineering appendix. Keep requirements, evidence, and approval boundaries in one place.
+
+### Added
+
+- **Cybersecurity (offline access-control worked recipe)**: Added a demand-loaded tenant-aware review recipe using synthetic artifacts, a twenty-case permissions matrix, and pure vulnerable/fixed examples with a native Node behavior test. Offline and supplied-evidence only; no lab activation, provider acceptance, deployed-system proof, or host-isolation claim.
 
 ### Fixed
 
-- **MCP (Session Retrospective Report Semantics)**: Coverage labels use declared worker inventory when known and estimates otherwise, while preserving the upstream tree-coverage lineage and call-attempt caveats. Permission-response totals count tool-call attempts. With complete event capture, request/tool/program totals and categories deduplicate actor+request identities across nodes using the earliest valid timestamped response (ties keep the first observed); incomplete capture falls back to raw observations that may duplicate. `answeredWithoutRequest` follows the selected basis, while command rows remain raw per-node observations and unmatched observations are not unique unanswered requests. `other` and `unanswered` remain visible; host application and answering-actor provenance are not measured.
+- **NestJS testing reference links**: Repaired the untagged references in the NestJS coverage-improvement guidance; this correction awaits a NestJS category release.
 
 ---
 
@@ -436,7 +625,7 @@ Older releases are grouped into collapsible eras in reverse-chronological order 
 <details>
 <summary>October 2026 — earlier releases</summary>
 
-## [common-v2.9.0] [workflow-v1.1.6] [system-design-v1.2.4] [quality-engineering-v1.6.1] [product-management-v1.0.1] - 2026-10-21
+## [common-v2.9.0] [workflows-v1.1.6] [system-design-v1.2.4] [quality-engineering-v1.6.1] [product-management-v1.0.1] - 2026-10-21
 
 **Stream**: Skill & Workflow Packs
 

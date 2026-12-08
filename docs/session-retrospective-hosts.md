@@ -6,8 +6,10 @@ that runs that server locally: `prepare_retrospective` (orchestrator or unassign
 an optional `title` up to 200 chars, displayed as "agent-supplied, unverified"),
 `get_retrospective_status` (consent state only), and `prepare_retrospective_index` (cross-session
 index generation; optional `since`, `until`, `folder`). It works with or without OMP or Paseo, and
-without a host adapter package or a host version check. The three MCP retrospective tools
-and `ags retrospective` CLI command exist in the released `agent-skills-standard-mcp` 0.8.1 package over local stdio.
+without a host adapter package or a host version check. The three original MCP retrospective tools
+and `ags retrospective` CLI command exist in the released `agent-skills-standard-mcp` 0.8.1 package
+over local stdio. The stdio-only `record_outcome` producer is unreleased source and requires consent
+version 6.
 The extended automatic completion preparation via `get_session_cost` is unreleased source in PR #295.
 The MCP tools and the `ags retrospective` CLI command are the surfaces; there are no host adapter packages.
 Everything reachable by the feature is reachable through the MCP server or from a terminal.
@@ -18,16 +20,17 @@ Everything reachable by the feature is reachable through the MCP server or from 
 > facts below come from installed binaries, released SDK packages and public host documentation — not
 > from a completed integration run. See `CHANGELOG.md` → `[Unreleased]`.
 
-Consent v5, ledger v2, diagnostic signals, `record_decision`, and the native secure-ingress
-package/CI configuration belong to unreleased source work. The approved artifact targets are Darwin
+Consent v6, ledger v2, diagnostic signals, `record_decision`, `record_outcome`, and the native
+secure-ingress package/CI configuration belong to unreleased source work. The approved artifact targets are Darwin
 arm64/x64 and GNU/Linux glibc arm64/x64; configured targets do not establish artifact availability,
 runtime support, or verification. They are not part of MCP 0.8.1; source parity and Gate-C execution
 remain pending.
 
 ## Transport rule
 
-The server registers these tools in guarded blocks, `if (transport === "stdio")` in
-`mcp/src/server.ts`. The HTTP entry point pins its transport to `"sse"` (`mcp/src/http.ts:41`), so
+The server registers these tools, including `record_outcome`, in guarded blocks
+`if (transport === "stdio")` in `mcp/src/server.ts`. The HTTP entry point pins its transport to
+`"sse"` (`mcp/src/http.ts:41`), so
 the retrospective tools never appear on an SSE session or on the HTTP server, and the nudge is
 suppressed there as well. A local run defaults to stdio; only an explicit `MCP_TRANSPORT=sse` or the
 HTTP entry point changes that.
@@ -56,9 +59,14 @@ process, so it works for any host that calls this server over stdio — includin
 no session reader at all. That record resets when the server restarts; the report then names its
 window as "this server process since <time>" instead of "the whole session".
 
-For a host without a reader, the first summary line says `partial` and
-`tracker only (no session files read)`. The engine never guesses a binding, so the missing reader is
-a coverage limit rather than an error, and no session is ever attached to the wrong host.
+For a host without a native reader, manual preparation shows `partial` coverage and
+`tracker only (no session files read)` only when the current process tracker has substantive calls.
+With an empty tracker and no selector, it returns `unavailable-session`. Selector refusals
+(`unavailable-session`, `ambiguous-session`, `child-session`) are returned before tracker fallback.
+An explicit or host-selected source that is absent, cannot be opened, or exceeds the candidate
+limit returns `unavailable-session`; conflicting identities, multiple matches or a truncated ID
+search return `ambiguous-session`. Automatic preparation with no selector evidence returns
+`no-native-evidence`.
 
 Because Claude Code and Gemini do keep local transcripts by default (`~/.claude/projects` and
 `~/.gemini/tmp`), `ags retrospective enable` checks those two paths with a single `lstat` and lists
@@ -93,21 +101,18 @@ server.
 
 ## Multi-agent lineage and the host capture boundary
 
-Native discovery links a worker session to its parent only from the worker's own session header: its
-`parentSession` must name the bound main session id, the main file path, or the main file's stem.
-Being inside a sibling directory shaped like the main session is a *location*, not parentage. A
-worker file found there without that declared parent is counted as unlinked, so delegation coverage
-stays partial instead of inventing a family tree. A file without a valid native `session` header
-(for example a `changes.jsonl` journal) is not a session at all and can never bind or certify
-coverage.
+Native discovery binds the selected main session and follows locally permitted descendants from
+structural lineage: separately consented Paseo agent records and child-session headers. A header
+link resolves to a known session id or exact absolute session path; contradictory edges, ambiguous
+matches and unreadable members become gaps rather than silent relinking. File placement or a shared
+basename alone never proves parentage. A file without a valid native `session` header is not a
+session and cannot certify coverage.
 
 The real OMP/Paseo dispatcher that launches workers lives outside this repository. This repository
-does not intercept launches, parse Eval JavaScript, or read arbitrary tool output prose or titles to
-infer authority. A host that wants authenticated lineage must expose it structurally (a launch
-record or parent handle) to a future adapter; until then, host-provided parent labels remain
-declared evidence, and the report says so. For a historical or custom tree, the supported route is
-the explicit human-supplied manifest, which is still declared scope rather than host-authenticated
-inventory.
+does not intercept launches, parse Eval JavaScript, or read arbitrary tool output or titles to infer
+authority. Native parent links are structural evidence, not authentication of who had authority or
+access. A historical or custom tree can instead use the explicit human-supplied manifest through
+the CLI; that manifest declares scope and is not host-authenticated inventory.
 
 ## What "unsupported" means
 
@@ -143,23 +148,26 @@ last prepare. It never starts a conversation, never reaches a host that does not
 tools, and an empty nudge leaves the output byte-identical to the output without the feature.
 
 ## Known limits in host terms
-- Binding needs an earlier recorded call in the same server process. The host has not written the
-  current call's own row to the session file when the tool runs, so the tool matches the server's
-  earlier recorded calls (tool name and receive time, 250 ms tolerance) against calls in the
-  consented session roots. A freshly started server with no prior call cannot bind.
-- An empty tracker — no prior tool calls in that process — returns `not-substantive`, not an empty
-  report.
-- The first call after a restart makes a new report. Earlier reports are never deleted or
-  rewritten, so repeated restarts accumulate files in the store.
+- MCP uses trusted host metadata (\`PI_SESSION_FILE\`, \`PI_SESSION_ID\`) or a separately consented Paseo agent record for native selection. Timestamps, titles and workspace folders never establish identity.
+- Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before tracker fallback. Explicit or host-selected sources that are absent, cannot be opened, or exceed candidate limits return `unavailable-session`; conflicting identities, multiple matches, or truncated ID searches return `ambiguous-session`.
+- A manual call with no trusted native selector publishes an explicitly labelled tracker-only report only when the current process tracker has substantive calls; with no calls, it returns `unavailable-session`.
+- An empty tracker does not block host selection: trusted host metadata may still bind an archived session for native evidence.
+- Automatic preparation without selector evidence returns `no-native-evidence`; failed explicit or host selection keeps its selector result.
+- An explicit \`--session <absolute path>\` is CLI-only and is not an argument to the MCP tool.
+- Restart alone does not create a duplicate generation. Identical evidence resolves to the same
+  checkpoint and is not published again; changed evidence may produce a new generation. Existing
+  artifacts are retained and never rewritten or deleted by preparation.
 - The session root is labelled `unverified root`: the report does not claim the configured source
   roots are the host's complete session store.
-- Whether the server inherits `PI_SESSION_FILE` or Paseo's `PASEO_*` variables from the launching
-  host is untested.
+- Whether a deployed stdio server inherits host metadata from its launcher is environment-dependent; absent metadata means no native binding, but a manual call may still use the explicitly labelled tracker-only fallback above.
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four
-  record fields are read. Missing or ambiguous links remain unlinked and keep tree coverage partial.
-- Consent text is version 5. Existing version 1–4 records fail closed and require human re-consent;
+  record fields are read. Missing or ambiguous links remain gaps and keep tree coverage partial.
+- Consent text is version 6. Existing version 1–5 records fail closed and require human re-consent;
   approval of the wording is not consent on an actual machine.
+- `record_outcome` requires trusted `PI_SESSION_ID`; its actor reference hashes the collector's
+  native host id (`local`) and session id. No raw identifier is stored. A declared check outcome is
+  not proof that the check passed.
 - The decision tool is stateless: `record_decision` validates and returns a fixed receipt, while
   retrospective decision counts come from the recording agent's own session transcript. This
   requires a readable session source; tracker-only sources cannot supply decision events.
@@ -169,6 +177,24 @@ tools, and an empty nudge leaves the output byte-identical to the output without
   schema-1 ledger read as not measured, never zero; stored files are not rewritten. Unsupported
   historical store layouts (including earlier two-file v2 generations) fail closed with
   `STORED_LEDGER_INVALID`.
+- Ledger v2 adds optional `evidenceCoverage`, `versions`, `outcomeEvidence` and `candidates`
+  fields. Existing v2 ledgers without them remain readable; their absence means not measured, not
+  zero. `evidenceCoverage.confidence` is the frozen enumeration state (`complete`/`partial`/
+  `not-measured`); `provenance` records how the roster was obtained. Complete enumeration does not
+  imply every member was read. `collection` carries the frozen `selection`, `source`, `expected`,
+  `readable`, `missing`, `restricted`, `unavailable`, `ambiguous` and `truncatedBranches` facts. Root
+  and descendant counts and capture failures are reported separately from agent-performance metrics.
+- Version metadata is reported only from an allowlisted projection. A missing workflow, skill,
+  tool or server version is `unknown`/`not-measured`, never a measured zero; arbitrary text is
+  dropped.
+- Learning candidates are local, redacted and code-generated. They carry fixed prevention and
+  held-out-check codes, stay `proposed`, and are `not-authorized` for adoption. Repetition is not
+  approval; neither a candidate nor a report is loaded into hosted model context or sent over an
+  MCP receipt.
+- Typed `outcomeEvidence` is counts-only and appears only when a consented tree-scoped projection is
+  supplied. Absent or unreadable is `not-measured`; an empty readable store is `measured-empty`, not
+  zero failures. `failed` is an agent declaration, not a verified failure. The local run-level
+  wiring remains unreleased source; the projection contract is frozen and tested separately.
 - Cost is an estimate based on a price table; "returned" skills does not mean "followed".
 - Nested workers beyond 256 per session are not scored.
 - Nothing is deleted automatically. Earlier reports remain in the store unless you delete them.

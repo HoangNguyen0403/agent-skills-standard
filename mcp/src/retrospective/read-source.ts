@@ -18,6 +18,31 @@ export interface ReadSource {
   close(): Promise<void>;
 }
 
+export type ReadGuard = () => Promise<void>;
+
+/** Checks the active collection grant around every file operation. */
+export function guardReadSource(
+  source: ReadSource,
+  guard: ReadGuard | undefined,
+): ReadSource {
+  if (guard === undefined) return source;
+  return {
+    stat: async () => {
+      await guard();
+      const result = await source.stat();
+      await guard();
+      return result;
+    },
+    read: async (buffer, offset, length, position) => {
+      await guard();
+      const result = await source.read(buffer, offset, length, position);
+      await guard();
+      return result;
+    },
+    close: () => source.close(),
+  };
+}
+
 /** Wraps a transferred native descriptor using documented Node fs APIs. */
 export function createReadSource(fd: number): ReadSource {
   let tail = Promise.resolve();

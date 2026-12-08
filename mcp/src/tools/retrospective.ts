@@ -86,8 +86,18 @@ function renderPrepared(
     result.state === "already-prepared"
       ? `Retrospective already prepared (artifact id: ${result.artifactId}, evidence mode: ${result.evidenceMode}).`
       : `Retrospective prepared (artifact id: ${result.artifactId}, evidence mode: ${result.evidenceMode}).`;
-  const coverageLine = `Coverage: ${result.coverage} (${result.fullyRead}/${result.sessions} sessions fully read).`;
-  const countsLine = `Counts: ${result.counts.agentsCreated} agents created, ${result.counts.sessionsLinked} sessions linked, ${result.counts.failedToolCalls} failed tool calls, ${result.counts.errorStops} error stops, ${result.counts.claims} claims, ${result.counts.hypotheses} hypotheses.`;
+  const coverageLine =
+    result.knownSessions === null || result.gappedSessions === null
+      ? `Coverage: ${result.coverage} (${result.fullyRead} sessions read; known inventory not re-read or not measured).`
+      : `Coverage: ${result.coverage} (${result.fullyRead}/${result.knownSessions} fully read; ${result.gappedSessions} not fully read: ${result.missingSources ?? "missing count not measured"} missing sources, ${result.inaccessibleSources ?? "inaccessible count not measured"} inaccessible sources, ${result.incompleteReads ?? "incomplete count not measured"} incomplete reads; ${result.unresolvedLaunches ?? "unresolved-launch count not measured"} unresolved launches).`;
+  const countsLabel =
+    result.evidenceMode === "native-files" && result.coverage === "partial"
+      ? "Observed-only counts:"
+      : "Counts:";
+  const countsLine =
+    result.evidenceMode === "tracker-only"
+      ? `Counts: delegation and session links not measured; failed tool calls not measured; error stops not measured; ${result.counts.claims} claims, ${result.counts.hypotheses} hypotheses.`
+      : `${countsLabel} ${result.counts.agentsCreated} agents created, ${result.counts.sessionsLinked} sessions linked, ${result.counts.failedToolCalls} failed tool calls, ${result.counts.errorStops} error stops, ${result.counts.claims} claims, ${result.counts.hypotheses} hypotheses.`;
   const pathsLine = `View paths:\n- Summary: ${result.viewPaths.summary}\n- Ledger: ${result.viewPaths.ledger}\n- Report (HTML, open in a browser): ${result.viewPaths.reportHtml}`;
   const relayInstruction = `Relay to the user: the coverage (${result.coverage}), the counts line above, and the file paths (summary, ledger and HTML report). Inform the user that they can open either path.`;
 
@@ -137,6 +147,8 @@ export function renderRunResultText(result: RunResult): string {
       return "Retrospective aborted: candidate session binding is ambiguous.";
     case "child-session":
       return "Retrospective skipped: current session is a child or worker session.";
+    case "unavailable-session":
+      return "Retrospective skipped: no trusted host session binding or explicit local selection was available; no session content was read.";
     case "no-native-evidence":
       return "Retrospective skipped: automatic preparation requires a positively bound native session.";
     case "failed":
@@ -160,6 +172,7 @@ async function executeRetrospective(
         tracker: ctx.tracker,
         workspace: ctx.projectRoot,
         ...(ctx.consentPath ? { consentPath: ctx.consentPath } : {}),
+        ...(ctx.hostEnv === undefined ? {} : { hostEnv: ctx.hostEnv }),
         ...options,
       } as RunDeps,
       controller.signal,

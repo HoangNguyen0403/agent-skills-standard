@@ -12,14 +12,23 @@ import { MAX_COMMAND_CHARS } from "./permission-requests";
 
 export { LOOKUP_TOOLS, type LookupToolName };
 import type { NodeKey } from "./contracts";
+import type { CollectionCoverage } from "./discovery";
 import type { CoverageInventory } from "./contracts";
+import {
+  linkRetries,
+  linkVerifications,
+  type OutcomeCapture,
+  type OutcomeEvidence,
+} from "./outcome-evidence";
 import {
   buildPermissionFriction,
   deduplicatePermissionEvents,
   type PermissionFriction,
 } from "./permission-friction";
 import {
+  buildImprovementCandidates,
   deriveImprovements,
+  type ImprovementCandidate,
   type ImprovementInput,
   type LedgerImprovement,
   IMPROVEMENT_THRESHOLDS,
@@ -167,6 +176,157 @@ export type LedgerPermissionRequests = {
   commandCountsBasis: "raw-observations-may-duplicate";
 };
 
+/** One workflow, skill or tool whose version metadata may be reported. */
+export type VersionedMetadataInput = {
+  id: string;
+  /** `null`/absent means unknown, never a measured zero. */
+  version?: string | null;
+};
+
+/**
+ * Version metadata supplied by a real host/registry projection. Only these
+ * allowlisted fields are accepted; ids and versions outside their shapes are
+ * dropped or reported as unknown.
+ */
+export type VersionMetadataInput = {
+  server?: string | null;
+  workflows?: readonly VersionedMetadataInput[];
+  skills?: readonly VersionedMetadataInput[];
+  tools?: readonly VersionedMetadataInput[];
+};
+
+export type VersionedMetadata = {
+  id: string;
+  version: string | null;
+};
+
+export type LedgerVersions = {
+  /** `not-measured` means no projection was supplied, not empty version data. */
+  state: "measured" | "not-measured";
+  collectionMode: "native-files" | "tracker-only";
+  server: string | null;
+  workflows: VersionedMetadata[];
+  skills: VersionedMetadata[];
+  tools: VersionedMetadata[];
+  /** Entries rejected for their id/version shape or beyond the cap. */
+  omitted: number;
+};
+
+/**
+ * Counts-only projection of the frozen tree-scoped outcome evidence. It never
+ * carries attempt/check refs, raw ids or text. `measured-empty` means the
+ * store was readable with no matching declaration, not zero failures.
+ */
+export type LedgerOutcomeEvidence = {
+  state: "not-measured" | "measured-empty" | "invocation-only" | "declared";
+  capture: OutcomeCapture | null;
+  attempts: number;
+  omitted: number;
+  /** True only for a fully readable projection with no omitted records. */
+  complete: boolean;
+  declared: { passed: number; failed: number; unknown: number };
+  sources: {
+    observed: number;
+    agentDeclaration: number;
+    attributedCorrection: number;
+    unknown: number;
+  };
+  invocations: { ok: number; error: number; missing: number };
+  retries: {
+    total: number;
+    sameCheck: number;
+    differentCheck: number;
+    unresolvedCheck: number;
+  };
+  verifications: {
+    total: number;
+    /**
+     * Distinct trusted actor refs with the same non-null checkRef. This is a
+     * declared structural relationship, not proof of independent verification.
+     */
+    separateActor: number;
+    sameActor: number;
+    /** Legacy bucket: the current link rule refuses mismatched checks. */
+    checkMismatch: number;
+    /** Legacy bucket: the current link rule refuses absent/ambiguous targets. */
+    unresolved: number;
+    declaredPassed: number;
+    declaredFailed: number;
+  };
+};
+
+/** Frozen Task 1 collection coverage, copied verbatim into the ledger. */
+export type LedgerCollectionCoverage = {
+  enumeration: "complete" | "partial" | "not-measured";
+  selection: "host-provided" | "explicit-local";
+  source: "agent-records" | "header-links" | "call-count" | "none";
+  expected: number;
+  readable: number;
+  missing: number;
+  restricted: number;
+  unavailable: number;
+  ambiguous: number;
+  truncatedBranches: number;
+};
+
+export type EvidenceEnumerationConfidence =
+  "complete" | "partial" | "not-measured";
+
+/** How the roster was obtained, separate from enumeration confidence. */
+export type EvidenceProvenance =
+  "observed-native" | "declared" | "inferred" | "not-measured";
+
+export type EvidencePartialReason =
+  | "size-ceiling"
+  | "time-ceiling"
+  | "unreadable-lines"
+  | "unknown-time-exclusions"
+  | "inventory-gap"
+  | "host-inventory-truncated"
+  | "coverage-partial";
+
+/**
+ * Truthful root/descendant coverage and capture gaps. Counts are zero only
+ * when `state` is `complete` or `partial`; `not-measured` means unknown.
+ * Capture failures stay separate from agent-performance findings.
+ */
+export type LedgerEvidenceCoverage = {
+  root: "unverified-root" | "not-applicable";
+  confidence: EvidenceEnumerationConfidence;
+  provenance: EvidenceProvenance;
+  known: boolean;
+  state: "complete" | "partial" | "not-measured";
+  descendants: {
+    created: number;
+    read: number;
+    gapped: number;
+    unlinked: number;
+    restricted: number;
+    unavailable: number;
+    missing: number;
+    remote: number;
+  };
+  hostAgents: {
+    created: number;
+    read: number;
+    gapped: number;
+    source: "agent-records" | "call-count";
+    truncated: boolean;
+  };
+  partialReasons: EvidencePartialReason[];
+  /** Present when a frozen `CollectionCoverage` projection was supplied. */
+  collection?: LedgerCollectionCoverage;
+  captureFailures: {
+    restrictedActors: number;
+    unavailableActors: number;
+    missingActors: number;
+    remoteActors: number;
+    unlinkedActors: number;
+    truncatedHostInventory: boolean;
+    skippedLines: number;
+  };
+};
+
 export type LedgerInput = {
   tree: TreeAggregate | null;
   /** Bound main session id, or null for a tracker-only run. */
@@ -190,6 +350,21 @@ export type LedgerInput = {
    * declared roster (tracker-only, and older direct fixtures).
    */
   inventory?: CoverageInventory | null;
+  /**
+   * Allowlisted version metadata from a real projection. Omitted or `null`
+   * means versions were not measured, never that they are zero/absent.
+   */
+  versions?: VersionMetadataInput | null;
+  /**
+   * Tree-scoped outcome projection. Omitted/`null` means not measured;
+   * `capture:"empty"` means measured with no matching records. Never
+   * synthesize this from transcripts.
+   */
+  outcomeEvidence?: OutcomeEvidence | null;
+  /** Local store corruption count; separate from tree-scoped evidence. */
+  outcomeStoreHealth?: { corruptLines: number } | null;
+  /** Frozen Task 1 collection coverage for native discovery. */
+  collectionCoverage?: CollectionCoverage | null;
 };
 
 export type LedgerCounts = {
@@ -276,6 +451,16 @@ export type Ledger = {
   failureRuns: LedgerFailureRuns | null;
   time: LedgerTime | null;
   decisions: LedgerDecisions | null;
+  /** Optional for legacy/older in-memory ledgers; new ledgers always emit it. */
+  evidenceCoverage?: LedgerEvidenceCoverage;
+  /** Optional: absent means version metadata was not measured. */
+  versions?: LedgerVersions;
+  /** Optional: absent means typed outcome evidence was not measured. */
+  outcomeEvidence?: LedgerOutcomeEvidence;
+  /** Optional local store health, not part of tree-scoped outcome evidence. */
+  outcomeStoreHealth?: { corruptLines: number } | null;
+  /** Optional: redacted learning candidates, never adopted by preparation. */
+  candidates?: ImprovementCandidate[];
   otherAgents: { count: number; turns: number; costCents: number } | null;
   improvements: LedgerImprovement[];
   claims: Claim[];
@@ -1254,6 +1439,357 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
   };
 }
 
+const VERSION_VALUE_REGEX = /^[vV]?[0-9][0-9A-Za-z.+_-]{0,63}$/;
+/** Registry skill ids are exactly `category/skill`. */
+const VERSIONED_SKILL_ID_REGEX =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\/[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
+/** Workflow names are a single safe segment. */
+const VERSIONED_WORKFLOW_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_VERSIONED_COMPONENTS = 64;
+
+function sanitizeVersion(value: unknown): string | null {
+  return typeof value === "string" && VERSION_VALUE_REGEX.test(value)
+    ? value
+    : null;
+}
+
+function collectVersioned(
+  entries: readonly VersionedMetadataInput[] | undefined,
+  idRegex: RegExp,
+): { entries: VersionedMetadata[]; omitted: number } {
+  const byId = new Map<string, VersionedMetadata>();
+  let omitted = 0;
+  for (const entry of entries ?? []) {
+    if (
+      entry === null ||
+      typeof entry !== "object" ||
+      typeof entry.id !== "string" ||
+      !idRegex.test(entry.id)
+    ) {
+      omitted += 1;
+      continue;
+    }
+    if (byId.size >= MAX_VERSIONED_COMPONENTS && !byId.has(entry.id)) {
+      omitted += 1;
+      continue;
+    }
+    const version = sanitizeVersion(entry.version);
+    if (
+      entry.version !== undefined &&
+      entry.version !== null &&
+      version === null
+    ) {
+      omitted += 1;
+    }
+    byId.set(entry.id, { id: entry.id, version });
+  }
+  return {
+    entries: [...byId.values()].sort((left, right) =>
+      left.id.localeCompare(right.id),
+    ),
+    omitted,
+  };
+}
+
+function buildLedgerVersions(
+  input: VersionMetadataInput | null | undefined,
+  collectionMode: "native-files" | "tracker-only",
+): LedgerVersions {
+  if (input === null || input === undefined) {
+    return {
+      state: "not-measured",
+      collectionMode,
+      server: null,
+      workflows: [],
+      skills: [],
+      tools: [],
+      omitted: 0,
+    };
+  }
+  const workflows = collectVersioned(
+    input.workflows,
+    VERSIONED_WORKFLOW_ID_REGEX,
+  );
+  const skills = collectVersioned(input.skills, VERSIONED_SKILL_ID_REGEX);
+  const tools = collectVersioned(input.tools, SAFE_TOOL_NAME_REGEX);
+  const server = sanitizeVersion(input.server);
+  const serverOmitted =
+    input.server !== undefined && input.server !== null && server === null
+      ? 1
+      : 0;
+  return {
+    state: "measured",
+    collectionMode,
+    server,
+    workflows: workflows.entries,
+    skills: skills.entries,
+    tools: tools.entries,
+    omitted: workflows.omitted + skills.omitted + tools.omitted + serverOmitted,
+  };
+}
+
+function emptyLedgerOutcomeEvidence(): LedgerOutcomeEvidence {
+  return {
+    state: "not-measured",
+    capture: null,
+    attempts: 0,
+    omitted: 0,
+    complete: false,
+    declared: { passed: 0, failed: 0, unknown: 0 },
+    sources: {
+      observed: 0,
+      agentDeclaration: 0,
+      attributedCorrection: 0,
+      unknown: 0,
+    },
+    invocations: { ok: 0, error: 0, missing: 0 },
+    retries: { total: 0, sameCheck: 0, differentCheck: 0, unresolvedCheck: 0 },
+    verifications: {
+      total: 0,
+      separateActor: 0,
+      sameActor: 0,
+      checkMismatch: 0,
+      unresolved: 0,
+      declaredPassed: 0,
+      declaredFailed: 0,
+    },
+  };
+}
+
+function buildLedgerOutcomeEvidence(
+  evidence: OutcomeEvidence | null | undefined,
+): LedgerOutcomeEvidence {
+  const empty = emptyLedgerOutcomeEvidence();
+  if (evidence === null || evidence === undefined) return empty;
+  if (evidence.capture === "unavailable") {
+    return {
+      ...empty,
+      capture: "unavailable",
+      omitted: evidence.omitted,
+    };
+  }
+  if (evidence.capture === "empty") {
+    return {
+      ...empty,
+      state: "measured-empty",
+      capture: "empty",
+      omitted: evidence.omitted,
+      complete: evidence.omitted === 0,
+    };
+  }
+
+  const result = emptyLedgerOutcomeEvidence();
+  result.state =
+    evidence.capture === "invocation-only" ? "invocation-only" : "declared";
+  result.capture = evidence.capture;
+  result.attempts = evidence.attempts.length;
+  result.omitted = evidence.omitted;
+  result.invocations = { ...evidence.invocationCounts };
+  result.complete = evidence.omitted === 0;
+  for (const attempt of evidence.attempts) {
+    switch (attempt.source) {
+      case "observed-tool-result":
+        result.sources.observed += 1;
+        break;
+      case "agent-declaration":
+        result.sources.agentDeclaration += 1;
+        break;
+      case "attributed-correction":
+        result.sources.attributedCorrection += 1;
+        break;
+      default:
+        result.sources.unknown += 1;
+        break;
+    }
+    result.declared[attempt.outcome] += 1;
+  }
+
+  for (const retry of linkRetries([evidence])) {
+    result.retries.total += 1;
+    if (retry.sameCheck === true) result.retries.sameCheck += 1;
+    else if (retry.sameCheck === false) result.retries.differentCheck += 1;
+    else result.retries.unresolvedCheck += 1;
+  }
+  for (const verification of linkVerifications([evidence])) {
+    result.verifications.total += 1;
+    switch (verification.independence) {
+      case "independent":
+        // Distinct declared actor refs only; this is not proof that the
+        // verification was actually independent or trustworthy.
+        result.verifications.separateActor += 1;
+        break;
+      case "same-actor":
+        result.verifications.sameActor += 1;
+        break;
+      case "check-mismatch":
+        result.verifications.checkMismatch += 1;
+        break;
+      default:
+        result.verifications.unresolved += 1;
+        break;
+    }
+    if (verification.outcome === "passed") {
+      result.verifications.declaredPassed += 1;
+    } else {
+      result.verifications.declaredFailed += 1;
+    }
+  }
+  return result;
+}
+
+function buildEvidenceCoverage(
+  input: LedgerInput,
+  treeCoverage: TreeCoverage,
+  overallCoverage: "complete" | "partial",
+  inventory: CoverageInventory | null,
+): LedgerEvidenceCoverage {
+  const tree = input.tree;
+  const collection = input.collectionCoverage ?? null;
+  const notMeasured =
+    input.evidenceMode === "tracker-only" ||
+    tree === null ||
+    (inventory !== null && inventory.provenance === "none") ||
+    collection?.enumeration === "not-measured";
+  const provenance: EvidenceProvenance = notMeasured
+    ? "not-measured"
+    : inventory === null
+      ? "inferred"
+      : inventory.provenance === "observed-native"
+        ? "observed-native"
+        : "declared";
+  const confidence: EvidenceEnumerationConfidence = notMeasured
+    ? "not-measured"
+    : collection !== null
+      ? collection.enumeration
+      : inventory?.known === true
+        ? "complete"
+        : "partial";
+  const restricted = collection?.restricted ?? inventory?.restricted ?? 0;
+  const unavailable = collection?.unavailable ?? inventory?.unavailable ?? 0;
+  const missing = collection?.missing ?? inventory?.missing ?? 0;
+  const remote = inventory?.remote ?? 0;
+  const created = treeCoverage.agentsCreated;
+  const read = treeCoverage.agentsRead;
+  const detailedGaps = restricted + unavailable + missing + remote;
+  const gapped = collection
+    ? Math.max(0, collection.expected - collection.readable)
+    : Math.max(0, created - read);
+  // With a frozen collection projection, unlinked is the collector's own count.
+  // Without one, keep the categories disjoint by treating unlinked as residual.
+  const unlinked = collection
+    ? input.unlinkedAgents
+    : Math.max(0, gapped - Math.min(detailedGaps, gapped));
+  const hostGapped = Math.max(
+    0,
+    treeCoverage.hostAgents.created - treeCoverage.hostAgents.read,
+  );
+  const skippedLines = tree?.skippedLines ?? 0;
+  const known =
+    collection !== null
+      ? collection.enumeration === "complete"
+      : inventory?.known === true;
+  const partialReasons = new Set<EvidencePartialReason>();
+  if (!notMeasured) {
+    if (tree?.partialReason !== undefined) {
+      partialReasons.add(tree.partialReason);
+    }
+    if (skippedLines > 0) {
+      partialReasons.add("unreadable-lines");
+    }
+    if (
+      gapped > 0 ||
+      hostGapped > 0 ||
+      detailedGaps > 0 ||
+      unlinked > 0 ||
+      input.unlinkedAgents > 0
+    ) {
+      partialReasons.add("inventory-gap");
+    }
+    if (inventory === null && collection === null) {
+      // An inferred roster cannot certify complete spawn enumeration.
+      partialReasons.add("inventory-gap");
+    } else if (
+      inventory !== null &&
+      (!inventory.known ||
+        inventory.read < inventory.expected ||
+        detailedGaps > 0 ||
+        inventory.unlinked > 0)
+    ) {
+      partialReasons.add("inventory-gap");
+    }
+    if (
+      treeCoverage.hostAgents.truncated ||
+      (collection?.truncatedBranches ?? 0) > 0
+    ) {
+      partialReasons.add("host-inventory-truncated");
+    }
+    if (confidence !== "complete" && partialReasons.size === 0) {
+      partialReasons.add("coverage-partial");
+    }
+    if (overallCoverage === "partial" && partialReasons.size === 0) {
+      partialReasons.add("coverage-partial");
+    }
+  }
+  const collectionProjection: LedgerCollectionCoverage | null =
+    collection === null
+      ? null
+      : {
+          enumeration: collection.enumeration,
+          selection: collection.selection,
+          source: collection.source,
+          expected: collection.expected,
+          readable: collection.readable,
+          missing: collection.missing,
+          restricted: collection.restricted,
+          unavailable: collection.unavailable,
+          ambiguous: collection.ambiguous,
+          truncatedBranches: collection.truncatedBranches,
+        };
+  return {
+    root: input.rootVerification,
+    confidence,
+    provenance,
+    known,
+    state: notMeasured
+      ? "not-measured"
+      : confidence === "complete" && partialReasons.size === 0
+        ? "complete"
+        : "partial",
+    descendants: {
+      created,
+      read,
+      gapped,
+      unlinked,
+      restricted,
+      unavailable,
+      missing,
+      remote,
+    },
+    hostAgents: {
+      created: treeCoverage.hostAgents.created,
+      read: treeCoverage.hostAgents.read,
+      gapped: hostGapped,
+      source: treeCoverage.hostAgents.source,
+      truncated: treeCoverage.hostAgents.truncated,
+    },
+    partialReasons: [...partialReasons].sort(),
+    ...(collectionProjection === null
+      ? {}
+      : { collection: collectionProjection }),
+    captureFailures: {
+      restrictedActors: restricted,
+      unavailableActors: unavailable,
+      missingActors: missing,
+      remoteActors: remote,
+      unlinkedActors: unlinked,
+      truncatedHostInventory:
+        treeCoverage.hostAgents.truncated ||
+        (collection?.truncatedBranches ?? 0) > 0,
+      skippedLines,
+    },
+  };
+}
+
 export function buildLedger(input: LedgerInput): Ledger {
   const tree = input.tree;
   const inventory = input.inventory ?? null;
@@ -1341,16 +1877,24 @@ export function buildLedger(input: LedgerInput): Ledger {
       truncated: false,
     },
   };
-  const treeUnlinked =
-    Math.max(0, sourceTreeCoverage.task.created - sourceTreeCoverage.task.read) +
-    Math.max(0, sourceTreeCoverage.hostAgents.created - sourceTreeCoverage.hostAgents.read);
+  const taskGapped = Math.max(
+    0,
+    sourceTreeCoverage.task.created - sourceTreeCoverage.task.read,
+  );
+  const hostAgentsGapped = Math.max(
+    0,
+    sourceTreeCoverage.hostAgents.created -
+      sourceTreeCoverage.hostAgents.read,
+  );
+  const treeUnlinked = unlinkedAgents;
   const treeCoverage: TreeCoverage = {
     state:
       input.evidenceMode === "tracker-only"
         ? "not-measured"
         : tree === null ||
+            taskGapped > 0 ||
+            hostAgentsGapped > 0 ||
             treeUnlinked > 0 ||
-            unlinkedAgents > 0 ||
             sourceTreeCoverage.hostAgents.truncated
           ? "partial"
           : "complete",
@@ -1895,8 +2439,7 @@ export function buildLedger(input: LedgerInput): Ledger {
             .filter(([reason]) => reason !== "other")
             .map(([reason, count]) => ({ reason, count }))
             .sort(
-              (a, b) =>
-                b.count - a.count || a.reason.localeCompare(b.reason),
+              (a, b) => b.count - a.count || a.reason.localeCompare(b.reason),
             );
           const top = stopRows.slice(0, 8);
           const other =
@@ -1927,12 +2470,20 @@ export function buildLedger(input: LedgerInput): Ledger {
       longest: value.longest,
       agent:
         value.agentOrdinal === undefined
-          ? value.agent ?? "other"
-          : agentLabelsByOrdinal.get(value.agentOrdinal) ?? "other",
+          ? (value.agent ?? "other")
+          : (agentLabelsByOrdinal.get(value.agentOrdinal) ?? "other"),
     }))
     .filter((entry) => entry.runs > 0 && entry.longest > 0)
-    .sort((a, b) => b.runs - a.runs || b.longest - a.longest || a.tool.localeCompare(b.tool));
-  const totalFailureRuns = failureEntries.reduce((sum, entry) => sum + entry.runs, 0);
+    .sort(
+      (a, b) =>
+        b.runs - a.runs ||
+        b.longest - a.longest ||
+        a.tool.localeCompare(b.tool),
+    );
+  const totalFailureRuns = failureEntries.reduce(
+    (sum, entry) => sum + entry.runs,
+    0,
+  );
   const longestFailure = [...failureEntries].sort(
     (a, b) => b.longest - a.longest || a.tool.localeCompare(b.tool),
   )[0];
@@ -1959,8 +2510,7 @@ export function buildLedger(input: LedgerInput): Ledger {
         };
   const idleGapMinSeconds = IMPROVEMENT_THRESHOLDS.IDLE_GAP_MIN_SECONDS;
   const mainGaps = (tree?.idleGaps ?? []).filter(
-    (seconds) =>
-      Number.isSafeInteger(seconds) && seconds >= idleGapMinSeconds,
+    (seconds) => Number.isSafeInteger(seconds) && seconds >= idleGapMinSeconds,
   );
   const latencies = [...(tree?.permissionLatencySeconds ?? [])]
     .filter((seconds) => Number.isSafeInteger(seconds) && seconds >= 0)
@@ -1986,32 +2536,34 @@ export function buildLedger(input: LedgerInput): Ledger {
       tree.last !== null ||
       mainGaps.length > 0 ||
       latencies.length > 0);
-  const time: LedgerTime | null =
-    !hasTimeEvidence
-      ? null
-      : {
-          wallSeconds:
-            tree !== null && tree.first !== null && tree.last !== null
-              ? Math.max(
+  const time: LedgerTime | null = !hasTimeEvidence
+    ? null
+    : {
+        wallSeconds:
+          tree !== null && tree.first !== null && tree.last !== null
+            ? Math.max(
+                0,
+                Math.floor(
+                  (Date.parse(tree.last) - Date.parse(tree.first)) / 1000,
+                ),
+              )
+            : null,
+        main:
+          mainNode !== undefined &&
+          (mainNode.first !== null || mainNode.last !== null)
+            ? {
+                idleGapMinSeconds,
+                idleGaps: mainGaps.length,
+                longestGapSeconds:
+                  mainGaps.length > 0 ? Math.max(...mainGaps) : 0,
+                idleSeconds: mainGaps.reduce(
+                  (sum, seconds) => sum + seconds,
                   0,
-                  Math.floor(
-                    (Date.parse(tree.last) - Date.parse(tree.first)) / 1000,
-                  ),
-                )
-              : null,
-          main:
-            mainNode !== undefined &&
-            (mainNode.first !== null || mainNode.last !== null)
-              ? {
-                  idleGapMinSeconds,
-                  idleGaps: mainGaps.length,
-                  longestGapSeconds:
-                    mainGaps.length > 0 ? Math.max(...mainGaps) : 0,
-                  idleSeconds: mainGaps.reduce((sum, seconds) => sum + seconds, 0),
-                }
-              : null,
-          permissionLatency,
-        };
+                ),
+              }
+            : null,
+        permissionLatency,
+      };
   const decisionCounts = tree?.decisions;
   const decisionItems = (decisionCounts?.accepted ?? []).map((item) => {
     const { nodeOrdinal, agent, ...storedItem } = item;
@@ -2019,8 +2571,8 @@ export function buildLedger(input: LedgerInput): Ledger {
       ...storedItem,
       agent:
         nodeOrdinal === undefined
-          ? agent ?? "main"
-          : agentLabelsByOrdinal.get(nodeOrdinal) ?? "other",
+          ? (agent ?? "main")
+          : (agentLabelsByOrdinal.get(nodeOrdinal) ?? "other"),
     };
   });
   const decisionRefs = Object.entries(decisionCounts?.ruleRefs ?? {})
@@ -2044,11 +2596,12 @@ export function buildLedger(input: LedgerInput): Ledger {
           ruleRefs: topDecisionRefs,
           otherRuleRefs:
             (decisionCounts.otherRuleRefs ?? 0) +
-            decisionRefs
-              .slice(20)
-              .reduce((sum, entry) => sum + entry.count, 0),
+            decisionRefs.slice(20).reduce((sum, entry) => sum + entry.count, 0),
           items: decisionItems,
-          itemsOmitted: Math.max(0, decisionCounts.total - decisionItems.length),
+          itemsOmitted: Math.max(
+            0,
+            decisionCounts.total - decisionItems.length,
+          ),
         };
   if (activity !== null) {
     const values: Record<string, number | string> = {
@@ -2061,7 +2614,10 @@ export function buildLedger(input: LedgerInput): Ledger {
       values.userRowsPer100TurnsTenths = activity.userRowsPer100TurnsTenths;
     }
     const supporting = ["agg:tree:userRows", "agg:tree:stopReasons"];
-    evidence["agg:tree:userRows"] = { kind: "aggregate", value: activity.userRows.total };
+    evidence["agg:tree:userRows"] = {
+      kind: "aggregate",
+      value: activity.userRows.total,
+    };
     evidence["agg:tree:stopReasons"] = {
       kind: "aggregate",
       value: values.stopReasonKinds,
@@ -2108,7 +2664,8 @@ export function buildLedger(input: LedgerInput): Ledger {
     const values = {
       total: decisions.total,
       defaultPendingReview: decisions.byBasis.defaultPendingReview,
-      highImpactDefaultPendingReview: decisions.byImpact.high.defaultPendingReview,
+      highImpactDefaultPendingReview:
+        decisions.byImpact.high.defaultPendingReview,
       irreversible: decisions.irreversible,
       rejected: decisions.rejected,
       unconfirmed: decisions.unconfirmed,
@@ -2666,6 +3223,42 @@ export function buildLedger(input: LedgerInput): Ledger {
   };
 
   const improvements = deriveImprovements(improvementInput);
+  const versions = buildLedgerVersions(input.versions, input.evidenceMode);
+  const ledgerOutcomeEvidence = buildLedgerOutcomeEvidence(input.outcomeEvidence);
+  // A measured candidate (and any cross-session comparison) additionally needs
+  // a complete file read with no skipped-line undercounting in any claim.
+  const candidatesMeasured =
+    input.evidenceMode === "native-files" &&
+    overallCoverage === "complete" &&
+    treeCoverage.state === "complete" &&
+    inventory !== null &&
+    inventory.known &&
+    tree !== null &&
+    tree.coverage === "complete" &&
+    tree.skippedLines === 0 &&
+    tree.partialReason === undefined &&
+    claims.every(
+      (claim) =>
+        claim.values.completeness !== "may-undercount-by-skipped-lines",
+    );
+  const candidates = buildImprovementCandidates(
+    improvements,
+    {
+      evidenceMode: input.evidenceMode,
+      coverage: overallCoverage,
+      treeState: treeCoverage.state,
+      // Only a known, fully read enumeration with complete session coverage and
+      // complete file reads is a comparable population.
+      comparable: candidatesMeasured,
+    },
+    { measured: candidatesMeasured },
+  );
+  const evidenceCoverage = buildEvidenceCoverage(
+    input,
+    treeCoverage,
+    overallCoverage,
+    inventory,
+  );
 
   addCellEvidence(cells, evidence);
 
@@ -2939,6 +3532,13 @@ export function buildLedger(input: LedgerInput): Ledger {
     failureRuns,
     time,
     decisions,
+    evidenceCoverage,
+    versions,
+    outcomeEvidence: ledgerOutcomeEvidence,
+    ...(input.outcomeStoreHealth === undefined
+      ? {}
+      : { outcomeStoreHealth: input.outcomeStoreHealth }),
+    candidates,
     otherAgents,
     improvements,
     claims,
@@ -3340,11 +3940,16 @@ export function verifyLedger(
     JSON.stringify(ledger.failureRuns) !==
       JSON.stringify(expected.failureRuns) ||
     JSON.stringify(ledger.time) !== JSON.stringify(expected.time) ||
-    JSON.stringify(ledger.decisions) !== JSON.stringify(expected.decisions)
+    JSON.stringify(ledger.decisions) !== JSON.stringify(expected.decisions) ||
+    JSON.stringify(ledger.evidenceCoverage) !==
+      JSON.stringify(expected.evidenceCoverage) ||
+    JSON.stringify(ledger.versions) !== JSON.stringify(expected.versions) ||
+    JSON.stringify(ledger.outcomeEvidence) !==
+      JSON.stringify(expected.outcomeEvidence) ||
+    JSON.stringify(ledger.candidates) !== JSON.stringify(expected.candidates)
   ) {
     problems.add("NUMBER_MISMATCH");
   }
-
 
   for (const claim of ledger.claims) {
     const expClaim = expected.claims.find((c) => c.template === claim.template);

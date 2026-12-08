@@ -31,6 +31,7 @@ Goal: Turn approved ACs into an executable, traced E2E suite, and classify any f
 2. Plan (STLC Stage 2-3, V-Model System Level):
    - Run `specialist-test-planner` per `quality-engineering-test-plan-authoring` to produce `test_plan_path` and `selector_gaps` using C1/C2/C6 templates and `skills/quality-engineering/quality-engineering-test-plan-authoring/references/lifecycle-and-roles.md`.
    - BLOCKED (no stable `AC-*` trace) if trace missing; BLOCKED (HALT: <trigger>) when planner triggers HALT.
+   - Changed release obligations (adopted release-regression kit): map each to exactly one scenario lane or to every required manual case/target pair in the same PR, keeping `@AC-n` where applicable and the exact requirement/contract authority, and reusing the QA authoring standards; a required obligation without an owning driver or named verifier stays BLOCKED, never N/A or optional.
 3. Prepare selectors:
    - Run `specialist-testid-inserter` on `selector_gaps`; in interactive mode stop for approval on its `APPROVAL: required` list; in autonomous mode pass `approved_production_edits` only when granted, else carry gaps forward in `selector_gaps_remaining[]`.
    - For `lane: web`, build/extend page objects per `quality-engineering-playwright-pom-generation` into `page_objects[]`. Mobile uses stable accessibility IDs per `quality-engineering-selector-stability`.
@@ -44,8 +45,9 @@ Goal: Turn approved ACs into an executable, traced E2E suite, and classify any f
    - Calculate Automation Health (`quality-engineering-automation-health`), carry `release_confidence`, open defects, and residual risks per `skills/quality-engineering/quality-engineering-test-plan-authoring/references/lifecycle-and-roles.md`. Technical PASS validates test suite only; route to `verify-work`.
 ## Runtime Contract
 - Use after `implement-feature` reaches GREEN, or whenever ACs have E2E/mobile lanes without executable coverage.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: slug, stable `AC-*` trace, a runnable build/app target.
-- Return BLOCKED (no build target or AC trace) only when the build target cannot be established or `AC-*` is missing.
+- Return BLOCKED (no build target, AC trace, or required driver/verifier) only when the build target cannot be established, `AC-*` is missing, or a required release obligation lacks its owning driver or named verifier.
 ## Handoff Payload
 - `slug`, `operator_profile`, `test_plan_path`, `assumed_results[]`, `halt_triggers[]`, `page_objects[]`, `generated_tests[]`, `driver_blocked[]`, `heal_verdicts[]`, `flake_quarantine[]`, `selector_gaps_remaining[]`, `real_bugs[]`, `release_confidence`, outcome report, next workflow.
 ## Blocking Questions
@@ -64,7 +66,7 @@ Goal: Turn approved ACs into an executable, traced E2E suite, and classify any f
 ## Automation Health
 feedback_loop_minutes: ; suite_reliability_pct: ; release_cadence: ; prod_escape_rate: ; release_confidence: high | medium | low
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: test-loop, feature_status: implemented, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: verify-work, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: test-loop, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 ## Next Workflow
 verify-work | dev-fix
 ## Cost Report

@@ -31,6 +31,7 @@ Goal: Convert verified changes into accurate user-facing and internal release no
    - Product/store constraints, mobile platform/OS versions, and artifact build digest.
    - Product evidence contracts (`docs/product/<slug>/evidence.json`: measurement owner, MET baseline, instrumentation, guardrails).
    - Load `common-operator-profile`; carry inherited `operator_profile` without re-inferring.
+2. Classify the change to report:
    - User-facing change
    - Bug fix
    - Security or privacy note
@@ -45,7 +46,9 @@ Goal: Convert verified changes into accurate user-facing and internal release no
    - Separate delivery proof from customer ROI. Feature `feature_status=released` preserved when product value observations are pending.
    - Write run record to `artifacts/runs/[slug]/[compactISO]-publish-notes.json` when allowed.
    - Route process lessons, defect escapes, and release gaps to `retro-learn`.
+## Runtime Contract
 - Use after `deploy-release` or `uat-signoff` to draft user-facing and internal release communication.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: shipped diff/commits plus verification or deployment report to cross-check against.
 - Return BLOCKED only when no verified shipped scope exists to draft notes from. Feature released status is retained when product value is pending or inconclusive.
 ## Handoff Payload
@@ -67,11 +70,11 @@ Goal: Convert verified changes into accurate user-facing and internal release no
 ## Verification Source
 
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: publish-notes, feature_status: released, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: retro-learn, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: publish-notes, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 
 ## Next Workflow
 
-retro-learn
+retro-learn | null when no lesson is actionable
 
 ## Cost Report
 Call `get_session_cost(workflow="publish-notes")` before final handoff.

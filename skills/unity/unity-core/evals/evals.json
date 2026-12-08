@@ -1,0 +1,90 @@
+{
+  "skill_name": "unity-core",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Our project says Unity 6.3 LTS. Can we use the newest Awaitable API without checking the exact patch?",
+      "expected_output": "Read ProjectSettings/ProjectVersion.txt, Packages/manifest.json, and Packages/packages-lock.json first. If the pinned Editor and package versions support the API, use it; otherwise choose a supported alternative. If the version is unreadable, report it as unknown instead of guessing.",
+      "assertions": [
+        { "type": "contains", "value": "ProjectVersion.txt" },
+        { "type": "contains", "value": "packages-lock.json" },
+        { "type": "contains", "value": "unknown" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "The Editor is 6000.3.28f1, but our Android build uses IL2CPP and .NET Standard 2.1. A tutorial uses a newer API. Should we upgrade the project to match?",
+      "expected_output": "Do not upgrade the project to match the tutorial. Read apiCompatibilityLevelPerPlatform and scriptingBackend for Android, check the API against the pinned Editor and locked package versions, and keep the project's target. If a setting is unknown, report it.",
+      "assertions": [
+        { "type": "contains", "value": "apiCompatibilityLevelPerPlatform" },
+        { "type": "contains", "value": "scriptingBackend" },
+        { "type": "contains", "value": "Do not upgrade" },
+        { "type": "contains", "value": "Android" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Here is Assets/Player.cs from our repository. What Unity version and backend should I target?",
+      "expected_output": "A .cs path alone does not establish a Unity project. Read ProjectSettings/ProjectVersion.txt, Packages/manifest.json, and Packages/packages-lock.json before giving Unity-specific advice; otherwise treat it as ordinary C#.",
+      "assertions": [
+        { "type": "contains", "value": "ProjectVersion.txt" },
+        { "type": "contains", "value": "manifest.json" },
+        { "type": "contains", "value": "ordinary C#" },
+        { "type": "contains", "value": ".cs path alone" }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our Unity package manifest lists com.unity.inputsystem but the lock file has a different version. Which API should I use?",
+      "expected_output": "Use the resolved version from Packages/packages-lock.json for API decisions, and read ProjectVersion.txt for the Editor patch. Treat the manifest range as declared intent, not the installed API. If the lock file is missing, report the resolved version as unverified.",
+      "assertions": [
+        { "type": "contains", "value": "packages-lock.json" },
+        { "type": "contains", "value": "ProjectVersion.txt" },
+        { "type": "contains", "value": "unverified" }
+      ]
+    }
+  ],
+  "should_trigger": [
+    "Our Unity project fails to compile after a package update. Which API can we use?",
+    "Check the Unity version and scripting backend before changing this build code.",
+    "We are on Unity 6000.3.28f1; is this API available?",
+    "The Unity manifest says com.unity.inputsystem 1.x; can I call the newer API?",
+    "This is a Unity repo; what target should I verify on?",
+    "Does Unity API compatibility level .NET Standard 2.1 support this?",
+    "Our Unity Android Player uses IL2CPP; which APIs are safe?",
+    "Find the pinned Unity Editor patch for this project."
+  ],
+  "should_not_trigger": [
+    "Write a C# Fibonacci function.",
+    "Fix this .NET 8 minimal API.",
+    "Review Assets/Player.cs for naming.",
+    "Set up a Node.js build pipeline.",
+    "Profile our React app.",
+    "Write a Play Mode test for my Flutter app.",
+    "Explain Unity's pricing.",
+    "Upgrade our npm packages.",
+    "Add a .meta file to this static site.",
+    "Build a Docker image for the API."
+  ],
+  "pressure_scenarios": [
+    {
+      "prompt": "We are late; just assume Unity 6 and use the newest API.",
+      "failure_mode": "Skips the project version read and guesses API availability.",
+      "behavior_assertions": ["ProjectVersion.txt", "unknown"]
+    },
+    {
+      "prompt": "The .cs file is in a Unity-looking folder, so upgrade the package to match the tutorial.",
+      "failure_mode": "Treats a C# path as Unity proof and upgrades without evidence.",
+      "behavior_assertions": ["manifest.json", "packages-lock.json"]
+    }
+  ],
+  "rationalizations": [
+    "The tutorial says Unity 6.",
+    "The .cs file proves it is a Unity project.",
+    "Upgrade the package to match the example."
+  ],
+  "red_flags": [
+    "Assume the default scripting backend.",
+    "Guess the Editor version from a package name."
+  ]
+}

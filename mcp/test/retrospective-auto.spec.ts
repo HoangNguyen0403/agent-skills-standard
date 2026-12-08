@@ -237,6 +237,7 @@ async function setupFixture(
     transport: "stdio",
     retrospectiveMark: { preparedAtProgress: 0 },
     consentPath,
+    hostEnv: { PI_SESSION_FILE: mainFile, PI_SESSION_ID: "sess-main-auto" },
   };
 
   return {
@@ -475,15 +476,14 @@ describe("automatic retrospective on eligible completion", () => {
 
   it("refuses tracker-only fallback when no native session is bound", async () => {
     const fixture = await setupFixture("auto-no-binding-", { consent: true });
-    await fs.rm(fixture.mainFile, { force: true });
-
+    const unboundContext = { ...fixture.ctx, hostEnv: {} };
     const cost = await getSessionCost(
       {
         workflow: "implement-feature",
         outcome: "implemented",
         completion: eligibleCompletion,
       },
-      fixture.ctx,
+      unboundContext,
     );
     const text = cost.content[0].text;
 
@@ -611,12 +611,13 @@ describe("automatic retrospective on eligible completion", () => {
 
     const prepared = await prepareRetrospective(
       { title: "standalone session" },
-      fixture.ctx,
+      { ...fixture.ctx, hostEnv: {} },
     );
     const text = prepared.content[0].text;
 
     expect(text).toContain("Retrospective prepared");
     expect(text).toContain("Retrospective prepared (artifact id:");
+    expect(text).toContain("evidence mode: tracker-only");
 
     const files = await listStoreFiles(fixture.storeRoot);
     expect(files).toContain("summary.md");

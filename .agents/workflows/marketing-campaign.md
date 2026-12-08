@@ -16,6 +16,8 @@ Goal: Coordinate evidence-based developer marketing campaigns with proof registe
    - Select bounded channel mix within explicit maintainer capacity and cash limits; record rejected channels with reasons. Enforce community anti-spam and disclosure policies.
 3. Prepare campaign collateral (proposal-only):
    - Draft content assets using the intent-channel-action triad, preserving all proof qualifications and caveats.
+   - Open positioning or copy choice: compare the real draft messages for the same audience and next action, holding supported facts and caveats constant. State what each emphasizes, what it omits, and the proof each still needs; DIY/no action is the audience baseline, not a mandatory headline. Remove unsupported public-facing language before comparing. Settled or single-evidenced copy is stated once without alternatives; a chosen draft substantiates no claim and authorizes no posting, spend, or campaign state change.
+   - Example (Illustrative, not a result): same audience and next action; both drafts state the same verified fact (`<CLM-id>`: the command reports a pass or fail result) and the same caveat (`<CLM-id>` limitation: documented platforms only). Draft A leads with that pass/fail result; draft B leads with what the maintainer does when it fails. Neither draft adds a claim the other lacks.
    - Script accessible product/terminal demos with verified commands, WebVTT captions, rights assertions, and zero mandatory provider fees.
    - Gate collateral: set `state: "prepared"`, `outcome: "propose"`. Public posting, spend, or launch requires explicit human `DEC` host approval; proposal is not host authorization (`AUTHORIZATION_REQUIRED`).
 4. Offline measurement and outcome routing:
@@ -26,6 +28,7 @@ Goal: Coordinate evidence-based developer marketing campaigns with proof registe
 ## Runtime Contract
 
 - Use for coordinating evidence-grounded developer marketing campaigns across strategy, proof, copy, media, and measurement.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: initiative `slug`, target audience, proof register, capacity bounds; carry forward parent `operator_profile` (infer per `common-operator-profile` if unstated, never ask).
 - Return BLOCKED only when requested scope violates community policies, omits proof, or exceeds explicit safety limits. Missing optional packages produce proposal-only output with `missing_evidence`, not BLOCKED.
 
@@ -49,7 +52,7 @@ Goal: Coordinate evidence-based developer marketing campaigns with proof registe
 ## Measurement Scorecard & Maturity Status
 ## Authorization & Host Decision Needed
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: marketing-campaign, feature_status: requirements_ready, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: retro-learn, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: marketing-campaign, feature_status: "[carried from parent handoff]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 ## Next Workflow
 retro-learn | plan-feature | review-product-value
 ## Cost Report

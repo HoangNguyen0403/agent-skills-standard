@@ -1,5 +1,11 @@
-import type { LedgerImprovement } from "../improvements";
-import type { Claim, Ledger } from "../ledger";
+import type { ImprovementCandidate, LedgerImprovement } from "../improvements";
+import type {
+  Claim,
+  Ledger,
+  LedgerEvidenceCoverage,
+  LedgerOutcomeEvidence,
+  LedgerVersions,
+} from "../ledger";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
 import { formatMoney, formatRate, formatTokensK, plural } from "./format";
@@ -145,6 +151,17 @@ function stringOf(
   return typeof value === "string" ? value : null;
 }
 
+/**
+ * Tracker-only runs read no session files, so the absence of a claim is not a
+ * measured zero. Ledger-v2 records this as a not-measured tree.
+ */
+function treeIsUnmeasured(ledger: Ledger): boolean {
+  return (
+    ledger.evidenceMode === "tracker-only" ||
+    ledger.treeCoverage?.state === "not-measured"
+  );
+}
+
 function renderDelegationSegment(
   ledger: Ledger,
   coverageClaim: Claim | undefined,
@@ -162,6 +179,150 @@ function renderDelegationSegment(
     agentsCreated,
     workerLabel,
   )}`;
+}
+
+function renderEvidenceCoverageLines(ledger: Ledger): string[] {
+  const coverage: LedgerEvidenceCoverage | undefined = ledger.evidenceCoverage;
+  if (coverage === undefined) {
+    return [
+      "Evidence coverage: not measured (legacy ledger has no coverage record; counts are unknown, not zero).",
+    ];
+  }
+  const root =
+    coverage.root === "unverified-root" ? "unverified" : "not applicable";
+  // Older in-memory coverage records may predate these fields; never print an
+  // absent value as if it were measured.
+  const record = coverage as {
+    confidence?: string;
+    provenance?: string;
+  };
+  const confidence = record.confidence ?? "not-measured";
+  const provenance = record.provenance ?? "not-measured";
+  if (coverage.state === "not-measured") {
+    return [
+      `Evidence coverage: not measured (enumeration confidence ${confidence}; provenance ${provenance}; root ${root}). Counts are unknown, not zero.`,
+    ];
+  }
+  const known = coverage.known ? "inventory known" : "inventory unverified";
+  const reasons =
+    coverage.partialReasons.length > 0
+      ? `; partial reasons: ${coverage.partialReasons.join(", ")}`
+      : "";
+  const lines = [
+    `Evidence coverage: ${coverage.state} (enumeration confidence ${confidence}; provenance ${provenance}; ${known}; root ${root}); descendants ${coverage.descendants.read} of ${plural(
+      coverage.descendants.created,
+      "descendant",
+    )} read, ${coverage.descendants.gapped} gapped; host agents ${coverage.hostAgents.read} of ${plural(
+      coverage.hostAgents.created,
+      "host agent",
+    )} read${coverage.hostAgents.truncated ? ", inventory truncated" : ""}${reasons}.`,
+  ];
+  const collection = coverage.collection;
+  if (collection !== undefined) {
+    lines.push(
+      `Collection: enumeration ${collection.enumeration} (${collection.selection}; source ${collection.source}); expected ${collection.expected}, readable ${collection.readable}, missing ${collection.missing}, restricted ${collection.restricted}, unavailable ${collection.unavailable}, ambiguous ${collection.ambiguous}, truncated branches ${collection.truncatedBranches}.`,
+    );
+  }
+  return lines;
+}
+
+function renderCaptureGapLine(ledger: Ledger): string {
+  const coverage = ledger.evidenceCoverage;
+  if (coverage === undefined || coverage.state === "not-measured") {
+    return "Capture gaps (not agent-performance findings): not measured.";
+  }
+  const gaps = coverage.captureFailures;
+  const unlinkedActors = Math.max(
+    0,
+    gaps.unlinkedActors -
+      gaps.restrictedActors -
+      gaps.unavailableActors -
+      gaps.missingActors -
+      gaps.remoteActors,
+  );
+  const total =
+    gaps.restrictedActors +
+    gaps.unavailableActors +
+    gaps.missingActors +
+    gaps.remoteActors +
+    unlinkedActors;
+  const parts: string[] = [];
+  if (gaps.restrictedActors > 0)
+    parts.push(`${gaps.restrictedActors} restricted`);
+  if (gaps.unavailableActors > 0)
+    parts.push(`${gaps.unavailableActors} unavailable`);
+  if (gaps.missingActors > 0) parts.push(`${gaps.missingActors} missing`);
+  if (gaps.remoteActors > 0) parts.push(`${gaps.remoteActors} remote`);
+  if (unlinkedActors > 0) parts.push(`${unlinkedActors} unlinked`);
+  if (gaps.truncatedHostInventory) parts.push("host inventory truncated");
+  if (gaps.skippedLines > 0)
+    parts.push(`${plural(gaps.skippedLines, "line")} skipped`);
+  return `Capture gaps (not agent-performance findings): ${plural(
+    total,
+    "unread or unlinked actor",
+  )}${parts.length > 0 ? ` (${parts.join(", ")})` : ""}.`;
+}
+
+function renderVersionsLine(versions: LedgerVersions | undefined): string {
+  if (versions === undefined || versions.state === "not-measured") {
+    return "Versions: not measured (unknown, not zero or absent).";
+  }
+  const omitted =
+    versions.omitted > 0
+      ? `; ${plural(versions.omitted, "entry", "entries")} omitted`
+      : "";
+  return `Versions (${versions.collectionMode}): server ${versions.server ?? "unknown"}; workflows ${versions.workflows.length}, skills ${versions.skills.length}, tools ${versions.tools.length}${omitted}. Null versions are unknown.`;
+}
+
+function renderCandidatesLine(
+  candidates: ImprovementCandidate[] | undefined,
+  evidenceState: string | undefined,
+): string {
+  if (candidates === undefined) {
+    return "Candidates: not measured (legacy ledger has no candidate record).";
+  }
+  if (candidates.length === 0) {
+    return evidenceState === "not-measured"
+      ? "Candidates: not measured."
+      : "Candidates: none measured.";
+  }
+  const measured = candidates.filter((c) => c.provenance === "measured").length;
+  const partial = candidates.filter((c) => c.provenance === "partial").length;
+  const notMeasured = candidates.length - measured - partial;
+  const comparable = candidates.filter((c) => c.scope.comparable).length;
+  const measuredAct = candidates.filter(
+    (c) => c.provenance === "measured" && c.level === "act",
+  ).length;
+  return `Candidates: ${plural(
+    candidates.length,
+    "proposed candidate",
+  )} (${measured} measured, ${partial} partial, ${notMeasured} not measured; ${comparable} comparable-scope; ${measuredAct} measured ACT); none adopted.`;
+}
+
+function renderOutcomeEvidenceLine(
+  evidence: LedgerOutcomeEvidence | undefined,
+): string {
+  if (evidence === undefined) {
+    return "Outcome evidence: not measured (no structured outcome record); declared outcomes and verifications are unknown, not zero.";
+  }
+  if (evidence.state === "not-measured") {
+    return `Outcome evidence: not measured (capture ${evidence.capture ?? "unknown"}); declared outcomes and verifications are unknown, not zero.`;
+  }
+  const completeness = evidence.complete
+    ? "complete"
+    : `partial; ${plural(evidence.omitted, "record")} omitted`;
+  if (evidence.state === "measured-empty") {
+    return `Outcome evidence: measured empty (${completeness}); no structured outcome records were captured. This is not evidence of zero failures.`;
+  }
+  const declared = evidence.declared;
+  const sources = evidence.sources;
+  const invocations = evidence.invocations;
+  const retries = evidence.retries;
+  const verifications = evidence.verifications;
+  return `Outcome evidence: ${evidence.state} (${completeness}; ${plural(
+    evidence.attempts,
+    "attempt",
+  )}); declared passed ${declared.passed}, failed ${declared.failed} (agent declaration, not a verified failure), unknown ${declared.unknown}; sources observed ${sources.observed}, agent declaration ${sources.agentDeclaration}, attributed correction ${sources.attributedCorrection}, unknown ${sources.unknown}; invocations ok ${invocations.ok}, error ${invocations.error}, missing ${invocations.missing}; retries ${retries.total} (same check ${retries.sameCheck}, different check ${retries.differentCheck}, unresolved ${retries.unresolvedCheck}); verifications ${verifications.total} (separate declared actor ${verifications.separateActor} — not proof of independent verification, same actor ${verifications.sameActor}, check mismatch ${verifications.checkMismatch}, unresolved ${verifications.unresolved}, declared passed ${verifications.declaredPassed}, declared failed ${verifications.declaredFailed}).`;
 }
 
 function renderManagerImprovement(imp: LedgerImprovement, k: number): string[] {
@@ -284,7 +445,9 @@ function renderMaintainerImprovement(
       if (inventoryGaps > 0) {
         return `- Declared inventory gap: ${plural(inventoryGaps, "entry unread or unlinked")}; created-agent linkage lower bound: ${imp.values.unlinkedAgents ?? 0} of ${imp.values.agentsCreated ?? 0} (session-linkage).`;
       }
-      const workerLabel = inventoryKnown ? "declared worker" : "estimated worker";
+      const workerLabel = inventoryKnown
+        ? "declared worker"
+        : "estimated worker";
       return `- ${imp.values.unlinkedAgents ?? 0} of ${plural(imp.values.agentsCreated ?? 0, workerLabel)} have no session file read; Paseo agent sessions cannot be linked from the session file alone (session-linkage).`;
     }
     case "tracker-not-measured":
@@ -555,6 +718,22 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     lines.push(...renderRosterLines(inventory));
   }
 
+  lines.push("");
+  lines.push(...renderEvidenceCoverageLines(ledger));
+  lines.push(renderCaptureGapLine(ledger));
+  lines.push(renderVersionsLine(ledger.versions));
+  lines.push(
+    renderCandidatesLine(ledger.candidates, ledger.evidenceCoverage?.state),
+  );
+  lines.push(
+    renderOutcomeEvidenceLine(ledger.outcomeEvidence),
+  );
+  if (ledger.outcomeStoreHealth != null) {
+    lines.push(
+      `Local store health at preparation time: ${ledger.outcomeStoreHealth.corruptLines} corrupt lines.`,
+    );
+  }
+
   // ## Bottom line
   lines.push("");
   lines.push("## Bottom line");
@@ -562,7 +741,11 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   const bottomLineParts: string[] = [];
 
   // Clause 1: Agent observation (coverage)
-  if (coverageClaim) {
+  if (coverageClaim && treeIsUnmeasured(ledger)) {
+    bottomLineParts.push(
+      "Observed: delegation not measured (tracker only; no session files read).",
+    );
+  } else if (coverageClaim) {
     const created = countOf(coverageClaim.values, "agentsCreated");
     const observed = countOf(coverageClaim.values, "agentsRead");
     const agentsList = ledger.agents ?? [];
@@ -649,6 +832,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
         "recorded permission response attempt",
       )} (${per100} per 100 turns; ${allow} requested allow, ${deny} requested deny, ${other} other; host application is not recorded); ${plural(askCalls, "ask-tool call")}; ${plural(abortedStops, "aborted stop")}; ${targetsAtLeast3} agents were the target of 3 or more recorded response attempts.`,
     );
+  } else if (treeIsUnmeasured(ledger)) {
+    lines.push(
+      "Guardrails: not measured (tracker only; no session files read). Absence of a claim here is not zero attempts.",
+    );
   } else {
     lines.push(
       "Guardrails: no permission-response attempts, ask-tool calls or aborted stops observed.",
@@ -714,6 +901,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
         )} returned an error${detail}.`,
       );
     }
+  } else if (treeIsUnmeasured(ledger)) {
+    lines.push(
+      "Tool failures: not measured (tracker only; no session files read).",
+    );
   }
 
   // Error stops scorecard line
@@ -742,6 +933,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       }
       lines.push(line);
     }
+  } else if (treeIsUnmeasured(ledger)) {
+    lines.push(
+      "Error stops: not measured (tracker only; no session files read).",
+    );
   }
 
   if (ledger.activity !== null) {
@@ -763,7 +958,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   if (ledger.failureRuns !== null) {
     const topRuns = ledger.failureRuns.tools
       .slice(0, 3)
-      .map((entry) => `${entry.tool} ${entry.runs} run(s), longest ${entry.longest}`)
+      .map(
+        (entry) =>
+          `${entry.tool} ${entry.runs} run(s), longest ${entry.longest}`,
+      )
       .join("; ");
     const truncationNote = ledger.failureRuns.truncated
       ? " Partial measurement: counts are observed lower bounds."
@@ -771,12 +969,17 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     lines.push(
       `Same-tool failure runs (minimum ${ledger.failureRuns.minLength}): ${ledger.failureRuns.runs}${topRuns ? `; ${topRuns}` : ""}.${truncationNote}`,
     );
+  } else if (treeIsUnmeasured(ledger)) {
+    lines.push(
+      "Same-tool failure runs: not measured (tracker only; no session files read).",
+    );
   }
   if (ledger.time !== null) {
     const timed = ledger.time.permissionLatency;
-    const mainTime = ledger.time.main === null
-      ? "main idle timing: not measured"
-      : `main idle gaps >=${ledger.time.main.idleGapMinSeconds}s: ${ledger.time.main.idleGaps} (${ledger.time.main.idleSeconds}s total)`;
+    const mainTime =
+      ledger.time.main === null
+        ? "main idle timing: not measured"
+        : `main idle gaps >=${ledger.time.main.idleGapMinSeconds}s: ${ledger.time.main.idleGaps} (${ledger.time.main.idleSeconds}s total)`;
     lines.push(
       `Time: ${ledger.time.wallSeconds === null ? "not measured" : `${ledger.time.wallSeconds}s`} wall; ${mainTime}; permission response timing: ${timed === null ? "not measured" : `${timed.timed} matched, median ${timed.medianSeconds}s, max ${timed.maxSeconds}s`}.`,
     );
@@ -874,7 +1077,9 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   }
 
   // Coverage scorecard line
-  if (coverageClaim) {
+  if (coverageClaim && treeIsUnmeasured(ledger)) {
+    lines.push("Coverage: not measured (tracker only; no session files read).");
+  } else if (coverageClaim) {
     const observed = countOf(coverageClaim.values, "agentsRead");
     const created = countOf(coverageClaim.values, "agentsCreated");
     const workers = (ledger.agents ?? []).filter((a) => a.label !== "main");
@@ -885,7 +1090,9 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     lines.push(
       `Coverage: ${observed} worker files read of ${plural(
         created,
-        ledger.inventory?.known === true ? "declared worker" : "estimated worker",
+        ledger.inventory?.known === true
+          ? "declared worker"
+          : "estimated worker",
       )}; observed workers: ${n} read-only, ${m} editing; ${plural(files, "session")} read in full (${plural(skipped, "line")} skipped).`,
     );
   }

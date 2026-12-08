@@ -65,6 +65,15 @@ function makeMinimalLedger(options: {
   turns?: number;
   costCents?: number;
   denied?: number;
+  /** Adds the frozen complete/known evidence record used for comparable grouping. */
+  comparablePopulation?: boolean;
+  /** Descendant totals already include the host-agent subset. */
+  evidenceCounts?: {
+    created: number;
+    read: number;
+    hostCreated: number;
+    hostRead: number;
+  };
   improvements?: Array<{
     rule: string;
     level: "act" | "watch";
@@ -168,6 +177,93 @@ function makeMinimalLedger(options: {
           },
         }
       : {}),
+    ...(options.comparablePopulation
+      ? {
+          evidenceMode: "native-files",
+          coverage: "complete",
+          treeCoverage: {
+            state:
+              options.evidenceCounts !== undefined &&
+              options.evidenceCounts.created > options.evidenceCounts.read
+                ? "partial"
+                : "complete",
+            agentsCreated: options.evidenceCounts?.created ?? 0,
+            agentsRead: options.evidenceCounts?.read ?? 0,
+            unlinked: Math.max(
+              0,
+              (options.evidenceCounts?.created ?? 0) -
+                (options.evidenceCounts?.read ?? 0),
+            ),
+            task: {
+              created: options.evidenceCounts?.created ?? 0,
+              read: options.evidenceCounts?.read ?? 0,
+            },
+            hostAgents: {
+              created: options.evidenceCounts?.hostCreated ?? 0,
+              read: options.evidenceCounts?.hostRead ?? 0,
+              source: "call-count",
+              truncated: false,
+            },
+          },
+          evidenceCoverage: {
+            root: "unverified-root",
+            confidence: "complete",
+            provenance: "observed-native",
+            known: true,
+            state:
+              options.evidenceCounts !== undefined &&
+              options.evidenceCounts.created > options.evidenceCounts.read
+                ? "partial"
+                : "complete",
+            descendants: {
+              created: options.evidenceCounts?.created ?? 0,
+              read: options.evidenceCounts?.read ?? 0,
+              gapped: Math.max(
+                0,
+                (options.evidenceCounts?.created ?? 0) -
+                  (options.evidenceCounts?.read ?? 0),
+              ),
+              unlinked: 0,
+              restricted: 0,
+              unavailable: 0,
+              missing: 0,
+              remote: 0,
+            },
+            hostAgents: {
+              created: options.evidenceCounts?.hostCreated ?? 0,
+              read: options.evidenceCounts?.hostRead ?? 0,
+              gapped: Math.max(
+                0,
+                (options.evidenceCounts?.hostCreated ?? 0) -
+                  (options.evidenceCounts?.hostRead ?? 0),
+              ),
+              source: "call-count",
+              truncated: false,
+            },
+            partialReasons:
+              options.evidenceCounts !== undefined &&
+              options.evidenceCounts.created > options.evidenceCounts.read
+                ? ["inventory-gap"]
+                : [],
+            captureFailures: {
+              restrictedActors: 0,
+              unavailableActors: 0,
+              missingActors:
+                options.evidenceCounts !== undefined
+                  ? Math.max(
+                      0,
+                      options.evidenceCounts.created -
+                        options.evidenceCounts.read,
+                    )
+                  : 0,
+              remoteActors: 0,
+              unlinkedActors: 0,
+              truncatedHostInventory: false,
+              skippedLines: 0,
+            },
+          },
+        }
+      : {}),
   };
 }
 const emptyDecisionTotals = {
@@ -180,7 +276,6 @@ const emptyDecisionTotals = {
     low: { rule: 0, defaultPendingReview: 0 },
   },
 };
-
 
 async function publishTestLedger(
   root: string,
@@ -492,6 +587,112 @@ describe("collectIndex", () => {
     expect(row.turns).toBe(30);
     expect(row.costCents).toBe(450);
     expect(row.generations).toBe(2);
+  });
+  it("keeps missing and blank legacy values unknown while preserving observed zero buckets", async () => {
+    const root = await newRoot();
+    const legacy = JSON.parse(
+      JSON.stringify(makeMinimalLedger({ session: "legacy-unknown" })),
+    ) as {
+      claims: Array<{ template: string; values: Record<string, unknown> }>;
+      agents?: unknown;
+      candidates?: unknown;
+      decisions?: unknown;
+    };
+    const costDrivers = legacy.claims.find(
+      (claim) => claim.template === "cost-drivers",
+    );
+    if (!costDrivers) throw new Error("fixture cost claim missing");
+    costDrivers.values.turnsMain = " ";
+    costDrivers.values.turnsOthers = "0";
+    costDrivers.values.costCentsMain = " ";
+    costDrivers.values.costCentsOthers = "0";
+    delete legacy.agents;
+    delete legacy.candidates;
+    legacy.decisions = {
+      byBasis: { rule: 1, defaultPendingReview: 0 },
+      byImpact: { high: { rule: 0, defaultPendingReview: 0 } },
+    };
+
+    const zero = JSON.parse(
+      JSON.stringify(
+        makeMinimalLedger({
+          session: "legacy-zero",
+          turns: 0,
+          costCents: 0,
+          denied: 0,
+        }),
+      ),
+    ) as Record<string, unknown>;
+    zero.candidates = [];
+    zero.decisions = {
+      byBasis: { rule: 0, defaultPendingReview: 0 },
+      byImpact: {
+        high: { rule: 0, defaultPendingReview: 0 },
+        medium: { rule: 0, defaultPendingReview: 0 },
+        low: { rule: 0, defaultPendingReview: 0 },
+      },
+    };
+    await publishTestLedger(
+      root,
+      "legacy-unknown",
+      "cp-unknown",
+      JSON.stringify(legacy),
+    );
+    await publishTestLedger(root, "legacy-zero", "cp-zero", JSON.stringify(zero));
+
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+    const unknown = result.rows.find((row) => row.session === "legacy-unknown");
+    const zeroRow = result.rows.find((row) => row.session === "legacy-zero");
+    expect(unknown).toMatchObject({
+      turns: null,
+      costCents: null,
+      costMeasured: false,
+      denied: null,
+      deniedMeasured: false,
+      candidatesMeasured: null,
+      candidatesPartial: null,
+      candidatesNotMeasured: null,
+      decisions: null,
+      decisionsHighPending: 0,
+    });
+    expect(zeroRow).toMatchObject({
+      turns: 0,
+      costCents: 0,
+      costMeasured: true,
+      denied: 0,
+      deniedMeasured: true,
+      candidatesMeasured: 0,
+      candidatesPartial: 0,
+      candidatesNotMeasured: 0,
+      decisions: {
+        byBasis: { rule: 0, defaultPendingReview: 0 },
+        byImpact: {
+          high: { rule: 0, defaultPendingReview: 0 },
+          medium: { rule: 0, defaultPendingReview: 0 },
+          low: { rule: 0, defaultPendingReview: 0 },
+        },
+      },
+      decisionsHighPending: 0,
+    });
+    const html = renderIndexHtml(result);
+    expect(html).toContain("Agent-declared and unverified decision counts");
+    expect(result.totals).toMatchObject({
+      turnsMeasuredSessions: 1,
+      turnsNotMeasuredSessions: 1,
+      costMeasuredSessions: 1,
+      costNotMeasuredSessions: 1,
+      deniedMeasuredSessions: 1,
+      deniedNotMeasuredSessions: 1,
+      turns: 0,
+      costCents: 0,
+      denied: 0,
+      decisionsMeasuredSessions: 1,
+      decisionsNotMeasuredSessions: 1,
+    });
   });
 
   it("breaks ties by greatest artifactId when to is identical", async () => {
@@ -852,6 +1053,7 @@ describe("collectIndex", () => {
         makeMinimalLedger({
           session: "sess-r1",
           to: "2026-10-02T10:00:00.000Z",
+          comparablePopulation: true,
           improvements: [
             { rule: "lookup-misses", level: "watch" },
             { rule: "coverage-gap", level: "watch" },
@@ -915,6 +1117,7 @@ describe("collectIndex", () => {
     const ledger1 = makeMinimalLedger({
       session: "sess-1",
       to: "2026-10-02T10:00:00.000Z",
+      comparablePopulation: true,
       improvements: [
         {
           rule: "cost-concentration",
@@ -938,6 +1141,7 @@ describe("collectIndex", () => {
     const ledger2 = makeMinimalLedger({
       session: "sess-2",
       to: "2026-10-03T10:00:00.000Z",
+      comparablePopulation: true,
       improvements: [
         {
           rule: "cost-concentration",
@@ -968,6 +1172,75 @@ describe("collectIndex", () => {
       sessions: 1,
       actSessions: 0,
     });
+  });
+
+  it("groups recurring rules only across comparable populations", async () => {
+    const root = await newRoot();
+    const comparable = makeMinimalLedger({
+      session: "sess-comparable",
+      to: "2026-10-02T10:00:00.000Z",
+      comparablePopulation: true,
+      improvements: [{ rule: "cost-concentration", level: "watch" }],
+    });
+    const partial = makeMinimalLedger({
+      session: "sess-partial",
+      to: "2026-10-03T10:00:00.000Z",
+      comparablePopulation: true,
+      improvements: [{ rule: "cost-concentration", level: "watch" }],
+    });
+    if (
+      partial.evidenceCoverage === undefined ||
+      partial.treeCoverage === undefined
+    ) {
+      throw new Error("fixture must include evidence coverage");
+    }
+    partial.evidenceCoverage.state = "partial";
+    partial.evidenceCoverage.partialReasons = ["inventory-gap"];
+    partial.evidenceCoverage.descendants.gapped = 1;
+    partial.evidenceCoverage.descendants.missing = 1;
+    partial.evidenceCoverage.captureFailures.missingActors = 1;
+    partial.treeCoverage.state = "partial";
+
+    await publishTestLedger(
+      root,
+      "sess-comparable",
+      "cp-comparable",
+      JSON.stringify(comparable),
+    );
+    await publishTestLedger(
+      root,
+      "sess-partial",
+      "cp-partial",
+      JSON.stringify(partial),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+
+    expect(result.recurring).toHaveLength(1);
+    expect(result.recurring[0]).toMatchObject({
+      rule: "cost-concentration",
+      sessions: 1,
+    });
+    expect(result.recurringExcludedSessions).toBe(1);
+    expect(
+      result.rows.find((row) => row.session === "sess-comparable")
+        ?.comparablePopulation,
+    ).toBe(true);
+    expect(
+      result.rows.find((row) => row.session === "sess-partial")
+        ?.comparablePopulation,
+    ).toBe(false);
+
+    const html = renderIndexHtml(result);
+    expect(html).toContain(
+      "1 matched session excluded as partial or not measured",
+    );
+    expect(html).toContain("(complete, complete, observed-native)");
+    expect(html).toContain("(partial, complete, observed-native");
   });
 
   it("calculates totals over all matched sessions before row cap", async () => {
@@ -1017,7 +1290,248 @@ describe("collectIndex", () => {
         medium: { rule: 0, defaultPendingReview: 0 },
         low: { rule: 0, defaultPendingReview: 0 },
       },
+      costMeasuredSessions: 2,
+      costNotMeasuredSessions: 0,
+      turnsMeasuredSessions: 2,
+      turnsNotMeasuredSessions: 0,
+      deniedMeasuredSessions: 2,
+      deniedNotMeasuredSessions: 0,
     });
+  });
+
+  it("excludes tracker-only sessions from measured cost and denial totals", async () => {
+    const root = await newRoot();
+    const from = "2026-10-01T00:00:00.000Z";
+    const to = "2026-10-05T12:00:00.000Z";
+    const trackerLedger = {
+      schemaVersion: 2,
+      evidenceMode: "tracker-only",
+      cutoff: to,
+      session: null,
+      label: null,
+      folder: { name: "test-repo", parent: "workspace" },
+      claims: [
+        {
+          template: "coverage",
+          values: { agentsCreated: 0, agentsRead: 0, unlinkedAgents: 0 },
+          scope: {
+            nodes: [{ hostId: "local", sessionId: "tracker-abc" }],
+            from,
+            to,
+          },
+        },
+      ],
+      agents: [],
+      treeCoverage: {
+        state: "not-measured",
+        agentsCreated: 0,
+        agentsRead: 0,
+        unlinked: 0,
+        task: { created: 0, read: 0 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+      improvements: [],
+      outcome: { source: "unavailable", reason: "not-measured" },
+    };
+
+    await publishTestLedger(
+      root,
+      "tracker-synthetic",
+      "cp-tracker",
+      JSON.stringify(trackerLedger),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+
+    expect(result.totals.costMeasuredSessions).toBe(0);
+    expect(result.totals.costNotMeasuredSessions).toBe(1);
+    expect(result.totals.turnsMeasuredSessions).toBe(0);
+    expect(result.totals.turnsNotMeasuredSessions).toBe(1);
+    expect(result.totals.turns).toBe(0);
+    expect(result.totals.deniedMeasuredSessions).toBe(0);
+    expect(result.totals.deniedNotMeasuredSessions).toBe(1);
+    expect(result.totals.costCents).toBe(0);
+    expect(result.totals.denied).toBe(0);
+
+    const html = renderIndexHtml(result);
+    expect(html).toContain("Estimated cost</span><b>not measured</b>");
+    expect(html).toContain("Permission denials</span><b>not measured</b>");
+    expect(html).toContain("their absent counts are unknown, not zero");
+    expect(html).not.toContain("Permission denials</span><b>0</b>");
+  });
+
+  it("keeps declared and declared-verification failures separate and never zero-fills unknown", async () => {
+    const root = await newRoot();
+    const declared = {
+      ...makeMinimalLedger({
+        session: "sess-declared",
+        to: "2026-10-02T10:00:00.000Z",
+        comparablePopulation: true,
+      }),
+      outcomeEvidence: {
+        state: "declared",
+        capture: "declared",
+        attempts: 3,
+        omitted: 1,
+        complete: false,
+        declared: { passed: 1, failed: 2, unknown: 1 },
+        sources: {
+          observed: 1,
+          agentDeclaration: 2,
+          attributedCorrection: 1,
+          unknown: 1,
+        },
+        invocations: { ok: 2, error: 1, missing: 1 },
+        retries: {
+          total: 2,
+          sameCheck: 1,
+          differentCheck: 1,
+          unresolvedCheck: 0,
+        },
+        verifications: {
+          total: 2,
+          separateActor: 1,
+          sameActor: 1,
+          checkMismatch: 0,
+          unresolved: 1,
+          declaredPassed: 1,
+          declaredFailed: 1,
+        },
+      },
+    };
+    const empty = {
+      ...makeMinimalLedger({
+        session: "sess-empty-outcome",
+        to: "2026-10-03T10:00:00.000Z",
+        comparablePopulation: true,
+      }),
+      outcomeEvidence: {
+        state: "measured-empty",
+        capture: "empty",
+        attempts: 0,
+        omitted: 0,
+        complete: true,
+        declared: { passed: 0, failed: 0, unknown: 0 },
+        sources: {
+          observed: 0,
+          agentDeclaration: 0,
+          attributedCorrection: 0,
+          unknown: 0,
+        },
+        invocations: { ok: 0, error: 0, missing: 0 },
+        retries: {
+          total: 0,
+          sameCheck: 0,
+          differentCheck: 0,
+          unresolvedCheck: 0,
+        },
+        verifications: {
+          total: 0,
+          separateActor: 0,
+          sameActor: 0,
+          checkMismatch: 0,
+          unresolved: 0,
+          declaredPassed: 0,
+          declaredFailed: 0,
+        },
+      },
+    };
+    const legacy = makeMinimalLedger({
+      session: "sess-legacy-outcome",
+      to: "2026-10-04T10:00:00.000Z",
+    });
+
+    await publishTestLedger(
+      root,
+      "sess-declared",
+      "cp-declared",
+      JSON.stringify(declared),
+    );
+    await publishTestLedger(
+      root,
+      "sess-empty-outcome",
+      "cp-empty-outcome",
+      JSON.stringify(empty),
+    );
+    await publishTestLedger(
+      root,
+      "sess-legacy-outcome",
+      "cp-legacy-outcome",
+      JSON.stringify(legacy),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+    const bySession = new Map(result.rows.map((row) => [row.session, row]));
+
+    const declaredRow = bySession.get("sess-declared");
+    expect(declaredRow?.outcomeEvidenceState).toBe("declared");
+    expect(declaredRow?.outcomeEvidenceComplete).toBe(false);
+    expect(declaredRow?.declaredFailed).toBe(2);
+    expect(declaredRow?.verificationDeclaredFailed).toBe(1);
+
+    const emptyRow = bySession.get("sess-empty-outcome");
+    expect(emptyRow?.outcomeEvidenceState).toBe("measured-empty");
+    expect(emptyRow?.declaredFailed).toBeNull();
+    expect(emptyRow?.verificationDeclaredFailed).toBeNull();
+
+    const legacyRow = bySession.get("sess-legacy-outcome");
+    expect(legacyRow?.outcomeEvidenceState).toBe("unknown");
+    expect(legacyRow?.declaredFailed).toBeNull();
+    expect(legacyRow?.verificationDeclaredFailed).toBeNull();
+    // Without explicit permission evidence, even a comparable tree cannot
+    // certify missing denial values as measured zeroes.
+    expect(legacyRow?.deniedMeasured).toBe(false);
+    expect(legacyRow?.costMeasured).toBe(true);
+    expect(result.totals.deniedNotMeasuredSessions).toBe(3);
+    expect(result.totals.deniedMeasuredSessions).toBe(0);
+  });
+
+  it("counts host agents inside descendant totals without adding them twice", async () => {
+    const root = await newRoot();
+    const ledger = makeMinimalLedger({
+      session: "sess-nested",
+      to: "2026-10-02T10:00:00.000Z",
+      comparablePopulation: true,
+      evidenceCounts: {
+        created: 4,
+        read: 3,
+        hostCreated: 2,
+        hostRead: 2,
+      },
+    });
+    await publishTestLedger(
+      root,
+      "sess-nested",
+      "cp-nested",
+      JSON.stringify(ledger),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+    const row = result.rows[0];
+    expect(row.evidenceCreated).toBe(4);
+    expect(row.evidenceRead).toBe(3);
+    expect(row.evidenceGapped).toBe(1);
+    expect(row.comparablePopulation).toBe(false);
+
+    const html = renderIndexHtml(result);
+    expect(html).toContain("3/4 (partial, complete, observed-native");
   });
 
   it("resolves relative reportHref safely without path traversal", async () => {
@@ -1172,7 +1686,14 @@ describe("renderIndexHtml", () => {
       storeSessions: 2,
       newestDay: "2026-10-02",
       unreadable: 0,
-      totals: { ...emptyDecisionTotals, sessions: 2, turns: 10, costCents: 100, act: 0, denied: 0 },
+      totals: {
+        ...emptyDecisionTotals,
+        sessions: 2,
+        turns: 10,
+        costCents: 100,
+        act: 0,
+        denied: 0,
+      },
       recurring: [],
     };
 
@@ -1196,7 +1717,14 @@ describe("renderIndexHtml", () => {
       storeSessions: 4,
       newestDay: "2026-09-20",
       unreadable: 1,
-      totals: { ...emptyDecisionTotals, sessions: 0, turns: 0, costCents: 0, act: 0, denied: 0 },
+      totals: {
+        ...emptyDecisionTotals,
+        sessions: 0,
+        turns: 0,
+        costCents: 0,
+        act: 0,
+        denied: 0,
+      },
       recurring: [],
     };
 
@@ -1291,7 +1819,14 @@ describe("renderIndexHtml", () => {
       storeSessions: 1,
       newestDay: "2026-10-05",
       unreadable: 0,
-      totals: { ...emptyDecisionTotals, sessions: 1, turns: 12, costCents: 240, act: 1, denied: 1 },
+      totals: {
+        ...emptyDecisionTotals,
+        sessions: 1,
+        turns: 12,
+        costCents: 240,
+        act: 1,
+        denied: 1,
+      },
       recurring: [
         {
           rule: "cost-concentration",
@@ -1556,7 +2091,9 @@ describe("decision index aggregation", () => {
     expect(result.totals.decisionsNotMeasuredSessions).toBe(0);
     const html = renderIndexHtml(result);
     expect(html).toContain("pending-review default 1");
-    expect(html).toContain('<th class="num">High-impact default pending review</th>');
+    expect(html).toContain(
+      '<th class="num">High-impact default pending review</th>',
+    );
     expect(html).toContain('<td class="num">1</td>');
   });
   it("keeps missing legacy decision data distinct from measured zero", async () => {
@@ -1586,7 +2123,9 @@ describe("decision index aggregation", () => {
       defaultPendingReview: 0,
     });
     const html = renderIndexHtml(result);
-    expect(html).toContain("Decision totals: not measured (1 session unmeasured)");
+    expect(html).toContain(
+      "Decision totals: not measured (1 session unmeasured)",
+    );
     expect(html).toContain('<td class="num">not measured</td>');
   });
   it("qualifies mixed decision totals by their measured subset", async () => {
@@ -1635,7 +2174,12 @@ describe("decision index aggregation", () => {
         itemsOmitted: 0,
       },
     };
-    await publishTestLedger(root, "mixed-v2", "cp-mixed-v2", JSON.stringify(measured));
+    await publishTestLedger(
+      root,
+      "mixed-v2",
+      "cp-mixed-v2",
+      JSON.stringify(measured),
+    );
 
     const result = await collectIndex(root, {
       since: "2026-10-01",
@@ -1664,9 +2208,7 @@ describe("legacy ledger read preservation", () => {
     await publishTestLedger(root, "legacy-v1", "cp-legacy", original);
 
     const page = await listPublished(root);
-    const ledgerEntry = page.entries.find(
-      (entry) => entry.kind === "ledger",
-    );
+    const ledgerEntry = page.entries.find((entry) => entry.kind === "ledger");
     expect(ledgerEntry).toBeDefined();
     if (!ledgerEntry) return;
     const artifact = await resolveArtifact(root, ledgerEntry.artifactId);

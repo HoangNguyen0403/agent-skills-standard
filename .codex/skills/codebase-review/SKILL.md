@@ -65,6 +65,7 @@ When the user asks to perform this workflow, execute the following steps:
 
 ## Runtime Contract
 - Use for repo-wide health, architecture, or exploitable-risk review with no single feature in scope.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: repo access plus stack markers to map components, boundaries, and entry points.
 - Return BLOCKED only when the codebase cannot be read or no evidence source is reachable.
 ## Handoff Payload
@@ -83,7 +84,7 @@ When the user asks to perform this workflow, execute the following steps:
 ## Remediation Plan
 
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: codebase-review, feature_status: implemented, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: design-solution, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: codebase-review, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 
 ## Next Workflow
 design-solution | dev-fix

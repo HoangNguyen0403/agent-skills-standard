@@ -4,6 +4,9 @@ import path from "path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { SkillIndex } from "../src/services/SkillIndex";
+import { loadPolicyView } from "../src/services/PolicyIndex";
+import { SessionTracker } from "../src/services/SessionTracker";
+import { loadSkillsForFiles, loadSkillsForKeywords } from "../src/tools";
 const repositorySkillsDir = fileURLToPath(
   new URL("../../skills", import.meta.url),
 );
@@ -228,6 +231,21 @@ describe("SkillIndex", () => {
 describe("SkillIndex — repository trigger routing", () => {
   let registryIndex: SkillIndex;
 
+  // Stack-specific async runtimes. Each declares only stack-qualified async
+  // concepts, so a normalized stack concept selects its own runtime and no
+  // sibling stack. Bare async/await/promise are ambiguous across stacks and
+  // must not be declared by any of them.
+  const stackAsyncSkillIds = [
+    "dart-language",
+    "java-concurrency",
+    "javascript-language",
+    "kotlin-coroutines",
+    "php-concurrency",
+    "python-async-runtime",
+    "swift-concurrency",
+    "typescript-best-practices",
+  ];
+
   beforeAll(async () => {
     registryIndex = new SkillIndex(
       repositorySkillsDir,
@@ -303,6 +321,72 @@ describe("SkillIndex — repository trigger routing", () => {
       .map((match) => match.skill.id);
 
     expect(ids).not.toContain("swift-concurrency");
+  });
+
+  it("does not route bare async vocabulary to stack-specific runtimes", () => {
+    for (const concept of ["async", "await", "promise"]) {
+      const ids = registryIndex
+        .matchKeywords([concept])
+        .map((match) => match.skill.id);
+
+      for (const stackId of stackAsyncSkillIds) {
+        expect(ids, `${concept} → ${stackId}`).not.toContain(stackId);
+      }
+    }
+  });
+
+  it("routes a normalized stack async concept to exactly its own runtime", () => {
+    const cases: Array<[string, string]> = [
+      ["dart async", "dart-language"],
+      ["java async", "java-concurrency"],
+      ["javascript async", "javascript-language"],
+      ["javascript await", "javascript-language"],
+      ["javascript promise", "javascript-language"],
+      ["kotlin async", "kotlin-coroutines"],
+      ["php async", "php-concurrency"],
+      ["python async", "python-async-runtime"],
+      ["python await", "python-async-runtime"],
+      ["swift async", "swift-concurrency"],
+      ["swift await", "swift-concurrency"],
+      ["typescript async", "typescript-best-practices"],
+      ["typescript promise", "typescript-best-practices"],
+    ];
+
+    for (const [concept, expectedId] of cases) {
+      const ids = registryIndex
+        .matchKeywords([concept])
+        .map((match) => match.skill.id);
+
+      expect(ids, concept).toContain(expectedId);
+      for (const stackId of stackAsyncSkillIds) {
+        if (stackId !== expectedId) {
+          expect(ids, `${concept} → ${stackId}`).not.toContain(stackId);
+        }
+      }
+    }
+  });
+
+  it("keeps async runtime routing additive across contrasting stacks", () => {
+    const ids = registryIndex
+      .matchKeywords(["javascript async", "python async", "swift async"])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain("javascript-language");
+    expect(ids).toContain("python-async-runtime");
+    expect(ids).toContain("swift-concurrency");
+    expect(ids).not.toContain("kotlin-coroutines");
+    expect(ids).not.toContain("php-concurrency");
+  });
+
+  it("keeps file routing on the registered base-language skills only", () => {
+    const ids = registryIndex
+      .matchFiles(["src/worker.ts", "app/worker.py"])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain("typescript-language");
+    expect(ids).toContain("python-language");
+    expect(ids).not.toContain("typescript-best-practices");
+    expect(ids).not.toContain("python-async-runtime");
   });
 
   it("keeps a SwiftUI @State request on the SwiftUI skill", () => {
@@ -679,6 +763,77 @@ describe("SkillIndex — repository trigger routing", () => {
 
     expect(ids).toContain("system-design-methodology");
     expect(ids).toContain("specialist-system-architect");
+  });
+
+  it("does not route the observed authoring query to Flutter CI/CD", () => {
+    const ids = registryIndex
+      .matchKeywords([
+        "prompt engineering",
+        "agent autonomy",
+        "workflow",
+        "skill authoring",
+      ])
+      .map((match) => match.skill.id);
+
+    expect(ids).not.toContain("flutter-cicd");
+    expect(ids).not.toContain("common-tdd");
+  });
+
+  it("does not route authoring paraphrases with generic pipeline vocabulary to Flutter CI/CD", () => {
+    const cases = [
+      ["workflow", "prompt design", "skill authoring"],
+      ["agent autonomy", "authoring workflow"],
+      ["build an agent workflow guidance"],
+      ["delivery pipeline for skill authoring"],
+      ["prompt engineering", "release and workflow docs"],
+    ];
+
+    for (const query of cases) {
+      const ids = registryIndex
+        .matchKeywords(query)
+        .map((match) => match.skill.id);
+
+      expect(ids, query.join(" | ")).not.toContain("flutter-cicd");
+    }
+  });
+
+  it("routes the atomic Flutter CI/CD concept to its skill and composite", () => {
+    const ids = registryIndex
+      .matchKeywords(["flutter cicd"])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain("flutter-cicd");
+    expect(ids).toContain("common-tdd");
+  });
+
+  it("does not join split Flutter CI/CD tokens or unrelated concepts", () => {
+    for (const concepts of [
+      ["flutter", "cicd"],
+      ["flutter navigation", "workflow authoring"],
+      ["prompt engineering", "skill authoring"],
+    ]) {
+      const ids = registryIndex
+        .matchKeywords(concepts)
+        .map((match) => match.skill.id);
+
+      expect(ids, concepts.join(" | ")).not.toContain("flutter-cicd");
+      expect(ids, concepts.join(" | ")).not.toContain("common-tdd");
+    }
+  });
+
+
+  it("keeps the Flutter workflow file route discoverable", async () => {
+    const derivedIndex = new SkillIndex(
+      repositorySkillsDir,
+      path.join(repositorySkillsDir, "absent-derived-routing-metadata.json"),
+    );
+    await derivedIndex.load();
+
+    const ids = derivedIndex
+      .matchFiles([".github/workflows/flutter-release.yml"])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain("flutter-cicd");
   });
 });
 
@@ -1453,5 +1608,311 @@ describe("SkillIndex — marketing category routing & isolation", () => {
       omittedIndex.findSkill("marketing", "marketing-copywriting"),
     ).toBeUndefined();
     expect(omittedIndex.matchKeywords(["marketing copywriting"])).toEqual([]);
+  });
+});
+
+describe("SkillIndex — C# category routing & isolation", () => {
+  let csharpIndex: SkillIndex;
+
+  beforeAll(async () => {
+    csharpIndex = new SkillIndex(
+      repositorySkillsDir,
+      path.join(repositorySkillsDir, "metadata.json"),
+    );
+    await csharpIndex.load();
+  });
+
+  const csharpFileIds = (files: string[]): string[] =>
+    csharpIndex
+      .matchFiles(files)
+      .filter((match) => match.skill.category === "csharp")
+      .map((match) => match.skill.id)
+      .sort();
+
+  it("registers one C# routing source for source and project files", () => {
+    expect(csharpIndex.getRouting().cs).toEqual(["csharp"]);
+    expect(csharpIndex.getRouting().csproj).toEqual(["csharp"]);
+    expect(csharpIndex.getRouting().sln).toBeUndefined();
+  });
+
+  it("routes src/Order.cs only to csharp-language within C#", () => {
+    expect(csharpFileIds(["src/Order.cs"])).toEqual(["csharp-language"]);
+    const allIds = csharpIndex
+      .matchFiles(["src/Order.cs"])
+      .map((match) => match.skill.id);
+    expect(allIds).toContain("common-best-practices");
+  });
+
+  it("routes .csproj files to csharp-tooling", () => {
+    expect(csharpFileIds(["src/Orders.csproj"])).toEqual(["csharp-tooling"]);
+  });
+
+  it("routes conventional C# test paths to csharp-testing", () => {
+    for (const file of [
+      "tests/OrderServiceTests.cs",
+      "src/Orders.Tests/OrderTests.cs",
+      "test/CartTest.cs",
+    ]) {
+      const ids = csharpFileIds([file]);
+      expect(ids, file).toContain("csharp-testing");
+      expect(ids, file).not.toContain("csharp-async");
+    }
+  });
+
+  it("routes qualified C# async and cancellation phrases to csharp-async", () => {
+    for (const phrase of [
+      "C# async",
+      "C# cancellation",
+      "ConfigureAwait(false) in C#",
+      "ValueTask in C#",
+      "C# IAsyncEnumerable",
+    ]) {
+      const ids = csharpIndex
+        .matchKeywords([phrase])
+        .map((match) => match.skill.id);
+      expect(ids, phrase).toContain("csharp-async");
+    }
+  });
+
+  it("does not activate C# skills for generic async, cancellation, or test phrases", () => {
+    for (const phrase of [
+      "async",
+      "await",
+      "cancellation",
+      "test",
+      "unit test",
+      "test cancellation",
+      "generic async design",
+    ]) {
+      const csharpIds = csharpIndex
+        .matchKeywords([phrase])
+        .filter((match) => match.skill.category === "csharp")
+        .map((match) => match.skill.id);
+      expect(csharpIds, phrase).toEqual([]);
+    }
+  });
+
+  it("does not acquire C# standards for other stacks or unrelated JSON", () => {
+    for (const file of [
+      "App.sln",
+      "global.json",
+      "src/Program.fs",
+      "src/Project.fsproj",
+      "src/Module.vb",
+      "src/Project.vbproj",
+      "src/Main.java",
+      "src/app.ts",
+      "package.json",
+      "tsconfig.json",
+    ]) {
+      expect(csharpFileIds([file]), file).toEqual([]);
+    }
+  });
+});
+
+describe("SkillIndex — Unity/C# registry routing", () => {
+  let registryIndex: SkillIndex;
+  let metadataFreeIndex: SkillIndex;
+
+  const matchedFiles = (index: SkillIndex, files: string[]): string[] =>
+    index
+      .matchFiles(files)
+      .map((match) => `${match.skill.category}/${match.skill.id}`);
+  const matchedKeywords = (index: SkillIndex, keywords: string[]): string[] =>
+    index
+      .matchKeywords(keywords)
+      .map((match) => `${match.skill.category}/${match.skill.id}`);
+
+  const toolContext = (index: SkillIndex) => ({
+    projectRoot: repositorySkillsDir,
+    index,
+    tracker: new SessionTracker(),
+    setup: { kind: "ready" as const },
+    policy: loadPolicyView(repositorySkillsDir),
+  });
+  const rendered = (result: {
+    content: Array<{ type: "text"; text: string }>;
+  }): string => result.content.map((part) => part.text).join("\n");
+
+  beforeAll(async () => {
+    registryIndex = new SkillIndex(
+      repositorySkillsDir,
+      path.join(repositorySkillsDir, "metadata.json"),
+    );
+    await registryIndex.load();
+    metadataFreeIndex = new SkillIndex(repositorySkillsDir);
+    await metadataFreeIndex.load();
+  });
+
+  it("routes a standalone .cs file to C# only", () => {
+    const ids = matchedFiles(registryIndex, ["src/Service.cs"]);
+
+    expect(ids).toContain("csharp/csharp-language");
+    expect(ids.filter((id) => id.startsWith("unity/"))).toEqual([]);
+    expect(ids).not.toContain("unity/unity-core");
+  });
+
+  it("routes a Unity Assets .cs file to C# only without inferring Unity", () => {
+    const ids = matchedFiles(registryIndex, ["Assets/Player.cs"]);
+
+    expect(ids).toContain("csharp/csharp-language");
+    expect(ids.filter((id) => id.startsWith("unity/"))).toEqual([]);
+  });
+
+  it("declares cs as a C#-only route and the broad glob on the base skill", () => {
+    expect(registryIndex.getRouting().cs).toEqual(["csharp"]);
+    expect(
+      registryIndex
+        .listSkillsInCategory("csharp")
+        .filter((skill) => skill.triggers.files.includes("**/*.cs"))
+        .map((skill) => skill.id),
+    ).toEqual(["csharp-language"]);
+  });
+
+  it("never puts a .cs glob on a Unity skill", () => {
+    const unityGlobs = registryIndex
+      .listSkillsInCategory("unity")
+      .flatMap((skill) => skill.triggers.files);
+
+    expect(unityGlobs.filter((glob) => glob.endsWith(".cs"))).toEqual([]);
+  });
+
+  it("routes Unity asset and marker extensions only to the unity category", () => {
+    const routing = registryIndex.getRouting();
+    for (const extension of [
+      "unity",
+      "prefab",
+      "asmdef",
+      "asmref",
+      "meta",
+      "txt",
+    ]) {
+      expect(routing[extension], extension).toEqual(["unity"]);
+    }
+  });
+
+  it.each([
+    ["Assets/Player.prefab", "unity-serialization-assets"],
+    ["Assets/Player.prefab.meta", "unity-serialization-assets"],
+    ["Assets/Game.asmdef", "unity-testing-builds"],
+    ["ProjectSettings/ProjectVersion.txt", "unity-core"],
+  ])("routes %s to %s", (file, skillId) => {
+    expect(matchedFiles(registryIndex, [file])).toContain(`unity/${skillId}`);
+  });
+
+  it.each([
+    ["Unity project", "unity-core"],
+    ["Unity lifecycle", "unity-lifecycle"],
+    ["Unity serialization", "unity-serialization-assets"],
+    ["Unity profiling", "unity-performance"],
+    ["Unity Play Mode tests", "unity-testing-builds"],
+  ])("routes the qualified intent %s to %s", (keyword, skillId) => {
+    expect(matchedKeywords(registryIndex, [keyword])).toContain(
+      `unity/${skillId}`,
+    );
+  });
+
+  it.each(["update", "build", "testing", "profiling", "play mode"])(
+    "does not activate Unity for the generic keyword %s",
+    (keyword) => {
+      expect(
+        matchedKeywords(registryIndex, [keyword]).filter((id) =>
+          id.startsWith("unity/"),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("does not select Unity for arbitrary .meta or .txt paths", () => {
+    for (const file of ["record.meta", "notes.txt"]) {
+      expect(
+        matchedFiles(registryIndex, [file]).filter((id) =>
+          id.startsWith("unity/"),
+        ),
+        file,
+      ).toEqual([]);
+    }
+  });
+
+  it("keeps the same C#/Unity routing without metadata.json", () => {
+    expect(matchedFiles(metadataFreeIndex, ["src/Service.cs"])).toContain(
+      "csharp/csharp-language",
+    );
+    expect(matchedFiles(metadataFreeIndex, ["Assets/Player.cs"])).toContain(
+      "csharp/csharp-language",
+    );
+    expect(
+      matchedFiles(metadataFreeIndex, ["Assets/Player.cs"]).filter((id) =>
+        id.startsWith("unity/"),
+      ),
+    ).toEqual([]);
+    expect(matchedFiles(metadataFreeIndex, ["Assets/Player.prefab"])).toContain(
+      "unity/unity-serialization-assets",
+    );
+    expect(
+      matchedFiles(metadataFreeIndex, ["ProjectSettings/ProjectVersion.txt"]),
+    ).toContain("unity/unity-core");
+    expect(
+      matchedFiles(metadataFreeIndex, ["record.meta"]).filter((id) =>
+        id.startsWith("unity/"),
+      ),
+    ).toEqual([]);
+    expect(matchedKeywords(metadataFreeIndex, ["Unity lifecycle"])).toContain(
+      "unity/unity-lifecycle",
+    );
+  });
+
+  it("returns the C# body and no Unity body for a .cs file", async () => {
+    const output = rendered(
+      await loadSkillsForFiles(
+        { files: ["src/Service.cs"] },
+        toolContext(registryIndex),
+      ),
+    );
+
+    expect(output).toContain("<!-- skill: csharp/csharp-language");
+    expect(output).toContain("# C# Language Patterns");
+    expect(output).not.toContain("<!-- skill: unity/");
+  });
+
+  it("returns the Unity serialization body for a prefab path", async () => {
+    const output = rendered(
+      await loadSkillsForFiles(
+        { files: ["Assets/Player.prefab"] },
+        toolContext(registryIndex),
+      ),
+    );
+
+    expect(output).toContain("<!-- skill: unity/unity-serialization-assets");
+    expect(output).toContain("# Unity Serialization and Assets");
+    expect(output).not.toContain("<!-- skill: csharp/");
+  });
+
+  it("loads Unity guidance for explicit Unity intent alongside a C# file", async () => {
+    const context = toolContext(registryIndex);
+    const fileOutput = rendered(
+      await loadSkillsForFiles({ files: ["Assets/Player.cs"] }, context),
+    );
+    const keywordOutput = rendered(
+      await loadSkillsForKeywords({ keywords: ["Unity lifecycle"] }, context),
+    );
+
+    expect(fileOutput).toContain("<!-- skill: csharp/csharp-language");
+    expect(fileOutput).not.toContain("<!-- skill: unity/");
+    expect(keywordOutput).toContain("<!-- skill: unity/unity-lifecycle");
+    expect(keywordOutput).toContain("# Unity Lifecycle and Session State");
+  });
+
+  it("does not present categories listed in no-match prose as returned bodies", async () => {
+    const output = rendered(
+      await loadSkillsForFiles(
+        { files: ["notes.txt"] },
+        toolContext(registryIndex),
+      ),
+    );
+
+    expect(output).toContain("**Available categories**");
+    expect(output).toContain("unity");
+    expect(output).not.toContain("<!-- skill:");
   });
 });

@@ -1,0 +1,47 @@
+{
+  "skill_name": "csharp-testing",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "How should we test EF Core queries that depend on PostgreSQL-specific SQL?",
+      "expected_output": "Use provider-real integration tests against PostgreSQL, for example Testcontainers; do not substitute SQLite or the in-memory provider when provider behavior matters. Keep a unique database per test.",
+      "assertions": [
+        { "type": "contains", "value": "provider-real" },
+        { "type": "contains", "value": "PostgreSQL" },
+        { "type": "contains", "value": "Testcontainers" },
+        { "type": "contains", "value": "when provider behavior matters" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Where should C# tests live and how do we isolate database state?",
+      "expected_output": "Put them in a separate *.Tests project; use IAsyncLifetime with a unique database or transaction rollback; never share one mutable database.",
+      "assertions": [
+        { "type": "contains", "value": "*.Tests" },
+        { "type": "contains", "value": "IAsyncLifetime" },
+        { "type": "contains", "value": "transaction rollback" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our C# unit tests mock DbContext. Is that enough to prove EF Core mapping?",
+      "expected_output": "No. A mocked DbContext proves no mapping or SQL; use provider-real integration tests for EF Core.",
+      "assertions": [
+        { "type": "contains", "value": "DbContext" },
+        { "type": "contains", "value": "mapping" },
+        { "type": "contains", "value": "provider-real" }
+      ]
+    }
+  ],
+  "should_not_trigger": [
+    "generic test strategy for any language",
+    "Java JUnit parameterized tests",
+    "C# async cancellation propagation",
+    "C# nullable record design"
+  ],
+  "should_trigger": [
+    "xUnit theory for C# test cases",
+    "EF Core testing with PostgreSQL",
+    "Isolate a C# integration test database"
+  ]
+}

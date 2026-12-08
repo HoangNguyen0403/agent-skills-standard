@@ -3,6 +3,11 @@ export {
   recordDecision,
   recordDecisionSchema,
 } from "./decision";
+export {
+  RECORD_OUTCOME_DESCRIPTION,
+  recordOutcome,
+  recordOutcomeSchema,
+} from "./outcome";
 import { createHash } from "node:crypto";
 import fs from "fs-extra";
 import path from "path";
@@ -37,6 +42,8 @@ export interface ToolContext {
   transport?: "stdio" | "sse";
   retrospectiveMark?: { preparedAtProgress: number };
   consentPath?: string;
+  /** Trusted host environment; tests may inject it. Defaults to process.env. */
+  hostEnv?: NodeJS.ProcessEnv;
 }
 
 export interface ToolResult {
@@ -215,7 +222,7 @@ export const loadSkillsForKeywordsSchema = z.object({
     .array(z.string().min(1))
     .min(1)
     .describe(
-      'Concept words from the user request (e.g. ["auth", "performance", "migration"]). Matched against each skill\'s keyword triggers.',
+      'Normalized concepts associated with requested work (e.g. ["flutter cicd"]). Keep each multiword concept atomic; do not split it into separate tokens. Matched against declared keyword trigger phrases.',
     ),
 });
 

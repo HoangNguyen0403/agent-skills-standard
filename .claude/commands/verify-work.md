@@ -35,6 +35,7 @@ Goal: Prove the delivered change works against explicit acceptance criteria befo
 ## Runtime Contract
 - Use after implementation, before handoff, or when validating a bug fix.
 - Required inputs: explicit scope plus acceptance criteria or expected behavior.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Return BLOCKED when a required lane lacks its driver or evidence, or when
   environment, credentials, or approval prevents proof; return FAIL for an
   observed defect or missed requirement. Feature verified status is retained
@@ -79,7 +80,7 @@ driver: playwright-cli | playwright-mcp | appium-mcp | none (BLOCKED); evidence_
 ## Observed Risks & Edge Cases
 
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: verify-work, feature_status: implemented, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: uat-signoff, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: verify-work, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 
 ## Next Workflow
 uat-signoff | implement-feature | dev-fix

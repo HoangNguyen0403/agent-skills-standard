@@ -36,6 +36,7 @@ Goal: Preserve a concise artifact of what changed, how it was verified, and what
    - Release communication -> `publish-notes`.
 ## Runtime Contract
 - Use at the end of a work session to preserve evidence and follow-ups before context is lost.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: session goal plus changed files or commands run during the session.
 - Return BLOCKED only when no session evidence (changes, commands, or verification) exists to report.
 ## Handoff Payload
@@ -70,7 +71,7 @@ Goal: Preserve a concise artifact of what changed, how it was verified, and what
 ## Skill Feedback Candidates
 
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: session-report, feature_status: implemented, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: retro-learn, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: session-report, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 
 ## Next Workflow
 

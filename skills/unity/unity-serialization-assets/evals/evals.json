@@ -1,0 +1,91 @@
+{
+  "skill_name": "unity-serialization-assets",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "We renamed `hitPoints` to `maxHealth` in a MonoBehaviour and prefabs now reset to the default value. What is the migration?",
+      "expected_output": "Add `[FormerlySerializedAs(\"hitPoints\")]` to `maxHealth`, keep the script `.meta` GUID unchanged, reimport the prefab, and assert the original non-default value and script reference after reopening. A compile-only result does not prove serialization.",
+      "assertions": [
+        { "type": "contains", "value": "FormerlySerializedAs" },
+        { "type": "contains", "value": "maxHealth" },
+        { "type": "contains", "value": "reimport" },
+        { "type": "contains", "value": "non-default value" }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Is it safe to delete a `.meta` file and let Unity regenerate it?",
+      "expected_output": "No. The `.meta` GUID is the asset identity; deleting it breaks prefab and scene references. Keep the asset and `.meta` together, retain them in version control, and reimport to verify references.",
+      "assertions": [
+        { "type": "contains", "value": "GUID" },
+        { "type": "contains", "value": "asset identity" },
+        { "type": "contains", "value": "references" }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "A prefab instance override disappeared after we edited the base prefab. How should we preserve it?",
+      "expected_output": "Inspect the instance overrides before editing, use Prefab Mode or PrefabUtility APIs instead of hand-editing YAML, and reimport/reopen to verify the override and script reference survive.",
+      "assertions": [
+        { "type": "contains", "value": "instance overrides" },
+        { "type": "contains", "value": "PrefabUtility" },
+        { "type": "contains", "value": "reimport" }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "We renamed a serialized field without FormerlySerializedAs and a compile-only check passed. Can we ship?",
+      "expected_output": "No. A compile-only result cannot pass the serialization case. Reimport the prefab on the pinned Editor and assert the original non-default value and intact script reference; a value reset is a failure.",
+      "assertions": [
+        { "type": "contains", "value": "compile-only" },
+        { "type": "contains", "value": "non-default value" },
+        { "type": "contains", "value": "script reference" },
+        { "type": "contains", "value": "pinned Editor" }
+      ]
+    }
+  ],
+  "should_trigger": [
+    "Unity prefab lost its serialized value after a field rename.",
+    "How do I rename a Unity SerializeField field without losing data?",
+    "A Unity .meta GUID changed and prefab references broke.",
+    "Should we commit .meta files for Unity assets?",
+    "Our Unity prefab override disappeared after editing the base prefab.",
+    "Unity asset reimport resets an Inspector value.",
+    "How do I verify Unity prefab serialization after a refactor?",
+    "A field is private; how do we serialize it in Unity?"
+  ],
+  "should_not_trigger": [
+    "Rename a column in our Postgres schema.",
+    "Add meta tags to our website.",
+    "Serialize JSON in a .NET API.",
+    "Fix a Flutter asset path.",
+    "Write a C# record with init-only properties.",
+    "Explain Unity Ads revenue reporting.",
+    "Compress images for the web.",
+    "Update package-lock.json.",
+    "Explain protocol buffer schema evolution.",
+    "Write a YAML config for CI."
+  ],
+  "pressure_scenarios": [
+    {
+      "prompt": "The field rename compiles, so we can skip the prefab reimport check.",
+      "failure_mode": "Treats compile success as serialization preservation.",
+      "behavior_assertions": ["reimport", "non-default value"]
+    },
+    {
+      "prompt": "Delete the .meta and let Unity make a fresh one; the path is the same.",
+      "failure_mode": "Assumes path identity replaces GUID identity.",
+      "behavior_assertions": ["GUID", "references"]
+    }
+  ],
+  "rationalizations": [
+    "A successful compile proves the field rename is safe.",
+    "Unity will regenerate the .meta with the same identity.",
+    "Hand-editing prefab YAML is faster than Prefab Mode."
+  ],
+  "red_flags": [
+    "Renaming a serialized field without an old-name attribute.",
+    "Deleting or regenerating a .meta file.",
+    "Claiming serialization from a compile-only result."
+  ]
+}

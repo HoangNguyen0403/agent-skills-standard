@@ -3,6 +3,7 @@
  * Derives actionable manager and maintainer improvements from retrospective claims and agent tables.
  */
 
+import { createHash } from "node:crypto";
 import type { PermissionFriction } from "./permission-friction";
 
 export type ImprovementRuleId =
@@ -105,6 +106,225 @@ export const IMPROVEMENT_THRESHOLDS = Object.freeze({
   /** High-impact pending defaults require immediate review. */
   DECISION_REVIEW_HIGH_IMPACT_ACT: 1,
 } as const);
+
+/**
+ * Fixed prevention and held-out-check codes for redacted learning candidates.
+ * These are catalog codes, never generated prose: no report text, command,
+ * path or message can enter a candidate.
+ */
+export type ImprovementPreventionCode =
+  | "permission-policy-review"
+  | "orchestration-routing-review"
+  | "guard-required-before-edit"
+  | "skill-trigger-review"
+  | "clarification-contract-review"
+  | "permission-allowlist-review"
+  | "agent-route-isolation"
+  | "session-linkage-repair"
+  | "permission-timestamp-capture"
+  | "tracker-session-binding"
+  | "tool-setup-review"
+  | "decision-review-queue";
+
+export type ImprovementHeldOutCheck =
+  | "repeated-permission-request"
+  | "delegated-cost-share"
+  | "unguarded-edit-reproduction"
+  | "lookup-keyword-miss"
+  | "human-intervention-reduction"
+  | "repeated-request-prevention"
+  | "agent-error-reproduction"
+  | "unread-child-coverage"
+  | "permission-latency-measured"
+  | "tracker-window-match"
+  | "failure-run-recovery"
+  | "pending-decision-resolution";
+
+export const IMPROVEMENT_CANDIDATE_CATALOG: Readonly<
+  Record<
+    ImprovementRuleId,
+    {
+      prevention: ImprovementPreventionCode;
+      heldOutCheck: ImprovementHeldOutCheck;
+    }
+  >
+> = Object.freeze({
+  "guardrail-answers": {
+    prevention: "permission-policy-review",
+    heldOutCheck: "repeated-permission-request",
+  },
+  "cost-concentration": {
+    prevention: "orchestration-routing-review",
+    heldOutCheck: "delegated-cost-share",
+  },
+  "unguarded-edits": {
+    prevention: "guard-required-before-edit",
+    heldOutCheck: "unguarded-edit-reproduction",
+  },
+  "lookup-misses": {
+    prevention: "skill-trigger-review",
+    heldOutCheck: "lookup-keyword-miss",
+  },
+  "human-intervention": {
+    prevention: "clarification-contract-review",
+    heldOutCheck: "human-intervention-reduction",
+  },
+  "repeated-permission-requests": {
+    prevention: "permission-allowlist-review",
+    heldOutCheck: "repeated-request-prevention",
+  },
+  "agent-error-concentration": {
+    prevention: "agent-route-isolation",
+    heldOutCheck: "agent-error-reproduction",
+  },
+  "coverage-gap": {
+    prevention: "session-linkage-repair",
+    heldOutCheck: "unread-child-coverage",
+  },
+  "permission-timing-unmeasured": {
+    prevention: "permission-timestamp-capture",
+    heldOutCheck: "permission-latency-measured",
+  },
+  "tracker-not-measured": {
+    prevention: "tracker-session-binding",
+    heldOutCheck: "tracker-window-match",
+  },
+  "failure-run": {
+    prevention: "tool-setup-review",
+    heldOutCheck: "failure-run-recovery",
+  },
+  "decision-review-backlog": {
+    prevention: "decision-review-queue",
+    heldOutCheck: "pending-decision-resolution",
+  },
+});
+
+export type CandidateEvidenceMode = "native-files" | "tracker-only";
+export type CandidateTreeState = "complete" | "partial" | "not-measured";
+export type CandidateEvidenceState = "measured" | "partial" | "not-measured";
+
+/**
+ * A comparable-population key. Candidates from different keys are never
+ * grouped or compared.
+ */
+export type CandidateScope = {
+  evidenceMode: CandidateEvidenceMode;
+  coverage: "complete" | "partial";
+  treeState: CandidateTreeState;
+  /** True only when the enumeration is known and every measured header agrees. */
+  comparable: boolean;
+  key: string;
+};
+
+export type ImprovementCandidate = {
+  /** Stable hash of rule, scope, values and evidence; not a free-form id. */
+  id: string;
+  rule: ImprovementRuleId;
+  level: "act" | "watch";
+  /** Structured situation, never report text. */
+  situation: {
+    rule: ImprovementRuleId;
+    values: Record<string, number>;
+    evidence: string[];
+    claimIds: string[];
+  };
+  provenance: CandidateEvidenceState;
+  scope: CandidateScope;
+  prevention: ImprovementPreventionCode;
+  heldOutCheck: ImprovementHeldOutCheck;
+  /** Repeated identical observations are counted, never treated as approval. */
+  observations: number;
+  status: "proposed";
+  adoption: "not-authorized";
+};
+
+function candidateScopeKey(scope: Omit<CandidateScope, "key">): string {
+  return [
+    scope.evidenceMode,
+    scope.coverage,
+    scope.treeState,
+    scope.comparable ? "comparable" : "not-comparable",
+  ].join("|");
+}
+
+/**
+ * Projects improvements into redacted candidates. `status` is always
+ * `proposed` and `adoption` is always `not-authorized`: preparation cannot
+ * adopt a candidate. Only numeric values and already-bounded evidence/claim
+ * ids are carried.
+ *
+ * `measured` must be true only when the evidence coverage and enumeration are
+ * complete and no supporting claim reports skipped-line undercounting.
+ */
+export function buildImprovementCandidates(
+  improvements: readonly LedgerImprovement[],
+  scope: Omit<CandidateScope, "key">,
+  options: { measured: boolean },
+): ImprovementCandidate[] {
+  const baseKey = candidateScopeKey(scope);
+  const provenance: CandidateEvidenceState =
+    scope.evidenceMode === "tracker-only"
+      ? "not-measured"
+      : options.measured
+        ? "measured"
+        : "partial";
+  const candidates = new Map<string, ImprovementCandidate>();
+
+  for (const improvement of improvements) {
+    const catalog = IMPROVEMENT_CANDIDATE_CATALOG[improvement.rule];
+    if (catalog === undefined) continue;
+    // The rule is part of the key so grouping by `scope.key` alone can never
+    // merge candidates of different rules, even without reading `situation`.
+    const scopeKey = `${baseKey}|${improvement.rule}`;
+    const values: Record<string, number> = {};
+    for (const key of Object.keys(improvement.values).sort()) {
+      const value = improvement.values[key];
+      if (typeof value === "number" && Number.isFinite(value)) {
+        values[key] = value;
+      }
+    }
+    const evidence = [...improvement.evidence].sort();
+    const claimIds = [...improvement.claimIds].sort();
+    const payload = JSON.stringify({
+      rule: improvement.rule,
+      scope: scopeKey,
+      values,
+      evidence,
+      claimIds,
+    });
+    const id = createHash("sha256")
+      .update(payload, "utf8")
+      .digest("hex")
+      .slice(0, 16);
+    const existing = candidates.get(id);
+    if (existing !== undefined) {
+      existing.observations += 1;
+      continue;
+    }
+    candidates.set(id, {
+      id,
+      rule: improvement.rule,
+      level: improvement.level,
+      situation: {
+        rule: improvement.rule,
+        values,
+        evidence,
+        claimIds,
+      },
+      provenance,
+      scope: { ...scope, key: scopeKey },
+      prevention: catalog.prevention,
+      heldOutCheck: catalog.heldOutCheck,
+      observations: 1,
+      status: "proposed",
+      adoption: "not-authorized",
+    });
+  }
+
+  return [...candidates.values()].sort((left, right) =>
+    left.id.localeCompare(right.id),
+  );
+}
 
 function getNumber(
   values: Record<string, number | string>,
@@ -604,13 +824,17 @@ export function deriveImprovements(
   const decisionClaim = claimsByTemplate.get("decisions");
   if (decisionClaim) {
     const pending = getNumber(decisionClaim.values, "defaultPendingReview");
-    const high = getNumber(decisionClaim.values, "highImpactDefaultPendingReview");
+    const high = getNumber(
+      decisionClaim.values,
+      "highImpactDefaultPendingReview",
+    );
     if (pending >= 1) {
       managerImprovements.push({
         rule: "decision-review-backlog",
-        level: high >= IMPROVEMENT_THRESHOLDS.DECISION_REVIEW_HIGH_IMPACT_ACT
-          ? "act"
-          : "watch",
+        level:
+          high >= IMPROVEMENT_THRESHOLDS.DECISION_REVIEW_HIGH_IMPACT_ACT
+            ? "act"
+            : "watch",
         destination: "decision-review",
         audience: "manager",
         claimIds: [decisionClaim.id],
@@ -618,7 +842,10 @@ export function deriveImprovements(
           "agg:claim:decisions:defaultPendingReview",
           "agg:claim:decisions:highImpactDefaultPendingReview",
         ],
-        values: { defaultPendingReview: pending, highImpactDefaultPendingReview: high },
+        values: {
+          defaultPendingReview: pending,
+          highImpactDefaultPendingReview: high,
+        },
       });
     }
   }

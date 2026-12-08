@@ -8,11 +8,21 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ResolvedConfig } from "../src/config";
 import { createMcpHttpApp } from "../src/http";
 import { buildServer } from "../src/server";
 import { SessionTracker } from "../src/services/SessionTracker";
+import { Agent } from "../../cli/src/constants";
+import type { SkillConfig } from "../../cli/src/models/config";
+import type {
+  GitHubTreeItem,
+  GitHubTreeResponse,
+  RegistryMetadata,
+} from "../../cli/src/models/types";
+import type { GithubService } from "../../cli/src/services/GithubService";
+import { SyncService } from "../../cli/src/services/SyncService";
 
 interface SkillFixture {
   files: string[];
@@ -410,4 +420,477 @@ describe("required skill delivery through a shared server", () => {
       await fs.remove(root);
     }
   });
+});
+
+const repositorySkillsDir = fileURLToPath(
+  new URL("../../skills", import.meta.url),
+);
+
+async function makeCSharpConsumer(): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-csharp-delivery-"));
+  const skills = path.join(root, "skills");
+  await fs.ensureDir(skills);
+  await fs.copy(
+    path.join(repositorySkillsDir, "csharp"),
+    path.join(skills, "csharp"),
+  );
+  await fs.writeFile(path.join(root, "AGENTS.md"), "# C# consumer\n");
+  return root;
+}
+
+describe("C# opt-in skill delivery", () => {
+  it("returns the full C# baseline body from an installed consumer", async () => {
+    const root = await makeCSharpConsumer();
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const installedBody = await fs.readFile(
+        path.join(
+          root,
+          "skills/csharp/csharp-language/SKILL.md",
+        ),
+        "utf8",
+      );
+      const first = textOf(
+        await client.callTool({
+          name: "load_skills_for_files",
+          arguments: { files: ["src/Order.cs"] },
+        }),
+      );
+      const repeat = textOf(
+        await client.callTool({
+          name: "load_skills_for_files",
+          arguments: { files: ["src/Order.cs"] },
+        }),
+      );
+
+      expect(first).toContain(installedBody);
+      expect(repeat).toBe(first);
+      expect(repeat).not.toContain("body omitted");
+      expect(repeat).not.toContain("already loaded this session");
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.remove(root);
+    }
+  });
+
+  it("returns the full C# async body for a qualified keyword lookup", async () => {
+    const root = await makeCSharpConsumer();
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const installedBody = await fs.readFile(
+        path.join(root, "skills/csharp/csharp-async/SKILL.md"),
+        "utf8",
+      );
+      const first = textOf(
+        await client.callTool({
+          name: "load_skills_for_keywords",
+          arguments: { keywords: ["C# async cancellation"] },
+        }),
+      );
+      const repeat = textOf(
+        await client.callTool({
+          name: "load_skills_for_keywords",
+          arguments: { keywords: ["C# async cancellation"] },
+        }),
+      );
+
+      expect(first).toContain(installedBody);
+      expect(repeat).toBe(first);
+      expect(repeat).not.toContain("body omitted");
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.remove(root);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Combined ingress: real local-registry acquisition -> real sync install ->
+// real MCP transport from the synced consumer directory.
+// ---------------------------------------------------------------------------
+
+const LOCAL_PIN = "csharp-mcp-reviewed-pin";
+const LOCAL_COMMIT = "2".repeat(40);
+const LOCAL_DEFAULT_BRANCH = "main";
+const LOCAL_REGISTRY = "https://github.com/acme/mcp-local-registry";
+
+interface LocalRegistry {
+  github: GithubService;
+  calls: { treeRefs: string[]; rawPaths: string[] };
+}
+
+interface SyncedSession {
+  client: Client;
+  close: () => Promise<void>;
+}
+
+async function readLocalMetadata(): Promise<RegistryMetadata> {
+  return (await fs.readJson(
+    path.join(repositorySkillsDir, "metadata.json"),
+  )) as RegistryMetadata;
+}
+
+function gitBlobSha(bytes: Buffer): string {
+  return createHash("sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+}
+
+async function makeLocalRegistry(): Promise<LocalRegistry> {
+  const repositoryRoot = path.resolve(repositorySkillsDir, "..");
+  const files = new Map<string, Buffer>();
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const rel = path.relative(repositoryRoot, full).replace(/\\/g, "/");
+      files.set(rel, await fs.readFile(full));
+    }
+  };
+  await walk(path.join(repositorySkillsDir, "csharp"));
+  files.set(
+    "skills/common/common-minimal/SKILL.md",
+    Buffer.from(
+      [
+        "---",
+        "name: common-minimal",
+        "description: Minimal common control skill",
+        "metadata:",
+        "  triggers:",
+        "    files: []",
+        "    keywords: []",
+        "---",
+        "## **Priority: P1**",
+        "",
+      ].join("\n"),
+      "utf8",
+    ),
+  );
+
+  const tree: GitHubTreeItem[] = [];
+  const directories = new Set<string>();
+  for (const filePath of files.keys()) {
+    const segments = filePath.split("/");
+    for (let index = 1; index < segments.length; index += 1) {
+      directories.add(segments.slice(0, index).join("/"));
+    }
+  }
+  for (const dir of [...directories].sort()) {
+    tree.push({
+      path: dir,
+      type: "tree",
+      sha: createHash("sha1").update(`tree:${dir}`).digest("hex"),
+      url: `local://${dir}`,
+    });
+  }
+  for (const [filePath, bytes] of [...files.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    tree.push({
+      path: filePath,
+      type: "blob",
+      sha: gitBlobSha(bytes),
+      size: bytes.length,
+      url: `local://${filePath}`,
+    });
+  }
+
+  const metadata = await readLocalMetadata();
+  const calls = { treeRefs: [] as string[], rawPaths: [] as string[] };
+  const github = {
+    getRepoInfo: async () => ({ default_branch: LOCAL_DEFAULT_BRANCH }),
+    getRepoTree: async (
+      _owner: string,
+      _repo: string,
+      ref: string,
+      options?: { commit?: string },
+    ): Promise<GitHubTreeResponse> => {
+      calls.treeRefs.push(options?.commit ?? ref);
+      return {
+        sha: createHash("sha1").update("root-tree").digest("hex"),
+        url: "https://local.example/tree",
+        tree,
+        truncated: false,
+      };
+    },
+    getRawFile: async (
+      _owner: string,
+      _repo: string,
+      ref: string,
+      filePath: string,
+    ): Promise<string | null> => {
+      calls.rawPaths.push(`${ref}:${filePath}`);
+      if (ref === LOCAL_DEFAULT_BRANCH && filePath === "skills/metadata.json") {
+        return JSON.stringify(metadata);
+      }
+      return null;
+    },
+    getReleaseManifest: async () => null,
+    downloadFilesConcurrentBytes: async (
+      tasks: Array<{ path: string }>,
+    ): Promise<{
+      ok: Array<{ path: string; content: Buffer }>;
+      failed: Array<{ path: string; reason: string }>;
+    }> => {
+      const ok: Array<{ path: string; content: Buffer }> = [];
+      const failed: Array<{ path: string; reason: string }> = [];
+      for (const task of tasks) {
+        const content = files.get(task.path);
+        if (content) ok.push({ path: task.path, content });
+        else failed.push({ path: task.path, reason: "missing" });
+      }
+      return { ok, failed };
+    },
+  } as unknown as GithubService;
+  return { github, calls };
+}
+
+async function listInstallableFiles(root: string): Promise<string[]> {
+  const collected: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const rel = path.relative(root, full).replace(/\\/g, "/");
+      const [skillDir, ...innerParts] = rel.split("/");
+      const inner = innerParts.join("/");
+      if (!skillDir || !inner || skillDir === "_INDEX.md") continue;
+      if (
+        inner === "SKILL.md" ||
+        /^(references|scripts|assets)\//.test(inner) ||
+        /^(LICENSE|NOTICE)(?:\.(?:md|txt))?$/i.test(inner)
+      ) {
+        collected.push(rel);
+      }
+    }
+  };
+  await walk(root);
+  return collected.sort();
+}
+
+async function runSyncedConsumer(
+  config: SkillConfig,
+  category: string,
+): Promise<{ root: string; registry: LocalRegistry }> {
+  const registry = await makeLocalRegistry();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-mcp-synced-"));
+  const originalCwd = process.cwd();
+  process.chdir(root);
+  try {
+    const sync = new SyncService(registry.github);
+    const collected = await sync.assembleSkills(
+      [category],
+      config,
+      undefined,
+      { [category]: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+      true,
+    );
+    await sync.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      scope: "skills",
+    });
+    await sync.writeSkills(collected, config);
+    await sync.completeInstall(config, {
+      skills: collected,
+      workflows: [],
+      specialistsOk: true,
+      refreshIndices: true,
+      completedSkillCategories: [category],
+    });
+    return { root, registry };
+  } catch (error) {
+    await fs.remove(root);
+    throw error;
+  } finally {
+    process.chdir(originalCwd);
+  }
+}
+
+async function connectSyncedConsumer(root: string): Promise<SyncedSession> {
+  const tracker = new SessionTracker();
+  const server = await buildServer(
+    {
+      projectRoot: root,
+      skillsDir: path.join(root, ".codex", "skills"),
+      setup: { kind: "ready" as const },
+    },
+    { tracker },
+  );
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: "csharp-synced", version: "1.0.0" });
+  await client.connect(clientTransport);
+  return {
+    client,
+    close: async () => {
+      await client.close();
+      await server.close();
+    },
+  };
+}
+
+describe("C# synced-consumer MCP ingress", () => {
+  it(
+    "serves exact full C# bodies and repeats them from the synced selected consumer",
+    async () => {
+      const config: SkillConfig = {
+        registry: LOCAL_REGISTRY,
+        agents: [Agent.Codex],
+        skills: { csharp: { ref: LOCAL_PIN } },
+        workflows: [],
+        custom_overrides: [],
+      };
+      const { root, registry } = await runSyncedConsumer(config, "csharp");
+      let session: SyncedSession | undefined;
+
+      try {
+        expect(registry.calls.treeRefs).toContain(LOCAL_COMMIT);
+        expect(registry.calls.rawPaths).toContain(
+          `${LOCAL_DEFAULT_BRANCH}:skills/metadata.json`,
+        );
+
+        const sourceRoot = path.join(repositorySkillsDir, "csharp");
+        const installedRoot = path.join(root, ".codex", "skills", "csharp");
+        const installable = await listInstallableFiles(sourceRoot);
+        expect(installable.length).toBeGreaterThan(0);
+        for (const rel of installable) {
+          expect(
+            await fs.readFile(path.join(installedRoot, rel)),
+            rel,
+          ).toEqual(await fs.readFile(path.join(sourceRoot, rel)));
+        }
+
+        const index = await fs.readFile(
+          path.join(installedRoot, "_INDEX.md"),
+          "utf8",
+        );
+        for (const skill of [
+          "csharp-language",
+          "csharp-tooling",
+          "csharp-testing",
+          "csharp-async",
+        ]) {
+          expect(index, skill).toContain(skill);
+        }
+        const router = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
+        expect(router).toMatch(
+          /\| `\*\.cs`, `\*\.csproj` \| `<SKILLS>\/csharp\/_INDEX\.md` \|/,
+        );
+
+        session = await connectSyncedConsumer(root);
+        const languageBody = await fs.readFile(
+          path.join(installedRoot, "csharp-language", "SKILL.md"),
+          "utf8",
+        );
+        const asyncBody = await fs.readFile(
+          path.join(installedRoot, "csharp-async", "SKILL.md"),
+          "utf8",
+        );
+
+        const firstFile = textOf(
+          await session.client.callTool({
+            name: "load_skills_for_files",
+            arguments: { files: ["src/Order.cs"] },
+          }),
+        );
+        const repeatFile = textOf(
+          await session.client.callTool({
+            name: "load_skills_for_files",
+            arguments: { files: ["src/Order.cs"] },
+          }),
+        );
+        expect(firstFile).toContain(languageBody);
+        expect(repeatFile).toBe(firstFile);
+
+        const firstKeyword = textOf(
+          await session.client.callTool({
+            name: "load_skills_for_keywords",
+            arguments: { keywords: ["C# async cancellation"] },
+          }),
+        );
+        const repeatKeyword = textOf(
+          await session.client.callTool({
+            name: "load_skills_for_keywords",
+            arguments: { keywords: ["C# async cancellation"] },
+          }),
+        );
+        expect(firstKeyword).toContain(asyncBody);
+        expect(repeatKeyword).toBe(firstKeyword);
+      } finally {
+        await session?.close();
+        await fs.remove(root);
+      }
+    },
+    20_000,
+  );
+
+  it(
+    "does not serve C# bodies from the synced unselected consumer",
+    async () => {
+      const config: SkillConfig = {
+        registry: LOCAL_REGISTRY,
+        agents: [Agent.Codex],
+        skills: { common: { ref: LOCAL_PIN } },
+        workflows: [],
+        custom_overrides: [],
+      };
+      const { root } = await runSyncedConsumer(config, "common");
+      let session: SyncedSession | undefined;
+
+      try {
+        expect(
+          await fs.pathExists(path.join(root, ".codex", "skills", "csharp")),
+        ).toBe(false);
+        const router = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
+        expect(router).not.toContain("csharp/_INDEX.md");
+        expect(router).not.toContain("*.csproj");
+
+        const languageBody = await fs.readFile(
+          path.join(repositorySkillsDir, "csharp/csharp-language/SKILL.md"),
+          "utf8",
+        );
+        const asyncBody = await fs.readFile(
+          path.join(repositorySkillsDir, "csharp/csharp-async/SKILL.md"),
+          "utf8",
+        );
+
+        session = await connectSyncedConsumer(root);
+        const fileText = textOf(
+          await session.client.callTool({
+            name: "load_skills_for_files",
+            arguments: { files: ["src/Order.cs"] },
+          }),
+        );
+        const keywordText = textOf(
+          await session.client.callTool({
+            name: "load_skills_for_keywords",
+            arguments: { keywords: ["C# async cancellation"] },
+          }),
+        );
+        expect(fileText).not.toContain(languageBody);
+        expect(keywordText).not.toContain(asyncBody);
+      } finally {
+        await session?.close();
+        await fs.remove(root);
+      }
+    },
+    20_000,
+  );
 });

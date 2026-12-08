@@ -16,6 +16,7 @@
     "**/*.py",
     "**/*.pyi",
     "**/*.php",
+    "**/*.cs",
     "**/*.mjs",
     "**/*.cjs"
   ],
@@ -26,6 +27,7 @@
     "dart": "dart-language",
     "kotlin": "kotlin-language",
     "java": "java-language",
+    "csharp": "csharp-language",
     "swift": "swift-language",
     "php": "php-language",
     "python": "python-language",
@@ -75,6 +77,12 @@
     "java": [
       "java",
       "spring-boot"
+    ],
+    "cs": [
+      "csharp"
+    ],
+    "csproj": [
+      "csharp"
     ],
     "kt": [
       "kotlin",
@@ -142,6 +150,24 @@
     ],
     "_test.go": [
       "golang"
+    ],
+    "unity": [
+      "unity"
+    ],
+    "prefab": [
+      "unity"
+    ],
+    "asmdef": [
+      "unity"
+    ],
+    "asmref": [
+      "unity"
+    ],
+    "meta": [
+      "unity"
+    ],
+    "txt": [
+      "unity"
     ]
   },
   "foundational_composite_rules": {
@@ -297,14 +323,14 @@
   },
   "categories": {
     "flutter": {
-      "version": "1.8.5",
-      "last_updated": "2026-11-11",
+      "version": "1.8.6",
+      "last_updated": "2026-11-18",
       "tag_prefix": "flutter-v",
       "token_metrics": {
         "total_skills": 22,
-        "total_tokens": 13140,
-        "avg_tokens_per_skill": 597,
-        "largest_skill": "flutter-testing (1693 tokens)"
+        "total_tokens": 12485,
+        "avg_tokens_per_skill": 568,
+        "largest_skill": "flutter-testing (1058 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -321,14 +347,14 @@
       ]
     },
     "dart": {
-      "version": "1.3.7",
-      "last_updated": "2026-11-11",
+      "version": "1.3.8",
+      "last_updated": "2026-11-26",
       "tag_prefix": "dart-v",
       "token_metrics": {
         "total_skills": 3,
-        "total_tokens": 1754,
-        "avg_tokens_per_skill": 585,
-        "largest_skill": "dart-language (762 tokens)"
+        "total_tokens": 1988,
+        "avg_tokens_per_skill": 663,
+        "largest_skill": "dart-language (903 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -338,21 +364,21 @@
           "name": "dart",
           "source": "github",
           "repo": "dart-lang/sdk",
-          "pinned": "3.8.0",
+          "pinned": "3.14.1",
           "tag_pattern": "^(\\d+\\.\\d+\\.\\d+)$",
-          "reviewed": "2026-07-15"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "typescript": {
-      "version": "1.3.5",
-      "last_updated": "2026-11-11",
+      "version": "1.3.6",
+      "last_updated": "2026-11-26",
       "tag_prefix": "typescript-v",
       "token_metrics": {
         "total_skills": 4,
-        "total_tokens": 2749,
-        "avg_tokens_per_skill": 687,
-        "largest_skill": "typescript-security (775 tokens)"
+        "total_tokens": 3040,
+        "avg_tokens_per_skill": 760,
+        "largest_skill": "typescript-language (859 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -362,21 +388,21 @@
           "name": "typescript",
           "source": "github",
           "repo": "microsoft/TypeScript",
-          "pinned": "5.8.0",
+          "pinned": "7.0.2",
           "tag_pattern": "^v(\\d+\\.\\d+\\.\\d+)$",
-          "reviewed": "2026-07-15"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "javascript": {
-      "version": "1.3.6",
-      "last_updated": "2026-11-11",
+      "version": "1.3.7",
+      "last_updated": "2026-11-26",
       "tag_prefix": "javascript-v",
       "token_metrics": {
         "total_skills": 3,
-        "total_tokens": 1169,
-        "avg_tokens_per_skill": 390,
-        "largest_skill": "javascript-language (458 tokens)"
+        "total_tokens": 1357,
+        "avg_tokens_per_skill": 452,
+        "largest_skill": "javascript-language (646 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -386,21 +412,21 @@
           "name": "node",
           "source": "github",
           "repo": "nodejs/node",
-          "pinned": "22.0.0",
+          "pinned": "26.13.1",
           "tag_pattern": "^v(\\d+\\.\\d+\\.\\d+)$",
-          "reviewed": "2026-07-15"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "react": {
-      "version": "1.4.3",
-      "last_updated": "2026-11-11",
+      "version": "1.4.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "react-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 5412,
-        "avg_tokens_per_skill": 677,
-        "largest_skill": "react-testing (1328 tokens)"
+        "total_tokens": 4991,
+        "avg_tokens_per_skill": 624,
+        "largest_skill": "react-testing (917 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -441,14 +467,14 @@
       ]
     },
     "nestjs": {
-      "version": "1.4.9",
-      "last_updated": "2026-11-11",
+      "version": "1.4.10",
+      "last_updated": "2026-11-18",
       "tag_prefix": "nestjs-v",
       "token_metrics": {
         "total_skills": 21,
-        "total_tokens": 14164,
-        "avg_tokens_per_skill": 674,
-        "largest_skill": "nestjs-testing (1413 tokens)"
+        "total_tokens": 13850,
+        "avg_tokens_per_skill": 660,
+        "largest_skill": "nestjs-testing (1099 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -465,13 +491,13 @@
       ]
     },
     "nextjs": {
-      "version": "1.4.8",
-      "last_updated": "2026-11-11",
+      "version": "1.4.9",
+      "last_updated": "2026-11-18",
       "tag_prefix": "nextjs-v",
       "token_metrics": {
         "total_skills": 18,
-        "total_tokens": 12123,
-        "avg_tokens_per_skill": 674,
+        "total_tokens": 11977,
+        "avg_tokens_per_skill": 665,
         "largest_skill": "nextjs-architecture (1040 tokens)"
       },
       "owners": [
@@ -489,26 +515,26 @@
       ]
     },
     "common": {
-      "version": "2.9.9",
-      "last_updated": "2026-11-16",
+      "version": "2.10.0",
+      "last_updated": "2026-11-30",
       "tag_prefix": "common-v",
       "token_metrics": {
-        "total_skills": 48,
-        "total_tokens": 54079,
-        "avg_tokens_per_skill": 1127,
-        "largest_skill": "common-subagent-driven-development (2654 tokens)"
+        "total_skills": 51,
+        "total_tokens": 60212,
+        "avg_tokens_per_skill": 1181,
+        "largest_skill": "common-decision-discipline (3243 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
       ]
     },
     "quality-engineering": {
-      "version": "1.6.4",
-      "last_updated": "2026-11-11",
+      "version": "1.6.5",
+      "last_updated": "2026-11-26",
       "tag_prefix": "quality-engineering-v",
       "token_metrics": {
         "total_skills": 17,
-        "total_tokens": 17207,
+        "total_tokens": 17205,
         "avg_tokens_per_skill": 1012,
         "largest_skill": "quality-engineering-api-testing (1633 tokens)"
       },
@@ -527,28 +553,28 @@
       ]
     },
     "specialists": {
-      "version": "1.5.3",
-      "last_updated": "2026-11-07",
+      "version": "1.5.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "specialists-v",
       "token_metrics": {
         "total_skills": 21,
-        "total_tokens": 12717,
-        "avg_tokens_per_skill": 606,
-        "largest_skill": "specialist-system-architect (1120 tokens)"
+        "total_tokens": 13177,
+        "avg_tokens_per_skill": 627,
+        "largest_skill": "specialist-system-architect (1126 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
       ]
     },
     "golang": {
-      "version": "1.3.10",
-      "last_updated": "2026-11-11",
+      "version": "1.3.12",
+      "last_updated": "2026-11-26",
       "tag_prefix": "golang-v",
       "token_metrics": {
         "total_skills": 11,
-        "total_tokens": 6892,
-        "avg_tokens_per_skill": 627,
-        "largest_skill": "golang-testing (1203 tokens)"
+        "total_tokens": 7449,
+        "avg_tokens_per_skill": 677,
+        "largest_skill": "golang-testing (937 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -558,9 +584,9 @@
           "name": "go",
           "source": "github",
           "repo": "golang/go",
-          "pinned": "1.24.0",
+          "pinned": "1.27.4",
           "tag_pattern": "^go(\\d+\\.\\d+(?:\\.\\d+)?)$",
-          "reviewed": "2026-06-17"
+          "reviewed": "2026-11-26"
         }
       ]
     },
@@ -589,14 +615,14 @@
       ]
     },
     "kotlin": {
-      "version": "1.3.5",
-      "last_updated": "2026-11-11",
+      "version": "1.3.6",
+      "last_updated": "2026-11-26",
       "tag_prefix": "kotlin-v",
       "token_metrics": {
         "total_skills": 4,
-        "total_tokens": 1775,
-        "avg_tokens_per_skill": 444,
-        "largest_skill": "kotlin-language (534 tokens)"
+        "total_tokens": 2172,
+        "avg_tokens_per_skill": 543,
+        "largest_skill": "kotlin-language (618 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -606,21 +632,21 @@
           "name": "kotlin",
           "source": "github",
           "repo": "JetBrains/kotlin",
-          "pinned": "2.1.0",
+          "pinned": "2.4.21",
           "tag_pattern": "^v(\\d+\\.\\d+\\.\\d+)$",
-          "reviewed": "2026-07-15"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "java": {
-      "version": "1.3.6",
-      "last_updated": "2026-11-11",
+      "version": "1.3.8",
+      "last_updated": "2026-11-26",
       "tag_prefix": "java-v",
       "token_metrics": {
         "total_skills": 5,
-        "total_tokens": 3007,
-        "avg_tokens_per_skill": 601,
-        "largest_skill": "java-testing (1041 tokens)"
+        "total_tokens": 3060,
+        "avg_tokens_per_skill": 612,
+        "largest_skill": "java-language (728 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -630,21 +656,21 @@
           "name": "java",
           "source": "github",
           "repo": "openjdk/jdk",
-          "pinned": "21",
+          "pinned": "27",
           "tag_pattern": "^jdk-(\\d+)-ga$",
-          "reviewed": "2026-07-15"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "spring-boot": {
-      "version": "1.4.1",
-      "last_updated": "2026-10-01",
+      "version": "1.4.2",
+      "last_updated": "2026-11-18",
       "tag_prefix": "spring-boot-v",
       "token_metrics": {
         "total_skills": 10,
-        "total_tokens": 5330,
-        "avg_tokens_per_skill": 533,
-        "largest_skill": "spring-boot-testing (819 tokens)"
+        "total_tokens": 4927,
+        "avg_tokens_per_skill": 493,
+        "largest_skill": "spring-boot-architecture (643 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -661,14 +687,14 @@
       ]
     },
     "android": {
-      "version": "1.5.3",
-      "last_updated": "2026-11-11",
+      "version": "1.5.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "android-v",
       "token_metrics": {
         "total_skills": 26,
-        "total_tokens": 12376,
-        "avg_tokens_per_skill": 476,
-        "largest_skill": "android-testing (1191 tokens)"
+        "total_tokens": 12027,
+        "avg_tokens_per_skill": 463,
+        "largest_skill": "android-testing (850 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -689,14 +715,14 @@
       ]
     },
     "swift": {
-      "version": "1.3.9",
-      "last_updated": "2026-11-11",
+      "version": "1.3.11",
+      "last_updated": "2026-11-26",
       "tag_prefix": "swift-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 4550,
-        "avg_tokens_per_skill": 569,
-        "largest_skill": "swift-testing (1019 tokens)"
+        "total_tokens": 5324,
+        "avg_tokens_per_skill": 666,
+        "largest_skill": "swift-concurrency (930 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -706,9 +732,9 @@
           "name": "swift",
           "source": "github",
           "repo": "swiftlang/swift",
-          "pinned": "6.1.0",
+          "pinned": "6.4.3",
           "tag_pattern": "^swift-(\\d+\\.\\d+(?:\\.\\d+)?)-RELEASE$",
-          "reviewed": "2026-07-15"
+          "reviewed": "2026-11-26"
         }
       ]
     },
@@ -741,14 +767,14 @@
       ]
     },
     "php": {
-      "version": "1.3.8",
-      "last_updated": "2026-11-11",
+      "version": "1.3.10",
+      "last_updated": "2026-11-26",
       "tag_prefix": "php-v",
       "token_metrics": {
         "total_skills": 7,
-        "total_tokens": 4118,
-        "avg_tokens_per_skill": 588,
-        "largest_skill": "php-testing (892 tokens)"
+        "total_tokens": 3817,
+        "avg_tokens_per_skill": 545,
+        "largest_skill": "php-language (615 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -758,21 +784,21 @@
           "name": "php",
           "source": "github",
           "repo": "php/php-src",
-          "pinned": "8.4.0",
+          "pinned": "8.6.0",
           "tag_pattern": "^php-(\\d+\\.\\d+\\.\\d+)$",
-          "reviewed": "2026-05-16"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "python": {
-      "version": "1.0.2",
-      "last_updated": "2026-11-11",
+      "version": "1.0.4",
+      "last_updated": "2026-11-26",
       "tag_prefix": "python-v",
       "token_metrics": {
         "total_skills": 9,
-        "total_tokens": 4019,
-        "avg_tokens_per_skill": 447,
-        "largest_skill": "python-testing (851 tokens)"
+        "total_tokens": 3948,
+        "avg_tokens_per_skill": 439,
+        "largest_skill": "python-language (675 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -782,21 +808,21 @@
           "name": "python",
           "source": "github",
           "repo": "python/cpython",
-          "pinned": "3.13.0",
+          "pinned": "3.15.2",
           "tag_pattern": "^v(\\d+\\.\\d+\\.\\d+)$",
-          "reviewed": "2026-06-29"
+          "reviewed": "2026-11-26"
         }
       ]
     },
     "laravel": {
-      "version": "1.4.3",
-      "last_updated": "2026-11-11",
+      "version": "1.4.4",
+      "last_updated": "2026-11-18",
       "tag_prefix": "laravel-v",
       "token_metrics": {
         "total_skills": 10,
-        "total_tokens": 7092,
-        "avg_tokens_per_skill": 709,
-        "largest_skill": "laravel-testing (930 tokens)"
+        "total_tokens": 6690,
+        "avg_tokens_per_skill": 669,
+        "largest_skill": "laravel-security (782 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -855,8 +881,8 @@
       ]
     },
     "product-management": {
-      "version": "1.0.4",
-      "last_updated": "2026-11-11",
+      "version": "1.0.5",
+      "last_updated": "2026-12-05",
       "tag_prefix": "product-management-v",
       "owners": [
         "HoangNguyen0403"
@@ -881,11 +907,39 @@
         "avg_tokens_per_skill": 1253,
         "largest_skill": "marketing-demo-video (2468 tokens)"
       }
+    },
+    "csharp": {
+      "version": "1.0.0",
+      "last_updated": "2026-12-02",
+      "tag_prefix": "csharp-v",
+      "owners": [
+        "HoangNguyen0403"
+      ],
+      "token_metrics": {
+        "total_skills": 4,
+        "total_tokens": 3204,
+        "avg_tokens_per_skill": 801,
+        "largest_skill": "csharp-language (985 tokens)"
+      }
+    },
+    "unity": {
+      "version": "1.0.0",
+      "last_updated": "2026-12-02",
+      "tag_prefix": "unity-v",
+      "owners": [
+        "HoangNguyen0403"
+      ],
+      "token_metrics": {
+        "total_skills": 5,
+        "total_tokens": 4572,
+        "avg_tokens_per_skill": 914,
+        "largest_skill": "unity-lifecycle (1029 tokens)"
+      }
     }
   },
   "releases": {
     "workflows": {
-      "version": "2.1.5",
+      "version": "2.2.0",
       "tag_prefix": "workflows-v"
     }
   },

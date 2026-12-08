@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import fsp from "node:fs/promises";
+import fsp, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { ConsentRecord } from "./consent";
 import {
@@ -10,6 +10,16 @@ import {
 } from "./contracts";
 import { isPathInside } from "./discovery";
 import { RetrospectiveError } from "./errors";
+import type { ReadGuard, ReadSource } from "./read-source";
+
+function rethrowRevocation(error: unknown): void {
+  if (
+    error instanceof RetrospectiveError &&
+    error.code === "CONSENT_REVOKED"
+  ) {
+    throw error;
+  }
+}
 
 /**
  * Local, consent-bound ingress for an explicitly authorized session manifest.
@@ -115,6 +125,7 @@ export async function readManifestFile(
   consent: ConsentRecord,
   platform: NodeJS.Platform = process.platform,
   signal?: AbortSignal,
+  guard?: ReadGuard,
 ): Promise<LocalManifest> {
   throwIfAborted(signal);
   if (!path.isAbsolute(manifestPath) || manifestPath.includes("\0")) {
@@ -131,10 +142,14 @@ export async function readManifestFile(
       "Manifest is outside the consented roots",
     );
   }
+  await guard?.();
   const canonicalManifest = await canonicalOrSelf(manifestPath);
+  await guard?.();
   const canonicalRoots: string[] = [];
   for (const root of consent.allowedSourceRoots) {
+    await guard?.();
     canonicalRoots.push(await canonicalOrSelf(root));
+    await guard?.();
   }
   if (
     !canonicalRoots.some((root) => isPathInside(canonicalManifest, root, isWin))
@@ -145,7 +160,9 @@ export async function readManifestFile(
     );
   }
 
+  await guard?.();
   const stats = await lstatOrNull(canonicalManifest);
+  await guard?.();
   if (stats === null) {
     throw invalid("MANIFEST_NOT_FOUND", "Manifest file does not exist");
   }
@@ -156,13 +173,18 @@ export async function readManifestFile(
     throw invalid("MANIFEST_TOO_LARGE", "Manifest exceeds the size limit");
   }
 
+  await guard?.();
   const handle = await fsp.open(canonicalManifest, READ_FLAGS);
   try {
+    await guard?.();
     const opened = await handle.stat();
+    await guard?.();
     if (!opened.isFile() || opened.size > DEFAULT_LIMITS.manifestBytes) {
       throw invalid("MANIFEST_TOO_LARGE", "Manifest exceeds the size limit");
     }
+    await guard?.();
     const raw = await handle.readFile("utf8");
+    await guard?.();
     throwIfAborted(signal);
 
     let parsed: unknown;
@@ -213,19 +235,44 @@ type NativeHeader =
  * Reads only the first row to prove the declared source is the declared session
  * in the declared format. Bounded, `O_NOFOLLOW`, never used for aggregation.
  */
+function fileHandleReadSource(handle: FileHandle): ReadSource {
+  return {
+    stat: () => handle.stat(),
+    read: (buffer, offset, length, position) =>
+      handle.read(buffer, offset, length, position),
+    close: () => handle.close(),
+  };
+}
 async function readNativeHeader(
-  sourcePath: string,
+  sourcePath: string | ReadSource,
   format: "omp" | "codex",
+  guard?: ReadGuard,
 ): Promise<NativeHeader> {
-  const handle = await fsp.open(sourcePath, READ_FLAGS).catch(() => null);
+  await guard?.();
+  const ownsHandle = typeof sourcePath === "string";
+  const opened = ownsHandle
+    ? await fsp.open(sourcePath, READ_FLAGS).catch(() => null)
+    : null;
+  const handle = ownsHandle
+    ? opened === null
+      ? null
+      : fileHandleReadSource(opened)
+    : sourcePath;
   if (!handle) return { kind: "absent" };
   try {
-    const stats = await handle.stat().catch(() => null);
+    await guard?.();
+    const stats = await handle.stat().catch((error) => {
+      rethrowRevocation(error);
+      return null;
+    });
+    await guard?.();
     if (!stats || !stats.isFile()) return { kind: "absent" };
     const length = Math.min(stats.size, MAX_HEADER_BYTES);
     if (length === 0) return { kind: "absent" };
     const buffer = Buffer.alloc(Number(length));
+    await guard?.();
     const read = await handle.read(buffer, 0, buffer.length, 0);
+    await guard?.();
     const text = buffer.subarray(0, read.bytesRead).toString("utf8");
     const rows = text.split("\n");
     let row: Record<string, unknown> | null = null;
@@ -253,9 +300,6 @@ async function readNativeHeader(
     }
     if (row === null) return { kind: "absent" };
 
-    // Only the documented structural title-v1 preamble is ignored; its text
-    // is never used as session identity or exported.
-
     if (format === "omp") {
       if (row.type !== "session") return { kind: "invalid" };
       return typeof row.id === "string" && SESSION_ID_PATTERN.test(row.id)
@@ -271,10 +315,60 @@ async function readNativeHeader(
     return typeof id === "string" && SESSION_ID_PATTERN.test(id)
       ? { kind: "session", id }
       : { kind: "invalid" };
-  } catch {
+  } catch (error) {
+    rethrowRevocation(error);
     return { kind: "invalid" };
   } finally {
-    await handle.close().catch(() => undefined);
+    if (ownsHandle) await handle.close().catch(() => undefined);
+  }
+}
+
+export async function openValidatedManifestSource(
+  node: ResolvedManifestNode,
+  consent: ConsentRecord,
+  platform: NodeJS.Platform = process.platform,
+  guard?: ReadGuard,
+): Promise<ReadSource> {
+  if (node.state !== "readable" || node.absolutePath === null) {
+    throw invalid("SOURCE_UNAVAILABLE", "Manifest source is not readable");
+  }
+  const isWin = platform === "win32";
+  const expectedPath = node.absolutePath;
+  await guard?.();
+  const canonical = await canonicalOrSelf(expectedPath);
+  await guard?.();
+  if (
+    !isPathInside(canonical, expectedPath, isWin) ||
+    !isPathInside(expectedPath, canonical, isWin)
+  ) {
+    throw invalid("SOURCE_CHANGED", "Manifest source path changed");
+  }
+  const canonicalRoots: string[] = [];
+  for (const root of consent.allowedSourceRoots) {
+    await guard?.();
+    canonicalRoots.push(await canonicalOrSelf(root));
+    await guard?.();
+  }
+  if (!canonicalRoots.some((root) => isPathInside(canonical, root, isWin))) {
+    throw invalid("UNSAFE_SOURCE_PATH", "Manifest source left consented roots");
+  }
+
+  await guard?.();
+  const handle = await fsp.open(canonical, READ_FLAGS);
+  const source = fileHandleReadSource(handle);
+  try {
+    await guard?.();
+    const header = await readNativeHeader(source, node.sourceFormat, guard);
+    if (header.kind !== "session" || header.id !== node.key.sessionId) {
+      throw invalid(
+        "SOURCE_IDENTITY_CHANGED",
+        "Manifest source no longer matches its declared session",
+      );
+    }
+    return source;
+  } catch (error) {
+    await source.close().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -291,12 +385,15 @@ export async function resolveManifestNodes(
   consent: ConsentRecord,
   platform: NodeJS.Platform = process.platform,
   signal?: AbortSignal,
+  guard?: ReadGuard,
 ): Promise<ManifestPreparation> {
   throwIfAborted(signal);
   const isWin = platform === "win32";
   const canonicalRoots: string[] = [];
   for (const root of consent.allowedSourceRoots) {
+    await guard?.();
     canonicalRoots.push(await canonicalOrSelf(root));
+    await guard?.();
   }
 
   const seenSources = new Set<string>();
@@ -338,7 +435,9 @@ export async function resolveManifestNodes(
       );
     }
 
+    await guard?.();
     const canonical = await canonicalOrSelf(declared);
+    await guard?.();
     const canonicalAllowed = canonicalRoots.some((root) =>
       isPathInside(canonical, root, isWin),
     );
@@ -360,7 +459,9 @@ export async function resolveManifestNodes(
       throw invalid("MANIFEST_TOO_DEEP", "Manifest nesting exceeds the limit");
     }
 
+    await guard?.();
     const stats = await lstatOrNull(canonical);
+    await guard?.();
     if (stats === null) {
       resolved.push({
         key: node.key,
@@ -389,7 +490,7 @@ export async function resolveManifestNodes(
       continue;
     }
 
-    const header = await readNativeHeader(canonical, source.format);
+    const header = await readNativeHeader(canonical, source.format, guard);
     if (header.kind === "invalid") {
       throw invalid(
         "SESSION_HEADER_INVALID",

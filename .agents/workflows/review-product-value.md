@@ -26,6 +26,7 @@ Goal: Evaluate post-release product value by comparing observed outcomes against
 ## Runtime Contract
 
 - Use for post-release value review after the comparison window has elapsed.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
 - Required inputs: initiative `slug`, original investment `DEC` ref, registered `MET` contracts, and observed evidence; carry forward parent `operator_profile` (infer per `common-operator-profile` if unstated, never ask).
 - Return BLOCKED only when requested scope has no registered measurement contract or authority. Immature data or missing analytics produces an `inconclusive` review with `missing_evidence`, not BLOCKED.
 
@@ -49,7 +50,7 @@ Goal: Evaluate post-release product value by comparing observed outcomes against
 ## Realized Value vs Investment Case
 ## Advisory Recommendation & Decision Needed
 ## Outcome Report
-{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: review-product-value, feature_status: released, started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: retro-learn, cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
+{schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: review-product-value, feature_status: "[carried from parent handoff]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 ## Next Workflow
 incident-hotfix | retro-learn | plan-feature
 ## Cost Report
