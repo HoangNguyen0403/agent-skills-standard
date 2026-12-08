@@ -5,8 +5,6 @@
 
 **Sync 242 AI coding standards to any project in one command.** Works with Cursor, Claude Code, GitHub Copilot, Gemini, Windsurf, Trae, Kiro, and Roo.
 
-**Current release:** `v2.7.0` — `ags sync` manifest-check fix for repo-root LICENSE/NOTICE; skill validator accepts package directories under `scripts/`; SkillSpector security scanning, pull request evaluation gates, and verified release tags.
-
 ```bash
 npx agent-skills-standard@latest init   # detect your stack
 npx agent-skills-standard@latest sync   # install skills
@@ -21,9 +19,9 @@ npx agent-skills-standard@latest sync   # install skills
 ### Release and PATH Notes
 
 - **Published version:** Read it from the [npm package page](https://www.npmjs.com/package/agent-skills-standard) badge or your installed binary (`ags --version`). That is the version consumers get from `@latest`.
-- **Source target:** This checkout's CLI manifest (`cli/package.json`) is at `2.7.8` (see [CHANGELOG.md](../CHANGELOG.md)). A source version is a development target, not evidence that the same build is published to npm.
+- **Source target:** `2.8.2` (see [package.json](package.json)). This patch makes `ags sync` honor hand-edited `.skillsrc` filters without deleting the lockfile or changing the pinned ref. The source version is not a publication claim.
 - If `ags -V` still shows an older version after reinstalling, verify your shell's PATH order (e.g. `~/Library/pnpm` before `~/Library/pnpm/bin`), run `hash -r`, and verify with `ags -V` again.
-- **`ags skills` command availability:** `ags skills` exists in source (`cli-v2.7.0`+; `2.7.8` in this checkout) and is **not** available in every published release. The published `agent-skills-standard@2.6.6` package (installed from `@latest` during the 2026-11-03 verification) exposes `init`, `sync`, `verify`, and other commands, but no `skills` subcommand. Run `ags --help` against your installed build before relying on this step; if it is absent, edit `.skillsrc` directly.
+- **`ags skills` command availability:** Run `ags --help` to check whether your installed build supports `ags skills`. If it does not, edit `.skillsrc` directly.
 
 ---
 
@@ -152,6 +150,8 @@ ags hooks uninstall              # Deregister the hook (keeps the script file)
 ## Configuration
 
 The `.skillsrc` file controls everything:
+
+Edit a category's `include` or `exclude`, then run `ags sync`. Keep the lockfile and the pinned ref; the skill must exist at that ref. Sync preserves exclusions by default. Set `skills_mode: auto` if you want dependency detection to re-enable excluded skills, or `skills_mode: explicit` to disable automatic category discovery as well.
 
 ```yaml
 registry: https://github.com/HoangNguyen0403/agent-skills-standard

@@ -74,8 +74,8 @@ export interface SkillConfig {
   };
   /**
    * Skill reconciliation policy for ordinary sync.
-   * - `auto` (default when omitted) — detection may re-add removed categories
-   *   and re-enable excluded skills.
+   * - omitted — detect missing categories without changing existing filters.
+   * - `auto` — also re-enable excluded skills when their dependencies match.
    * - `explicit` — configured include/exclude choices are authoritative;
    *   ordinary sync must not re-add removed detected categories.
    */

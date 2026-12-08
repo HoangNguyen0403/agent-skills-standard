@@ -1157,7 +1157,7 @@ agents:
   });
 
   describe('reconcileDependencies', () => {
-    it('should leave explicit selections untouched while retaining auto behavior by default', () => {
+    it('should preserve exclusions by default and detect only when the mode allows it', () => {
       const explicitConfig: SkillConfig = {
         registry: 'https://example.com',
         agents: [Agent.Cursor],
@@ -1186,22 +1186,25 @@ agents:
       ]);
       expect(explicitConfig.skills.database).toBeUndefined();
 
-      const autoConfig: SkillConfig = {
-        ...explicitConfig,
-        skills: {
-          android: { ref: 'v1.0.0', exclude: ['android-networking'] },
-        },
-      };
-      delete autoConfig.skills_mode;
+      for (const skillsMode of [undefined, 'auto'] as const) {
+        const config: SkillConfig = {
+          ...explicitConfig,
+          skills_mode: skillsMode,
+          skills: {
+            android: { ref: 'v1.0.0', exclude: ['android-networking'] },
+          },
+        };
 
-      const autoReenabled = configService.reconcileDependencies(
-        autoConfig,
-        new Set(['retrofit', 'redis']),
-      );
+        configService.reconcileDependencies(
+          config,
+          new Set(['retrofit', 'redis']),
+        );
 
-      expect(autoReenabled).toContain('android/android-networking');
-      expect(autoConfig.skills.android?.exclude).toBeUndefined();
-      expect(autoConfig.skills.database).toBeDefined();
+        expect(config.skills.android?.exclude).toEqual(
+          skillsMode === 'auto' ? undefined : ['android-networking'],
+        );
+        expect(config.skills.database).toBeDefined();
+      }
 
       vi.mocked(fs.existsSync).mockReset();
     });
@@ -1210,6 +1213,7 @@ agents:
       const config: SkillConfig = {
         registry: 'https://example.com',
         agents: [Agent.Cursor],
+        skills_mode: 'auto',
         skills: {
           android: {
             ref: 'v1.0.0',
@@ -1242,6 +1246,7 @@ agents:
       const config: SkillConfig = {
         registry: 'https://example.com',
         agents: [Agent.Cursor],
+        skills_mode: 'auto',
         skills: {
           android: {
             ref: 'v1.0.0',
@@ -1450,6 +1455,7 @@ agents:
       const testConfig: SkillConfig = {
         registry: 'url',
         agents: [],
+        skills_mode: 'auto',
         skills: {
           'test-short': { ref: 'main', exclude: ['short-skill'] },
         },
@@ -1541,6 +1547,7 @@ agents:
         const config: SkillConfig = {
           registry: 'url',
           agents: [],
+          skills_mode: 'auto',
           skills: {
             nestjs: { ref: 'main', exclude: ['nestjs-security'] },
           },
@@ -1574,6 +1581,7 @@ agents:
         const testConfig: SkillConfig = {
           registry: 'url',
           agents: [],
+          skills_mode: 'auto',
           skills: {
             'test-prefix': { ref: 'main', exclude: ['skill'] },
           },
@@ -1605,6 +1613,7 @@ agents:
         const testConfig: SkillConfig = {
           registry: 'url',
           agents: [],
+          skills_mode: 'auto',
           skills: {
             'test-short': { ref: 'main', exclude: ['skill'] },
           },

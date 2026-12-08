@@ -379,7 +379,7 @@ Handles workflow distribution from a single canonical source.
 
 Manages the user configuration (`.skillsrc`).
 
-- **Responsibility**: Parsing YAML, validating schema (Zod), and resolving dependency exclusions (e.g. "Don't install React skills if this looks like Vue").
+- **Responsibility**: Parses and validates `.skillsrc`, and discovers missing categories from project dependencies. Saved exclusions are authoritative unless the project opts into `skills_mode: auto`; `skills_mode: explicit` also disables category discovery.
 
 ### AgentBridgeService (`cli/src/services/AgentBridgeService.ts`)
 
