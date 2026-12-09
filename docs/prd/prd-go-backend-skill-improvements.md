@@ -22,21 +22,36 @@
 
 ## Requirements and Acceptance Criteria
 
-| Requirement | Priority | Proposed implementation owner | Acceptance criteria and lane |
+| Requirement | Priority | Proposed implementation owner |
+| --- | --- | --- |
+| REQ-001 | P0 | Go architecture implementer — right-size Go boundaries |
+| REQ-002 | P0 | Go testing implementer — match verification evidence to risk |
+| REQ-003 | P0 | Go HTTP implementer — preserve request and background job lifetimes |
+| REQ-004 | P0 | Database skill implementer — route and diagnose MongoDB index work |
+| REQ-005 | P1 | Data-architecture skill implementer — guide S3 cost and retention decisions safely |
+| REQ-006 | P1 | Workflow implementer — carry boundary evidence without adding ceremony |
+
+| Acceptance criterion | Requirement | Observable result | Verification lane |
 | --- | --- | --- | --- |
-| REQ-01 — Right-size Go boundaries | P0 | Go architecture implementer | **AC-01** Simple read added to an existing Go app: preserve layout and reuse the injected dependency; no new interface/layer without a named need (graded scenario). **AC-02** Shared write via HTTP and worker: name the rule owner, keep protocol mapping outside it, put a narrow interface at the consumer when needed, and keep the rule independent of ORM/HTTP types (graded scenario). |
-| REQ-02 — Make Go testing evidence match the risk | P0 | Go testing implementer | **AC-03** Use case fails before persistence: a deterministic fake verifies the consumer-visible failure and that no write occurred (graded scenario). **AC-04** Two callers race on a storage-backed invariant: require an actual adapter/store integration test that checks both outcomes and persisted state; a fake alone fails (graded scenario). |
-| REQ-03 — Preserve Gin request and background job lifetimes | P0 | Go HTTP implementer | **AC-05** Slow upstream request: propagate `c.Request.Context()`, cancel derived deadlines, and distinguish upstream timeout, client cancellation, and internal failure according to the API contract (graded scenario). **AC-06** Work that must survive the response: use explicitly owned, bounded job execution; copy values or use a read-only `c.Copy()` when Gin metadata is required, without assuming it detaches the request or permits response writes (graded scenario). |
-| REQ-04 — Route and diagnose MongoDB index work | P0 | Database skill implementer | **AC-07** In a clean installed fixture, `mongodb`, `MongoDB`, and `mongo` return `database/database-mongodb`; unrelated generic requests such as `database` or `sql` do not acquire this body (MCP integration regression). **AC-08** For an equality filter, sort, and highly selective range, justify ESR vs ERS with representative `explain("executionStats")`, including keys/documents examined, returned rows, and sort behavior; weigh write/storage cost and measure comparable latency instead of claiming the article's speedup (graded scenario). |
-| REQ-05 — Guide S3 cost and retention decisions safely | P1 | Data-architecture skill implementer | **AC-09** `s3 lifecycle` and `object storage lifecycle` load the data-architecture skill in the installed fixture; a Go-only request does not gain that body from the new triggers (MCP integration regression). **AC-10** Given versioned storage with a retention and restore requirement, distinguish transitions, incomplete multipart abortion, and noncurrent-version expiration; inventory the targeted scope and protect recovery before recommending deletion. Compare Intelligent-Tiering using access uncertainty, object size, monitoring cost, and restore latency; no bucket mutation (graded scenario). |
-| REQ-06 — Carry boundary evidence into delivery without adding ceremony | P1 | Workflow implementer | **AC-11** A changed flow that crosses a boundary names the invariant, enforcing owner, dependency direction, and cheapest meaningful proof in its existing design/verification record (workflow scenario). **AC-12** A small change that introduces no material boundary uses the existing brief/verification path; no extra document, checklist, approval, or default workflow (workflow scenario). |
+| AC-01 | REQ-001 | A simple read preserves the existing layout and injected dependency; no new interface or layer without a named need. | Graded scenario |
+| AC-02 | REQ-001 | A shared HTTP and worker write has one rule owner, protocol mapping at the edges, a narrow interface only where a consumer needs it, and no ORM or HTTP types in the rule. | Graded scenario |
+| AC-03 | REQ-002 | On pre-persistence failure, a deterministic fake verifies the caller-visible error and zero write attempts. | Graded scenario |
+| AC-04 | REQ-002 | For two callers racing on a storage-backed invariant, an actual adapter/store test checks both outcomes and persisted state; a fake alone is insufficient. | Graded scenario |
+| AC-05 | REQ-003 | Propagate `c.Request.Context()` to a slow upstream request, cancel derived deadlines, and distinguish upstream timeout, request cancellation, and internal failure according to the API contract. | Graded scenario |
+| AC-06 | REQ-003 | Work that survives the response has explicitly owned, bounded execution. Copy values or use a read-only `c.Copy()` for required Gin metadata; the copy does not detach the request or permit response writes. | Graded scenario |
+| AC-07 | REQ-004 | In a clean installed fixture, `mongodb`, `MongoDB`, and `mongo` return `database/database-mongodb`; generic `database` or `sql` requests do not. | MCP integration regression |
+| AC-08 | REQ-004 | Justify ESR vs. ERS with representative `explain("executionStats")`: keys and documents examined, returned rows, and sort behavior. Weigh write and storage cost and propose comparable latency measurement instead of claiming the article's speedup. | Graded scenario |
+| AC-09 | REQ-005 | `s3 lifecycle` and `object storage lifecycle` load the data-architecture skill in the installed fixture; a Go-only request does not. | MCP integration regression |
+| AC-10 | REQ-005 | Distinguish transitions, incomplete multipart abortion, and noncurrent-version expiration; inventory the scope and protect recovery before recommending deletion. Compare Intelligent-Tiering using access uncertainty, object size, monitoring cost, and restore latency. No bucket mutation. | Graded scenario |
+| AC-11 | REQ-006 | For a changed flow that crosses a material boundary, the existing design or verification record names the invariant, enforcing owner, dependency direction, and cheapest meaningful proof. | Workflow scenario |
+| AC-12 | REQ-006 | A small change without a material boundary uses the existing brief and verification path; no extra document, checklist, approval, or default workflow. | Workflow scenario |
 
 ## Implementation Plan
 
-### Task 1 — Go architecture (REQ-01; M, high confidence)
+### Task 1 — Go architecture (REQ-001; M, high confidence)
 
 **Scope / owned write set:** `skills/golang/golang-architecture/SKILL.md`, `skills/golang/golang-architecture/references/clean-arch.md`, `skills/golang/golang-architecture/references/project-layout.md`, `skills/golang/golang-architecture/evals/evals.json`.
-**Inputs:** AC-01/02, current rules and references, historical eval answers 2–3.
+**Inputs:** AC-01 and AC-02, current rules and references, historical eval answers 2–3.
 **Outputs:** Reconciled guidance; replace eval 1 with a read that already has an injected query dependency; add eval 4 for HTTP and worker submission of one pending order. Repair lexical false negatives in evals 2–3 without modifying historical runs.
 **Real Ingress:** Agent loads the installed Go architecture skill and responds to the package eval prompts.
 **Invariants:**
@@ -47,10 +62,10 @@
 **Handoff / freeze:** FINAL task-1 report with changed paths, source digests, and AC evidence; freeze before review.
 **Correction route:** One evidence-backed correction against failed ACs; re-review the same scope before eligible escalation.
 
-### Task 2 — Go verification boundaries (REQ-02; S, high confidence)
+### Task 2 — Go verification boundaries (REQ-002; S, high confidence)
 
 **Scope / owned write set:** `skills/golang/golang-testing/SKILL.md`, `skills/golang/golang-testing/references/mocking-strategies.md`, `skills/golang/golang-testing/evals/evals.json`.
-**Inputs:** AC-03/04, existing Go testing rules, registration example.
+**Inputs:** AC-03 and AC-04, existing Go testing rules, registration example.
 **Outputs:** Explain direct tests, small fakes and real-store evidence. Fix the hand-written fake's context signature without introducing mock-only abstractions. Append AC-03/04 cases with the next two unused eval IDs; preserve existing case identities.
 **Real Ingress:** Agent loads the installed Go testing skill and designs tests for registration and contention.
 **Invariants:**
@@ -61,10 +76,10 @@
 **Handoff / freeze:** FINAL task-2 report with source digests and AC evidence; freeze before review.
 **Correction route:** One evidence-backed correction against failed ACs; re-review the same scope before eligible escalation.
 
-### Task 3 — Gin lifetime guidance (REQ-03; M, high confidence)
+### Task 3 — Gin lifetime guidance (REQ-003; M, high confidence)
 
 **Scope / owned write set:** `skills/golang/golang-api-server/SKILL.md`, `skills/golang/golang-api-server/references/gin-request-lifetime.md`, `skills/golang/golang-api-server/evals/evals.json`.
-**Inputs:** AC-05/06, Gin goroutine documentation, installed Go concurrency reference when available.
+**Inputs:** AC-05 and AC-06, Gin goroutine documentation, installed Go concurrency reference when available.
 **Outputs:** Put the decision rule in the API body; the concurrency reference is supplemental, not assumed to auto-route. Repair eval 3's `constructor` false negative and add evals 4–5: a gateway contract with upstream timeout 504, unexpected error 500, and client cancellation not reported as 504; and accepted work that must survive the response but not necessarily process loss, with a durable-handoff contrast for process-loss survival.
 **Real Ingress:** Agent loads the installed API skill for a Gin handler, then answers both lifetime scenarios.
 **Invariants:**
@@ -75,7 +90,7 @@
 **Handoff / freeze:** FINAL task-3 report with source digests and AC evidence; freeze before review.
 **Correction route:** One evidence-backed correction against failed ACs; re-review the same scope before eligible escalation.
 
-### Task 4 — MongoDB routing and evidence-led indexing (REQ-04; M, high confidence)
+### Task 4 — MongoDB routing and evidence-led indexing (REQ-004; M, high confidence)
 
 **Scope / owned write set:** `skills/database/database-mongodb/SKILL.md`, `skills/database/database-mongodb/references/best-practices.md`, `skills/database/database-mongodb/references/checklist.md`, `skills/database/database-mongodb/references/implementation.md`, `skills/database/database-mongodb/evals/evals.json`, `cli/src/commands/__tests__/SyncCommandUpdateResolution.spec.ts` (sole writer; includes AC-09's integration case).
 **Inputs:** AC-07/08/09, MongoDB ESR/ERS documentation, metadata-free installed-consumer fixture, frozen Task 5 candidate alias metadata for final routing verification.
@@ -89,7 +104,7 @@
 **Handoff / freeze:** FINAL task-4 report with test receipts and source digests; freeze before review. The test may reference Task 5's accepted metadata but never grants Task 5 writes to this file.
 **Correction route:** One evidence-backed correction against failed ACs; re-review the same scope before eligible escalation.
 
-### Task 5 — S3 lifecycle and costs (REQ-05; M, high confidence)
+### Task 5 — S3 lifecycle and costs (REQ-005; M, high confidence)
 
 **Scope / owned write set:** `skills/system-design/system-design-data-architecture/SKILL.md`, `skills/system-design/system-design-data-architecture/references/object-storage-lifecycle.md`, `skills/system-design/system-design-data-architecture/evals/evals.json`.
 **Inputs:** AC-09/10, AWS lifecycle and Intelligent-Tiering documentation, existing data flow contract.
@@ -103,10 +118,10 @@
 **Handoff / freeze:** Freeze alias metadata and supply digests to Task 4 for final routing verification; return FINAL task-5 report and source digests before review.
 **Correction route:** One evidence-backed correction against failed ACs; re-review the same scope before eligible escalation.
 
-### Task 6 — Conditional design handoff (REQ-06; S, high confidence)
+### Task 6 — Conditional design handoff (REQ-006; S, high confidence)
 
 **Scope / owned write set:** `.agents/workflows/design-solution.md`. No new workflow, runner or source-text assertion; generated bindings belong to integration.
-**Inputs:** AC-11/12, canonical `design-solution` and `sdlc` workflows.
+**Inputs:** AC-11 and AC-12, canonical `design-solution` and `sdlc` workflows.
 **Outputs:** Add a conditional requirement: changed enforcing owner, dependency direction, consistency/failure contract or trust boundary requires invariant → enforcing owner → dependency direction → proof in the existing trace and referenced evidence. Readiness and implementation consume that reference without another artifact; sensitive gates still apply.
 **Real Ingress:** Installed canonical `design-solution` lookup and Codex native `.codex/skills/design-solution/SKILL.md`; start the negative walkthrough at SDLC entry, before design is selected.
 **Invariants:**
