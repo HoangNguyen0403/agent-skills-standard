@@ -520,8 +520,8 @@
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
-        "total_tokens": 60212,
-        "avg_tokens_per_skill": 1181,
+        "total_tokens": 60310,
+        "avg_tokens_per_skill": 1183,
         "largest_skill": "common-decision-discipline (3243 tokens)"
       },
       "owners": [
@@ -796,7 +796,7 @@
       "tag_prefix": "python-v",
       "token_metrics": {
         "total_skills": 9,
-        "total_tokens": 3948,
+        "total_tokens": 3952,
         "avg_tokens_per_skill": 439,
         "largest_skill": "python-language (675 tokens)"
       },

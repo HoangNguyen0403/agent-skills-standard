@@ -366,6 +366,65 @@ describe("SkillIndex — repository trigger routing", () => {
     }
   });
 
+  it("routes neutral backend latency symptoms to common-debugging", () => {
+    for (const query of [
+      "connection pool wait",
+      "upstream timeout",
+      "Investigate upstream timeout and cancellation after the client disconnects",
+    ]) {
+      const ids = registryIndex
+        .matchKeywords([query])
+        .map((match) => match.skill.id);
+
+      expect(ids, query).toContain("common-debugging");
+      expect(ids, query).not.toContain("python-async-runtime");
+    }
+
+    const unqualifiedPython = registryIndex
+      .matchKeywords(["upstream timeout", "python"])
+      .map((match) => match.skill.id);
+
+    expect(unqualifiedPython).not.toContain("python-async-runtime");
+  });
+
+  it("keeps routine CRUD work off common-debugging", () => {
+    const ids = registryIndex
+      .matchKeywords(["implement CRUD endpoints for user profiles"])
+      .map((match) => match.skill.id);
+
+    expect(ids).not.toContain("common-debugging");
+  });
+
+  it("routes stack-qualified Python async timeout and cancellation to its runtime", () => {
+    for (const concept of [
+      "asyncio",
+      "python timeout",
+      "python cancellation",
+    ]) {
+      const ids = registryIndex
+        .matchKeywords([concept])
+        .map((match) => match.skill.id);
+
+      expect(ids, concept).toContain("python-async-runtime");
+    }
+
+    for (const concept of ["timeout", "cancellation"]) {
+      const ids = registryIndex
+        .matchKeywords([concept])
+        .map((match) => match.skill.id);
+
+      expect(ids, concept).not.toContain("python-async-runtime");
+    }
+  });
+
+  it("still routes slow query work to database-query-performance", () => {
+    const ids = registryIndex
+      .matchKeywords(["slow query"])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain("database-query-performance");
+  });
+
   it("keeps async runtime routing additive across contrasting stacks", () => {
     const ids = registryIndex
       .matchKeywords(["javascript async", "python async", "swift async"])

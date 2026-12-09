@@ -10,6 +10,8 @@ metadata:
     - error
     - exception
     - troubleshooting
+    - connection pool wait
+    - upstream timeout
 ---
 # Debugging Expert
 
@@ -42,6 +44,10 @@ metadata:
 - **No shotgun debugging**: Prove root cause before changing code.
 - **No debug prints in production**: Remove all print/console.log before commit.
 - **No symptom masking**: Fix root cause; never swallow errors without handling.
+
+## Request latency triage
+
+When one request is slow or times out, separate wait from execution on that correlated request and locate the constraining segment before proposing a fix. Check deadline and cancellation ownership; cancellation is not proof of rollback. Details: [Backend Request Diagnosis](references/backend-request-diagnosis.md).
 
 ## References
 
