@@ -894,3 +894,64 @@ describe("C# synced-consumer MCP ingress", () => {
     20_000,
   );
 });
+
+describe("backend request diagnosis through canonical MCP ingress", () => {
+  it("routes neutral latency symptoms to debugging and Python only with qualified stack intent", async () => {
+    const root = path.resolve(repositorySkillsDir, "..");
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const lookup = async (keywords: string[]): Promise<string> =>
+        textOf(
+          await client.callTool({
+            name: "load_skills_for_keywords",
+            arguments: { keywords },
+          }),
+        );
+
+      const poolWait = await lookup(["connection pool wait"]);
+      const upstreamTimeout = await lookup(["upstream timeout"]);
+      const disconnect = await lookup([
+        "Investigate upstream timeout and cancellation after the client disconnects",
+      ]);
+      const fastapi = await lookup(["upstream timeout", "python async"]);
+
+      for (const [concept, text, provenance] of [
+        [
+          "connection pool wait",
+          poolWait,
+          "<!-- skill: common/common-debugging | matched: keyword:connection pool wait -->",
+        ],
+        [
+          "upstream timeout",
+          upstreamTimeout,
+          "<!-- skill: common/common-debugging | matched: keyword:upstream timeout -->",
+        ],
+        [
+          "disconnect prompt",
+          disconnect,
+          "<!-- skill: common/common-debugging | matched: keyword:upstream timeout -->",
+        ],
+      ] as const) {
+        expect(text, concept).toContain(provenance);
+        expect(text, concept).toContain("# Debugging Expert");
+        expect(text, concept).toContain("## Request latency triage");
+        expect(text, concept).not.toContain(
+          "skill: python/python-async-runtime",
+        );
+      }
+
+      expect(fastapi).toContain(
+        "<!-- skill: common/common-debugging | matched: keyword:upstream timeout -->",
+      );
+      expect(fastapi).toContain("# Debugging Expert");
+      expect(fastapi).toContain("## Request latency triage");
+      expect(fastapi).toContain(
+        "<!-- skill: python/python-async-runtime | matched: keyword:python async -->",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});

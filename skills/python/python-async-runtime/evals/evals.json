@@ -35,9 +35,11 @@
   "should_not_trigger": [
     "Set up Python dependency audits in CI",
     "Design Python ports and adapters for clean architecture",
-    "Parameterize SQL queries in a Python repository"
+    "Parameterize SQL queries in a Python repository",
+    "Investigate upstream timeout and cancellation after the client disconnects"
   ],
   "should_trigger": [
-    "Can I call psycopg2 and subprocess.run directly inside an async Python polling loop?"
+    "Can I call psycopg2 and subprocess.run directly inside an async Python polling loop?",
+    "Fix asyncio task cancellation in a Python handler"
   ]
 }
