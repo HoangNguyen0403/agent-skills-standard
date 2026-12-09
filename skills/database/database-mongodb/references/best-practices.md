@@ -22,11 +22,30 @@
 
 ## 2. Indexing Strategy
 
-- **ESR Rule (Equality, Sort, Range)**:
-  - Create composite indexes in this order:
-    1.  **Equality**: Fields you query exactly (`status: "active"`).
-    2.  **Sort**: Fields you sort by (`date: -1`).
-    3.  **Range**: Fields you filter by range (`price: { $gt: 10 }`).
+- **ESR is a default hypothesis, not a rule**:
+  - ESR (Equality → Sort → Range) usually avoids a blocking sort by ordering index entries on the sort key.
+  - ERS (Equality → Range → Sort) can win when the range is highly selective and the surviving set is small enough to sort in memory.
+  - Decide from `explain("executionStats")` on the real distribution, not from field order alone.
+- **Evidence to read**:
+  - `nReturned`, `totalKeysExamined`, `totalDocsExamined`, the presence of a blocking `SORT` stage, `sortSpill`, and `executionTimeMillis`.
+  - There is no universal examined-to-returned ratio. A selective range can legitimately examine many sort-key entries before filtering, and a small bounded in-memory sort is cheap.
+- **Write and storage cost**: Every index adds write amplification, cache pressure, and storage. Compare candidate index size and the write path before adding or dropping one.
+
+### Illustrative synthetic stats — not an observed run
+
+Same shape: `find({ status: "active", price: { $gte: 20, $lte: 50 } }).sort({ createdAt: -1 }).limit(20)`.
+Candidates: ESR `{ status: 1, createdAt: 1, price: 1 }`; ERS `{ status: 1, price: 1, createdAt: 1 }`.
+
+| Distribution | Index | nReturned | keysExamined | docsExamined | Sort stage | Spill |
+| --- | --- | --- | --- | --- | --- | --- |
+| A: 115k active, 110k in price range | ESR | 20 | 21 | 20 | none (index order) | 0 |
+| A: 115k active, 110k in price range | ERS | 20 | 110000 | 20 | blocking, 110k keys | 0 |
+| B: 200 active, 5 in price range | ESR | 5 | 200 | 5 | none | 0 |
+| B: 200 active, 5 in price range | ERS | 5 | 5 | 5 | blocking, 5 keys | 0 |
+
+Distribution A favors ESR: sort avoidance stops after 21 index keys. Distribution B favors ERS: the bounded range examines 5 keys instead of all 200 equality matches, and the 5-key sort is bounded. These counts assume `status`, `price`, and `createdAt` are all in each index, so filtering and sorting use index keys and documents are fetched only for returned rows; if your plan fetches before the blocking sort, `docsExamined` rises toward `keysExamined`. Confirm the winner with your own `executionStats` and real cardinalities; these numbers are illustrative.
+
+- **Hint is diagnostic, not deployment advice**: Use `.hint()` to test a candidate plan. Deploy the index that wins for the dominant access pattern and verify it is chosen without a hint.
 - **Covered Queries**:
   - `db.users.find({ status: "A" }, { _id: 0, status: 1 }).explain()` -> `IXSCAN` (Index only, no `FETCH`).
   - Fastest possible query.
@@ -41,10 +60,10 @@
 ## 3. Operations & Performance
 
 - **Explain Plans**:
-  - Check `executionStats`.
-  - **Ideal**: `totalKeysExamined` ≈ `nReturned`.
-  - **Bad**: `totalDocsExamined` >> `nReturned` (means fetching docs just to filter them implies missing/bad index).
-  - **Hint**: Use `.hint({ status: 1 })` to force a specific index if the optimizer gets it wrong.
+  - Check `executionStats` and compare plans for the same query distribution.
+  - Read `nReturned` against `totalKeysExamined` and `totalDocsExamined`; the gap explains where work happens, but no fixed ratio proves a plan good or bad.
+  - Check for a blocking `SORT` stage and `sortSpill`; a bounded in-memory sort can beat scanning a wide index span.
+  - **Latency**: Measure comparable end-to-end latency on representative data, same hardware, warm cache, repeated runs. Do not attribute a speedup from an article or from plan shape alone.
 - **Write Concerns**:
   - `w: 1` (Default): Acknowledged by Primary. Fast.
   - `w: "majority"`: Acknowledged by majority of Replicas. Safe against rollback.

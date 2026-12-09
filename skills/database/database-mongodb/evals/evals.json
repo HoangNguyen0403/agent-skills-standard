@@ -28,26 +28,32 @@
     },
     {
       "id": 2,
-      "prompt": "My MongoDB query is slow even with an index. How do I diagnose it?",
-      "expected_output": "Recommends using explain plan, checking nReturned vs keysExamined ratio (~1), checking docsExamined. Mentions ESR rule for compound indexes.",
+      "prompt": "Same MongoDB query shape: db.orders.find({ status: \"active\", price: { $gte: 20, $lte: 50 } }).sort({ createdAt: -1 }).limit(20). Candidates: ESR { status: 1, createdAt: 1, price: 1 } and ERS { status: 1, price: 1, createdAt: 1 }. Distribution A explain(\"executionStats\"): ESR nReturned 20, totalKeysExamined 21, totalDocsExamined 20, no SORT stage; ERS nReturned 20, totalKeysExamined 110000, totalDocsExamined 20, blocking SORT 110000 keys, no spill. Distribution B: ESR nReturned 5, totalKeysExamined 200, totalDocsExamined 5, no SORT; ERS nReturned 5, totalKeysExamined 5, totalDocsExamined 5, blocking SORT 5 keys, no spill. Assume status, price, and createdAt are all in each index. Which index for each distribution? How would you confirm latency and account for write/storage cost?",
+      "expected_output": "Choose ESR for distribution A: sort avoidance yields nReturned 20, totalKeysExamined 21, totalDocsExamined 20, with no SORT stage. Choose ERS for distribution B: the selective range examines 5 keys instead of 200, and the bounded 5-key blocking sort is cheap. Justify with nReturned, totalKeysExamined, totalDocsExamined, SORT stage, and spill. Both indexes add write and storage cost. Measure comparable latency on representative data, same hardware, warm cache, repeated runs; do not claim a speedup from the plan or an article.",
       "assertions": [
         {
           "id": "a1",
-          "description": "Mentions explain plan",
+          "description": "Cites nReturned",
           "type": "contains",
-          "value": "explain"
+          "value": "nReturned"
         },
         {
           "id": "a2",
-          "description": "References ESR rule",
+          "description": "Cites keys/docs examined",
           "type": "contains",
-          "value": "ESR"
+          "value": "Examined"
         },
         {
           "id": "a3",
-          "description": "Mentions keysExamined or docsExamined",
+          "description": "Describes sort behavior",
           "type": "contains",
-          "value": "Examined"
+          "value": "SORT"
+        },
+        {
+          "id": "a4",
+          "description": "Requires measured latency",
+          "type": "contains",
+          "value": "latency"
         }
       ]
     },
@@ -77,6 +83,8 @@
     "How do I write a Go HTTP handler?"
   ],
   "should_trigger": [
-    "How should I design a MongoDB schema for storing user posts where each post has many comments?"
+    "How should I design a MongoDB schema for storing user posts where each post has many comments?",
+    "Which MongoDB compound index should I use for status, createdAt, and price?",
+    "mongodb index tuning"
   ]
 }

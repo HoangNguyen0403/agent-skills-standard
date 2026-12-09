@@ -23,6 +23,8 @@ import { SessionTracker } from '../../../../mcp/src/services/SessionTracker';
 import {
   loadSkillsForFiles,
   loadSkillsForKeywords,
+  type ToolContext,
+  type ToolResult,
 } from '../../../../mcp/src/tools';
 import { SyncCommand, SyncOutcome } from '../sync';
 
@@ -1736,5 +1738,311 @@ describe('SyncCommand category selection — Unity and C#', () => {
       );
       expect(genericOutput, term).not.toContain('<!-- skill: unity/');
     }
+  });
+});
+
+describe('SyncCommand installed keyword routing — MongoDB and object storage', () => {
+  const REPO_ROOT = path.resolve(__dirname, '../../../..');
+  const DATABASE_CATEGORY = 'database';
+  const DATA_ARCHITECTURE_CATEGORY = 'system-design';
+  const GO_CATEGORY = 'golang';
+  const MONGODB = {
+    category: DATABASE_CATEGORY,
+    id: 'database-mongodb',
+    path: 'skills/database/database-mongodb/SKILL.md',
+    key: 'database/database-mongodb',
+  } as const;
+  const DATA_ARCHITECTURE = {
+    category: DATA_ARCHITECTURE_CATEGORY,
+    id: 'system-design-data-architecture',
+    path: 'skills/system-design/system-design-data-architecture/SKILL.md',
+    key: 'system-design/system-design-data-architecture',
+  } as const;
+  const GO_API_KEY = 'golang/golang-api-server';
+
+  let tempDir: string;
+  let originalCwd: string;
+  let originalHome: string | undefined;
+  let originalUserProfile: string | undefined;
+  let originalSkillsProjectRoot: string | undefined;
+  let originalIsTTYDescriptor: PropertyDescriptor | undefined;
+  let transport: FakeTransport;
+
+  const registryMetadata = async (): Promise<string> => {
+    const raw = JSON.parse(
+      await fs.readFile(path.join(REPO_ROOT, 'skills/metadata.json'), 'utf8'),
+    ) as {
+      categories: Record<string, unknown>;
+      releases?: Record<string, unknown>;
+    };
+    delete raw.categories.specialists;
+    delete raw.releases;
+    return JSON.stringify(raw);
+  };
+
+  const refFor = (metadataText: string, category: string): string => {
+    const meta = JSON.parse(metadataText) as {
+      categories: Record<string, { version: string; tag_prefix: string }>;
+    };
+    const entry = meta.categories[category];
+    return `${entry.tag_prefix}${entry.version}`;
+  };
+
+  const readPackageFiles = async (
+    category: string,
+  ): Promise<Record<string, string>> => {
+    const files: Record<string, string> = {};
+    const walk = async (dir: string): Promise<void> => {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        const rel = path.relative(REPO_ROOT, full).split(path.sep).join('/');
+        // Evals are repository evidence, not mirrored skill resources.
+        if (rel.split('/').includes('evals')) continue;
+        files[rel] = await fs.readFile(full, 'utf8');
+      }
+    };
+    await walk(path.join(REPO_ROOT, 'skills', category));
+    return files;
+  };
+
+  const publishCategory = async (
+    category: string,
+    ref: string,
+    commit: string,
+  ): Promise<Record<string, string>> => {
+    const files = await readPackageFiles(category);
+    transport.publish(ref, commit, files);
+    transport.publishManifest(ref, commit);
+    return files;
+  };
+
+  const publishDefaultBranch = (): void => {
+    transport.publish('trunk', 'f'.repeat(40), {});
+  };
+
+  const writeConfig = async (categories: string[]): Promise<void> => {
+    const metadataText = await registryMetadata();
+    const skills = Object.fromEntries(
+      categories.map((category) => [
+        category,
+        { ref: refFor(metadataText, category) },
+      ]),
+    );
+    await fs.outputFile(
+      path.join(tempDir, '.skillsrc'),
+      JSON.stringify(
+        {
+          registry: 'https://github.com/example/repo',
+          agents: [Agent.Claude],
+          skills_mode: 'explicit',
+          skills,
+          workflows: false,
+          mcp: { enabled: false, scope: 'disabled', prompted: true },
+          custom_overrides: [],
+        },
+        null,
+        2,
+      ),
+    );
+    await fs.outputFile(
+      path.join(tempDir, 'AGENTS.md'),
+      '# Consumer\n\n<!-- SKILLS_INDEX_START -->\n\n<!-- SKILLS_INDEX_END -->\n',
+    );
+  };
+
+  const runCommand = async (): Promise<SyncOutcome> => {
+    const command = new SyncCommand(
+      new ConfigService(),
+      new DetectionService(),
+      new SyncService(transport as unknown as GithubService),
+    );
+    return command.run({ yes: true });
+  };
+
+  /** Install the routing-relevant categories into a clean temporary consumer. */
+  const installFixture = async (): Promise<void> => {
+    const metadataText = await registryMetadata();
+    const categories = [
+      DATABASE_CATEGORY,
+      DATA_ARCHITECTURE_CATEGORY,
+      GO_CATEGORY,
+    ];
+    const commits: Record<string, string> = {
+      [DATABASE_CATEGORY]: '1'.repeat(40),
+      [DATA_ARCHITECTURE_CATEGORY]: '2'.repeat(40),
+      [GO_CATEGORY]: '3'.repeat(40),
+    };
+    for (const category of categories) {
+      await publishCategory(
+        category,
+        refFor(metadataText, category),
+        commits[category],
+      );
+    }
+    publishDefaultBranch();
+    await writeConfig(categories);
+
+    const outcome = await runCommand();
+    expect(outcome.status).toBe('success');
+  };
+
+  /**
+   * Resolve the disposable consumer through the MCP's own config resolver and
+   * load the installed package with no metadata.json, exactly as an MCP host
+   * without a sync-time metadata file would.
+   */
+  const loadConsumerPackage = async () => {
+    const inheritedProjectRoot = process.env.SKILLS_PROJECT_ROOT;
+    let resolved: ResolvedConfig;
+    try {
+      delete process.env.SKILLS_PROJECT_ROOT;
+      resolved = await resolveConfig();
+    } finally {
+      if (inheritedProjectRoot === undefined) {
+        delete process.env.SKILLS_PROJECT_ROOT;
+      } else {
+        process.env.SKILLS_PROJECT_ROOT = inheritedProjectRoot;
+      }
+    }
+
+    expect(resolved.setup).toEqual({ kind: 'ready' });
+    const skillsDir = resolved.skillsDir;
+    if (!skillsDir)
+      throw new Error('consumer skills directory did not resolve');
+    expect(await fs.realpath(skillsDir)).toBe(
+      await fs.realpath(path.join(tempDir, '.claude/skills')),
+    );
+    expect(resolved.metadataPath).toBeUndefined();
+
+    const index = new SkillIndex(skillsDir);
+    await index.load();
+    const context = {
+      projectRoot: resolved.projectRoot,
+      index,
+      tracker: new SessionTracker(),
+      setup: resolved.setup,
+      policy: loadPolicyView(resolved.projectRoot),
+    };
+    return { index, context };
+  };
+
+  const rendered = (result: ToolResult): string =>
+    result.content.map((part) => part.text).join('\n');
+
+  /** Split rendered skill blocks into canonical id → delivered body. */
+  const blocksFrom = (output: string): Map<string, string> => {
+    const blocks = new Map<string, string>();
+    for (const block of output.split('\n\n---\n\n')) {
+      const header = /^<!-- skill: (\S+) \| matched: .* -->\n([\s\S]*)$/.exec(
+        block,
+      );
+      if (header) blocks.set(header[1], header[2]);
+    }
+    return blocks;
+  };
+
+  const lookupBlocks = async (
+    context: ToolContext,
+    keywords: string[],
+  ): Promise<Map<string, string>> => {
+    const result = await loadSkillsForKeywords({ keywords }, context);
+    return blocksFrom(rendered(result));
+  };
+
+  const installedBody = (skill: {
+    category: string;
+    id: string;
+  }): Promise<string> =>
+    fs.readFile(
+      path.join(
+        tempDir,
+        '.claude/skills',
+        skill.category,
+        skill.id,
+        'SKILL.md',
+      ),
+      'utf8',
+    );
+
+  const restoreEnv = (name: string, value: string | undefined): void => {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
+
+  beforeEach(async () => {
+    originalCwd = process.cwd();
+    originalHome = process.env.HOME;
+    originalUserProfile = process.env.USERPROFILE;
+    originalIsTTYDescriptor = Object.getOwnPropertyDescriptor(
+      process.stdin,
+      'isTTY',
+    );
+    process.stdin.isTTY = false;
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ags-sync-routing-'));
+    process.chdir(tempDir);
+    process.env.HOME = tempDir;
+    process.env.USERPROFILE = tempDir;
+    originalSkillsProjectRoot = process.env.SKILLS_PROJECT_ROOT;
+    transport = new FakeTransport();
+    transport.metadata = await registryMetadata();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    process.chdir(originalCwd);
+    restoreEnv('HOME', originalHome);
+    restoreEnv('USERPROFILE', originalUserProfile);
+    restoreEnv('SKILLS_PROJECT_ROOT', originalSkillsProjectRoot);
+    if (originalIsTTYDescriptor) {
+      Object.defineProperty(process.stdin, 'isTTY', originalIsTTYDescriptor);
+    } else {
+      Reflect.deleteProperty(process.stdin, 'isTTY');
+    }
+    await fs.remove(tempDir);
+    vi.restoreAllMocks();
+  });
+
+  it('MongoDB installed keyword routing', async () => {
+    await installFixture();
+    const { context } = await loadConsumerPackage();
+    const installed = await installedBody(MONGODB);
+
+    for (const term of ['mongodb', 'MongoDB', 'mongo']) {
+      const blocks = await lookupBlocks(context, [term]);
+      expect(blocks.get(MONGODB.key), term).toBe(installed);
+    }
+    for (const term of ['database', 'sql']) {
+      const blocks = await lookupBlocks(context, [term]);
+      expect(blocks.has(MONGODB.key), term).toBe(false);
+    }
+    const go = await lookupBlocks(context, ['gin context']);
+    expect(go.has(GO_API_KEY)).toBe(true);
+    expect(go.has(DATA_ARCHITECTURE.key)).toBe(false);
+  });
+
+  it('object storage installed keyword routing', async () => {
+    await installFixture();
+    const { context } = await loadConsumerPackage();
+    const installed = await installedBody(DATA_ARCHITECTURE);
+
+    for (const term of ['s3 lifecycle', 'object storage lifecycle']) {
+      const blocks = await lookupBlocks(context, [term]);
+      expect(blocks.get(DATA_ARCHITECTURE.key), term).toBe(installed);
+    }
+    for (const term of ['s3', 'storage', 'cost']) {
+      const blocks = await lookupBlocks(context, [term]);
+      expect(blocks.has(DATA_ARCHITECTURE.key), term).toBe(false);
+    }
+    const go = await lookupBlocks(context, ['gin context']);
+    expect(go.has(GO_API_KEY)).toBe(true);
+    expect(go.has(DATA_ARCHITECTURE.key)).toBe(false);
   });
 });

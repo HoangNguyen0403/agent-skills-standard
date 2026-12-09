@@ -515,8 +515,8 @@
       ]
     },
     "common": {
-      "version": "2.10.0",
-      "last_updated": "2026-11-30",
+      "version": "2.10.1",
+      "last_updated": "2026-12-09",
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
@@ -567,14 +567,14 @@
       ]
     },
     "golang": {
-      "version": "1.3.12",
-      "last_updated": "2026-11-26",
+      "version": "1.3.13",
+      "last_updated": "2026-12-09",
       "tag_prefix": "golang-v",
       "token_metrics": {
         "total_skills": 11,
-        "total_tokens": 7449,
-        "avg_tokens_per_skill": 677,
-        "largest_skill": "golang-testing (937 tokens)"
+        "total_tokens": 8688,
+        "avg_tokens_per_skill": 790,
+        "largest_skill": "golang-testing (1240 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -791,8 +791,8 @@
       ]
     },
     "python": {
-      "version": "1.0.4",
-      "last_updated": "2026-11-26",
+      "version": "1.0.5",
+      "last_updated": "2026-12-09",
       "tag_prefix": "python-v",
       "token_metrics": {
         "total_skills": 9,
@@ -839,13 +839,13 @@
       ]
     },
     "system-design": {
-      "version": "1.2.8",
-      "last_updated": "2026-11-16",
+      "version": "1.2.9",
+      "last_updated": "2026-12-09",
       "tag_prefix": "system-design-v",
       "token_metrics": {
         "total_skills": 14,
-        "total_tokens": 19753,
-        "avg_tokens_per_skill": 1411,
+        "total_tokens": 19966,
+        "avg_tokens_per_skill": 1426,
         "largest_skill": "system-design-methodology (2274 tokens)"
       },
       "owners": [
@@ -867,13 +867,13 @@
       }
     },
     "database": {
-      "version": "1.4.3",
-      "last_updated": "2026-11-11",
+      "version": "1.4.4",
+      "last_updated": "2026-12-09",
       "tag_prefix": "database-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 4226,
-        "avg_tokens_per_skill": 528,
+        "total_tokens": 4406,
+        "avg_tokens_per_skill": 551,
         "largest_skill": "database-hana (920 tokens)"
       },
       "owners": [
@@ -939,7 +939,7 @@
   },
   "releases": {
     "workflows": {
-      "version": "2.2.0",
+      "version": "2.2.1",
       "tag_prefix": "workflows-v"
     }
   },

@@ -357,6 +357,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Stream**: Unreleased
 
+### Skill and workflow pack candidates
+
+- **Common (`2.10.1`)**: Route backend request diagnosis to the debugging skill and distinguish timeout, cancellation, and retry evidence (#372). Update local retrospective guidance for whole-session capture and consent v6 (#363).
+- **Python (`1.0.5`)**: Route Python-specific async runtime diagnosis without pulling the Python skill into generic backend requests (#372).
+- **Go (`1.3.13`)**: Keep simple changes on existing boundaries, separate request cancellation from accepted background work in Gin, and match test evidence to the behavior being verified (#375).
+- **Database (`1.4.4`)**: Route MongoDB requests to the MongoDB skill; choose ESR or ERS from execution statistics and comparable measurements rather than a fixed index rule (#375).
+- **System design (`1.2.9`)**: Route backend fundamentals (#374), clarify read-after-write behavior for cached data (#373), and require recovery evidence before recommending S3 expiration (#375).
+- **Workflows (`2.2.1`)**: Record the invariant, enforcing owner, dependency direction, and verification evidence in the existing design handoff when a material boundary changes. Small changes keep their existing brief and verification path (#375).
+
 ### Changed
 
 - **Dependency consolidation and build fixes (pending release)**: Merged requested Dependabot patch bumps (#346, including the #345 subset) in one reviewed lockfile and pinned `setup-uv` to v10.4.0. The server TypeScript build config change for TS 6 and the website's post-tag Next.js 16.4.5→16.4.6 update remain pending; the website change contains tests but no application-source edits, and no deployment is claimed.
