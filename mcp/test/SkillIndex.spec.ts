@@ -824,6 +824,37 @@ describe("SkillIndex — repository trigger routing", () => {
     expect(ids).toContain("specialist-system-architect");
   });
 
+  it("routes backend fundamentals discovery aliases to system-design-methodology only", () => {
+    for (const query of ["backend fundamentals", "backend engineering"]) {
+      const matches = registryIndex.matchKeywords([query]);
+      const ids = matches.map((match) => match.skill.id);
+
+      expect(ids, query).toEqual(["system-design-methodology"]);
+    }
+  });
+
+  it("keeps bare backend and routine CRUD off the backend fundamentals discovery lane", () => {
+    for (const query of [
+      "backend",
+      "implement CRUD endpoints for user profiles",
+    ]) {
+      const ids = registryIndex
+        .matchKeywords([query])
+        .map((match) => match.skill.id);
+
+      expect(ids, query).not.toContain("system-design-methodology");
+    }
+  });
+
+  it("keeps connection-pool latency diagnosis on common-debugging, not the discovery lane", () => {
+    const ids = registryIndex
+      .matchKeywords(["connection pool wait"])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain("common-debugging");
+    expect(ids).not.toContain("system-design-methodology");
+  });
+
   it("does not route the observed authoring query to Flutter CI/CD", () => {
     const ids = registryIndex
       .matchKeywords([

@@ -955,3 +955,98 @@ describe("backend request diagnosis through canonical MCP ingress", () => {
     }
   });
 });
+
+describe("backend fundamentals discovery through canonical MCP ingress", () => {
+  const root = path.resolve(repositorySkillsDir, "..");
+  const methodologyPath = path.join(
+    repositorySkillsDir,
+    "system-design/system-design-methodology/SKILL.md",
+  );
+
+  it("serves the methodology body for both aliases with provenance, no framework bundle, and a stand-alone fallback", async () => {
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const body = await fs.readFile(methodologyPath, "utf8");
+
+      for (const alias of ["backend fundamentals", "backend engineering"]) {
+        const text = textOf(
+          await client.callTool({
+            name: "load_skills_for_keywords",
+            arguments: { keywords: [alias] },
+          }),
+        );
+
+        expect(text, alias).toContain(
+          `<!-- skill: system-design/system-design-methodology | matched: keyword:${alias} -->`,
+        );
+        expect(text, alias).toContain(body);
+        expect(text, alias).toContain(
+          "## Discovery Lane - Backend Fundamentals",
+        );
+        expect(text, alias).toContain("references/backend-fundamentals.md");
+        expect(text, alias).toContain("Stand-alone default");
+        expect(text, alias).toContain("ingress/edge");
+        expect(text, alias).toContain("protocol/HTTP");
+        expect(text, alias).toContain("runtime/middleware");
+        expect(text, alias).toContain("data or dependency");
+        expect(text, alias).toContain("cannot be read");
+        expect(text, alias).toContain("answer from this path");
+        expect(text.match(/<!-- skill: /g) ?? [], alias).toHaveLength(1);
+        expect(text, alias).not.toContain("## Constraint ownership");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("keeps bare backend and routine CRUD off the discovery lane", async () => {
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      for (const query of [
+        "backend",
+        "implement CRUD endpoints for user profiles",
+      ]) {
+        const text = textOf(
+          await client.callTool({
+            name: "load_skills_for_keywords",
+            arguments: { keywords: [query] },
+          }),
+        );
+
+        expect(text, query).not.toContain(
+          "<!-- skill: system-design/system-design-methodology ",
+        );
+        expect(text, query).not.toContain("# System Design Methodology");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("keeps connection pool wait on common-debugging, not the discovery lane", async () => {
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const text = textOf(
+        await client.callTool({
+          name: "load_skills_for_keywords",
+          arguments: { keywords: ["connection pool wait"] },
+        }),
+      );
+
+      expect(text).toContain(
+        "<!-- skill: common/common-debugging | matched: keyword:connection pool wait -->",
+      );
+      expect(text).not.toContain(
+        "<!-- skill: system-design/system-design-methodology ",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
