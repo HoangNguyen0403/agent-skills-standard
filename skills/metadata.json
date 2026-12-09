@@ -572,9 +572,9 @@
       "tag_prefix": "golang-v",
       "token_metrics": {
         "total_skills": 11,
-        "total_tokens": 7449,
-        "avg_tokens_per_skill": 677,
-        "largest_skill": "golang-testing (937 tokens)"
+        "total_tokens": 8688,
+        "avg_tokens_per_skill": 790,
+        "largest_skill": "golang-testing (1240 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
@@ -872,8 +872,8 @@
       "tag_prefix": "database-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 4226,
-        "avg_tokens_per_skill": 528,
+        "total_tokens": 4406,
+        "avg_tokens_per_skill": 551,
         "largest_skill": "database-hana (920 tokens)"
       },
       "owners": [

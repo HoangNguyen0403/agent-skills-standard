@@ -31,6 +31,19 @@ assertions, coverage): [anti-slop-rules.md](../../common/common-tdd/references/a
   `assert.NotNil` is banned.
 - **`[BE-TEST-04]` Ban Pass-Through Interface Mocks**: Repositories and service handlers prove contract compliance and error
   mapping; ban 1:1 mock echoing. In pure `domain/` tests prefer struct fixtures over mock controllers (`GUARD-GO-01`).
+- **`[BE-TEST-06]` Match Proof to Risk**: Test pure logic directly. For a pre-persistence failure, use a hand-written fake at
+  the existing consumer seam and assert the visible error and zero write calls. For a storage-backed invariant, use the
+  real adapter and store; a fake cannot prove constraints or concurrent write arbitration.
+
+## Verification Boundaries
+
+- **Direct test**: Call pure behavior directly; do not introduce a seam just for the test.
+- **Small fake**: Assert the caller-visible error (`errors.Is`) and zero write attempts. Use an existing port or inject a
+  function if needed; do not add an interface only to mock a concrete dependency.
+- **Real-store integration**: Exercise uniqueness, foreign keys, transactions, and driver error mapping against the actual
+  store. For duplicate writes, coordinate callers at the write boundary, assert one success and one mapped conflict, then
+  query for exactly one persisted row. Starting goroutines does not prove overlapping writes.
+- **Not proof:** A mutex in a fake only protects test memory. A pre-insert `Exists`/`SELECT` does not arbitrate concurrent writes.
 
 ## Implementation Workflow
 
@@ -41,7 +54,8 @@ assertions, coverage): [anti-slop-rules.md](../../common/common-tdd/references/a
 4. **Zero volatile fields** — clear timestamps, dynamic IDs, and generated tokens before `assert.Equal`.
 5. **No swallowed errors (`GUARD-GO-SWALLOWED-ERR`)** — never `if err != nil { return }`; fail via `t.Fatalf` or
    `require.NoError`.
-6. **Mock via interfaces** — DI with small consumer-centric interfaces (1–3 methods) (`[BE-TEST-04]`).
+6. **Choose the test double by risk** — use small consumer-owned interfaces where useful (`[BE-TEST-04]`); see `[BE-TEST-06]`
+   for the boundary between a fake and a real-store check.
 7. **Parallel & cleanup** — `t.Parallel()` for independent tests; `t.Cleanup()` to restore state and release resources.
 8. **Coverage** — diagnostic and project-configured; verify risk-weighted critical paths.
 

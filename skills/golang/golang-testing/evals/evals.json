@@ -47,6 +47,63 @@
           "value": "Use t"
         }
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "My Go registration use case hashes the password, then calls UserRepo.Create through a consumer interface. How do I test that a hashing failure reaches the caller and no user row is written, without running a database?",
+      "expected_output": "Inject a deterministic fake (or a function field) for the hasher that fails, and a hand-written fake repository that counts Create calls. Assert the consumer-visible error with errors.Is and assert zero Create calls, so no write occurred. Do not require a database or an integration test: the hash fails before persistence is reachable.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": [
+            "deterministic fake",
+            "hand-written fake",
+            "function field"
+          ],
+          "description": "Selects the smallest fake seam for a pre-persistence failure"
+        },
+        {
+          "type": "contains",
+          "value": "errors.Is",
+          "description": "Checks the consumer-visible sentinel or wrapped error"
+        },
+        {
+          "type": "regex",
+          "value": "(zero|no)\\s+(write|Create)",
+          "description": "Requires an explicit zero-write assertion"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Two HTTP requests concurrently register the same email in my Go service. The users table has a unique constraint. How should I test that exactly one registration succeeds, the other gets a mapped duplicate error, and the database holds one row?",
+      "expected_output": "Run an integration test against the real adapter and store (testcontainers-go or the project test database). Start two Register calls for the same email, synchronize them at the write boundary, and assert one success plus one ErrEmailTaken mapped from the unique-violation error. Starting two goroutines alone does not prove both writes were in flight. Query the store afterward and assert exactly one durable row. A fake repository cannot prove the storage constraint, and a pre-insert existence check cannot arbitrate the race between both callers.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": [
+            "real adapter and store",
+            "testcontainers-go",
+            "integration test"
+          ],
+          "description": "Requires real-store evidence for a storage constraint"
+        },
+        {
+          "type": "contains",
+          "value": "unique",
+          "description": "Names the storage-backed invariant"
+        },
+        {
+          "type": "contains",
+          "value": "one durable row",
+          "description": "Checks persisted state after the race"
+        },
+        {
+          "type": "regex",
+          "value": "(fake|mock).*cannot prove",
+          "description": "States that a fake cannot prove the storage constraint"
+        }
+      ]
     }
   ],
   "should_not_trigger": [

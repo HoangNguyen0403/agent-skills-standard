@@ -269,7 +269,7 @@ Expert standards for scalable Laravel 11.x/12.x applications.
 High-performance system and backend development with Go.
 
 - [**Api Server**](golang/golang-api-server/SKILL.md) (P0) - Build HTTP services, REST APIs, and middleware in Go. Use when building Go HTTP servers, REST APIs, or custom middleware.
-- [**Architecture**](golang/golang-architecture/SKILL.md) (P0) - Structure Go code with package-first boundaries, `cmd/` and `internal/`, and explicit dependency wiring. Use when shaping project layout, package ownership, or service boundaries in Go; defer Redis/cache-specific implementation recipes to database skills.
+- [**Architecture**](golang/golang-architecture/SKILL.md) (P0) - Structure Go code with package-first boundaries, `cmd/` and `internal/`, right-sized interfaces, and explicit dependency wiring. Use when shaping project layout, package ownership, shared rules across HTTP or worker entrypoints, or service boundaries in Go; defer Redis/cache-specific implementation recipes to database skills.
 - [**Concurrency**](golang/golang-concurrency/SKILL.md) (P0) - Write safe concurrent Go code with goroutines, channels, and context. Use when implementing concurrency with goroutines, channels, or context in Go.
 - [**Database**](golang/golang-database/SKILL.md) (P0) - Implement Go database access with context, pool tuning, transaction boundaries, and repository seams. Use when building repositories, tuning `sql.DB` or `pgx`, or reviewing DB transaction flow in Go.
 - [**Error Handling**](golang/golang-error-handling/SKILL.md) (P0) - Standards for error wrapping, checking, aggregation, and definition in Golang. Use when wrapping errors, defining sentinel errors, or handling errors idiomatically in Go.

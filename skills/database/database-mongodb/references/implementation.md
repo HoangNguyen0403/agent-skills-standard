@@ -1,14 +1,22 @@
 # Implementation Examples
 
-## Compound Index Following ESR Rule
+## Compound Index: ESR or ERS from executionStats
+
+Illustrative — synthetic shape, not an observed run.
 
 ```javascript
-// Create compound index following ESR rule
-db.orders.createIndex({ status: 1, date: 1, price: 1 });
+const query = { status: "active", price: { $gte: 20, $lte: 50 } };
 
-// Query leveraging the index
-db.orders.find({ status: "active" }).sort({ date: 1 }).hint({ status: 1, date: 1, price: 1 });
+// Broad range: ESR avoids a blocking sort; keys/docs stay near nReturned.
+db.orders.createIndex({ status: 1, createdAt: 1, price: 1 });
+db.orders.find(query).sort({ createdAt: -1 }).limit(20);
+
+// Highly selective range: ERS narrows first; the small in-memory sort is cheap.
+db.orders.createIndex({ status: 1, price: 1, createdAt: 1 });
+db.orders.find(query).sort({ createdAt: -1 }).limit(20);
 ```
+
+Confirm each candidate with `explain("executionStats")`: compare `nReturned`, `totalKeysExamined`, `totalDocsExamined`, and any blocking `SORT`/spill. The example assumes all filter and sort fields are indexed, so documents are fetched only for returned rows. Both indexes add write and storage cost; measure comparable latency before keeping either.
 
 ## Cursor-Based Pagination
 

@@ -22,6 +22,8 @@ metadata:
       - multitenant retrieval
       - retrieval authorization
       - deletion propagation
+      - s3 lifecycle
+      - object storage lifecycle
 ---
 
 # Data Architecture
@@ -39,6 +41,7 @@ Access patterns and per-operation invariants choose the store. Ownership precede
    aggregates, graph for multi-hop traversal, search index for text and facets, object store for blobs.
 4. Every additional store adds sync lag, dual-write risk, and one more operational surface. Justify it.
 5. Blobs never live in the primary database; store bytes in object storage and keep the reference.
+6. Object-storage lifecycle is recovery before cost: inventory eligible versions and protected copies, separate transition from expiration and multipart abortion, and withhold deletion until retention, holds, and restore evidence are verified; see [object storage lifecycle](references/object-storage-lifecycle.md).
 
 ## Ownership and Consistency
 
@@ -74,6 +77,7 @@ Apply in order: resolve query shape, unindexed scans, and query amplification (l
 - [ ] Every selected store has a stated access-pattern reason; identify single-writer ownership where applicable.
 - [ ] Consistency and freshness are stated per relevant operation/flow.
 - [ ] Partitioning, hot-key mitigation, retention, archival, and deletion are addressed when workload or lifecycle makes them material.
+- [ ] Object-storage lifecycle proposals inventory scope and protected versions, separate transition, multipart abortion, and noncurrent expiration, and compare Intelligent-Tiering on measured size and restore deadline; see [object storage lifecycle](references/object-storage-lifecycle.md).
 - [ ] Tenant-scoped flows name authenticated scope at every derived stage, the deny path for missing scope, and derived-copy revocation/invalidation; see [tenant-safe retrieval](references/tenant-safe-retrieval.md).
 - [ ] Access amplification (loops, resolvers, aggregates) is bounded via batching or projection before caching or replicas; see [database-query-performance](../../database/database-query-performance/SKILL.md).
 ## References
@@ -81,6 +85,7 @@ Apply in order: resolve query shape, unindexed scans, and query amplification (l
 - [Database Scaling](references/database-scaling.md) - store comparison, replication topologies, sharding mechanics, query amplification & batching
 - [Flow Contracts](references/flow-contracts.md) - critical-flow authority, copies, invariant and verification record
 - [Tenant-Safe Retrieval](references/tenant-safe-retrieval.md) - authenticated scope through retrieval, rerank, cache, jobs and derived-copy revocation
+- [Object Storage Lifecycle](references/object-storage-lifecycle.md) - versioned transitions, multipart abortion, protected-version deletion, Intelligent-Tiering cost and restore comparison
 
 ## Critical Flows and DFD Review
 
