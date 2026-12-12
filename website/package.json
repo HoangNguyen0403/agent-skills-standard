@@ -21,7 +21,7 @@
     "performance": "node scripts/performance.mjs"
   },
   "dependencies": {
-    "next": "16.5.0",
+    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -43,12 +43,12 @@
     "eslint": "^10.16.0",
     "globals": "17.15.0",
     "jsdom": "31.0.1",
-    "lighthouse": "13.6.0",
+    "lighthouse": "13.7.0",
     "parse5": "8.1.1",
-    "prettier": "^3.10.0",
+    "prettier": "^3.10.2",
     "serve": "14.2.8",
     "typescript": "^5.8.2",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "5.1.2"
   }
 }
