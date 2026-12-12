@@ -359,6 +359,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Skill and workflow pack candidates
 
+- **Common (`2.10.2`)**: Bound request metric labels with route templates and finite method and status values. Keep per-request identifiers out of metric and Loki stream labels while preserving approved log and trace correlation (#376).
+- **Go (`1.3.14`)**: Scope resource cleanup to each item in a batch so files close on success and parse failure without accumulating open descriptors (#376).
 - **Common (`2.10.1`)**: Route backend request diagnosis to the debugging skill and distinguish timeout, cancellation, and retry evidence (#372). Update local retrospective guidance for whole-session capture and consent v6 (#363).
 - **Python (`1.0.5`)**: Route Python-specific async runtime diagnosis without pulling the Python skill into generic backend requests (#372).
 - **Go (`1.3.13`)**: Keep simple changes on existing boundaries, separate request cancellation from accepted background work in Gin, and match test evidence to the behavior being verified (#375).

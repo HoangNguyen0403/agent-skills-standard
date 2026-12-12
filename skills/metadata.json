@@ -515,13 +515,13 @@
       ]
     },
     "common": {
-      "version": "2.10.1",
-      "last_updated": "2026-12-09",
+      "version": "2.10.2",
+      "last_updated": "2026-12-12",
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
-        "total_tokens": 60310,
-        "avg_tokens_per_skill": 1183,
+        "total_tokens": 60396,
+        "avg_tokens_per_skill": 1184,
         "largest_skill": "common-decision-discipline (3243 tokens)"
       },
       "owners": [
@@ -567,13 +567,13 @@
       ]
     },
     "golang": {
-      "version": "1.3.13",
-      "last_updated": "2026-12-09",
+      "version": "1.3.14",
+      "last_updated": "2026-12-12",
       "tag_prefix": "golang-v",
       "token_metrics": {
         "total_skills": 11,
-        "total_tokens": 8688,
-        "avg_tokens_per_skill": 790,
+        "total_tokens": 8866,
+        "avg_tokens_per_skill": 806,
         "largest_skill": "golang-testing (1240 tokens)"
       },
       "owners": [

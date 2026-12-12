@@ -23,7 +23,7 @@
     {
       "id": 2,
       "prompt": "Our production logs use console.log, spans are named GET /users/123, and alerts fire whenever latency crosses 500ms. What should be fixed?",
-      "expected_output": "Replaces console logging with structured logs, normalizes dynamic span paths, and uses SLO burn-rate alerts rather than raw threshold spikes.",
+      "expected_output": "Replaces console.log with a structured logger such as pino or zap, normalizes the dynamic span path to GET /users/:id to prevent cardinality growth, and uses SLO burn-rate alerts rather than raw threshold spikes.",
       "assertions": [
         {
           "type": "contains_any",

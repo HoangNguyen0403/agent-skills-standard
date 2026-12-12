@@ -30,4 +30,7 @@ issues:
     - path: _test\.go
       linters:
         - errcheck
+
 ```
+
+`gocritic`'s `deferInLoop` can be an optional review signal when the repository's configured version supports it. Treat a lexical hit as a prompt to inspect lifetime and ownership, not proof that resources remain live too long; a hit alone does not establish an unbounded lifetime. Do not enable or configure the linter solely for this cue.

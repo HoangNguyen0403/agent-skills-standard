@@ -50,3 +50,8 @@ After writing or modifying Go code:
 
 - [Idioms](references/idioms.md)
 - [Effective Go Summary](references/effective-go-summary.md)
+## Resource lifetimes
+
+- For resources acquired in a loop, identify the releasing scope, verify cleanup after success and early returns, and bound concurrent acquisitions. `defer` runs when its containing function returns, not at loop-iteration end.
+- For per-item work, move acquisition and processing into a helper. Failed opens register no cleanup; successful opens register exactly one close, even when parsing fails. Preserve the parse error and handle a close-only error. A sequential helper holds at most one input file when the parser neither takes ownership nor opens more inputs.
+- Review SQL rows and HTTP response bodies as owned resources too; their cleanup rules are analogous, not interchangeable.
