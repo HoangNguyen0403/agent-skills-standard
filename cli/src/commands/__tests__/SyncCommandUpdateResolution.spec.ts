@@ -1864,23 +1864,19 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
   };
 
   /** Install the routing-relevant categories into a clean temporary consumer. */
-  const installFixture = async (): Promise<void> => {
-    const metadataText = await registryMetadata();
-    const categories = [
+  const installFixture = async (
+    categories: string[] = [
       DATABASE_CATEGORY,
       DATA_ARCHITECTURE_CATEGORY,
       GO_CATEGORY,
-    ];
-    const commits: Record<string, string> = {
-      [DATABASE_CATEGORY]: '1'.repeat(40),
-      [DATA_ARCHITECTURE_CATEGORY]: '2'.repeat(40),
-      [GO_CATEGORY]: '3'.repeat(40),
-    };
-    for (const category of categories) {
+    ],
+  ): Promise<void> => {
+    const metadataText = await registryMetadata();
+    for (const [index, category] of categories.entries()) {
       await publishCategory(
         category,
         refFor(metadataText, category),
-        commits[category],
+        String(index + 1).repeat(40),
       );
     }
     publishDefaultBranch();
@@ -2026,6 +2022,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     const go = await lookupBlocks(context, ['gin context']);
     expect(go.has(GO_API_KEY)).toBe(true);
     expect(go.has(DATA_ARCHITECTURE.key)).toBe(false);
+
   });
 
   it('object storage installed keyword routing', async () => {
@@ -2044,5 +2041,153 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     const go = await lookupBlocks(context, ['gin context']);
     expect(go.has(GO_API_KEY)).toBe(true);
     expect(go.has(DATA_ARCHITECTURE.key)).toBe(false);
+  });
+
+
+  describe('repository-aware routing baseline', () => {
+  const TYPESCRIPT = {
+    key: 'typescript/typescript-language',
+  } as const;
+  const NESTJS = {
+    key: 'nestjs/nestjs-configuration',
+  } as const;
+
+  const fileRouting = async (filename: string): Promise<string[]> => {
+    const { context } = await loadConsumerPackage();
+    const result = await loadSkillsForFiles({ files: [filename] }, context);
+    return [...blocksFrom(rendered(result)).keys()];
+  };
+  const writeWorkspacePackages = async (
+    includeNestApp: boolean,
+  ): Promise<void> => {
+    await fs.outputFile(
+      path.join(tempDir, 'package.json'),
+      JSON.stringify({ private: true, workspaces: ['packages/*'] }),
+    );
+    const packages = [
+      {
+        name: 'plain-ts-library',
+        directory: 'plain-ts',
+        dependencies: { typescript: '^5.0.0' },
+      },
+      ...(includeNestApp
+        ? [
+            {
+              name: 'nestjs-app',
+              directory: 'nestjs-app',
+              dependencies: {
+                '@nestjs/common': '^10.0.0',
+                typescript: '^5.0.0',
+              },
+            },
+          ]
+        : []),
+    ];
+    for (const workspacePackage of packages) {
+      const packageRoot = path.join(
+        tempDir,
+        'packages',
+        workspacePackage.directory,
+      );
+      await fs.outputFile(
+        path.join(packageRoot, 'package.json'),
+        JSON.stringify({
+          name: workspacePackage.name,
+          private: true,
+          dependencies: workspacePackage.dependencies,
+        }),
+      );
+      await fs.outputFile(
+        path.join(packageRoot, 'src/config.ts'),
+        'export const config = {};\n',
+      );
+    }
+  };
+
+  const routerDestinations = (index: string): Map<string, Set<string>> => {
+    const routes = new Map<string, Set<string>>();
+    for (const row of index.split('\n')) {
+      if (!row.startsWith('|') || row.includes('File type')) continue;
+      const cells = row.split('|').slice(1, -1);
+      const extensions = [...cells[0].matchAll(/\*\.([a-z0-9]+)/g)].map(
+        (match) => match[1],
+      );
+      const categories = [
+        ...cells[1].matchAll(/<SKILLS>\/([^/]+)\/_INDEX\.md/g),
+      ].map((match) => match[1]);
+      for (const extension of extensions) {
+        routes.set(extension, new Set(categories));
+      }
+    }
+    return routes;
+  };
+
+  const expectIndexedSkillTrigger = async (
+    category: string,
+    skillId: string,
+    trigger: string,
+  ): Promise<void> => {
+    const index = await fs.readFile(
+      path.join(tempDir, '.claude/skills', category, '_INDEX.md'),
+      'utf8',
+    );
+    const skillRow = index
+      .split('\n')
+      .find((row) => row.includes(skillId));
+    expect(skillRow).toBeDefined();
+    expect(skillRow).toContain(trigger);
+  };
+
+  it('loads only base TypeScript guidance in a TypeScript-only package', async () => {
+    await writeWorkspacePackages(false);
+    await installFixture(['typescript']);
+
+    const output = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
+    const destinations = routerDestinations(output);
+    expect(destinations.get('ts')).toEqual(new Set(['typescript']));
+    await expectIndexedSkillTrigger(
+      'typescript',
+      'typescript-language',
+      '**/*.ts',
+    );
+
+    const plainPackage = await fileRouting(
+      'packages/plain-ts/src/config.ts',
+    );
+    expect(plainPackage).toContain(TYPESCRIPT.key);
+    expect(plainPackage).not.toContain(NESTJS.key);
+  });
+
+  it('characterizes legacy NestJS filename routing across a mixed workspace', async () => {
+    await writeWorkspacePackages(true);
+    await installFixture(['typescript', 'nestjs']);
+
+    const output = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
+    const destinations = routerDestinations(output);
+    expect(destinations.get('ts')).toEqual(new Set(['nestjs', 'typescript']));
+    expect(destinations.get('tsx')).toEqual(new Set(['typescript']));
+    await expectIndexedSkillTrigger(
+      'typescript',
+      'typescript-language',
+      '**/*.ts',
+    );
+    await expectIndexedSkillTrigger(
+      'nestjs',
+      'nestjs-configuration',
+      '**/config.ts',
+    );
+
+    const plainPackage = await fileRouting(
+      'packages/plain-ts/src/config.ts',
+    );
+    expect(plainPackage).toContain(TYPESCRIPT.key);
+    expect(plainPackage).toContain(NESTJS.key);
+
+    const nestPackage = await fileRouting(
+      'packages/nestjs-app/src/config.ts',
+    );
+    expect(nestPackage).toContain(TYPESCRIPT.key);
+    expect(nestPackage).toContain(NESTJS.key);
+  });
   });
 });
