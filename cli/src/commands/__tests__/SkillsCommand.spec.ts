@@ -215,7 +215,7 @@ class FakeCatalogTransport {
   }
 }
 
-type ApplyBehavior = 'complete' | 'fail-after-save' | 'conflict';
+type ApplyBehavior = 'complete' | 'fail-after-save' | 'conflict' | 'locked';
 
 /**
  * Contract-faithful apply double. Configuration persistence is the real
@@ -284,6 +284,16 @@ class RecordingApplyService {
       prepared.snapshot,
       prepared.config,
     );
+    if (behavior === 'locked') {
+      return {
+        status: 'incomplete',
+        stage: 'locking',
+        saved: false,
+        snapshot: prepared.snapshot,
+        message:
+          'Cannot start the skill installation: A skill install is already in progress. Holder pid 42, started 2026-01-01T00:00:00.000Z; that process is still running on this host.',
+      };
+    }
     if (behavior === 'fail-after-save') {
       return {
         status: 'incomplete',
@@ -1445,6 +1455,26 @@ describe('SkillsCommand write boundaries', () => {
     expect(await fs.readFile(configPath())).toEqual(before);
     expect(applyService.prepareCalls).toHaveLength(1);
     expect(applyService.applyCalls).toHaveLength(0);
+  });
+
+  it('explains a lock refusal with the holder details', async () => {
+    await seedConfig(baseConfig());
+    const applyService = new RecordingApplyService(new ConfigService(), [
+      'locked',
+    ]);
+    const command = buildCommand(applyService);
+
+    answers.push({ categories: ['common', 'react'] });
+    answers.push({ next: 'review' });
+    answers.push({ apply: true });
+    answers.push({ retry: false });
+
+    await command.run();
+
+    const output = logSpy.mock.calls.flat().join('\n');
+    expect(output).toContain('another skill install holds the routing lock');
+    expect(output).toContain('Holder pid 42');
+    expect(output).toContain('still running on this host');
   });
 
   it('warns that retry will retain obsolete managed files when prune is disabled', async () => {

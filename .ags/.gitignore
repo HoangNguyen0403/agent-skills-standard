@@ -1,2 +1,8 @@
 backups/
 policy-candidates.json
+routing-manifest.json
+routing-epoch
+routing-sync.lock
+routing-epoch.*.tmp
+.routing-manifest-*.tmp
+.gitignore.managed

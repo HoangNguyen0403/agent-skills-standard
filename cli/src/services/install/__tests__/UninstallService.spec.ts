@@ -12,6 +12,10 @@ import {
   type WorkflowCatalog,
 } from '../../LockfileService';
 import { BackupService } from '../BackupService';
+import {
+  acquireRoutingSyncLock,
+  ROUTING_EPOCH_RELATIVE_PATH,
+} from '../../RoutingManifestService';
 import { UninstallDeps, UninstallService } from '../UninstallService';
 import { SyncService } from '../../SyncService';
 import { CollectedSkill } from '../../../models/types';
@@ -1094,6 +1098,87 @@ describe('UninstallService', () => {
       expect(await fs.pathExists(path.join(tempDir, LOCKFILE_NAME))).toBe(
         false,
       );
+    });
+
+    it('takes the routing lock, bumps the epoch, and withdraws the shadow candidate', async () => {
+      const config: SkillConfig = {
+        registry: 'https://github.com/owner/repo',
+        agents: [Agent.Claude],
+        skills: { common: { ref: 'v1' } },
+      };
+      const removedPath = '.claude/skills/common/SKILL.md';
+      const body = 'common';
+      await fs.outputFile(path.join(tempDir, removedPath), body);
+      await lockfileService.write(tempDir, {
+        version: 2,
+        registry: config.registry,
+        generatedAt: new Date().toISOString(),
+        sources: {},
+        entries: {
+          [removedPath]: {
+            owner: 'skill',
+            source: 'skill:common/core@v1',
+            agent: Agent.Claude,
+            sha256: sha256(body),
+          },
+        },
+      });
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      await fs.outputFile(manifestPath, '{}\n');
+      const svc = new UninstallService(
+        mockDeps,
+        lockfileService,
+        backupService,
+      );
+      const plan = await svc.plan(tempDir, config, { categories: ['common'] });
+
+      await svc.apply(tempDir, config, plan);
+
+      expect(await fs.pathExists(path.join(tempDir, removedPath))).toBe(false);
+      expect(await fs.pathExists(manifestPath)).toBe(false);
+      expect(
+        Number(
+          (
+            await fs.readFile(
+              path.join(tempDir, ROUTING_EPOCH_RELATIVE_PATH),
+              'utf8',
+            )
+          ).trim(),
+        ),
+      ).toBeGreaterThan(0);
+    });
+
+    it('refuses to apply while another writer holds the routing lock', async () => {
+      const config: SkillConfig = {
+        registry: 'https://github.com/owner/repo',
+        agents: [Agent.Claude],
+        skills: { common: { ref: 'v1' } },
+      };
+      const release = await acquireRoutingSyncLock(tempDir);
+      try {
+        const svc = new UninstallService(
+          mockDeps,
+          lockfileService,
+          backupService,
+        );
+        const plan = {
+          remove: [],
+          keepEdited: [],
+          missing: [],
+          sharedKept: [],
+          integrations: {
+            mcpAgents: [],
+            hookAgents: [],
+            clearAgentsIndex: false,
+          },
+          deleteLock: false,
+        };
+        await expect(svc.apply(tempDir, config, plan)).rejects.toThrow(
+          /already in progress/i,
+        );
+      } finally {
+        await release();
+      }
     });
   });
 });

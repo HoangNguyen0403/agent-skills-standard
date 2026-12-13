@@ -13,6 +13,10 @@ import {
 } from '../LockfileService';
 import { McpConfigService } from '../McpConfigService';
 import { MarkdownUtils } from '../utils/MarkdownUtils';
+import {
+  acquireRoutingSyncLock,
+  withdrawRoutingManifest,
+} from '../RoutingManifestService';
 import { BackupService, BackupSession } from './BackupService';
 import { removeEmptyParents } from './fsUtil';
 
@@ -270,6 +274,22 @@ export class UninstallService {
     config: SkillConfig,
     plan: UninstallPlan,
   ): Promise<{ removed: string[]; backupId: string | null }> {
+    // Uninstall removes installed files, so it is a writer of the same state
+    // the routing candidate describes. Taking the shared lock serializes it
+    // with sync/apply and bumps the install epoch on release.
+    const releaseRoutingLock = await acquireRoutingSyncLock(rootDir);
+    try {
+      return await this.applyLocked(rootDir, config, plan);
+    } finally {
+      await releaseRoutingLock();
+    }
+  }
+
+  private async applyLocked(
+    rootDir: string,
+    config: SkillConfig,
+    plan: UninstallPlan,
+  ): Promise<{ removed: string[]; backupId: string | null }> {
     const { lock: currentLock } = await this.lockfile.load(
       rootDir,
       config.agents || [],
@@ -375,6 +395,10 @@ export class UninstallService {
         await this.lockfile.write(rootDir, lock);
       }
     }
+
+    // The installed set changed, so any previously published candidate no
+    // longer describes this project and must not keep reading `valid`.
+    await withdrawRoutingManifest(rootDir);
 
     if (session) {
       backupId = await session.commit();

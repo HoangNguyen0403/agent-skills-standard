@@ -430,6 +430,19 @@ function hasCompleteBindings(manifest: Manifest): boolean {
   return true;
 }
 
+/**
+ * Mirrors the CLI resolver so both sides derive the same `projectId` digest.
+ * `realpath.native` is preferred; a filesystem that rejects it falls back to
+ * the JS implementation instead of reporting the project unavailable.
+ */
+async function resolveProjectRoot(projectRoot: string): Promise<string> {
+  try {
+    return await fs.realpath.native(projectRoot);
+  } catch {
+    return fs.realpath(projectRoot);
+  }
+}
+
 async function installInProgress(root: string): Promise<boolean> {
   return (await readProjectFile(root, INSTALL_LOCK_PATH)) !== null;
 }
@@ -458,7 +471,7 @@ export async function getRoutingStatus(
 ): Promise<RoutingStatus> {
   let root: string;
   try {
-    root = await fs.realpath.native(projectRoot);
+    root = await resolveProjectRoot(projectRoot);
   } catch {
     return response("invalid", { reason: "project-root-unavailable" });
   }

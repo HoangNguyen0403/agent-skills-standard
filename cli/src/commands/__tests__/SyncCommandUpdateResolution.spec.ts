@@ -2118,7 +2118,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(index).toContain('typescript-language');
       expect(previousManifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(await fs.pathExists(manifestPath)).toBe(false);
-      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'absent' });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'absent',
+      });
     });
 
     it('does not rebind edited retained body bytes to a moved release', async () => {
@@ -2144,7 +2146,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect((await runCommand()).status).toBe('success');
       expect(previousManifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(await fs.pathExists(manifestPath)).toBe(false);
-      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'absent' });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'absent',
+      });
     });
 
     it('does not rebind an explicit body override to a moved release', async () => {
@@ -2172,7 +2176,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect((await runCommand()).status).toBe('success');
       expect(previousManifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(await fs.pathExists(manifestPath)).toBe(false);
-      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'absent' });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'absent',
+      });
     });
 
     it('serializes cooperating install writers through finalization', async () => {
@@ -2234,7 +2240,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       // ...so the previous candidate must be withdrawn, not left readable.
       expect(previousManifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(await fs.pathExists(manifestPath)).toBe(false);
-      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'absent' });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'absent',
+      });
     });
 
     it('withholds a shadow candidate when the configuration changes after selection', async () => {
@@ -2408,7 +2416,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect((await runCommand()).status).toBe('success');
       expect(previousManifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(await fs.pathExists(manifestPath)).toBe(false);
-      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'absent' });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'absent',
+      });
     });
 
     it('reports configuration-unreadable when the configuration cannot be parsed', async () => {
@@ -2702,12 +2712,49 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         publishRoutingManifest({
           ...args,
           entries: {
-            [foreign]: { ...args.entries[bodyRelative], sha256: sha256('body\n') },
+            [foreign]: {
+              ...args.entries[bodyRelative],
+              sha256: sha256('body\n'),
+            },
           },
         }),
       ).resolves.toEqual({
         status: 'refused',
         reason: 'binding-path-invalid',
+      });
+    });
+
+    it('publishes when a configured category has no selected skills', async () => {
+      const args = await directArgs(
+        directConfig({
+          skills: {
+            typescript: { ref: 'typescript-v1' },
+            common: { ref: 'common-v1' },
+          },
+        }),
+      );
+      const indexPath = '.claude/skills/typescript/_INDEX.md';
+      await fs.outputFile(path.join(tempDir, indexPath), 'index\n');
+
+      const result = await publishRoutingManifest({
+        ...args,
+        writtenIndexPaths: [indexPath],
+        entries: {
+          ...args.entries,
+          [indexPath]: {
+            owner: 'index',
+            source: 'index:typescript',
+            agent: 'claude',
+            sha256: sha256('index\n'),
+          },
+        },
+      });
+      expect(result).toMatchObject({ status: 'published' });
+      // The MCP applies the same rule: only categories with selected skills
+      // require an index.
+      await expect(getRoutingStatus(tempDir)).resolves.toMatchObject({
+        state: 'valid',
+        activation: 'inactive',
       });
     });
 
@@ -2722,9 +2769,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     it('reports the lock holder process and whether it is still running', async () => {
       const release = await acquireRoutingSyncLock(tempDir);
       try {
-        await expect(
-          acquireRoutingSyncLock(tempDir),
-        ).rejects.toThrow(
+        await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
           new RegExp(`pid ${process.pid}[\\s\\S]*still running`, 'i'),
         );
         await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
@@ -2741,6 +2786,121 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
         /no longer running/i,
       );
+    });
+
+    it.skipIf(process.platform === 'win32')('withdraws the shadow candidate before releasing on a signal', async () => {
+      const before = process.listenerCount('SIGTERM');
+      const release = await acquireRoutingSyncLock(tempDir);
+      await fs.outputFile(
+        path.join(tempDir, '.ags/routing-manifest.json'),
+        '{}\n',
+      );
+      const exit = vi.spyOn(process, 'exit').mockImplementation(((
+        code?: number,
+      ) => {
+        throw new Error(`EXIT ${code}`);
+      }) as never);
+      const handler = process
+        .listeners('SIGTERM')
+        .at(-1) as () => Promise<void>;
+
+      await expect(handler()).rejects.toThrow('EXIT 143');
+      expect(exit).toHaveBeenCalledWith(143);
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
+      ).toBe(false);
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-sync.lock')),
+      ).toBe(false);
+      expect(process.listenerCount('SIGTERM')).toBe(before);
+      await release();
+    });
+
+    it('falls back to the non-native realpath and keeps CLI/MCP identities aligned', async () => {
+      const native = vi
+        .spyOn(fs.realpath, 'native')
+        .mockRejectedValue(
+          Object.assign(new Error('not implemented'), { code: 'ENOSYS' }),
+        );
+      try {
+        const args = await directArgs();
+        const indexPath = '.claude/skills/typescript/_INDEX.md';
+        await fs.outputFile(path.join(tempDir, indexPath), 'index\n');
+        await expect(
+          publishRoutingManifest({
+            ...args,
+            writtenIndexPaths: [indexPath],
+            entries: {
+              ...args.entries,
+              [indexPath]: {
+                owner: 'index',
+                source: 'index:typescript',
+                agent: 'claude',
+                sha256: sha256('index\n'),
+              },
+            },
+          }),
+        ).resolves.toMatchObject({ status: 'published' });
+        await expect(getRoutingStatus(tempDir)).resolves.toMatchObject({
+          state: 'valid',
+        });
+        const release = await acquireRoutingSyncLock(tempDir);
+        await release();
+      } finally {
+        native.mockRestore();
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'reports an unknown holder for a FIFO lock path without blocking',
+      async () => {
+        await fs.ensureDir(path.join(tempDir, '.ags'));
+        execFileSync('mkfifo', [path.join(tempDir, '.ags/routing-sync.lock')]);
+        await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
+          /holder process and start time are unknown/i,
+        );
+      },
+    );
+
+    it('does not re-add a managed ignore line the user removed', async () => {
+      let release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const gitignorePath = path.join(tempDir, '.ags/.gitignore');
+      const original = await fs.readFile(gitignorePath, 'utf8');
+      await fs.writeFile(
+        gitignorePath,
+        original
+          .split('\n')
+          .filter((line) => line !== 'routing-sync.lock')
+          .join('\n'),
+      );
+
+      release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const after = await fs.readFile(gitignorePath, 'utf8');
+      expect(after.split('\n')).not.toContain('routing-sync.lock');
+      expect(after.split('\n')).toContain('routing-manifest.json');
+    });
+
+    it('adds a newly managed ignore line that never existed in the file', async () => {
+      const agsDir = path.join(tempDir, '.ags');
+      await fs.ensureDir(agsDir);
+      const managed = AGS_GITIGNORE_LINES.filter(
+        (line) => line !== 'routing-sync.lock',
+      );
+      await fs.writeFile(
+        path.join(agsDir, '.gitignore'),
+        `${managed.join('\n')}\n`,
+      );
+      await fs.writeFile(
+        path.join(agsDir, '.gitignore.managed'),
+        JSON.stringify({ lines: managed.sort() }),
+      );
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const after = await fs.readFile(path.join(agsDir, '.gitignore'), 'utf8');
+      expect(after.split('\n')).toContain('routing-sync.lock');
     });
 
     it('releases the held lock from the signal handler before exiting', async () => {
@@ -2831,7 +2991,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         expect(outcome.status).toBe('failure');
         if (outcome.status !== 'failure') return;
         expect(outcome.failure.message).toMatch(/already in progress/i);
-        expect(outcome.failure.message).toMatch(new RegExp(`pid ${process.pid}`));
+        expect(outcome.failure.message).toMatch(
+          new RegExp(`pid ${process.pid}`),
+        );
         const reported = vi
           .mocked(console.error)
           .mock.calls.some((args) =>
@@ -2855,7 +3017,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(
         await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
       ).toBe(false);
-      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'absent' });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'absent',
+      });
     });
 
     it('refuses a body entry whose source ref differs from the selection', async () => {
@@ -2882,7 +3046,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         publishRoutingManifest({
           ...args,
           entries: {
-            [bodyRelative]: { ...args.entries[bodyRelative], sha256: 'f'.repeat(64) },
+            [bodyRelative]: {
+              ...args.entries[bodyRelative],
+              sha256: 'f'.repeat(64),
+            },
           },
         }),
       ).resolves.toEqual({
@@ -3100,7 +3267,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const indexPath = '.claude/skills/typescript/_INDEX.md';
       await fs.outputFile(path.join(tempDir, indexPath), 'index\n');
       await fs.outputFile(
-        path.join(tempDir, '.claude/skills/typescript/ts-core/references/guide.md'),
+        path.join(
+          tempDir,
+          '.claude/skills/typescript/ts-core/references/guide.md',
+        ),
         'guide',
       );
       await expect(
@@ -3267,9 +3437,11 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       await release();
       transient.mockRestore();
 
-      const permanent = vi.spyOn(fs, 'rename').mockRejectedValue(
-        Object.assign(new Error('denied'), { code: 'EISDIR' }),
-      );
+      const permanent = vi
+        .spyOn(fs, 'rename')
+        .mockRejectedValue(
+          Object.assign(new Error('denied'), { code: 'EISDIR' }),
+        );
       await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(/denied/);
       permanent.mockRestore();
     });

@@ -9,6 +9,7 @@ import type { CollectedSkill, RemoteMetadata } from '../models/types';
 import type { SkillConfig } from '../models/config';
 import type { ManifestEntry } from './LockfileService';
 import { ensureAgsGitignore } from './install/agsGitignore';
+import { assertNoSymlinksUnderRoot } from './install/safePath';
 
 export const ROUTING_MANIFEST_RELATIVE_PATH = '.ags/routing-manifest.json';
 export const ROUTING_SYNC_LOCK_RELATIVE_PATH = '.ags/routing-sync.lock';
@@ -62,11 +63,32 @@ export type RoutingManifestPublishResult =
         | 'index-provenance-mismatch';
     };
 
-async function describeLockHolder(lockPath: string): Promise<string> {
+/**
+ * Resolves a project to its canonical identity. `realpath.native` is the
+ * accurate form; where it is unavailable (some Windows/network filesystems)
+ * fall back to the JS implementation so both CLI and MCP still agree on the
+ * digest used as `projectId`.
+ */
+export async function resolveProjectRoot(projectRoot: string): Promise<string> {
+  try {
+    return await fs.realpath.native(projectRoot);
+  } catch {
+    return fs.realpath(projectRoot);
+  }
+}
+
+async function describeLockHolder(root: string): Promise<string> {
   let holder: Record<string, unknown> | null = null;
   try {
-    const parsed: unknown = JSON.parse(await fs.readFile(lockPath, 'utf8'));
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    // The hardened reader rejects FIFOs and symlinks without blocking, so a
+    // hostile lock path cannot hang the diagnostic.
+    const bytes = await readProjectFile(root, ROUTING_SYNC_LOCK_RELATIVE_PATH);
+    const parsed: unknown = JSON.parse(bytes.toString('utf8'));
+    if (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+    ) {
       holder = parsed as Record<string, unknown>;
     }
   } catch {
@@ -96,11 +118,23 @@ const LOCK_SIGNAL_EXIT_CODES: Array<[NodeJS.Signals, number]> = [
   ['SIGTERM', 143],
 ];
 
+/**
+ * Releases the lock on a terminating signal. The shadow candidate is withdrawn
+ * first because an interrupted install has an unverified installed set: a
+ * candidate that still described the previous selection could keep reading
+ * `valid`. SIGTERM is not deliverable on Windows, so only SIGINT applies there.
+ */
 function registerLockSignalHandlers(
+  root: string,
   release: () => Promise<void>,
 ): () => void {
   const handlers = LOCK_SIGNAL_EXIT_CODES.map(([signal, code]) => {
     const handler = async () => {
+      try {
+        await withdrawRoutingManifest(root);
+      } catch {
+        // Fail closed on the lock release even when withdrawal is unavailable.
+      }
       try {
         await release();
       } finally {
@@ -118,20 +152,22 @@ function registerLockSignalHandlers(
 export async function acquireRoutingSyncLock(
   projectRoot: string,
 ): Promise<() => Promise<void>> {
-  const root = await fs.realpath.native(projectRoot);
+  const root = await resolveProjectRoot(projectRoot);
   await assertNoDirectorySymlink(root);
   await ensureAgsGitignore(root);
   await assertNoDirectorySymlink(root);
   const lockPath = path.join(root, ROUTING_SYNC_LOCK_RELATIVE_PATH);
-  const handle = await open(lockPath, 'wx', 0o600).catch(async (error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      const holder = await describeLockHolder(lockPath);
-      throw new Error(
-        `A skill install is already in progress. ${holder} If no ordinary \`ags sync\` or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.`,
-      );
-    }
-    throw error;
-  });
+  const handle = await open(lockPath, 'wx', 0o600).catch(
+    async (error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        const holder = await describeLockHolder(root);
+        throw new Error(
+          `A skill install is already in progress. ${holder} If no ordinary \`ags sync\` or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.`,
+        );
+      }
+      throw error;
+    },
+  );
   const identity = await handle.stat();
   try {
     await handle.writeFile(
@@ -172,7 +208,7 @@ export async function acquireRoutingSyncLock(
       );
     }
   };
-  unregisterSignals = registerLockSignalHandlers(release);
+  unregisterSignals = registerLockSignalHandlers(root, release);
   return release;
 }
 
@@ -180,7 +216,7 @@ export async function acquireRoutingSyncLock(
 export async function withdrawRoutingManifest(
   projectRoot: string,
 ): Promise<void> {
-  const root = await fs.realpath.native(projectRoot);
+  const root = await resolveProjectRoot(projectRoot);
   await assertNoDirectorySymlink(root);
   const manifestPath = path.join(root, ROUTING_MANIFEST_RELATIVE_PATH);
   try {
@@ -415,18 +451,12 @@ async function readProjectFile(
   relative: string,
 ): Promise<Buffer> {
   const resolved = safeRelativePath(root, relative);
-  const segments = path.relative(root, resolved).split(path.sep);
-  let current = root;
-  let leafIsRegularFile = false;
-  for (const segment of segments) {
-    current = path.join(current, segment);
-    const stat = await fs.lstat(current);
-    if (stat.isSymbolicLink()) {
-      throw new Error('Routing manifest refuses symlinked project files.');
-    }
-    leafIsRegularFile = current === resolved && stat.isFile();
-  }
-  if (!leafIsRegularFile) {
+  // Containment and symlink walking come from the shared helper. The routing
+  // reader stays stricter than that helper on the leaf: it must be a regular
+  // file and is opened with O_NOFOLLOW|O_NONBLOCK, so a FIFO substituting for
+  // the lock or manifest cannot block the CLI.
+  await assertNoSymlinksUnderRoot(root, resolved);
+  if (!(await fs.lstat(resolved)).isFile()) {
     throw new Error('Routing manifest input is not a regular file.');
   }
   const handle = await open(
@@ -565,7 +595,7 @@ export async function publishRoutingManifest(args: {
   /** Index paths (project-relative) this install actually generated or emptied. */
   writtenIndexPaths: string[];
 }): Promise<RoutingManifestPublishResult> {
-  const root = await fs.realpath.native(args.projectRoot);
+  const root = await resolveProjectRoot(args.projectRoot);
   await assertNoDirectorySymlink(root);
   const writtenIndexPaths = new Set(args.writtenIndexPaths);
   const targetAgents = [...new Set(args.targetAgents)].sort(compareText);
@@ -706,10 +736,12 @@ export async function publishRoutingManifest(args: {
     return { status: 'refused', reason: 'incomplete-body-bindings' };
   }
 
-  const selectedCategories = new Set([
-    ...Object.keys(args.config.skills),
-    ...selectedSkills.map((skill) => skill.category),
-  ]);
+  // Only categories with selected skills need an index. A configured category
+  // whose skills are all excluded produces no index this run and must not
+  // block publication; this mirrors the MCP reader's requirement.
+  const selectedCategories = new Set(
+    selectedSkills.map((skill) => skill.category),
+  );
   const indices: RoutingManifestIndex[] = [];
   const observedIndexBindings = new Set<string>();
   for (const [relative, entry] of Object.entries(args.entries).sort(
