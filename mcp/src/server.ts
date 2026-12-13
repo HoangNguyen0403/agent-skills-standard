@@ -1,8 +1,9 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import pkg from "../package.json";
 import { ResolvedConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
+import { createNativeSkillsExtension } from "./skills/native-skills";
 import { loadPolicyView } from "./services/PolicyIndex";
 import { SkillIndex } from "./services/SkillIndex";
 import {
@@ -496,6 +497,10 @@ export async function buildServer(
         ),
     });
   }
+
+  // Native workflow discovery is attach-only: the extension reads canonical
+  // workflow files lazily on each request and never widens the tool surface.
+  createNativeSkillsExtension(config.projectRoot).attach(server);
 
   return server;
 }

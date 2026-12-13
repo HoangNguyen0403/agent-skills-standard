@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpHttpApp } from "./http";
-import { buildServer, SERVER_VERSION } from "./server";
+import { createStdioServer } from "./stdio";
+import { SERVER_VERSION } from "./server";
 import { resolveConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
 import {
@@ -85,11 +85,7 @@ async function main() {
       );
     });
   } else {
-    const server = await buildServer(config, { tracker, transport: "stdio" });
-    const transport = new StdioServerTransport();
-    transport.onclose = flushOnce;
-    await server.connect(transport);
-    process.stdin.once("end", flushOnce);
+    createStdioServer(config, tracker, { onClose: flushOnce });
     process.stderr.write(`[ags-mcp] stdio transport connected\n`);
   }
 }

@@ -276,6 +276,8 @@ npx -y --prefer-offline agent-skills-standard-mcp@0.8.1
 
 HTTP mode is stateless. Each request uses a fresh MCP server and transport, so clients can initialize and then make subsequent tool calls without a server-side session.
 
+HTTP mode validates the `Host` header and, when a browser sends one, the `Origin` header. An `Origin` from a non-localhost hostname, or the literal `null`, is rejected with `403` to block DNS-rebinding and cross-site requests. Non-browser clients that omit `Origin` are unaffected.
+
 ### Usage Telemetry (Opt-In)
 
 Off by default. Set these to write a local, counts-only JSONL usage log (see `docs/FRESHNESS.md`):
