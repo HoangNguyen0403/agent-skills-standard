@@ -301,6 +301,12 @@ export interface MatchResult {
  * the registry metadata that drives the tier model. Built once at server start
  * and refreshed on demand.
  */
+export function isKiroSkillsDir(skillsDir: string | null): boolean {
+  return (
+    skillsDir !== null && path.basename(path.dirname(skillsDir)) === ".kiro"
+  );
+}
+
 export class SkillIndex {
   private skillsDir: string | null;
   private metadataPath?: string;
@@ -826,10 +832,7 @@ export class SkillIndex {
    * the skill's display name (`<Category> - <skill>`).
    */
   private isKiroFlatLayout(): boolean {
-    return (
-      this.skillsDir !== null &&
-      path.basename(path.dirname(this.skillsDir)) === ".kiro"
-    );
+    return isKiroSkillsDir(this.skillsDir);
   }
 
   private async scanFlattenedSkills(

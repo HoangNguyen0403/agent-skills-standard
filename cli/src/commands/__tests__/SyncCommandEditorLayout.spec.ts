@@ -21,7 +21,10 @@ import {
   SKILL_DIR_CANDIDATES,
   type ResolvedConfig,
 } from '../../../../mcp/src/config';
-import { SkillIndex } from '../../../../mcp/src/services/SkillIndex';
+import {
+  isKiroSkillsDir,
+  SkillIndex,
+} from '../../../../mcp/src/services/SkillIndex';
 import { loadPolicyView } from '../../../../mcp/src/services/PolicyIndex';
 import { SessionTracker } from '../../../../mcp/src/services/SessionTracker';
 import {
@@ -297,6 +300,17 @@ describe('MCP skill-dir discovery', () => {
       expect(SKILL_DIR_CANDIDATES, agent).toContain(
         AGENT_CAPABILITIES[agent].path,
       );
+    }
+  });
+
+  it('keeps every flat-layout agent path readable by MCP Kiro detection', () => {
+    const flatAgents = AGENTS.filter((agent) => isFlatSkillLayout(agent));
+    expect(flatAgents).toContain(Agent.Kiro);
+    for (const agent of flatAgents) {
+      expect(
+        isKiroSkillsDir(path.resolve('/consumer', AGENT_CAPABILITIES[agent].path)),
+        agent,
+      ).toBe(true);
     }
   });
 });

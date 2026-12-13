@@ -95,10 +95,11 @@ async function writeFlattenedSkill(
   metadata: {
     triggers: { files?: string[]; keywords?: string[]; exclude?: string[] };
   },
+  displayName = id,
 ): Promise<void> {
   const dir = path.join(skillsDir, packageName);
   await fs.ensureDir(dir);
-  const fm = `---\nname: ${id}\ndescription: ${id} description\nmetadata:\n  triggers:\n    files: ${JSON.stringify(metadata.triggers.files ?? [])}\n    keywords: ${JSON.stringify(metadata.triggers.keywords ?? [])}\n    exclude: ${JSON.stringify(metadata.triggers.exclude ?? [])}\n---\n# ${id}\nbody`;
+  const fm = `---\nname: ${displayName}\ndescription: ${id} description\nmetadata:\n  triggers:\n    files: ${JSON.stringify(metadata.triggers.files ?? [])}\n    keywords: ${JSON.stringify(metadata.triggers.keywords ?? [])}\n    exclude: ${JSON.stringify(metadata.triggers.exclude ?? [])}\n---\n# ${id}\nbody`;
   await fs.writeFile(path.join(dir, "SKILL.md"), fm);
 }
 
@@ -298,6 +299,45 @@ describe("SkillIndex", () => {
     expect(
       kiroIndex.matchFiles(["src/app.ts"]).map((match) => match.skill.id),
     ).toContain("typescript-language");
+    expect(
+      kiroIndex.matchFiles(["src/App.tsx"]).map((match) => match.skill.id),
+    ).toContain("react-native-architecture");
+    expect(
+      (await kiroIndex.matchFilesForProject(["src/app.ts"], root)).map(
+        (match) => match.skill.id,
+      ),
+    ).toContain("typescript-language");
+    await fs.remove(root);
+  });
+
+  it("reads Kiro's flattened packages from display names when no category list exists", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-mcp-kiro-"));
+    const skills = path.join(root, ".kiro", "skills");
+    await fs.ensureDir(skills);
+    await writeFlattenedSkill(
+      skills,
+      "typescript-typescript-language",
+      "typescript-language",
+      { triggers: { files: ["**/*.ts"], keywords: [] } },
+      "Typescript - typescript-language",
+    );
+    await writeFlattenedSkill(
+      skills,
+      "react-native-react-native-architecture",
+      "react-native-architecture",
+      { triggers: { files: ["**/*.tsx"], keywords: [] } },
+      "React-native - react-native-architecture",
+    );
+
+    const kiroIndex = new SkillIndex(skills);
+    await kiroIndex.load();
+
+    expect(kiroIndex.listCategories()).toEqual(["react-native", "typescript"]);
+    expect(
+      kiroIndex.findSkill("react-native", "react-native-architecture")?.path,
+    ).toBe(
+      path.join(skills, "react-native-react-native-architecture", "SKILL.md"),
+    );
     expect(
       kiroIndex.matchFiles(["src/App.tsx"]).map((match) => match.skill.id),
     ).toContain("react-native-architecture");
