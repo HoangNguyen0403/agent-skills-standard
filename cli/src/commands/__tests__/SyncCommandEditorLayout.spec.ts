@@ -16,7 +16,11 @@ import {
   skillPackagePath,
 } from '../../services/SkillSyncService';
 import { SyncService } from '../../services/SyncService';
-import { resolveConfig, type ResolvedConfig } from '../../../../mcp/src/config';
+import {
+  resolveConfig,
+  SKILL_DIR_CANDIDATES,
+  type ResolvedConfig,
+} from '../../../../mcp/src/config';
 import { SkillIndex } from '../../../../mcp/src/services/SkillIndex';
 import { loadPolicyView } from '../../../../mcp/src/services/PolicyIndex';
 import { SessionTracker } from '../../../../mcp/src/services/SessionTracker';
@@ -287,6 +291,16 @@ async function runConsumerSync(
  * each provider definition declares, and that the MCP index scanner reads the
  * same installation. They do not launch an editor or prove live discovery.
  */
+describe('MCP skill-dir discovery', () => {
+  it('covers every CLI agent skill path without reordering existing candidates', () => {
+    for (const agent of AGENTS) {
+      expect(SKILL_DIR_CANDIDATES, agent).toContain(
+        AGENT_CAPABILITIES[agent].path,
+      );
+    }
+  });
+});
+
 describe.each(AGENTS)(
   'installation check (sync layout, not live editor discovery): %s',
   (agent) => {
@@ -446,49 +460,37 @@ describe.each(AGENTS)(
       }
     });
 
-    const mcpMismatch: Partial<Record<Agent, string>> = {
-      [Agent.Copilot]:
-        'resolveConfig SKILL_DIR_CANDIDATES omits .github/skills',
-      [Agent.OpenCode]:
-        'resolveConfig SKILL_DIR_CANDIDATES omits .opencode/skills',
-      [Agent.Kiro]:
-        'Kiro installs flattened <category>-<skill>/ packages, and transformSkillForKiro drops metadata.triggers (SkillSyncService.ts:585), so SkillIndex cannot map or route them',
-    };
-    const reason = mcpMismatch[agent];
-    const verifyMcp = reason ? it.fails : it;
-    verifyMcp(
-      `serves the installed TypeScript skill through MCP load_skills_for_files${
-        reason ? ` (known gap: ${reason})` : ''
-      }`,
-      async () => {
-        const resolved = await resolveConsumer();
-        if (agent === Agent.Copilot || agent === Agent.OpenCode) {
-          expect(resolved.setup.kind).toBe('no-skills-dir');
-          expect(resolved.skillsDir).toBe(path.join(tempDir, def.path));
-        }
-        expect(resolved.setup, reason).toEqual({ kind: 'ready' });
-        if (!resolved.skillsDir) throw new Error('skills directory unresolved');
-        expect(await fs.realpath(resolved.skillsDir)).toBe(
-          await fs.realpath(path.join(tempDir, def.path)),
-        );
-        const index = new SkillIndex(resolved.skillsDir, resolved.metadataPath);
-        await index.load();
-        if (agent === Agent.Kiro) expect(index.isEmpty()).toBe(true);
-        const context: ToolContext = {
-          projectRoot: resolved.projectRoot,
-          index,
-          tracker: new SessionTracker(),
-          setup: resolved.setup,
-          policy: loadPolicyView(resolved.projectRoot),
-        };
-        const output = rendered(
-          await loadSkillsForFiles({ files: ['src/app.ts'] }, context),
-        );
-        expect(output).toContain(
-          `<!-- skill: ${TYPESCRIPT_CATEGORY}/${TYPESCRIPT_SKILL}`,
-        );
-      },
-    );
+    it('serves the installed TypeScript skill through MCP load_skills_for_files', async () => {
+      const resolved = await resolveConsumer();
+      // Regression guard for the old Copilot/OpenCode "no-skills-dir" symptom.
+      expect(resolved.setup).toEqual({ kind: 'ready' });
+      if (!resolved.skillsDir) throw new Error('skills directory unresolved');
+      expect(await fs.realpath(resolved.skillsDir)).toBe(
+        await fs.realpath(path.join(tempDir, def.path)),
+      );
+      const index = new SkillIndex(
+        resolved.skillsDir,
+        resolved.metadataPath,
+        undefined,
+        resolved.categories,
+      );
+      await index.load();
+      // Regression guard for the old empty Kiro index.
+      expect(index.isEmpty()).toBe(false);
+      const context: ToolContext = {
+        projectRoot: resolved.projectRoot,
+        index,
+        tracker: new SessionTracker(),
+        setup: resolved.setup,
+        policy: loadPolicyView(resolved.projectRoot),
+      };
+      const output = rendered(
+        await loadSkillsForFiles({ files: ['src/app.ts'] }, context),
+      );
+      expect(output).toContain(
+        `<!-- skill: ${TYPESCRIPT_CATEGORY}/${TYPESCRIPT_SKILL}`,
+      );
+    });
   },
 );
 

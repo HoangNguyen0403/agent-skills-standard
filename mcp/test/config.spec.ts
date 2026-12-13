@@ -2,7 +2,9 @@ import fs from "fs-extra";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveConfig } from "../src/config";
+import { AGENT_CAPABILITIES } from "../../cli/src/capabilities/agentCapabilities";
+import { Agent } from "../../cli/src/constants/enums";
+import { resolveConfig, SKILL_DIR_CANDIDATES } from "../src/config";
 
 describe("resolveConfig — SKILLS_PROJECT_ROOT validation", () => {
   let tmpDir: string;
@@ -61,5 +63,39 @@ describe("resolveConfig — SKILLS_PROJECT_ROOT validation", () => {
     const config = await resolveConfig();
     expect(config.setup.kind).not.toBe("invalid-root");
     expect(config.projectRoot).toBe(path.resolve(tmpDir));
+  });
+
+  it("keeps legacy search order and covers every CLI agent skill path", () => {
+    const legacyCandidates = [
+      "skills",
+      ".agents/skills",
+      ".claude/skills",
+      ".cursor/skills",
+      ".codex/skills",
+      ".gemini/skills",
+      ".kiro/skills",
+      ".windsurf/skills",
+      ".continue/skills",
+      ".antigravity/skills",
+      ".trae/skills",
+      ".roo/skills",
+    ];
+    expect(SKILL_DIR_CANDIDATES.slice(0, legacyCandidates.length)).toEqual(
+      legacyCandidates,
+    );
+    for (const agent of Object.values(Agent)) {
+      expect(SKILL_DIR_CANDIDATES, agent).toContain(
+        AGENT_CAPABILITIES[agent].path,
+      );
+    }
+  });
+
+  it("reads configured categories from .skillsrc", async () => {
+    await fs.writeJson(path.join(tmpDir, ".skillsrc"), {
+      skills: { typescript: { ref: "typescript-v1" }, common: {} },
+    });
+    process.env.SKILLS_PROJECT_ROOT = tmpDir;
+    const config = await resolveConfig();
+    expect(config.categories).toEqual(["typescript", "common"]);
   });
 });

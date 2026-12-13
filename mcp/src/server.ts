@@ -238,7 +238,12 @@ export async function buildServer(
     hostEnv?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<McpServer> {
-  const index = new SkillIndex(config.skillsDir, config.metadataPath);
+  const index = new SkillIndex(
+    config.skillsDir,
+    config.metadataPath,
+    undefined,
+    config.categories,
+  );
   await index.load();
   const tracker = options.tracker ?? new SessionTracker();
   const policy = loadPolicyView(config.projectRoot);

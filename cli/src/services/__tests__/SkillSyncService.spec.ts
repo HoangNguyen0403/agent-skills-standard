@@ -1355,7 +1355,7 @@ describe('SkillSyncService', () => {
       expect(res).toContain('description:');
     });
 
-    it('should preserve Kiro metadata except routing triggers', () => {
+    it('should preserve Kiro metadata including routing triggers', () => {
       const content = [
         '---',
         'name: My skill',
@@ -1377,7 +1377,8 @@ describe('SkillSyncService', () => {
       expect(res).toContain('risk_tier: L2');
       expect(res).toContain('metadata:');
       expect(res).toContain('upstream:');
-      expect(res).not.toContain('triggers:');
+      expect(res).toContain('triggers:');
+      expect(res).toContain('foo');
     });
 
     it('does not let a crafted description inject a new frontmatter key', () => {
