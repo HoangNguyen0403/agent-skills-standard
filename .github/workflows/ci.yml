@@ -140,10 +140,26 @@ jobs:
           node-version: "22.x"
       - name: Install pnpm
         uses: pnpm/action-setup@v6
-      - name: Install CLI workspace dependencies
-        run: pnpm install --frozen-lockfile --filter ./cli...
+      - name: Install CLI and MCP workspace dependencies
+        run: pnpm install --frozen-lockfile --filter ./cli... --filter ./mcp...
       - name: Run MCP command and service tests
         run: pnpm --filter ./cli exec vitest run src/commands/__tests__/McpCommand.spec.ts src/services/__tests__/McpConfigService.spec.ts
+      # Routing lock/manifest paths are platform-sensitive (symlinks, FIFOs,
+      # signal delivery), so exercise them on all three operating systems.
+      # POSIX-only cases skip themselves on Windows instead of failing.
+      - name: Run routing manifest and lock tests
+        run: >-
+          pnpm --filter ./cli exec vitest run
+          src/commands/__tests__/SyncCommandUpdateResolution.spec.ts
+          src/commands/__tests__/SyncCommand.spec.ts
+          src/services/__tests__/SyncInstallLifecycle.spec.ts
+          src/services/__tests__/SkillSelectionApplyService.spec.ts
+          src/services/__tests__/SyncService.spec.ts
+          src/services/install/__tests__/BackupService.spec.ts
+          src/services/install/__tests__/UninstallService.spec.ts
+          src/commands/__tests__/SkillsCommand.spec.ts
+      - name: Run MCP routing status tests
+        run: pnpm --filter ./mcp exec vitest run test/skill-delivery.spec.ts
 
   native-ingress:
     name: Native ingress build and assembly

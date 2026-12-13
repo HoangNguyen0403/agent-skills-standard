@@ -787,7 +787,13 @@ export class SkillsCommand {
     console.log(pc.red('\n⚠️  The skill selection did not finish.'));
     console.log(
       pc.red(
-        `  Failed while ${result.stage === 'saving' ? 'saving .skillsrc' : 'installing skill files'}.`,
+        `  Failed while ${
+          result.stage === 'saving'
+            ? 'saving .skillsrc'
+            : result.stage === 'locking'
+              ? 'starting: another skill install holds the routing lock'
+              : 'installing skill files'
+        }.`,
       ),
     );
     console.log(
