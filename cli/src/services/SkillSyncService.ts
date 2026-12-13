@@ -23,6 +23,22 @@ import { InstallWriter, PassthroughWriter } from './install/OwnershipWriter';
 import { ManifestVerifier } from './install/ManifestVerifier';
 import { assertNoSymlinksUnderRoot } from './install/safePath';
 
+/** Hosts whose installed packages are flattened to `<category>-<skill>/`. */
+export function isFlatSkillLayout(agentId: string): boolean {
+  return agentId === Agent.Kiro;
+}
+
+export function skillPackagePath(
+  basePath: string,
+  category: string,
+  skill: string,
+  agentId: string,
+): string {
+  return isFlatSkillLayout(agentId)
+    ? path.join(basePath, `${category}-${skill}`)
+    : path.join(basePath, category, skill);
+}
+
 const GIT_BLOB_SHA1_RE = /^[0-9a-f]{40}$/;
 const ATTRIBUTION_FAMILY_RE = /^(LICENSE|NOTICE)(?:\.(?:md|txt))?$/i;
 
@@ -307,9 +323,12 @@ export class SkillSyncService {
     rootDir: string = basePath,
   ): Promise<WrittenAttributionBinding[]> {
     const isKiro = agentId === Agent.Kiro;
-    const skillPath = isKiro
-      ? path.join(basePath, `${skill.category}-${skill.skill}`)
-      : path.join(basePath, skill.category, skill.skill);
+    const skillPath = skillPackagePath(
+      basePath,
+      skill.category,
+      skill.skill,
+      agentId,
+    );
     if (!this.isPathSafe(skillPath, basePath)) {
       console.log(
         pc.red(

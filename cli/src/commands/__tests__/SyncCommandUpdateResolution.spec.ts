@@ -6,7 +6,6 @@ import * as yaml from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../constants';
 import type { SkillConfig } from '../../models/config';
-import { GitHubTreeItem } from '../../models/types';
 import { ConfigService } from '../../services/ConfigService';
 import { DetectionService } from '../../services/DetectionService';
 import {

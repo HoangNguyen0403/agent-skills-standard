@@ -11,6 +11,10 @@ import type { SkillConfig } from '../../models/config';
 import { ConfigService } from '../../services/ConfigService';
 import { DetectionService } from '../../services/DetectionService';
 import { GithubService } from '../../services/GithubService';
+import {
+  isFlatSkillLayout,
+  skillPackagePath,
+} from '../../services/SkillSyncService';
 import { SyncService } from '../../services/SyncService';
 import { resolveConfig, type ResolvedConfig } from '../../../../mcp/src/config';
 import { SkillIndex } from '../../../../mcp/src/services/SkillIndex';
@@ -29,7 +33,7 @@ const TYPESCRIPT_SKILL = 'typescript-language';
 const COMMON_CATEGORY = 'common';
 const COMMON_SKILL = 'common-alpha';
 const WORKFLOW_NAME = 'custom-flow';
-const SPECIALIST_NAME = 'reviewer';
+const SPECIALIST_NAME = 'specialist-reviewer';
 
 const TYPESCRIPT_REF = 'typescript-v1.0.0';
 const COMMON_REF = 'common-v1.0.0';
@@ -87,7 +91,7 @@ const workflowMarkdown = (body: string): string =>
 const specialistMarkdown = (body: string): string =>
   [
     '---',
-    `name: specialist-${SPECIALIST_NAME}`,
+    `name: ${SPECIALIST_NAME}`,
     'description: installation-check specialist fixture',
     '---',
     '',
@@ -155,18 +159,15 @@ function writeConfig(directory: string, agents: Agent[]): Promise<void> {
   );
 }
 
-/**
- * Kiro receives flattened `<category>-<skill>/` packages; every other host
- * receives the nested `<category>/<skill>/` layout.
- */
 function skillBodyPath(
   def: AgentDefinition,
   category: string,
   skill: string,
 ): string {
-  return def.id === Agent.Kiro
-    ? path.join(def.path, `${category}-${skill}`, 'SKILL.md')
-    : path.join(def.path, category, skill, 'SKILL.md');
+  return path.join(
+    skillPackagePath(def.path, category, skill, def.id),
+    'SKILL.md',
+  );
 }
 
 function workflowOutputPath(def: AgentDefinition, name: string): string | null {
@@ -226,6 +227,59 @@ async function resolveConsumer(): Promise<ResolvedConfig> {
       process.env.SKILLS_PROJECT_ROOT = inherited;
     }
   }
+}
+
+interface ConsumerSyncFixture {
+  tempDir: string;
+  outcome: SyncOutcome;
+  restore: () => Promise<void>;
+}
+
+async function runConsumerSync(
+  agents: Agent[],
+  prefix: string,
+): Promise<ConsumerSyncFixture> {
+  const originalCwd = process.cwd();
+  const originalHome = process.env.HOME;
+  const originalUserProfile = process.env.USERPROFILE;
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  process.chdir(tempDir);
+  process.env.HOME = tempDir;
+  process.env.USERPROFILE = tempDir;
+  const transport = new FakeRegistryTransport();
+  transport.metadata = METADATA;
+  publishRegistry(transport);
+  await writeConfig(tempDir, agents);
+  for (const agent of agents) {
+    await fs.ensureDir(
+      path.join(tempDir, AGENT_CAPABILITIES[agent].detectionFiles[0]),
+    );
+  }
+  await fs.outputFile(
+    path.join(tempDir, 'AGENTS.md'),
+    '# Consumer\n\n<!-- SKILLS_INDEX_START -->\n\n<!-- SKILLS_INDEX_END -->\n',
+  );
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const command = new SyncCommand(
+    new ConfigService(),
+    new DetectionService(),
+    new SyncService(transport as unknown as GithubService),
+  );
+  const outcome = await command.run({ yes: true });
+  return {
+    tempDir,
+    outcome,
+    restore: async () => {
+      process.chdir(originalCwd);
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      await fs.remove(tempDir);
+      vi.restoreAllMocks();
+    },
+  };
 }
 
 /**
@@ -297,13 +351,14 @@ describe.each(AGENTS)(
         );
       }
 
-      const expectedEntries = new Set([TYPESCRIPT_CATEGORY, COMMON_CATEGORY]);
-      if (def.id === Agent.Kiro) {
-        expectedEntries.clear();
+      const expectedEntries = new Set<string>();
+      if (isFlatSkillLayout(def.id)) {
         expectedEntries.add(`${TYPESCRIPT_CATEGORY}-${TYPESCRIPT_SKILL}`);
         expectedEntries.add(`${COMMON_CATEGORY}-${COMMON_SKILL}`);
-      } else if (def.workflowFormat === 'skill') {
-        expectedEntries.add(WORKFLOW_NAME);
+      } else {
+        expectedEntries.add(TYPESCRIPT_CATEGORY);
+        expectedEntries.add(COMMON_CATEGORY);
+        if (def.workflowFormat === 'skill') expectedEntries.add(WORKFLOW_NAME);
       }
       expect((await fs.readdir(path.join(tempDir, def.path))).sort()).toEqual(
         [...expectedEntries].sort(),
@@ -320,11 +375,11 @@ describe.each(AGENTS)(
 
     it('writes the category index or router that this layout supports', async () => {
       const router = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
-      if (def.id === Agent.Kiro) {
-        // Flattened `<category>-<skill>/` packages are invisible to the
-        // category-index generator, which reads `<category>/<skill>/SKILL.md`.
-        // The capability record declares no Kiro index, so a router pointing
-        // at nested indexes would be wrong.
+      if (isFlatSkillLayout(def.id)) {
+        // The flattened layout has no `<category>/` directories. The
+        // category-index generator only reads `<category>/<skill>/SKILL.md`
+        // (SyncService.ts:1525), so a router pointing at nested indexes would
+        // be broken here.
         for (const category of [TYPESCRIPT_CATEGORY, COMMON_CATEGORY]) {
           expect(
             await fs.pathExists(
@@ -397,7 +452,7 @@ describe.each(AGENTS)(
       [Agent.OpenCode]:
         'resolveConfig SKILL_DIR_CANDIDATES omits .opencode/skills',
       [Agent.Kiro]:
-        'SkillIndex scans <category>/<skill>/SKILL.md but Kiro installs flattened <category>-<skill>/SKILL.md',
+        'Kiro installs flattened <category>-<skill>/ packages, and transformSkillForKiro drops metadata.triggers (SkillSyncService.ts:585), so SkillIndex cannot map or route them',
     };
     const reason = mcpMismatch[agent];
     const verifyMcp = reason ? it.fails : it;
@@ -407,13 +462,18 @@ describe.each(AGENTS)(
       }`,
       async () => {
         const resolved = await resolveConsumer();
+        if (agent === Agent.Copilot || agent === Agent.OpenCode) {
+          expect(resolved.setup.kind).toBe('no-skills-dir');
+          expect(resolved.skillsDir).toBe(path.join(tempDir, def.path));
+        }
         expect(resolved.setup, reason).toEqual({ kind: 'ready' });
         if (!resolved.skillsDir) throw new Error('skills directory unresolved');
         expect(await fs.realpath(resolved.skillsDir)).toBe(
           await fs.realpath(path.join(tempDir, def.path)),
         );
-        const index = new SkillIndex(resolved.skillsDir);
+        const index = new SkillIndex(resolved.skillsDir, resolved.metadataPath);
         await index.load();
+        if (agent === Agent.Kiro) expect(index.isEmpty()).toBe(true);
         const context: ToolContext = {
           projectRoot: resolved.projectRoot,
           index,
@@ -552,4 +612,76 @@ describe('two-agent installation check: Claude + Kiro', () => {
       ).toBe(false);
     },
   );
+});
+
+describe('two-agent installation check: Kiro + Claude (Kiro first)', () => {
+  let pair: ConsumerSyncFixture;
+
+  beforeAll(async () => {
+    pair = await runConsumerSync(
+      [Agent.Kiro, Agent.Claude],
+      'ags-editor-kiro-first-',
+    );
+  });
+
+  afterAll(async () => {
+    await pair.restore();
+  });
+
+  it.fails(
+    'writes Claude category indexes and router rows when Kiro is listed first',
+    async () => {
+      const router = await fs.readFile(
+        path.join(pair.tempDir, 'AGENTS.md'),
+        'utf8',
+      );
+      expect(router).toContain(`<SKILLS>/${TYPESCRIPT_CATEGORY}/_INDEX.md`);
+      expect(
+        await fs.pathExists(
+          path.join(pair.tempDir, '.claude/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(true);
+    },
+  );
+});
+
+describe('two-agent installation check: Claude + Antigravity', () => {
+  let pair: ConsumerSyncFixture;
+
+  beforeAll(async () => {
+    pair = await runConsumerSync(
+      [Agent.Claude, Agent.Antigravity],
+      'ags-editor-candidate-order-',
+    );
+  });
+
+  afterAll(async () => {
+    await pair.restore();
+  });
+
+  it('serves MCP from the first matching candidate (.agents/skills) when both are installed', async () => {
+    expect(pair.outcome.status).toBe('success');
+    const resolved = await resolveConsumer();
+    expect(resolved.setup).toEqual({ kind: 'ready' });
+    expect(resolved.skillsDir).not.toBeNull();
+    expect(await fs.realpath(resolved.skillsDir!)).toBe(
+      await fs.realpath(path.join(pair.tempDir, '.agents/skills')),
+    );
+
+    const index = new SkillIndex(resolved.skillsDir, resolved.metadataPath);
+    await index.load();
+    const context: ToolContext = {
+      projectRoot: resolved.projectRoot,
+      index,
+      tracker: new SessionTracker(),
+      setup: resolved.setup,
+      policy: loadPolicyView(resolved.projectRoot),
+    };
+    const output = rendered(
+      await loadSkillsForFiles({ files: ['src/app.ts'] }, context),
+    );
+    expect(output).toContain(
+      `<!-- skill: ${TYPESCRIPT_CATEGORY}/${TYPESCRIPT_SKILL}`,
+    );
+  });
 });
