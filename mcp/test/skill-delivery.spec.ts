@@ -426,6 +426,34 @@ const repositorySkillsDir = fileURLToPath(
   new URL("../../skills", import.meta.url),
 );
 
+it.each([
+  ["golang", "golang/golang-language"],
+  ["metrics", "common/common-observability"],
+])("workload bounds skill delivery: returns the body for %s", async (keyword, id) => {
+  const tracker = new SessionTracker();
+  const { client, server } = await connectInMemory(
+    path.dirname(repositorySkillsDir),
+    tracker,
+  );
+  try {
+    const result = await client.callTool({
+      name: "load_skills_for_keywords",
+      arguments: { keywords: [keyword] },
+    });
+    const body = await fs.readFile(
+      path.join(repositorySkillsDir, id, "SKILL.md"),
+      "utf8",
+    );
+
+    expect(result.isError).not.toBe(true);
+    expect(textOf(result)).toContain(body.trim());
+    expect(tracker.loadedSkills()).toContain(id);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 async function makeCSharpConsumer(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-csharp-delivery-"));
   const skills = path.join(root, "skills");

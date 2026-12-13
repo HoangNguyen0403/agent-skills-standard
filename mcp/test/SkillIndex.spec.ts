@@ -254,6 +254,26 @@ describe("SkillIndex — repository trigger routing", () => {
     await registryIndex.load();
   });
 
+  it.each([
+    ["golang", "golang-language"],
+    ["metrics", "common-observability"],
+  ])("workload bounds routing: selects %s guidance", (keyword, expected) => {
+    const ids = registryIndex
+      .matchKeywords([keyword])
+      .map((match) => match.skill.id);
+
+    expect(ids).toContain(expected);
+  });
+
+  it("workload bounds routing: leaves unrelated UI work out", () => {
+    const ids = registryIndex
+      .matchKeywords(["react component"])
+      .map((match) => match.skill.id);
+
+    expect(ids).not.toContain("golang-language");
+    expect(ids).not.toContain("common-observability");
+  });
+
   it("does not route an operator profile query to unrelated framework skills", () => {
     const ids = registryIndex
       .matchKeywords(["operator profile"])

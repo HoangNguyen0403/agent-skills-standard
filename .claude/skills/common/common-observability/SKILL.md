@@ -37,6 +37,7 @@ See [implementation examples](references/implementation.md) for structured logge
 ## Metrics
 
 - **Required**: Request rate, Error rate, Latency histogram (p50/p95/p99), Saturation.
+- **Labels**: Use finite registered route templates plus one unmatched sentinel, allowlisted methods plus `OTHER`, and status classes plus a bounded fallback. Never label metrics with raw URLs/paths or request, user, order, or run IDs; each observed label combination creates a series, so bound combinations as well as each dimension.
 - **SLOs**: Alert on SLO burn rates, not raw threshold spikes.
 
 ## Instrumentation Workflow
@@ -44,7 +45,7 @@ See [implementation examples](references/implementation.md) for structured logge
 1. Define the operation and route-normalized span name before adding code.
 2. Propagate request/trace context across every async or service boundary.
 3. Log one structured event with correlation fields; redact secrets and request bodies.
-4. Add RED metrics with route-safe labels, then define an SLO and burn-rate alert.
+4. Add RED metrics with finite route-safe labels, then define an SLO and burn-rate alert.
 5. Exercise a success and failure path; confirm spans close and IDs join logs to traces.
 
 ## Anti-Patterns
