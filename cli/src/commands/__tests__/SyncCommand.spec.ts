@@ -1,3 +1,4 @@
+import path from 'node:path';
 import inquirer from 'inquirer';
 import {
   afterEach,
@@ -225,12 +226,14 @@ describe('SyncCommand', () => {
     it('force paths are passed to beginInstall', async () => {
       await command.run({ force: ['a/b.md', './c/d.md'] });
 
+      const snapshot = await mockConfigService.readSnapshot();
+      if (!snapshot) throw new Error('snapshot missing');
       expect(mockSyncService.beginInstall).toHaveBeenCalledWith(
         expect.anything(),
         {
           dryRun: false,
           force: ['a/b.md', './c/d.md'],
-          projectRoot: expect.any(String),
+          projectRoot: path.dirname(snapshot.sourcePath),
         },
       );
     });

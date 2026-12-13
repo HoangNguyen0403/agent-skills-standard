@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { CollectedSkill, RemoteMetadata } from '../models/types';
 import type { SkillConfig } from '../models/config';
 import type { ManifestEntry } from './LockfileService';
+import { ensureAgsGitignore } from './install/agsGitignore';
 
 export const ROUTING_MANIFEST_RELATIVE_PATH = '.ags/routing-manifest.json';
 export const ROUTING_SYNC_LOCK_RELATIVE_PATH = '.ags/routing-sync.lock';
@@ -57,22 +58,76 @@ export type RoutingManifestPublishResult =
         | 'body-provenance-mismatch'
         | 'body-overridden'
         | 'incomplete-body-bindings'
+        | 'incomplete-index-bindings'
         | 'index-provenance-mismatch';
     };
+
+async function describeLockHolder(lockPath: string): Promise<string> {
+  let holder: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(await fs.readFile(lockPath, 'utf8'));
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      holder = parsed as Record<string, unknown>;
+    }
+  } catch {
+    holder = null;
+  }
+  const pid = holder?.pid;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
+    return 'The holder process and start time are unknown.';
+  }
+  const startedAt =
+    typeof holder?.startedAt === 'string' ? holder.startedAt : 'unknown';
+  let liveness: string;
+  try {
+    process.kill(pid, 0);
+    liveness = 'still running';
+  } catch (error) {
+    liveness =
+      (error as NodeJS.ErrnoException).code === 'ESRCH'
+        ? 'no longer running'
+        : 'running (permission denied to signal it)';
+  }
+  return `Holder pid ${pid}, started ${startedAt}; that process is ${liveness} on this host.`;
+}
+
+const LOCK_SIGNAL_EXIT_CODES: Array<[NodeJS.Signals, number]> = [
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+];
+
+function registerLockSignalHandlers(
+  release: () => Promise<void>,
+): () => void {
+  const handlers = LOCK_SIGNAL_EXIT_CODES.map(([signal, code]) => {
+    const handler = async () => {
+      try {
+        await release();
+      } finally {
+        process.exit(code);
+      }
+    };
+    process.on(signal, handler);
+    return [signal, handler] as const;
+  });
+  return () => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  };
+}
 
 export async function acquireRoutingSyncLock(
   projectRoot: string,
 ): Promise<() => Promise<void>> {
-  const root = await fs.realpath(projectRoot);
+  const root = await fs.realpath.native(projectRoot);
   await assertNoDirectorySymlink(root);
-  const directory = path.join(root, '.ags');
-  await fs.ensureDir(directory);
+  await ensureAgsGitignore(root);
   await assertNoDirectorySymlink(root);
   const lockPath = path.join(root, ROUTING_SYNC_LOCK_RELATIVE_PATH);
-  const handle = await open(lockPath, 'wx', 0o600).catch((error: unknown) => {
+  const handle = await open(lockPath, 'wx', 0o600).catch(async (error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      const holder = await describeLockHolder(lockPath);
       throw new Error(
-        'A skill install is already in progress. If no ordinary `ags sync` or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.',
+        `A skill install is already in progress. ${holder} If no ordinary \`ags sync\` or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.`,
       );
     }
     throw error;
@@ -89,10 +144,21 @@ export async function acquireRoutingSyncLock(
     await fs.unlink(lockPath).catch(() => undefined);
     throw error;
   }
-  return async () => {
+
+  let released = false;
+  let unregisterSignals: () => void = () => {};
+  const release = async () => {
+    if (released) return;
+    released = true;
+    unregisterSignals();
+    await handle.close();
+    let epochError: unknown;
     try {
-      await handle.close();
       await bumpInstallEpoch(root);
+    } catch (error) {
+      epochError = error;
+    }
+    try {
       const current = await fs.lstat(lockPath);
       if (current.dev === identity.dev && current.ino === identity.ino) {
         await fs.unlink(lockPath);
@@ -100,7 +166,30 @@ export async function acquireRoutingSyncLock(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+    if (epochError) {
+      throw new Error(
+        `Released the routing lock, but the install epoch could not be advanced (${epochError instanceof Error ? epochError.message : String(epochError)}). This is a partial release; a concurrent reader may have missed the install.`,
+      );
+    }
   };
+  unregisterSignals = registerLockSignalHandlers(release);
+  return release;
+}
+
+/** Removes a previously published candidate after a refused publication. */
+export async function withdrawRoutingManifest(
+  projectRoot: string,
+): Promise<void> {
+  const root = await fs.realpath.native(projectRoot);
+  await assertNoDirectorySymlink(root);
+  const manifestPath = path.join(root, ROUTING_MANIFEST_RELATIVE_PATH);
+  try {
+    const current = await fs.lstat(manifestPath);
+    if (current.isSymbolicLink() || !current.isFile()) return;
+    await fs.remove(manifestPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
 }
 
 function sha256(bytes: string | Buffer): string {
@@ -142,6 +231,27 @@ async function readInstallEpoch(root: string): Promise<number> {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
+const RETRYABLE_RENAME_CODES: Record<string, true> = {
+  EPERM: true,
+  EBUSY: true,
+  EACCES: true,
+};
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (!RETRYABLE_RENAME_CODES[code] || attempt >= 4) throw error;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10 * (attempt + 1));
+      });
+    }
+  }
+}
+
 async function bumpInstallEpoch(root: string): Promise<void> {
   const epochPath = path.join(root, ROUTING_EPOCH_RELATIVE_PATH);
   const current = await readInstallEpoch(root);
@@ -151,7 +261,7 @@ async function bumpInstallEpoch(root: string): Promise<void> {
       flag: 'wx',
       mode: 0o600,
     });
-    await fs.rename(temporaryPath, epochPath);
+    await renameWithRetry(temporaryPath, epochPath);
   } finally {
     await fs.remove(temporaryPath);
   }
@@ -364,19 +474,67 @@ function skillSource(
  */
 const AGENT_SKILLS_LAYOUT: Record<
   string,
-  { skillsDir: string; flattenedBodies: boolean }
+  {
+    skillsDir: string;
+    flattenedBodies: boolean;
+    requiresCategoryIndices: boolean;
+  }
 > = {
-  cursor: { skillsDir: '.cursor/skills', flattenedBodies: false },
-  trae: { skillsDir: '.trae/skills', flattenedBodies: false },
-  claude: { skillsDir: '.claude/skills', flattenedBodies: false },
-  copilot: { skillsDir: '.github/skills', flattenedBodies: false },
-  antigravity: { skillsDir: '.agents/skills', flattenedBodies: false },
-  codex: { skillsDir: '.codex/skills', flattenedBodies: false },
-  opencode: { skillsDir: '.opencode/skills', flattenedBodies: false },
-  gemini: { skillsDir: '.gemini/skills', flattenedBodies: false },
-  roo: { skillsDir: '.roo/skills', flattenedBodies: false },
-  windsurf: { skillsDir: '.windsurf/skills', flattenedBodies: false },
-  kiro: { skillsDir: '.kiro/skills', flattenedBodies: true },
+  cursor: {
+    skillsDir: '.cursor/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  trae: {
+    skillsDir: '.trae/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  claude: {
+    skillsDir: '.claude/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  copilot: {
+    skillsDir: '.github/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  antigravity: {
+    skillsDir: '.agents/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  codex: {
+    skillsDir: '.codex/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  opencode: {
+    skillsDir: '.opencode/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  gemini: {
+    skillsDir: '.gemini/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  roo: {
+    skillsDir: '.roo/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  windsurf: {
+    skillsDir: '.windsurf/skills',
+    flattenedBodies: false,
+    requiresCategoryIndices: true,
+  },
+  kiro: {
+    skillsDir: '.kiro/skills',
+    flattenedBodies: true,
+    requiresCategoryIndices: false,
+  },
 };
 
 function expectedBodyPath(
@@ -407,12 +565,15 @@ export async function publishRoutingManifest(args: {
   /** Index paths (project-relative) this install actually generated or emptied. */
   writtenIndexPaths: string[];
 }): Promise<RoutingManifestPublishResult> {
-  const root = await fs.realpath(args.projectRoot);
+  const root = await fs.realpath.native(args.projectRoot);
   await assertNoDirectorySymlink(root);
   const writtenIndexPaths = new Set(args.writtenIndexPaths);
   const targetAgents = [...new Set(args.targetAgents)].sort(compareText);
   if (targetAgents.length === 0) {
     return { status: 'refused', reason: 'empty-target-set' };
+  }
+  if (targetAgents.some((agent) => !AGENT_SKILLS_LAYOUT[agent])) {
+    return { status: 'refused', reason: 'binding-path-invalid' };
   }
   const effectiveConfig = {
     registry: args.config.registry,
@@ -550,6 +711,7 @@ export async function publishRoutingManifest(args: {
     ...selectedSkills.map((skill) => skill.category),
   ]);
   const indices: RoutingManifestIndex[] = [];
+  const observedIndexBindings = new Set<string>();
   for (const [relative, entry] of Object.entries(args.entries).sort(
     ([left], [right]) => compareText(left, right),
   )) {
@@ -577,12 +739,22 @@ export async function publishRoutingManifest(args: {
     if (sha256(bytes) !== entry.sha256) {
       return { status: 'refused', reason: 'index-provenance-mismatch' };
     }
+    observedIndexBindings.add(`${entry.agent}\u0000${category}`);
     indices.push({
       agent: entry.agent,
       category,
       path: relative,
       sha256: sha256(bytes),
     });
+  }
+
+  for (const agent of targetAgents) {
+    if (!AGENT_SKILLS_LAYOUT[agent].requiresCategoryIndices) continue;
+    for (const category of selectedCategories) {
+      if (!observedIndexBindings.has(`${agent}\u0000${category}`)) {
+        return { status: 'refused', reason: 'incomplete-index-bindings' };
+      }
+    }
   }
 
   const routing: RemoteMetadata = {

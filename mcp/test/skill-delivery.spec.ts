@@ -739,6 +739,7 @@ async function runSyncedConsumer(
       dryRun: false,
       force: [],
       scope: "skills",
+      projectRoot: root,
     });
     await sync.writeSkills(collected, config);
     await sync.completeInstall(config, {

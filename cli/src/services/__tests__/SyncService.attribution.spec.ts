@@ -105,7 +105,11 @@ describe('SyncService attribution retention', () => {
     cfg: SkillConfig,
     completedSkillCategories: string[],
   ): Promise<AttributionCatalog | undefined> {
-    await syncService.beginInstall(cfg, { dryRun: false, force: [] });
+    await syncService.beginInstall(cfg, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await syncService.completeInstall(cfg, {
       skills: [],
       workflows: [],

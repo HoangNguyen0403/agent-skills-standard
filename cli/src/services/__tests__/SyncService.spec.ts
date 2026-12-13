@@ -30,6 +30,13 @@ vi.mock('../WorkflowSyncService');
 vi.mock('../LockfileService');
 vi.mock('../utils/MarkdownUtils');
 vi.mock('../ConfigService');
+vi.mock('../RoutingManifestService', () => ({
+  acquireRoutingSyncLock: vi.fn(async () => async () => {}),
+  publishRoutingManifest: vi.fn(async () => ({
+    status: 'refused',
+    reason: 'empty-target-set',
+  })),
+}));
 
 // ---------- typed mock helpers (no `any`) ----------
 
@@ -1249,7 +1256,11 @@ describe('SyncService', () => {
       });
 
       await syncService.resolvePins(config);
-      await syncService.beginInstall(config, { dryRun: false, force: [] });
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: process.cwd(),
+      });
       await syncService.completeInstall(config, {
         skills: [],
         workflows: [],
@@ -1299,7 +1310,11 @@ describe('SyncService', () => {
           await refreshFinished;
         });
 
-      await syncService.beginInstall(config, { dryRun: false, force: [] });
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: process.cwd(),
+      });
       const completion = syncService.completeInstall(config, {
         skills: [],
         workflows: [],
@@ -1787,7 +1802,11 @@ describe('SyncService', () => {
       });
 
       const config = makeConfig({ prune: true, skills: { common: {} } });
-      await syncService.beginInstall(config, { dryRun: false, force: [] });
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: process.cwd(),
+      });
       const plan = await syncService.completeInstall(config, {
         skills: [],
         workflows: [],
@@ -1829,7 +1848,11 @@ describe('SyncService', () => {
         migratedFromV1: false,
       });
       const config = makeConfig({ prune: false });
-      await syncService.beginInstall(config, { dryRun: false, force: [] });
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: process.cwd(),
+      });
       const plan = await syncService.completeInstall(config, {
         skills: [],
         workflows: [],
@@ -1877,7 +1900,11 @@ describe('SyncService', () => {
         registry: 'https://github.com/owner/repo',
         skills: { custom: { ref: 'feature-branch' } },
       });
-      await syncService.beginInstall(config, { dryRun: false, force: [] });
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: process.cwd(),
+      });
       await syncService.completeInstall(config, {
         skills: [],
         workflows: [],
@@ -2160,6 +2187,7 @@ describe('C# category opt-in sync (real filesystem)', () => {
           dryRun: false,
           force: [],
           scope: 'skills',
+          projectRoot: tempDir,
         });
         await sync.writeSkills(selected, config);
         await sync.completeInstall(config, {
@@ -2251,6 +2279,7 @@ describe('C# category opt-in sync (real filesystem)', () => {
           dryRun: false,
           force: [],
           scope: 'skills',
+          projectRoot: tempDir,
         });
         await sync.writeSkills(control, config);
         await sync.completeInstall(config, {
@@ -2315,6 +2344,7 @@ describe('C# category opt-in sync (real filesystem)', () => {
           dryRun: false,
           force: [],
           scope: 'skills',
+          projectRoot: tempDir,
         });
         await sync.writeSkills(selected, config);
         await sync.completeInstall(config, {

@@ -68,6 +68,7 @@ import {
 import {
   acquireRoutingSyncLock,
   publishRoutingManifest,
+  withdrawRoutingManifest,
 } from './RoutingManifestService';
 
 const defaultExec = (
@@ -531,7 +532,11 @@ export class SyncService {
       scope?: 'all' | 'skills';
       /** Pre-resolved skill commits held from a prepared selection. */
       resolvedRefs?: ResolvedRefs;
-      /** Root whose cooperating install writers must be serialized. */
+      /**
+       * Root whose cooperating install writers must be serialized. Without it
+       * a real install takes no routing lock and publishes no shadow manifest
+       * (for example the authoring-repo index generator).
+       */
       projectRoot?: string;
     },
   ): Promise<void> {
@@ -764,40 +769,72 @@ export class SyncService {
       );
       if (attribution) lock.attributionCatalog = attribution;
       await this.lockfileService.write(process.cwd(), lock);
-      if (
-        run.refreshIndices &&
-        this.routingIndicesReady &&
-        this.routingIndicesMatch &&
-        (await fs.pathExists(
-          path.join(this.routingSyncProjectRoot ?? process.cwd(), '.skillsrc'),
-        ))
-      ) {
-        try {
-          const result = await publishRoutingManifest({
-            projectRoot: this.routingSyncProjectRoot ?? process.cwd(),
-            config,
-            entries,
-            skills: run.skills,
-            targetAgents: resolvedAgents,
-            routing: this.routingMetadata,
-            writtenIndexPaths: [...this.writtenIndexPaths],
-          });
-          if (result.status === 'refused') {
-            console.log(
-              pc.yellow(
-                `  ⚠️  Shadow routing candidate withheld: ${result.reason}.`,
-              ),
+      // Only an install that holds the routing lock may publish or withdraw a
+      // shadow manifest; unlocked writers leave routing state untouched.
+      const manifestRoot = this.routingSyncProjectRoot;
+      if (run.refreshIndices && manifestRoot) {
+        if (
+          this.routingIndicesReady &&
+          this.routingIndicesMatch &&
+          (await fs.pathExists(path.join(manifestRoot, '.skillsrc')))
+        ) {
+          try {
+            const result = await publishRoutingManifest({
+              projectRoot: manifestRoot,
+              config,
+              entries,
+              skills: run.skills,
+              targetAgents: resolvedAgents,
+              routing: this.routingMetadata,
+              writtenIndexPaths: [...this.writtenIndexPaths],
+            });
+            if (result.status === 'refused') {
+              // A refused generation must not leave an older candidate that
+              // still reads valid for the changed project state.
+              await withdrawRoutingManifest(manifestRoot);
+              this.noteRoutingManifestSkipped(
+                `candidate refused (${result.reason}); previous candidate withdrawn`,
+              );
+            }
+          } catch (error) {
+            await this.withdrawCandidate(manifestRoot);
+            this.noteRoutingManifestSkipped(
+              `publication failed (${error instanceof Error ? error.message : String(error)})`,
             );
           }
-        } catch (error) {
-          console.log(
-            pc.yellow(`  ⚠️  Shadow routing candidate withheld: ${error}`),
+        } else {
+          await this.withdrawCandidate(manifestRoot);
+          const legacyConfigPresent = await fs.pathExists(
+            path.join(manifestRoot, '.skillsrc.yaml'),
+          );
+          this.noteRoutingManifestSkipped(
+            legacyConfigPresent
+              ? 'legacy .skillsrc.yaml is in use'
+              : this.routingIndicesReady && this.routingIndicesMatch
+                ? 'the project has no .skillsrc at its root'
+                : 'generated indexes did not match the selected skill set',
           );
         }
       }
     }
     await this.releaseInstallLock();
     return plan;
+  }
+
+  private noteRoutingManifestSkipped(reason: string): void {
+    console.log(
+      pc.gray(`  ℹ️  Shadow routing manifest not written: ${reason}.`),
+    );
+  }
+
+  private async withdrawCandidate(manifestRoot: string): Promise<void> {
+    try {
+      await withdrawRoutingManifest(manifestRoot);
+    } catch (error) {
+      this.noteRoutingManifestSkipped(
+        `the previous candidate could not be withdrawn (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
   }
 
   /**
@@ -1696,10 +1733,19 @@ export class SyncService {
             agent: agentId,
           });
           this.writtenIndexPaths.add(toPosixRel(process.cwd(), indexMdPath));
-          if (
-            !this.dryRun &&
-            !(await fs.readFile(indexMdPath)).equals(Buffer.from(indexContent))
-          ) {
+          try {
+            if (
+              !this.dryRun &&
+              !(await fs.readFile(indexMdPath)).equals(
+                Buffer.from(indexContent),
+              )
+            ) {
+              generatedIndicesMatch = false;
+            }
+          } catch {
+            // A read-back failure is a routing mismatch, not a legacy index
+            // or router failure: mark the candidate unverifiable and let the
+            // rest of the install complete.
             generatedIndicesMatch = false;
           }
         }
@@ -1724,10 +1770,14 @@ export class SyncService {
             agent: agentId,
           });
           this.writtenIndexPaths.add(toPosixRel(process.cwd(), indexMdPath));
-          if (
-            !this.dryRun &&
-            !(await fs.readFile(indexMdPath)).equals(Buffer.alloc(0))
-          ) {
+          try {
+            if (
+              !this.dryRun &&
+              !(await fs.readFile(indexMdPath)).equals(Buffer.alloc(0))
+            ) {
+              generatedIndicesMatch = false;
+            }
+          } catch {
             generatedIndicesMatch = false;
           }
         }

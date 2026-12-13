@@ -26,7 +26,7 @@ export type SkillApplyResult =
   | { status: 'complete'; snapshot: ConfigSnapshot; plan: InstallPlan }
   | {
       status: 'incomplete';
-      stage: 'saving' | 'installing';
+      stage: 'saving' | 'installing' | 'locking';
       saved: boolean;
       snapshot: ConfigSnapshot;
       message: string;
@@ -126,12 +126,13 @@ export class SkillSelectionApplyService {
     try {
       await this.syncService.reserveRoutingInstall(projectRoot);
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
       return {
         status: 'incomplete',
-        stage: 'installing',
+        stage: 'locking',
         saved: false,
         snapshot: prepared.snapshot,
-        message: error instanceof Error ? error.message : String(error),
+        message: `Cannot start the skill installation: ${detail}`,
       };
     }
 

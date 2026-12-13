@@ -47,6 +47,7 @@ describe('SyncInstallLifecycle', () => {
     await syncService.beginInstall(config, {
       dryRun: Boolean(opts.dryRun),
       force: opts.force ?? [],
+      projectRoot: tempDir,
     });
     await syncService.writeSkills(skills, config);
     if (opts.workflows && opts.workflows.length > 0) {
@@ -206,7 +207,11 @@ describe('SyncInstallLifecycle', () => {
     const localMetadata = (await fs.readJson(
       path.resolve(originalCwd, '..', 'skills', 'metadata.json'),
     )) as RegistryMetadata;
-    await syncService.beginInstall(oldConfig, { dryRun: false, force: [] });
+    await syncService.beginInstall(oldConfig, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await syncService.writeSkills(retiredSkills, oldConfig);
     await syncService.completeInstall(oldConfig, {
       skills: retiredSkills,
@@ -248,6 +253,7 @@ describe('SyncInstallLifecycle', () => {
     await syncService.beginInstall(upgradedConfig, {
       dryRun: false,
       force: [],
+      projectRoot: tempDir,
     });
     await syncService.writeSkills(upgradedSkills, upgradedConfig);
     const plan = await syncService.completeInstall(upgradedConfig, {
@@ -331,6 +337,7 @@ describe('SyncInstallLifecycle', () => {
     await syncService.beginInstall(upgradedConfig, {
       dryRun: false,
       force: [],
+      projectRoot: tempDir,
     });
     await syncService.writeSkills(upgradedSkills, upgradedConfig);
     const noOpPlan = await syncService.completeInstall(upgradedConfig, {
@@ -535,7 +542,11 @@ describe('SyncInstallLifecycle', () => {
     const localMetadata = await loadLocalMetadata();
     const config = makeConfig();
     const seeded = indexableSkill();
-    await syncService.beginInstall(config, { dryRun: false, force: [] });
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await syncService.writeSkills([seeded], config);
     await syncService.completeInstall(config, {
       skills: [seeded],
@@ -550,7 +561,11 @@ describe('SyncInstallLifecycle', () => {
     const emptyConfig = makeConfig({
       skills: { typescript: { include: [] } },
     });
-    await syncService.beginInstall(emptyConfig, { dryRun: false, force: [] });
+    await syncService.beginInstall(emptyConfig, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await syncService.writeSkills([], emptyConfig);
     const plan = await syncService.completeInstall(emptyConfig, {
       skills: [],
@@ -577,7 +592,11 @@ describe('SyncInstallLifecycle', () => {
     await runSync(config, [skillFixture]);
     const lockBefore = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
 
-    await syncService.beginInstall(config, { dryRun: false, force: [] });
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await syncService.writeSkills([skillFixture], config);
     const plan = await syncService.completeInstall(config, {
       skills: [skillFixture],
@@ -629,6 +648,7 @@ describe('SyncInstallLifecycle', () => {
     await syncService.beginInstall(scopedConfig, {
       dryRun: false,
       force: [],
+      projectRoot: tempDir,
       scope: 'skills',
       resolvedRefs: {
         workflows: { ref: '', commit: null, pinned: false },
@@ -681,6 +701,7 @@ describe('SyncInstallLifecycle', () => {
     await syncService.beginInstall(config, {
       dryRun: false,
       force: [],
+      projectRoot: tempDir,
       scope: 'skills',
       resolvedRefs: {
         workflows: { ref: '', commit: null, pinned: false },
@@ -743,6 +764,7 @@ describe('SyncInstallLifecycle', () => {
     await syncService.beginInstall(scopedConfig, {
       dryRun: false,
       force: [],
+      projectRoot: tempDir,
       scope: 'skills',
       resolvedRefs: {
         workflows: { ref: '', commit: null, pinned: false },
@@ -846,5 +868,196 @@ describe('SyncInstallLifecycle', () => {
     expect(await fs.readFile(legacyConflictPath, 'utf8')).toBe(
       legacyConflictBytes,
     );
+  });
+
+  it('leaves routing state untouched for a real install without projectRoot', async () => {
+    const config = makeConfig();
+    await writeRoutingConfig(config);
+    await syncService.beginInstall(config, { dryRun: false, force: [] });
+    expect(
+      await fs.pathExists(path.join(tempDir, '.ags', 'routing-sync.lock')),
+    ).toBe(false);
+    await syncService.completeInstall(config, {
+      skills: [],
+      workflows: [],
+      specialistsOk: true,
+      refreshIndices: true,
+    });
+    expect(
+      await fs.pathExists(path.join(tempDir, '.ags', 'routing-manifest.json')),
+    ).toBe(false);
+    expect(
+      await fs.pathExists(path.join(tempDir, '.ags', 'routing-epoch')),
+    ).toBe(false);
+  });
+
+  async function writeRoutingConfig(
+    config: SkillConfig,
+    filename = '.skillsrc',
+  ): Promise<void> {
+    await fs.outputJson(path.join(tempDir, filename), {
+      registry: config.registry,
+      agents: config.agents,
+      skills: config.skills,
+      custom_overrides: [],
+    });
+  }
+
+  it('keeps legacy index output when a read-back comparison fails', async () => {
+    const localMetadata = await fs.readJson(
+      path.resolve(originalCwd, '..', 'skills', 'metadata.json'),
+    );
+    const config = makeConfig();
+    const skill = indexableSkill();
+    await writeRoutingConfig(config);
+    await fs.outputFile(
+      path.join(tempDir, 'AGENTS.md'),
+      '# Consumer\n\n<!-- SKILLS_INDEX_START -->\n\n<!-- SKILLS_INDEX_END -->\n',
+    );
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
+    await syncService.writeSkills([skill], config);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const readFile = fs.readFile.bind(fs);
+    vi.spyOn(fs, 'readFile').mockImplementation(((
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (String(target).endsWith('_INDEX.md')) {
+        return Promise.reject(new Error('read-back failed'));
+      }
+      return (
+        readFile as unknown as (...args: unknown[]) => Promise<unknown>
+      )(target, ...rest);
+    }) as never);
+
+    await expect(
+      syncService.completeInstall(config, {
+        skills: [skill],
+        workflows: [],
+        specialistsOk: true,
+        refreshIndices: true,
+        localMetadata,
+        completedSkillCategories: ['typescript'],
+      }),
+    ).resolves.toBeDefined();
+
+    const logged = log.mock.calls.map((args) => String(args[0]));
+    vi.restoreAllMocks();
+    expect(
+      await fs.readFile(
+        path.join(tempDir, '.claude/skills/typescript/_INDEX.md'),
+        'utf8',
+      ),
+    ).toContain('ts-core');
+    expect(await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8')).toContain(
+      '<SKILLS>/typescript/_INDEX.md',
+    );
+    expect(
+      logged.some((line) => line.match(/routing manifest not written/i)),
+    ).toBe(true);
+  });
+
+  it('withholds the candidate when publication throws', async () => {
+    const localMetadata = await fs.readJson(
+      path.resolve(originalCwd, '..', 'skills', 'metadata.json'),
+    );
+    const config = makeConfig();
+    const skill = indexableSkill();
+    await writeRoutingConfig(config);
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
+    await syncService.writeSkills([skill], config);
+    await fs.remove(
+      path.join(tempDir, '.claude/skills/typescript/ts-core/SKILL.md'),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(
+      syncService.completeInstall(config, {
+        skills: [skill],
+        workflows: [],
+        specialistsOk: true,
+        refreshIndices: true,
+        localMetadata,
+        completedSkillCategories: ['typescript'],
+      }),
+    ).resolves.toBeDefined();
+
+    expect(
+      log.mock.calls.some((args) =>
+        String(args[0]).match(/routing manifest not written.*publication failed/i),
+      ),
+    ).toBe(true);
+    expect(
+      await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
+    ).toBe(false);
+  });
+
+  it('notes a skipped candidate when no .skillsrc exists at the root', async () => {
+    const localMetadata = await fs.readJson(
+      path.resolve(originalCwd, '..', 'skills', 'metadata.json'),
+    );
+    const config = makeConfig();
+    const skill = indexableSkill();
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
+    await syncService.writeSkills([skill], config);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await syncService.completeInstall(config, {
+      skills: [skill],
+      workflows: [],
+      specialistsOk: true,
+      refreshIndices: true,
+      localMetadata,
+      completedSkillCategories: ['typescript'],
+    });
+
+    expect(
+      log.mock.calls.some((args) =>
+        String(args[0]).match(/routing manifest not written: the project has no \.skillsrc/i),
+      ),
+    ).toBe(true);
+  });
+
+  it('notes a skipped candidate for a legacy config filename', async () => {
+    const localMetadata = await fs.readJson(
+      path.resolve(originalCwd, '..', 'skills', 'metadata.json'),
+    );
+    const config = makeConfig();
+    const skill = indexableSkill();
+    await writeRoutingConfig(config, '.skillsrc.yaml');
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
+    await syncService.writeSkills([skill], config);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await syncService.completeInstall(config, {
+      skills: [skill],
+      workflows: [],
+      specialistsOk: true,
+      refreshIndices: true,
+      localMetadata,
+      completedSkillCategories: ['typescript'],
+    });
+
+    expect(
+      log.mock.calls.some((args) =>
+        String(args[0]).match(/routing manifest not written.*\.skillsrc\.yaml/i),
+      ),
+    ).toBe(true);
   });
 });

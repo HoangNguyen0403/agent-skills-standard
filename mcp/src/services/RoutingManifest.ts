@@ -458,7 +458,7 @@ export async function getRoutingStatus(
 ): Promise<RoutingStatus> {
   let root: string;
   try {
-    root = await fs.realpath(projectRoot);
+    root = await fs.realpath.native(projectRoot);
   } catch {
     return response("invalid", { reason: "project-root-unavailable" });
   }
