@@ -31,6 +31,7 @@ import { composeRuns } from "./compose";
 import { pruneV2Runs } from "./prune";
 import {
   codexExecArgs,
+  codexFailureError,
   EvalQuotaPausedError,
   evalWorkerConfig,
   executeMissingAnswers,
@@ -65,6 +66,78 @@ test("eval workers explicitly pin the approved model and reasoning effort", () =
     }),
     { model: "test-model", reasoningEffort: "low" },
   );
+});
+
+const EVAL_FIXTURES = path.join(
+  process.cwd(),
+  "scripts",
+  "evals",
+  "__fixtures__",
+);
+
+test("codex quota failures in stdout JSON become resumable quota pauses", () => {
+  const stdout = fs.readFileSync(
+    path.join(EVAL_FIXTURES, "codex-0.167.0-quota-error.jsonl"),
+    "utf8",
+  );
+  const error = codexFailureError(stdout, "");
+  assert.ok(error instanceof EvalQuotaPausedError);
+  assert.match(error.message, /try again at 2:17 AM/);
+});
+
+test("codex quota failures in stderr stay resumable", () => {
+  const error = codexFailureError(
+    "",
+    "You've hit your usage limit. try again at 3:00 PM.",
+  );
+  assert.ok(error instanceof EvalQuotaPausedError);
+  assert.match(error.message, /try again at 3:00 PM/);
+});
+
+test("a retryable rate-limit error before a fatal error is not a quota pause", () => {
+  const stdout = [
+    JSON.stringify({
+      type: "error",
+      message: "We hit a rate limit; retrying automatically...",
+    }),
+    JSON.stringify({
+      type: "turn.failed",
+      error: { message: "fatal: model not found" },
+    }),
+  ].join("\n");
+  const error = codexFailureError(stdout, "");
+  assert.equal(error instanceof EvalQuotaPausedError, false);
+  assert.match(error.message, /fatal: model not found/);
+  assert.doesNotMatch(error.message, /rate limit/i);
+});
+
+test("non-quota codex failures report the terminal stdout error once", () => {
+  const stdout = [
+    JSON.stringify({
+      type: "item.completed",
+      item: {
+        id: "item_0",
+        type: "agent_message",
+        text: "The usage limit policy is covered; try again at 2:17 AM.",
+      },
+    }),
+    JSON.stringify({
+      type: "error",
+      message: "stream disconnected before completion",
+    }),
+    JSON.stringify({
+      type: "turn.failed",
+      error: { message: "stream disconnected before completion" },
+    }),
+  ].join("\n");
+  const error = codexFailureError(stdout, "");
+  assert.equal(error instanceof EvalQuotaPausedError, false);
+  assert.equal(
+    error.message.match(/stream disconnected before completion/g)?.length,
+    1,
+    "duplicate error and turn.failed messages collapse to one detail line",
+  );
+  assert.doesNotMatch(error.message, /usage limit/i);
 });
 
 test("latest run reference resolves the newest completed run without copying its physical ID", async () => {
