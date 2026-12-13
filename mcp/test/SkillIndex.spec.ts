@@ -251,7 +251,7 @@ describe("SkillIndex — multi-dot file routing", () => {
         // Real metadata.json stores a documentation string here; the fixture
         // stores a route so a leaked `_comment` key is visible to the test.
         _comment: ["docs"],
-        ts: ["typescript"],
+        ts: ["typescript", "nestjs"],
         tsx: ["react"],
         "entity.ts": ["database"],
         "spec.ts": ["common"],
@@ -266,6 +266,9 @@ describe("SkillIndex — multi-dot file routing", () => {
     });
     await writeSkill(skills, "typescript", "typescript-language", {
       triggers: { files: ["**/*.ts"], keywords: [] },
+    });
+    await writeSkill(skills, "nestjs", "nestjs-testing", {
+      triggers: { files: ["**/*.spec.ts"], keywords: [] },
     });
     await writeSkill(skills, "react", "react-language", {
       triggers: { files: ["**/*.tsx"], keywords: [] },
@@ -302,16 +305,40 @@ describe("SkillIndex — multi-dot file routing", () => {
       .map((match) => match.skill.id)
       .sort();
 
-  it("routes a multi-dot suffix through its key instead of the bare extension", () => {
-    expect(ids("src/User.entity.ts")).toEqual(["database-entity"]);
+  it("adds the bare-extension categories after the multi-dot route", () => {
+    expect(ids("src/User.entity.ts")).toEqual([
+      "database-entity",
+      "typescript-language",
+    ]);
+  });
+
+  it("keeps framework guidance for compound spec files", () => {
+    expect(ids("src/users.service.spec.ts")).toEqual([
+      "common-tdd",
+      "nestjs-testing",
+      "typescript-language",
+    ]);
   });
 
   it("prefers the longest matching multi-dot key", () => {
-    expect(ids("src/user.spec.tsx")).toEqual(["react-testing-rtl"]);
+    expect(ids("src/user.spec.tsx")).toEqual([
+      "react-language",
+      "react-testing-rtl",
+    ]);
   });
 
   it("matches a file whose exact name is a routing key", () => {
-    expect(ids("entity.ts")).toEqual(["database-entity-exact"]);
+    expect(ids("entity.ts")).toEqual([
+      "database-entity-exact",
+      "typescript-language",
+    ]);
+  });
+
+  it("normalizes Windows separators before routing", () => {
+    expect(ids("src\\User.entity.ts")).toEqual([
+      "database-entity",
+      "typescript-language",
+    ]);
   });
 
   it("ignores the _comment documentation key", () => {

@@ -2012,6 +2012,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const plainPackage = await fileRouting('packages/plain-ts/src/config.ts');
       expect(plainPackage).toContain(TYPESCRIPT.key);
       expect(plainPackage).not.toContain(NESTJS.key);
+
+      const plainSpec = await fileRouting('packages/plain-ts/src/x.spec.ts');
+      expect(plainSpec).toContain(TYPESCRIPT.key);
+      expect(plainSpec.filter((key) => key.startsWith('nestjs/'))).toEqual([]);
     });
     it('publishes a deterministic shadow manifest from the installed selection', async () => {
       await writeWorkspacePackages(false);
@@ -2582,7 +2586,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       // generated router table: `entity.ts` selects database, not bare `ts`.
       const routed = await fileRoutingWithMetadata('src/User.entity.ts');
       expect(routed).toContain('database/database-migrations');
-      expect(routed).not.toContain('typescript/typescript-language');
+      expect(routed).toContain('typescript/typescript-language');
     });
 
     it('indexes spec files under common and routes them there in MCP', async () => {
@@ -2603,7 +2607,45 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       // MCP must route TDD through common and drop the bare-extension route.
       const routed = await fileRoutingWithMetadata('src/user.spec.ts');
       expect(routed).toContain('common/common-tdd');
-      expect(routed).not.toContain('typescript/typescript-language');
+      expect(routed).toContain('typescript/typescript-language');
+    });
+
+    it('keeps NestJS and common guidance for compound spec files', async () => {
+      await installFixture(['typescript', 'nestjs', 'common']);
+      await fs.outputFile(
+        path.join(tempDir, '.claude/skills/metadata.json'),
+        transport.metadata,
+      );
+
+      const routed = await fileRoutingWithMetadata('src/users.service.spec.ts');
+      expect(routed).toContain('nestjs/nestjs-testing');
+      expect(routed).toContain('common/common-tdd');
+      expect(routed).toContain('typescript/typescript-language');
+    });
+
+    it('keeps NestJS and database guidance for compound entity files', async () => {
+      await installFixture(['typescript', 'nestjs', 'database']);
+      await fs.outputFile(
+        path.join(tempDir, '.claude/skills/metadata.json'),
+        transport.metadata,
+      );
+
+      const routed = await fileRoutingWithMetadata('src/user.entity.ts');
+      expect(routed).toContain('nestjs/nestjs-database');
+      expect(routed).toContain('database/database-migrations');
+      expect(routed).toContain('typescript/typescript-language');
+    });
+
+    it('keeps Angular component guidance for compound component files', async () => {
+      await installFixture(['typescript', 'angular']);
+      await fs.outputFile(
+        path.join(tempDir, '.claude/skills/metadata.json'),
+        transport.metadata,
+      );
+
+      const routed = await fileRoutingWithMetadata('src/app.component.ts');
+      expect(routed).toContain('angular/angular-components');
+      expect(routed).toContain('typescript/typescript-language');
     });
 
     it('exposes explicit and metadata composites at their surfaces', async () => {

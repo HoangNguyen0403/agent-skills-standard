@@ -602,9 +602,10 @@ export class SkillIndex {
   }
 
   /**
-   * Resolve the categories for a file the way the generated router table does:
-   * the longest `file_routing` key that matches the file name owns the route,
-   * so `entity.ts` / `spec.ts` take precedence over the bare `ts` row.
+   * Resolve the categories for a file the way the generated router table reads:
+   * the longest matching `file_routing` key is listed first, then the bare
+   * extension row. Both rows apply to a compound name (`spec.ts` does not hide
+   * the framework skills that match `*.ts`); per-skill globs still filter.
    * Keys starting with `_` are suffix rules (`_test.go` → `*_test.go`); other
    * keys match the exact name or a `.<key>` suffix. `_comment` is never a
    * route. Falls back to the bare extension.
@@ -619,11 +620,13 @@ export class SkillIndex {
         : name === candidate || name.endsWith(`.${candidate}`);
       if (matches) key = candidate;
     }
-    if (key) return this.metadata.file_routing[key];
 
     const ext = path.extname(name).replace(/^\./, "");
-    if (!ext || ext === "_comment") return [];
-    return this.metadata.file_routing[ext] ?? [];
+    const compound =
+      key && key !== ext ? (this.metadata.file_routing[key] ?? []) : [];
+    const fallback =
+      !ext || ext === "_comment" ? [] : (this.metadata.file_routing[ext] ?? []);
+    return [...new Set([...compound, ...fallback])];
   }
 
   /**

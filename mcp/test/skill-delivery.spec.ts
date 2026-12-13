@@ -320,7 +320,7 @@ describe("required skill delivery through a shared server", () => {
       });
 
       expect(textOf(result)).toContain("# database-entity");
-      expect(textOf(result)).not.toContain("# typescript-language");
+      expect(textOf(result)).toContain("# typescript-language");
     } finally {
       await client.close();
       await server.close();
@@ -339,7 +339,7 @@ describe("required skill delivery through a shared server", () => {
       });
 
       expect(textOf(result)).toContain("# common-tdd");
-      expect(textOf(result)).not.toContain("# typescript-language");
+      expect(textOf(result)).toContain("# typescript-language");
     } finally {
       await client.close();
       await server.close();
