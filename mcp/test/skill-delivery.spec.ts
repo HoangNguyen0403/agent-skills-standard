@@ -75,9 +75,17 @@ async function makeFixture(): Promise<string> {
   const skills = path.join(root, "skills");
   await fs.ensureDir(skills);
   await fs.writeJson(path.join(skills, "metadata.json"), {
-    file_routing: { dart: ["flutter"] },
-    broad_globs: ["**/*.dart"],
-    base_language_skills: { flutter: LANGUAGE_ID },
+    file_routing: {
+      dart: ["flutter"],
+      ts: ["typescript"],
+      "entity.ts": ["database"],
+      "spec.ts": ["common"],
+    },
+    broad_globs: ["**/*.dart", "**/*.ts"],
+    base_language_skills: {
+      flutter: LANGUAGE_ID,
+      typescript: "typescript-language",
+    },
   });
   await writeSkill(
     root,
@@ -92,6 +100,27 @@ async function makeFixture(): Promise<string> {
     BLOC_ID,
     { files: ["**_bloc.dart"], keywords: ["bloc", "state"] },
     "revision-A",
+  );
+  await writeSkill(
+    root,
+    "typescript",
+    "typescript-language",
+    { files: ["**/*.ts"], keywords: [] },
+    "typescript-current",
+  );
+  await writeSkill(
+    root,
+    "database",
+    "database-entity",
+    { files: ["**/*.entity.ts"], keywords: [] },
+    "entity-current",
+  );
+  await writeSkill(
+    root,
+    "common",
+    "common-tdd",
+    { files: ["**/*.spec.ts"], keywords: [] },
+    "tdd-current",
   );
   await fs.writeFile(path.join(root, "AGENTS.md"), "# fixture\n");
   return root;
@@ -273,6 +302,44 @@ describe("required skill delivery through a shared server", () => {
 
       expect(textOf(second)).toContain("Revision marker: revision-B");
       expect(textOf(second)).not.toContain("Revision marker: revision-A");
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.remove(root);
+    }
+  });
+
+  it("routes entity files to database guidance instead of the bare extension", async () => {
+    const root = await makeFixture();
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const result = await client.callTool({
+        name: "load_skills_for_files",
+        arguments: { files: ["src/User.entity.ts"] },
+      });
+
+      expect(textOf(result)).toContain("# database-entity");
+      expect(textOf(result)).not.toContain("# typescript-language");
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.remove(root);
+    }
+  });
+
+  it("routes spec files to common guidance instead of the bare extension", async () => {
+    const root = await makeFixture();
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const result = await client.callTool({
+        name: "load_skills_for_files",
+        arguments: { files: ["src/user.spec.ts"] },
+      });
+
+      expect(textOf(result)).toContain("# common-tdd");
+      expect(textOf(result)).not.toContain("# typescript-language");
     } finally {
       await client.close();
       await server.close();

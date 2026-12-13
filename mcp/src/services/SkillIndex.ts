@@ -564,8 +564,7 @@ export class SkillIndex {
 
     for (const fileRaw of files) {
       const file = fileRaw.replace(/\\/g, "/");
-      const ext = path.extname(file).replace(/^\./, "");
-      const categories = this.metadata.file_routing[ext] ?? [];
+      const categories = this.routeCategories(file);
 
       for (const category of categories) {
         const categorySkills = this.listSkillsInCategory(category);
@@ -600,6 +599,31 @@ export class SkillIndex {
 
     const ranked = [...results].sort((a, b) => a.tier - b.tier);
     return [...ranked, ...this.expandComposites(results)];
+  }
+
+  /**
+   * Resolve the categories for a file the way the generated router table does:
+   * the longest `file_routing` key that matches the file name owns the route,
+   * so `entity.ts` / `spec.ts` take precedence over the bare `ts` row.
+   * Keys starting with `_` are suffix rules (`_test.go` → `*_test.go`); other
+   * keys match the exact name or a `.<key>` suffix. `_comment` is never a
+   * route. Falls back to the bare extension.
+   */
+  private routeCategories(file: string): string[] {
+    const name = path.posix.basename(file);
+    let key = "";
+    for (const candidate of Object.keys(this.metadata.file_routing)) {
+      if (candidate === "_comment" || candidate.length <= key.length) continue;
+      const matches = candidate.startsWith("_")
+        ? name.endsWith(candidate)
+        : name === candidate || name.endsWith(`.${candidate}`);
+      if (matches) key = candidate;
+    }
+    if (key) return this.metadata.file_routing[key];
+
+    const ext = path.extname(name).replace(/^\./, "");
+    if (!ext || ext === "_comment") return [];
+    return this.metadata.file_routing[ext] ?? [];
   }
 
   /**
