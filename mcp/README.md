@@ -264,6 +264,8 @@ The server supports two transport modes: **stdio** (default) and **sse** (HTTP).
 
 Used by most IDE-based agents. No extra configuration required. The agent manages the process lifecycle.
 
+Stdio mode builds one server instance before serving so a configuration or catalog error exits non-zero instead of appearing only as a failed request. Each subsequent connection still gets its own fresh server instance.
+
 ### HTTP Mode (SSE)
 
 To run the MCP as a standalone HTTP service (e.g., for GoClaw agents):

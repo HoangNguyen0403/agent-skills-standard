@@ -1,4 +1,4 @@
-import { PassThrough } from "node:stream";
+import { PassThrough, type Readable } from "node:stream";
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/server";
 import {
   StdioServerTransport,
@@ -17,18 +17,67 @@ import type { SessionTracker } from "./services/SessionTracker";
  */
 const DRAIN_TIMEOUT_MS = 5_000;
 
+const DRAIN_RETRY_MS = 50;
+
+const SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId";
+
+function requestIdKey(id: string | number): string {
+  return `${typeof id}:${String(id)}`;
+}
+
 function requestKey(message: JSONRPCMessage): string | undefined {
-  if ("method" in message && "id" in message) {
-    return `${typeof message.id}:${String(message.id)}`;
+  if ("method" in message && "id" in message && message.id !== undefined) {
+    return requestIdKey(message.id);
   }
   return undefined;
 }
 
 function responseKey(message: JSONRPCMessage): string | undefined {
-  if (!("method" in message) && "id" in message) {
-    return `${typeof message.id}:${String(message.id)}`;
+  if (!("method" in message) && "id" in message && message.id !== undefined) {
+    return requestIdKey(message.id);
   }
   return undefined;
+}
+
+function cancelledRequestId(
+  message: JSONRPCMessage,
+): string | number | undefined {
+  if (!("method" in message) || message.method !== "notifications/cancelled") {
+    return undefined;
+  }
+  const params = message.params as { requestId?: unknown } | undefined;
+  const id = params?.requestId;
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
+}
+
+function acknowledgedSubscriptionId(
+  message: JSONRPCMessage,
+): string | number | undefined {
+  if (
+    !("method" in message) ||
+    message.method !== "notifications/subscriptions/acknowledged"
+  ) {
+    return undefined;
+  }
+  const params = message.params as
+    { _meta?: Record<string, unknown> } | undefined;
+  const id = params?._meta?.[SUBSCRIPTION_ID_META_KEY];
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
+}
+
+export interface DrainingTransportOptions {
+  /** Readable side fed by the client, usually `process.stdin`. */
+  input: Readable;
+  /** Transport that receives the inbound stream and writes the outbound one. */
+  inner: Transport;
+  /** Forwards one input chunk to the inner transport's stdin. */
+  writeToInner: (chunk: Buffer | string) => void;
+  /** Signals EOF to the inner transport's stdin. */
+  endInner: () => void;
+  /** Runs once when the connection reaches its real close. */
+  onClose?: () => void;
+  /** Backstop for an unanswered request after EOF. Defaults to 5 s. */
+  drainTimeoutMs?: number;
 }
 
 export interface DrainingStdioOptions {
@@ -43,17 +92,17 @@ export interface DrainingStdioOptions {
  * that response. This transport holds the end-of-file from the transport until
  * every observed request has been answered, then closes normally.
  */
-export function createDrainingStdioTransport(
-  options: DrainingStdioOptions = {},
+export function createDrainingTransport(
+  options: DrainingTransportOptions,
 ): Transport {
-  const stdin = new PassThrough();
-  const inner = new StdioServerTransport(stdin, process.stdout);
+  const { input, inner } = options;
   const pendingRequests = new Set<string>();
   let inputClosed = false;
   let ending = false;
   let closed = false;
   let closeNotified = false;
   let drainTimer: NodeJS.Timeout | undefined;
+  let backstopTimer: NodeJS.Timeout | undefined;
 
   const notifyClosed = (): void => {
     if (closeNotified) return;
@@ -61,19 +110,31 @@ export function createDrainingStdioTransport(
     options.onClose?.();
   };
 
-  const removeProcessListeners = (): void => {
-    process.stdin.off("data", onData);
-    process.stdin.off("end", onEnd);
-    process.stdin.off("close", onEnd);
-    process.stdin.off("error", onProcessError);
+  const clearTimers = (): void => {
+    clearTimeout(drainTimer);
+    clearTimeout(backstopTimer);
+    drainTimer = undefined;
+    backstopTimer = undefined;
   };
 
-  const endInput = (): void => {
+  const removeInputListeners = (): void => {
+    input.off("data", onData);
+    input.off("end", onEnd);
+    input.off("close", onEnd);
+    input.off("error", onInputError);
+  };
+
+  const endInput = (force = false): void => {
     if (ending || closed) return;
+    if (!force && pendingRequests.size > 0) {
+      armBackstop();
+      armDrain();
+      return;
+    }
     ending = true;
-    clearTimeout(drainTimer);
-    removeProcessListeners();
-    stdin.end();
+    clearTimers();
+    removeInputListeners();
+    options.endInner();
   };
 
   const maybeEndInput = (): void => {
@@ -81,37 +142,61 @@ export function createDrainingStdioTransport(
     setImmediate(endInput);
   };
 
+  const armDrain = (): void => {
+    if (drainTimer !== undefined) return;
+    drainTimer = setTimeout(() => {
+      drainTimer = undefined;
+      endInput();
+    }, DRAIN_RETRY_MS);
+    drainTimer.unref?.();
+  };
+
+  const armBackstop = (): void => {
+    if (backstopTimer !== undefined) return;
+    backstopTimer = setTimeout(
+      () => endInput(true),
+      options.drainTimeoutMs ?? DRAIN_TIMEOUT_MS,
+    );
+    backstopTimer.unref?.();
+  };
+
+  const settleKey = (key: string): void => {
+    if (!pendingRequests.delete(key)) return;
+    if (pendingRequests.size > 0) return;
+    clearTimers();
+    maybeEndInput();
+  };
+
+  const settle = (id: string | number): void => {
+    settleKey(requestIdKey(id));
+  };
+
   function onData(chunk: Buffer | string): void {
-    if (!stdin.write(chunk)) process.stdin.pause();
+    options.writeToInner(chunk);
   }
 
   function onEnd(): void {
     if (inputClosed || closed) return;
     inputClosed = true;
     if (pendingRequests.size > 0) {
-      drainTimer = setTimeout(endInput, DRAIN_TIMEOUT_MS);
-      drainTimer.unref?.();
+      armDrain();
+      armBackstop();
       return;
     }
     maybeEndInput();
   }
 
-  function onProcessError(error: Error): void {
+  function onInputError(error: Error): void {
     transport.onerror?.(error);
   }
 
-  const onStdinDrain = (): void => {
-    process.stdin.resume();
-  };
-
   const transport: Transport = {
     async start() {
-      process.stdin.on("data", onData);
-      process.stdin.on("end", onEnd);
-      process.stdin.on("close", onEnd);
-      process.stdin.on("error", onProcessError);
-      stdin.on("drain", onStdinDrain);
-      if (process.stdin.readableEnded || process.stdin.destroyed) {
+      input.on("data", onData);
+      input.on("end", onEnd);
+      input.on("close", onEnd);
+      input.on("error", onInputError);
+      if (input.readableEnded || input.destroyed) {
         setImmediate(onEnd);
       }
       await inner.start();
@@ -120,30 +205,33 @@ export function createDrainingStdioTransport(
     async close() {
       if (closed) return;
       closed = true;
-      clearTimeout(drainTimer);
-      removeProcessListeners();
-      stdin.off("drain", onStdinDrain);
-      await inner.close();
-      stdin.destroy();
+      clearTimers();
+      removeInputListeners();
+      try {
+        await inner.close();
+      } finally {
+        notifyClosed();
+      }
     },
 
-    async send(message) {
+    async send(message, sendOptions) {
       const key = responseKey(message);
+      const acknowledged = acknowledgedSubscriptionId(message);
       try {
-        await inner.send(message);
+        await inner.send(message, sendOptions);
       } finally {
-        if (key !== undefined) {
-          pendingRequests.delete(key);
-          maybeEndInput();
-        }
+        if (key !== undefined) settleKey(key);
+        if (acknowledged !== undefined) settle(acknowledged);
       }
     },
   };
 
-  inner.onmessage = (message) => {
+  inner.onmessage = (message, extra) => {
     const key = requestKey(message);
     if (key !== undefined) pendingRequests.add(key);
-    transport.onmessage?.(message);
+    const cancelled = cancelledRequestId(message);
+    if (cancelled !== undefined) settle(cancelled);
+    transport.onmessage?.(message, extra);
   };
   inner.onerror = (error) => transport.onerror?.(error);
   inner.onclose = () => {
@@ -152,6 +240,31 @@ export function createDrainingStdioTransport(
   };
 
   return transport;
+}
+
+export function createDrainingStdioTransport(
+  options: DrainingStdioOptions = {},
+): Transport {
+  const innerInput = new PassThrough();
+  const inner = new StdioServerTransport(innerInput, process.stdout);
+  let paused = false;
+  innerInput.on("drain", () => {
+    if (!paused) return;
+    paused = false;
+    process.stdin.resume();
+  });
+  return createDrainingTransport({
+    input: process.stdin,
+    inner,
+    writeToInner: (chunk) => {
+      if (!innerInput.write(chunk)) {
+        paused = true;
+        process.stdin.pause();
+      }
+    },
+    endInner: () => innerInput.end(),
+    onClose: options.onClose,
+  });
 }
 
 export interface StdioServerOptions {
@@ -172,6 +285,11 @@ export function createStdioServer(
   tracker: SessionTracker,
   options: StdioServerOptions = {},
 ): StdioServerHandle {
+  if (options.transport && options.onClose) {
+    throw new TypeError(
+      "onClose cannot be combined with a caller-supplied transport; wire the transport's own close event instead.",
+    );
+  }
   const transport =
     options.transport ??
     createDrainingStdioTransport({ onClose: options.onClose });

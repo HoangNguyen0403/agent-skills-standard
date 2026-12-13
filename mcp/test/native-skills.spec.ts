@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "fs-extra";
@@ -32,10 +34,12 @@ const WORKFLOW_MARKERS = {
 } as const;
 
 const currentFileDir = path.dirname(fileURLToPath(import.meta.url));
-const tsxLoader = path.resolve(
-  currentFileDir,
-  "../node_modules/tsx/dist/loader.mjs",
-);
+const require = createRequire(import.meta.url);
+const tsxPackagePath = require.resolve("tsx/package.json");
+const tsxPackage = JSON.parse(fs.readFileSync(tsxPackagePath, "utf8")) as {
+  bin: string;
+};
+const tsxCli = path.resolve(path.dirname(tsxPackagePath), tsxPackage.bin);
 const serverSrc = path.resolve(currentFileDir, "../src/index.ts");
 const nodeModulesDir = path.resolve(currentFileDir, "../node_modules");
 
@@ -283,7 +287,7 @@ async function startModernStdio(root: string): Promise<{
   const tap = new MessageTap(
     new StdioClientTransport({
       command: process.execPath,
-      args: ["--import", tsxLoader, serverSrc],
+      args: [tsxCli, serverSrc],
       cwd: root,
       env: {
         ...getDefaultEnvironment(),
@@ -300,6 +304,28 @@ async function startModernStdio(root: string): Promise<{
   );
   await client.connect(tap);
   return { client, tap };
+}
+
+async function runServerToExit(
+  root: string,
+): Promise<{ code: number | null; stderr: string }> {
+  const child = spawn(process.execPath, [tsxCli, serverSrc], {
+    cwd: root,
+    env: {
+      ...getDefaultEnvironment(),
+      SKILLS_PROJECT_ROOT: root,
+      MCP_TRANSPORT: "stdio",
+      NODE_PATH: nodeModulesDir,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const chunks: Buffer[] = [];
+  child.stderr?.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const [code] = (await once(child, "exit")) as [
+    number | null,
+    NodeJS.Signals | null,
+  ];
+  return { code, stderr: Buffer.concat(chunks).toString("utf8") };
 }
 
 function textOf(result: { content?: unknown }): string {
@@ -709,4 +735,18 @@ describe("native workflow discovery through the MCP Skills extension", () => {
       await fs.remove(root);
     }
   });
+
+  it("exits non-zero before serving when the local server build fails", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-native-"));
+    const skillsDir = path.join(root, ".agents", "skills");
+    await fs.ensureDir(skillsDir);
+    await fs.writeFile(path.join(skillsDir, "metadata.json"), "{ not json");
+    try {
+      const { code, stderr } = await runServerToExit(root);
+      expect(code).not.toBe(0);
+      expect(stderr).toContain("[ags-mcp] fatal:");
+    } finally {
+      await fs.remove(root);
+    }
+  }, 20_000);
 });
