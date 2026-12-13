@@ -195,7 +195,10 @@ export async function loadSkillsForFiles(
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
 
-  const matches = ctx.index.matchFiles(args.files);
+  const matches = await ctx.index.matchFilesForProject(
+    args.files,
+    ctx.projectRoot,
+  );
   const result = await finalize(
     "load_skills_for_files",
     args.files,
