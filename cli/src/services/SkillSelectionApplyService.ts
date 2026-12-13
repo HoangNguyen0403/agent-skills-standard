@@ -122,17 +122,28 @@ export class SkillSelectionApplyService {
    * a retry must prepare from.
    */
   async apply(prepared: PreparedSkillChange): Promise<SkillApplyResult> {
+    const projectRoot = path.dirname(prepared.snapshot.sourcePath);
+    try {
+      await this.syncService.reserveRoutingInstall(projectRoot);
+    } catch (error) {
+      return {
+        status: 'incomplete',
+        stage: 'installing',
+        saved: false,
+        snapshot: prepared.snapshot,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+
     let saved: ConfigSnapshot;
     try {
       saved = await this.configService.saveSelection(
         prepared.snapshot,
         prepared.config,
-        // Save beside the snapshot's own source path. Using the ambient cwd
-        // can differ lexically (symlinked temp/home dirs) and would look like
-        // an external edit to ConfigService's path/fingerprint guard.
-        path.dirname(prepared.snapshot.sourcePath),
+        projectRoot,
       );
     } catch (error) {
+      await this.syncService.abortInstall();
       return {
         status: 'incomplete',
         stage: 'saving',
@@ -148,12 +159,12 @@ export class SkillSelectionApplyService {
         force: [],
         scope: 'skills',
         resolvedRefs: prepared.resolvedRefs,
+        projectRoot,
       });
       await this.syncService.writeSkills(prepared.skills, prepared.config);
       const plan = await this.syncService.completeInstall(prepared.config, {
         skills: prepared.skills,
         workflows: [],
-        // Unused in skill scope: workflow/specialist entries are preserved.
         specialistsOk: false,
         refreshIndices: true,
         completedSkillCategories: prepared.completedCategories,
@@ -168,6 +179,8 @@ export class SkillSelectionApplyService {
         snapshot: saved,
         message: `Installation failed after saving the selection: ${detail}`,
       };
+    } finally {
+      await this.syncService.abortInstall();
     }
   }
 }

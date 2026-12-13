@@ -1,0 +1,639 @@
+import { constants as fsConstants } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { isOverriddenRel } from './install/pathMatch';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'fs-extra';
+import * as yaml from 'js-yaml';
+import path from 'node:path';
+import type { CollectedSkill, RemoteMetadata } from '../models/types';
+import type { SkillConfig } from '../models/config';
+import type { ManifestEntry } from './LockfileService';
+
+export const ROUTING_MANIFEST_RELATIVE_PATH = '.ags/routing-manifest.json';
+export const ROUTING_SYNC_LOCK_RELATIVE_PATH = '.ags/routing-sync.lock';
+export const ROUTING_EPOCH_RELATIVE_PATH = '.ags/routing-epoch';
+
+export interface RoutingManifestBody {
+  agent: string;
+  category: string;
+  id: string;
+  path: string;
+  sha256: string;
+}
+
+export interface RoutingManifestIndex {
+  agent: string;
+  category: string;
+  path: string;
+  sha256: string;
+}
+
+export interface RoutingManifest {
+  schemaVersion: 2;
+  projectId: string;
+  generation: string;
+  configuration: { path: '.skillsrc'; sha256: string };
+  inputs: { effectiveConfig: unknown; routing: RemoteMetadata };
+  targetAgents: string[];
+  selectedSkills: Array<{
+    category: string;
+    id: string;
+    ref: string;
+    commit: string | null;
+  }>;
+  bodies: RoutingManifestBody[];
+  indices: RoutingManifestIndex[];
+}
+
+export type RoutingManifestPublishResult =
+  | { status: 'published'; manifest: RoutingManifest }
+  | {
+      status: 'refused';
+      reason:
+        | 'empty-target-set'
+        | 'configuration-mismatch'
+        | 'configuration-unreadable'
+        | 'binding-path-invalid'
+        | 'body-provenance-mismatch'
+        | 'body-overridden'
+        | 'incomplete-body-bindings'
+        | 'index-provenance-mismatch';
+    };
+
+export async function acquireRoutingSyncLock(
+  projectRoot: string,
+): Promise<() => Promise<void>> {
+  const root = await fs.realpath(projectRoot);
+  await assertNoDirectorySymlink(root);
+  const directory = path.join(root, '.ags');
+  await fs.ensureDir(directory);
+  await assertNoDirectorySymlink(root);
+  const lockPath = path.join(root, ROUTING_SYNC_LOCK_RELATIVE_PATH);
+  const handle = await open(lockPath, 'wx', 0o600).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(
+        'A skill install is already in progress. If no ordinary `ags sync` or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.',
+      );
+    }
+    throw error;
+  });
+  const identity = await handle.stat();
+  try {
+    await handle.writeFile(
+      `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`,
+    );
+    await handle.sync();
+    await bumpInstallEpoch(root);
+  } catch (error) {
+    await handle.close();
+    await fs.unlink(lockPath).catch(() => undefined);
+    throw error;
+  }
+  return async () => {
+    try {
+      await handle.close();
+      await bumpInstallEpoch(root);
+      const current = await fs.lstat(lockPath);
+      if (current.dev === identity.dev && current.ino === identity.ino) {
+        await fs.unlink(lockPath);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  };
+}
+
+function sha256(bytes: string | Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonical(item)).join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Increments the durable install epoch. Readers compare the value before and
+ * after inspecting a candidate so an install that starts and finishes during
+ * the read is detected even when it never replaces the manifest bytes.
+ */
+async function readInstallEpoch(root: string): Promise<number> {
+  let bytes: Buffer;
+  try {
+    bytes = await readProjectFile(root, ROUTING_EPOCH_RELATIVE_PATH);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  const parsed = Number.parseInt(bytes.toString('utf8').trim(), 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+async function bumpInstallEpoch(root: string): Promise<void> {
+  const epochPath = path.join(root, ROUTING_EPOCH_RELATIVE_PATH);
+  const current = await readInstallEpoch(root);
+  const temporaryPath = `${epochPath}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporaryPath, `${current + 1}\n`, {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    await fs.rename(temporaryPath, epochPath);
+  } finally {
+    await fs.remove(temporaryPath);
+  }
+}
+
+function stripAngleBrackets(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+/**
+ * Mirrors ConfigService.parseLegacyList so scalar legacy `exclude` values
+ * normalize exactly like the CLI's own configuration migration.
+ */
+function parseLegacyList(value: string): string[] {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === '[]') return [];
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed
+      .slice(1, -1)
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (trimmed.startsWith('- ')) {
+    return trimmed
+      .replace(/^-\s+/, '')
+      .split(/\s+-\s+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return trimmed
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Normalizes raw `.skillsrc` bytes to the routing-relevant shape bound in the
+ * manifest. It mirrors `normalizedRoutingConfig` in
+ * mcp/src/services/RoutingManifest.ts plus the CLI's legacy migrations; keep
+ * both copies in step or published candidates read as stale.
+ */
+function normalizeRoutingConfigSnapshot(
+  raw: unknown,
+): Record<string, unknown> | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const config = raw as Record<string, unknown>;
+  if (typeof config.registry !== 'string') return null;
+  const agents = config.agents ?? [];
+  if (
+    !Array.isArray(agents) ||
+    !agents.every((agent) => typeof agent === 'string')
+  ) {
+    return null;
+  }
+  if (
+    config.skills_mode !== undefined &&
+    config.skills_mode !== null &&
+    typeof config.skills_mode !== 'string'
+  ) {
+    return null;
+  }
+  const rawSkills = config.skills;
+  if (
+    rawSkills === null ||
+    typeof rawSkills !== 'object' ||
+    Array.isArray(rawSkills)
+  ) {
+    return null;
+  }
+  const skills: Record<
+    string,
+    { ref: string | null; include: string[]; exclude: string[] }
+  > = {};
+  for (const [category, rawSkill] of Object.entries(rawSkills).sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    if (rawSkill === null || rawSkill === undefined) {
+      skills[category] = { ref: null, include: [], exclude: [] };
+      continue;
+    }
+    if (typeof rawSkill !== 'object' || Array.isArray(rawSkill)) {
+      return null;
+    }
+    const skill = rawSkill as Record<string, unknown>;
+    skills[category] = {
+      ref: typeof skill.ref === 'string' ? skill.ref : null,
+      include: Array.isArray(skill.include)
+        ? skill.include
+            .filter((item): item is string => typeof item === 'string')
+            .sort()
+        : [],
+      exclude: Array.isArray(skill.exclude)
+        ? skill.exclude
+            .filter((item): item is string => typeof item === 'string')
+            .sort()
+        : typeof skill.exclude === 'string'
+          ? parseLegacyList(skill.exclude).sort()
+          : [],
+    };
+  }
+  const customOverrides = config.custom_overrides ?? [];
+  if (
+    !Array.isArray(customOverrides) ||
+    !customOverrides.every((item) => typeof item === 'string')
+  ) {
+    return null;
+  }
+  return {
+    registry: stripAngleBrackets(config.registry),
+    agents: agents
+      .map((agent) =>
+        agent.toLowerCase() === 'openai' ? 'codex' : agent.toLowerCase(),
+      )
+      .sort(compareText),
+    skills_mode:
+      typeof config.skills_mode === 'string' ? config.skills_mode : null,
+    skills,
+    custom_overrides: [...customOverrides].sort(),
+  };
+}
+
+function safeRelativePath(root: string, relative: string): string {
+  if (
+    !relative ||
+    path.isAbsolute(relative) ||
+    relative.includes('\\') ||
+    relative
+      .split('/')
+      .some((part) => part === '' || part === '..' || part === '.')
+  ) {
+    throw new Error(
+      'Routing manifest contains an unsafe project-relative path.',
+    );
+  }
+  const resolved = path.resolve(root, relative);
+  if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) {
+    throw new Error('Routing manifest path escapes the project root.');
+  }
+  return resolved;
+}
+
+async function readProjectFile(
+  root: string,
+  relative: string,
+): Promise<Buffer> {
+  const resolved = safeRelativePath(root, relative);
+  const segments = path.relative(root, resolved).split(path.sep);
+  let current = root;
+  let leafIsRegularFile = false;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const stat = await fs.lstat(current);
+    if (stat.isSymbolicLink()) {
+      throw new Error('Routing manifest refuses symlinked project files.');
+    }
+    leafIsRegularFile = current === resolved && stat.isFile();
+  }
+  if (!leafIsRegularFile) {
+    throw new Error('Routing manifest input is not a regular file.');
+  }
+  const handle = await open(
+    resolved,
+    fsConstants.O_RDONLY |
+      (fsConstants.O_NOFOLLOW ?? 0) |
+      (fsConstants.O_NONBLOCK ?? 0),
+  );
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error('Routing manifest input is not a regular file.');
+    }
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function assertNoDirectorySymlink(root: string): Promise<void> {
+  const directory = path.join(root, '.ags');
+  try {
+    const stat = await fs.lstat(directory);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(
+        'Routing manifest directory is not a real project directory.',
+      );
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function skillSource(
+  source: string,
+): { category: string; id: string; ref: string } | null {
+  const match = /^skill:([^/]+)\/([^@/]+)@(.+)$/.exec(source);
+  return match ? { category: match[1], id: match[2], ref: match[3] } : null;
+}
+
+/**
+ * Managed destinations per agent, mirrored from
+ * cli/src/capabilities/agentCapabilities.ts (`path`) and the Kiro flattened
+ * body layout written by SkillSyncService. Publication refuses any entry whose
+ * path does not match this table; the MCP keeps an equivalent table.
+ */
+const AGENT_SKILLS_LAYOUT: Record<
+  string,
+  { skillsDir: string; flattenedBodies: boolean }
+> = {
+  cursor: { skillsDir: '.cursor/skills', flattenedBodies: false },
+  trae: { skillsDir: '.trae/skills', flattenedBodies: false },
+  claude: { skillsDir: '.claude/skills', flattenedBodies: false },
+  copilot: { skillsDir: '.github/skills', flattenedBodies: false },
+  antigravity: { skillsDir: '.agents/skills', flattenedBodies: false },
+  codex: { skillsDir: '.codex/skills', flattenedBodies: false },
+  opencode: { skillsDir: '.opencode/skills', flattenedBodies: false },
+  gemini: { skillsDir: '.gemini/skills', flattenedBodies: false },
+  roo: { skillsDir: '.roo/skills', flattenedBodies: false },
+  windsurf: { skillsDir: '.windsurf/skills', flattenedBodies: false },
+  kiro: { skillsDir: '.kiro/skills', flattenedBodies: true },
+};
+
+function expectedBodyPath(
+  agent: string,
+  category: string,
+  id: string,
+): string | null {
+  const layout = AGENT_SKILLS_LAYOUT[agent];
+  if (!layout) return null;
+  return layout.flattenedBodies
+    ? `${layout.skillsDir}/${category}-${id}/SKILL.md`
+    : `${layout.skillsDir}/${category}/${id}/SKILL.md`;
+}
+
+function expectedIndexPath(agent: string, category: string): string | null {
+  const layout = AGENT_SKILLS_LAYOUT[agent];
+  if (!layout) return null;
+  return `${layout.skillsDir}/${category}/_INDEX.md`;
+}
+
+export async function publishRoutingManifest(args: {
+  projectRoot: string;
+  config: SkillConfig;
+  entries: Record<string, ManifestEntry>;
+  skills: CollectedSkill[];
+  targetAgents: string[];
+  routing: RemoteMetadata | null;
+  /** Index paths (project-relative) this install actually generated or emptied. */
+  writtenIndexPaths: string[];
+}): Promise<RoutingManifestPublishResult> {
+  const root = await fs.realpath(args.projectRoot);
+  await assertNoDirectorySymlink(root);
+  const writtenIndexPaths = new Set(args.writtenIndexPaths);
+  const targetAgents = [...new Set(args.targetAgents)].sort(compareText);
+  if (targetAgents.length === 0) {
+    return { status: 'refused', reason: 'empty-target-set' };
+  }
+  const effectiveConfig = {
+    registry: args.config.registry,
+    agents: [...(args.config.agents ?? [])]
+      .map((agent) => {
+        const normalizedAgent = agent.toLowerCase();
+        return normalizedAgent === 'openai' ? 'codex' : normalizedAgent;
+      })
+      .sort(compareText),
+    skills_mode: args.config.skills_mode ?? null,
+    skills: Object.fromEntries(
+      Object.entries(args.config.skills)
+        .sort(([left], [right]) => compareText(left, right))
+        .map(([category, skill]) => [
+          category,
+          {
+            ref: skill.ref ?? null,
+            // ConfigService preserves configured order, but list order is not
+            // routing-relevant; both mirrors below sort so file order can
+            // never block publication or invalidate a candidate.
+            include: [...(skill.include ?? [])].sort(),
+            exclude: [...(skill.exclude ?? [])].sort(),
+          },
+        ]),
+    ),
+    custom_overrides: [...(args.config.custom_overrides ?? [])].sort(),
+  };
+  // Publication binds the selection-time configuration to the exact bytes a
+  // reader will validate. A configuration edited while this install ran must
+  // not produce a candidate stamped with inputs it no longer describes.
+  let configurationSnapshot: Record<string, unknown> | null;
+  try {
+    // Same parser schema as ConfigService.loadConfig. js-yaml 5.5.0 parses
+    // YAML 1.2 core scalars under the default schema (for example unquoted `0123`
+    // becomes the integer 123) while JSON_SCHEMA keeps the string, which would
+    // make a truthful candidate read as mismatched.
+    const configurationBytes = await readProjectFile(root, '.skillsrc');
+    configurationSnapshot = normalizeRoutingConfigSnapshot(
+      yaml.load(configurationBytes.toString('utf8')),
+    );
+  } catch {
+    return { status: 'refused', reason: 'configuration-unreadable' };
+  }
+  if (!configurationSnapshot) {
+    return { status: 'refused', reason: 'configuration-unreadable' };
+  }
+  if (canonical(configurationSnapshot) !== canonical(effectiveConfig)) {
+    return { status: 'refused', reason: 'configuration-mismatch' };
+  }
+  const selectedSkills = Array.from(
+    new Map(
+      args.skills.map((skill) => [
+        `${skill.category}/${skill.skill}`,
+        {
+          category: skill.category,
+          id: skill.skill,
+          ref:
+            skill.origin?.ref ??
+            args.config.skills[skill.category]?.ref ??
+            'main',
+          commit: skill.origin?.commit ?? null,
+        },
+      ]),
+    ).values(),
+  ).sort((left, right) =>
+    compareText(`${left.category}/${left.id}`, `${right.category}/${right.id}`),
+  );
+  const expectedBindings = new Set(
+    targetAgents.flatMap((agent) =>
+      selectedSkills.map(
+        (skill) => `${agent}\u0000${skill.category}\u0000${skill.id}`,
+      ),
+    ),
+  );
+  const observedBindings = new Set<string>();
+  const bodies: RoutingManifestBody[] = [];
+  const selectedIds = new Set(
+    selectedSkills.map((skill) => `${skill.category}/${skill.id}`),
+  );
+  for (const [relative, entry] of Object.entries(args.entries).sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    if (entry.owner !== 'skill' || path.posix.basename(relative) !== 'SKILL.md')
+      continue;
+    const source = skillSource(entry.source);
+    if (!source || !selectedIds.has(`${source.category}/${source.id}`))
+      continue;
+    const skill = selectedSkills.find(
+      (candidate) =>
+        candidate.category === source.category && candidate.id === source.id,
+    );
+    const overridden = isOverriddenRel(
+      relative,
+      args.config.custom_overrides ?? [],
+    );
+    if (overridden) return { status: 'refused', reason: 'body-overridden' };
+    if (
+      !skill ||
+      !targetAgents.includes(entry.agent) ||
+      source.ref !== skill.ref
+    ) {
+      return { status: 'refused', reason: 'body-provenance-mismatch' };
+    }
+    if (
+      expectedBodyPath(entry.agent, source.category, source.id) !== relative
+    ) {
+      return { status: 'refused', reason: 'binding-path-invalid' };
+    }
+    const binding = `${entry.agent}\u0000${source.category}\u0000${source.id}`;
+    if (observedBindings.has(binding)) {
+      return { status: 'refused', reason: 'incomplete-body-bindings' };
+    }
+    const bytes = await readProjectFile(root, relative);
+    if (sha256(bytes) !== entry.sha256) {
+      return { status: 'refused', reason: 'body-provenance-mismatch' };
+    }
+    observedBindings.add(binding);
+    bodies.push({
+      agent: entry.agent,
+      category: source.category,
+      id: source.id,
+      path: relative,
+      sha256: sha256(bytes),
+    });
+  }
+  if (
+    observedBindings.size !== expectedBindings.size ||
+    [...expectedBindings].some((binding) => !observedBindings.has(binding))
+  ) {
+    return { status: 'refused', reason: 'incomplete-body-bindings' };
+  }
+
+  const selectedCategories = new Set([
+    ...Object.keys(args.config.skills),
+    ...selectedSkills.map((skill) => skill.category),
+  ]);
+  const indices: RoutingManifestIndex[] = [];
+  for (const [relative, entry] of Object.entries(args.entries).sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    const category = entry.source.startsWith('index:')
+      ? entry.source.slice('index:'.length)
+      : '';
+    if (
+      entry.owner !== 'index' ||
+      path.posix.basename(relative) !== '_INDEX.md' ||
+      !selectedCategories.has(category)
+    )
+      continue;
+    if (!targetAgents.includes(entry.agent)) {
+      return { status: 'refused', reason: 'index-provenance-mismatch' };
+    }
+    // A retained index this run never rewrote may still list skills the
+    // current selection excludes; it must not be certified.
+    if (!writtenIndexPaths.has(relative)) {
+      return { status: 'refused', reason: 'index-provenance-mismatch' };
+    }
+    if (expectedIndexPath(entry.agent, category) !== relative) {
+      return { status: 'refused', reason: 'binding-path-invalid' };
+    }
+    const bytes = await readProjectFile(root, relative);
+    if (sha256(bytes) !== entry.sha256) {
+      return { status: 'refused', reason: 'index-provenance-mismatch' };
+    }
+    indices.push({
+      agent: entry.agent,
+      category,
+      path: relative,
+      sha256: sha256(bytes),
+    });
+  }
+
+  const routing: RemoteMetadata = {
+    file_routing: args.routing?.file_routing ?? {},
+    broad_globs: args.routing?.broad_globs ?? [],
+    base_language_skills: args.routing?.base_language_skills ?? {},
+    foundational_composite_rules:
+      args.routing?.foundational_composite_rules ?? {},
+  };
+  const manifestContent = {
+    schemaVersion: 2 as const,
+    projectId: sha256(root),
+    configuration: {
+      path: '.skillsrc' as const,
+      sha256: sha256(canonical(effectiveConfig)),
+    },
+    inputs: { effectiveConfig, routing },
+    targetAgents,
+    selectedSkills,
+    bodies,
+    indices,
+  };
+  const manifest: RoutingManifest = {
+    ...manifestContent,
+    generation: sha256(canonical(manifestContent)),
+  };
+  const manifestPath = path.join(root, ROUTING_MANIFEST_RELATIVE_PATH);
+  const directory = path.dirname(manifestPath);
+  await fs.ensureDir(directory);
+  await assertNoDirectorySymlink(root);
+  try {
+    const current = await fs.lstat(manifestPath);
+    if (current.isSymbolicLink() || !current.isFile()) {
+      throw new Error('Routing manifest target is not a regular project file.');
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const temporaryPath = path.join(
+    directory,
+    `.routing-manifest-${randomUUID()}.tmp`,
+  );
+  try {
+    await fs.writeFile(
+      temporaryPath,
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      { flag: 'wx' },
+    );
+    await fs.rename(temporaryPath, manifestPath);
+  } finally {
+    await fs.remove(temporaryPath);
+  }
+  return { status: 'published', manifest };
+}

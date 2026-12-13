@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
@@ -15,6 +16,10 @@ import {
   ReleaseManifest,
 } from '../../services/GithubService';
 import { LOCKFILE_NAME, sha256 } from '../../services/LockfileService';
+import {
+  acquireRoutingSyncLock,
+  publishRoutingManifest,
+} from '../../services/RoutingManifestService';
 import { SyncService } from '../../services/SyncService';
 import { resolveConfig, type ResolvedConfig } from '../../../../mcp/src/config';
 import { SkillIndex } from '../../../../mcp/src/services/SkillIndex';
@@ -26,6 +31,7 @@ import {
   type ToolContext,
   type ToolResult,
 } from '../../../../mcp/src/tools';
+import { getRoutingStatus } from '../../../../mcp/src/services/RoutingManifest';
 import { SyncCommand, SyncOutcome } from '../sync';
 
 vi.mock('inquirer', () => ({
@@ -1824,7 +1830,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     transport.publish('trunk', 'f'.repeat(40), {});
   };
 
-  const writeConfig = async (categories: string[]): Promise<void> => {
+  const writeConfig = async (
+    categories: string[],
+    agents: Agent[] = [Agent.Claude],
+  ): Promise<void> => {
     const metadataText = await registryMetadata();
     const skills = Object.fromEntries(
       categories.map((category) => [
@@ -1837,7 +1846,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       JSON.stringify(
         {
           registry: 'https://github.com/example/repo',
-          agents: [Agent.Claude],
+          agents,
           skills_mode: 'explicit',
           skills,
           workflows: false,
@@ -1870,6 +1879,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       DATA_ARCHITECTURE_CATEGORY,
       GO_CATEGORY,
     ],
+    agents: Agent[] = [Agent.Claude],
   ): Promise<void> => {
     const metadataText = await registryMetadata();
     for (const [index, category] of categories.entries()) {
@@ -1880,7 +1890,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       );
     }
     publishDefaultBranch();
-    await writeConfig(categories);
+    await writeConfig(categories, agents);
 
     const outcome = await runCommand();
     expect(outcome.status).toBe('success');
@@ -2022,7 +2032,6 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     const go = await lookupBlocks(context, ['gin context']);
     expect(go.has(GO_API_KEY)).toBe(true);
     expect(go.has(DATA_ARCHITECTURE.key)).toBe(false);
-
   });
 
   it('object storage installed keyword routing', async () => {
@@ -2043,151 +2052,667 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     expect(go.has(DATA_ARCHITECTURE.key)).toBe(false);
   });
 
-
   describe('repository-aware routing baseline', () => {
-  const TYPESCRIPT = {
-    key: 'typescript/typescript-language',
-  } as const;
-  const NESTJS = {
-    key: 'nestjs/nestjs-configuration',
-  } as const;
+    const TYPESCRIPT = {
+      key: 'typescript/typescript-language',
+    } as const;
+    const NESTJS = {
+      key: 'nestjs/nestjs-configuration',
+    } as const;
 
-  const fileRouting = async (filename: string): Promise<string[]> => {
-    const { context } = await loadConsumerPackage();
-    const result = await loadSkillsForFiles({ files: [filename] }, context);
-    return [...blocksFrom(rendered(result)).keys()];
-  };
-  const writeWorkspacePackages = async (
-    includeNestApp: boolean,
-  ): Promise<void> => {
-    await fs.outputFile(
-      path.join(tempDir, 'package.json'),
-      JSON.stringify({ private: true, workspaces: ['packages/*'] }),
-    );
-    const packages = [
-      {
-        name: 'plain-ts-library',
-        directory: 'plain-ts',
-        dependencies: { typescript: '^5.0.0' },
-      },
-      ...(includeNestApp
-        ? [
-            {
-              name: 'nestjs-app',
-              directory: 'nestjs-app',
-              dependencies: {
-                '@nestjs/common': '^10.0.0',
-                typescript: '^5.0.0',
-              },
-            },
-          ]
-        : []),
-    ];
-    for (const workspacePackage of packages) {
-      const packageRoot = path.join(
-        tempDir,
-        'packages',
-        workspacePackage.directory,
-      );
+    const fileRouting = async (filename: string): Promise<string[]> => {
+      const { context } = await loadConsumerPackage();
+      const result = await loadSkillsForFiles({ files: [filename] }, context);
+      return [...blocksFrom(rendered(result)).keys()];
+    };
+    const writeWorkspacePackages = async (
+      includeNestApp: boolean,
+    ): Promise<void> => {
       await fs.outputFile(
-        path.join(packageRoot, 'package.json'),
-        JSON.stringify({
-          name: workspacePackage.name,
-          private: true,
-          dependencies: workspacePackage.dependencies,
+        path.join(tempDir, 'package.json'),
+        JSON.stringify({ private: true, workspaces: ['packages/*'] }),
+      );
+      const packages = [
+        {
+          name: 'plain-ts-library',
+          directory: 'plain-ts',
+          dependencies: { typescript: '^5.0.0' },
+        },
+        ...(includeNestApp
+          ? [
+              {
+                name: 'nestjs-app',
+                directory: 'nestjs-app',
+                dependencies: {
+                  '@nestjs/common': '^10.0.0',
+                  typescript: '^5.0.0',
+                },
+              },
+            ]
+          : []),
+      ];
+      for (const workspacePackage of packages) {
+        const packageRoot = path.join(
+          tempDir,
+          'packages',
+          workspacePackage.directory,
+        );
+        await fs.outputFile(
+          path.join(packageRoot, 'package.json'),
+          JSON.stringify({
+            name: workspacePackage.name,
+            private: true,
+            dependencies: workspacePackage.dependencies,
+          }),
+        );
+        await fs.outputFile(
+          path.join(packageRoot, 'src/config.ts'),
+          'export const config = {};\n',
+        );
+      }
+    };
+
+    const routerDestinations = (index: string): Map<string, Set<string>> => {
+      const routes = new Map<string, Set<string>>();
+      for (const row of index.split('\n')) {
+        if (!row.startsWith('|') || row.includes('File type')) continue;
+        const cells = row.split('|').slice(1, -1);
+        const extensions = [...cells[0].matchAll(/\*\.([a-z0-9]+)/g)].map(
+          (match) => match[1],
+        );
+        const categories = [
+          ...cells[1].matchAll(/<SKILLS>\/([^/]+)\/_INDEX\.md/g),
+        ].map((match) => match[1]);
+        for (const extension of extensions) {
+          routes.set(extension, new Set(categories));
+        }
+      }
+      return routes;
+    };
+
+    const expectIndexedSkillTrigger = async (
+      category: string,
+      skillId: string,
+      trigger: string,
+    ): Promise<void> => {
+      const index = await fs.readFile(
+        path.join(tempDir, '.claude/skills', category, '_INDEX.md'),
+        'utf8',
+      );
+      const skillRow = index.split('\n').find((row) => row.includes(skillId));
+      expect(skillRow).toBeDefined();
+      expect(skillRow).toContain(trigger);
+    };
+
+    it('loads only base TypeScript guidance in a TypeScript-only package', async () => {
+      await writeWorkspacePackages(false);
+      await installFixture(['typescript']);
+
+      const output = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
+      const destinations = routerDestinations(output);
+      expect(destinations.get('ts')).toEqual(new Set(['typescript']));
+      await expectIndexedSkillTrigger(
+        'typescript',
+        'typescript-language',
+        '**/*.ts',
+      );
+
+      const plainPackage = await fileRouting('packages/plain-ts/src/config.ts');
+      expect(plainPackage).toContain(TYPESCRIPT.key);
+      expect(plainPackage).not.toContain(NESTJS.key);
+    });
+    it('publishes a deterministic shadow manifest from the installed selection', async () => {
+      await writeWorkspacePackages(false);
+      await installFixture(['typescript']);
+
+      const manifest = await fs.readJson(
+        path.join(tempDir, '.ags', 'routing-manifest.json'),
+      );
+      expect(manifest.schemaVersion).toBe(2);
+      expect(manifest.projectId).toMatch(/^[a-f0-9]{64}$/);
+      expect(manifest.generation).toMatch(/^[a-f0-9]{64}$/);
+      expect(
+        manifest.selectedSkills.map(({ id }: { id: string }) => id),
+      ).toEqual([
+        'typescript-best-practices',
+        'typescript-language',
+        'typescript-security',
+        'typescript-tooling',
+      ]);
+      expect(manifest.bodies).toContainEqual(
+        expect.objectContaining({
+          agent: 'claude',
+          path: '.claude/skills/typescript/typescript-language/SKILL.md',
+          sha256: expect.any(String),
         }),
       );
-      await fs.outputFile(
-        path.join(packageRoot, 'src/config.ts'),
-        'export const config = {};\n',
+      expect(manifest.indices).toContainEqual(
+        expect.objectContaining({
+          agent: 'claude',
+          path: '.claude/skills/typescript/_INDEX.md',
+          sha256: expect.any(String),
+        }),
       );
-    }
-  };
+      const generation = manifest.generation;
+      await installFixture(['typescript']);
+      const repeated = await fs.readJson(
+        path.join(tempDir, '.ags', 'routing-manifest.json'),
+      );
+      expect(repeated.generation).toBe(generation);
+    });
+    it('validates the SyncCommand generation through the MCP reader without changing lookups', async () => {
+      await writeWorkspacePackages(false);
+      await installFixture(['typescript']);
+      const manifest = await fs.readJson(
+        path.join(tempDir, '.ags', 'routing-manifest.json'),
+      );
+      const before = await fileRouting('src/config.ts');
+      const status = await getRoutingStatus(tempDir);
+      const after = await fileRouting('src/config.ts');
 
-  const routerDestinations = (index: string): Map<string, Set<string>> => {
-    const routes = new Map<string, Set<string>>();
-    for (const row of index.split('\n')) {
-      if (!row.startsWith('|') || row.includes('File type')) continue;
-      const cells = row.split('|').slice(1, -1);
-      const extensions = [...cells[0].matchAll(/\*\.([a-z0-9]+)/g)].map(
-        (match) => match[1],
+      expect(status).toMatchObject({
+        state: 'valid',
+        projectId: manifest.projectId,
+        generation: manifest.generation,
+        activation: 'inactive',
+      });
+      expect(after).toEqual(before);
+    });
+
+    it('does not publish a shadow manifest for dry-run sync', async () => {
+      await writeWorkspacePackages(false);
+      const metadataText = await registryMetadata();
+      await publishCategory(
+        'typescript',
+        refFor(metadataText, 'typescript'),
+        '1'.repeat(40),
       );
-      const categories = [
-        ...cells[1].matchAll(/<SKILLS>\/([^/]+)\/_INDEX\.md/g),
-      ].map((match) => match[1]);
-      for (const extension of extensions) {
-        routes.set(extension, new Set(categories));
+      publishDefaultBranch();
+      await writeConfig(['typescript']);
+
+      const command = new SyncCommand(
+        new ConfigService(),
+        new DetectionService(),
+        new SyncService(transport as unknown as GithubService),
+      );
+      const outcome = await command.run({ yes: true, dryRun: true });
+
+      expect(outcome.status).toBe('dry-run');
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.ags', 'routing-manifest.json'),
+        ),
+      ).toBe(false);
+    });
+
+    it('refuses a shadow candidate that includes a retained excluded skill', async () => {
+      await installFixture(['typescript']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.prune = false;
+      config.skills.typescript.exclude = ['typescript-language'];
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      const index = await fs.readFile(
+        path.join(tempDir, '.claude/skills/typescript/_INDEX.md'),
+        'utf8',
+      );
+      expect(index).toContain('typescript-language');
+      expect(await fs.readJson(manifestPath)).toMatchObject({
+        generation: previousManifest.generation,
+      });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'configuration-changed',
+      });
+    });
+
+    it('does not rebind edited retained body bytes to a moved release', async () => {
+      await installFixture(['typescript']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const metadataText = await registryMetadata();
+      const ref = refFor(metadataText, 'typescript');
+      const files = await readPackageFiles('typescript');
+      const bodyKey = 'skills/typescript/typescript-language/SKILL.md';
+      files[bodyKey] = `${files[bodyKey]}\nrelease two\n`;
+      transport.publish(ref, '2'.repeat(40), files);
+      transport.publishManifest(ref, '2'.repeat(40));
+      publishDefaultBranch();
+      await fs.appendFile(
+        path.join(
+          tempDir,
+          '.claude/skills/typescript/typescript-language/SKILL.md',
+        ),
+        '\nlocal edit\n',
+      );
+
+      expect((await runCommand()).status).toBe('success');
+      const after = await fs.readJson(manifestPath);
+      expect(after.generation).toBe(previousManifest.generation);
+      expect(
+        after.selectedSkills.find(
+          (skill: { id: string }) => skill.id === 'typescript-language',
+        ).commit,
+      ).toBe('1'.repeat(40));
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'body-changed',
+      });
+    });
+
+    it('does not rebind an explicit body override to a moved release', async () => {
+      await installFixture(['typescript']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.custom_overrides = [
+        '.claude/skills/typescript/typescript-language/SKILL.md',
+      ];
+      await fs.writeFile(configPath, yaml.dump(config));
+      const metadataText = await registryMetadata();
+      const ref = refFor(metadataText, 'typescript');
+      const files = await readPackageFiles('typescript');
+      const bodyKey = 'skills/typescript/typescript-language/SKILL.md';
+      files[bodyKey] = `${files[bodyKey]}\nrelease two\n`;
+      transport.publish(ref, '2'.repeat(40), files);
+      transport.publishManifest(ref, '2'.repeat(40));
+      publishDefaultBranch();
+
+      expect((await runCommand()).status).toBe('success');
+      const after = await fs.readJson(manifestPath);
+      expect(after.generation).toBe(previousManifest.generation);
+      expect(
+        after.selectedSkills.find(
+          (skill: { id: string }) => skill.id === 'typescript-language',
+        ).commit,
+      ).toBe('1'.repeat(40));
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'configuration-changed',
+      });
+    });
+
+    it('serializes cooperating install writers through finalization', async () => {
+      await writeConfig(['typescript']);
+      const config = await new ConfigService().loadConfig(tempDir);
+      if (!config) throw new Error('test config did not load');
+      const first = new SyncService(transport as unknown as GithubService);
+      const second = new SyncService(transport as unknown as GithubService);
+      const begin = { dryRun: false, force: [], projectRoot: tempDir };
+
+      await first.beginInstall(config, begin);
+      await expect(first.beginInstall(config, begin)).rejects.toThrow(
+        /install is already in progress/i,
+      );
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-sync.lock')),
+      ).toBe(true);
+      await expect(second.beginInstall(config, begin)).rejects.toThrow(
+        /install is already in progress/i,
+      );
+      await first.completeInstall(config, {
+        skills: [],
+        workflows: [],
+        specialistsOk: true,
+      });
+      await expect(
+        fs.pathExists(path.join(tempDir, '.ags/routing-sync.lock')),
+      ).resolves.toBe(false);
+      await second.beginInstall(config, begin);
+      await second.completeInstall(config, {
+        skills: [],
+        workflows: [],
+        specialistsOk: true,
+      });
+    });
+
+    it('withholds a shadow candidate when an empty selection would retain an excluded common index', async () => {
+      await installFixture(['typescript', 'common']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.prune = false;
+      config.skills = {};
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      // Legacy behaviour is unchanged: the retained index still advertises
+      // the common skills nobody selected.
+      expect(
+        await fs.readFile(
+          path.join(tempDir, '.claude/skills/common/_INDEX.md'),
+          'utf8',
+        ),
+      ).toContain('common-best-practices');
+      // ...so the shadow candidate must not claim that state is valid.
+      expect(await fs.readJson(manifestPath)).toMatchObject({
+        generation: previousManifest.generation,
+      });
+    });
+
+    it('withholds a shadow candidate when the configuration changes after selection', async () => {
+      const metadataText = await registryMetadata();
+      await publishCategory(
+        'typescript',
+        refFor(metadataText, 'typescript'),
+        '1'.repeat(40),
+      );
+      publishDefaultBranch();
+      await writeConfig(['typescript']);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = await new ConfigService().loadConfig(tempDir);
+      if (!config) throw new Error('test config did not load');
+      const sync = new SyncService(transport as unknown as GithubService);
+
+      await sync.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: tempDir,
+      });
+      try {
+        const skills = await sync.assembleSkills(
+          Object.keys(config.skills),
+          config,
+        );
+        await sync.writeSkills(skills, config);
+        // A concurrent editor changes the configuration after selection was
+        // resolved but before finalization publishes the candidate.
+        const changed = yaml.load(
+          await fs.readFile(configPath, 'utf8'),
+        ) as Record<string, any>;
+        changed.custom_overrides = [
+          '.claude/skills/typescript/typescript-language/SKILL.md',
+        ];
+        await fs.writeFile(configPath, yaml.dump(changed));
+        await sync.completeInstall(config, {
+          skills,
+          workflows: [],
+          specialistsOk: true,
+          refreshIndices: true,
+          completedSkillCategories: Object.keys(config.skills),
+        });
+      } finally {
+        await sync.abortInstall();
       }
-    }
-    return routes;
-  };
 
-  const expectIndexedSkillTrigger = async (
-    category: string,
-    skillId: string,
-    trigger: string,
-  ): Promise<void> => {
-    const index = await fs.readFile(
-      path.join(tempDir, '.claude/skills', category, '_INDEX.md'),
-      'utf8',
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
+      ).toBe(false);
+    });
+
+    it('validates a flattened Kiro body layout published by sync', async () => {
+      await installFixture(['typescript'], [Agent.Kiro]);
+
+      expect(
+        await fs.pathExists(
+          path.join(
+            tempDir,
+            '.kiro/skills/typescript-typescript-language/SKILL.md',
+          ),
+        ),
+      ).toBe(true);
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'valid',
+        activation: 'inactive',
+      });
+    });
+
+    it('accepts the legacy scalar exclude shape through sync and MCP status', async () => {
+      await installFixture(['typescript']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.skills.typescript.exclude = 'typescript-language';
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      expect(
+        await fs.pathExists(
+          path.join(
+            tempDir,
+            '.claude/skills/typescript/typescript-language/SKILL.md',
+          ),
+        ),
+      ).toBe(false);
+      expect((await fs.readJson(manifestPath)).generation).not.toBe(
+        previousManifest.generation,
+      );
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+    });
+
+    it('names both cooperating writers in lock recovery guidance', async () => {
+      await writeConfig(['typescript']);
+      const config = await new ConfigService().loadConfig(tempDir);
+      if (!config) throw new Error('test config did not load');
+      const first = new SyncService(transport as unknown as GithubService);
+      const second = new SyncService(transport as unknown as GithubService);
+      const begin = { dryRun: false, force: [], projectRoot: tempDir };
+
+      await first.beginInstall(config, begin);
+      try {
+        await expect(second.beginInstall(config, begin)).rejects.toThrow(
+          /ags sync[\s\S]*skill-selection/i,
+        );
+      } finally {
+        await first.abortInstall();
+      }
+    });
+
+    it('publishes when include and exclude keep the configured order', async () => {
+      await installFixture(['typescript']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.skills.typescript.include = [
+        'typescript-tooling',
+        'typescript-language',
+      ];
+      config.skills.typescript.exclude = [
+        'typescript-security',
+        'typescript-tooling',
+      ];
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      expect((await fs.readJson(manifestPath)).generation).not.toBe(
+        previousManifest.generation,
+      );
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+    });
+
+    it('validates Claude and Kiro targets together', async () => {
+      await installFixture(['typescript'], [Agent.Claude, Agent.Kiro]);
+
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.kiro/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(true);
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'valid',
+        activation: 'inactive',
+      });
+    });
+
+    it('withholds a category index this run did not regenerate', async () => {
+      await installFixture(['typescript']);
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      // Kiro becomes the first target, so index generation reads flattened
+      // `.kiro/skills` directories and writes no category indexes at all. The
+      // old Claude index would still advertise the newly excluded skill.
+      config.agents = ['kiro', 'claude'];
+      config.skills.typescript.exclude = ['typescript-security'];
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      expect((await fs.readJson(manifestPath)).generation).toBe(
+        previousManifest.generation,
+      );
+      expect(await getRoutingStatus(tempDir)).not.toMatchObject({
+        state: 'valid',
+      });
+    });
+
+    it('reports configuration-unreadable when the configuration cannot be parsed', async () => {
+      await fs.outputFile(path.join(tempDir, '.skillsrc'), 'skills: [\n');
+
+      const result = await publishRoutingManifest({
+        projectRoot: tempDir,
+        config: {
+          registry: 'https://github.com/example/repo',
+          agents: ['claude'],
+          skills: {},
+        } as SkillConfig,
+        entries: {},
+        skills: [],
+        targetAgents: ['claude'],
+        routing: null,
+        writtenIndexPaths: [],
+      });
+
+      expect(result).toMatchObject({
+        status: 'refused',
+        reason: 'configuration-unreadable',
+      });
+    });
+
+    const itPosix = process.platform === 'win32' ? it.skip : it;
+    itPosix(
+      'does not follow a non-regular install epoch file',
+      { timeout: 3000 },
+      async () => {
+        await fs.ensureDir(path.join(tempDir, '.ags'));
+        const epochPath = path.join(tempDir, '.ags/routing-epoch');
+        execFileSync('mkfifo', [epochPath]);
+
+        await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
+          /regular file/i,
+        );
+        expect(
+          await fs.pathExists(path.join(tempDir, '.ags/routing-sync.lock')),
+        ).toBe(false);
+      },
     );
-    const skillRow = index
-      .split('\n')
-      .find((row) => row.includes(skillId));
-    expect(skillRow).toBeDefined();
-    expect(skillRow).toContain(trigger);
-  };
 
-  it('loads only base TypeScript guidance in a TypeScript-only package', async () => {
-    await writeWorkspacePackages(false);
-    await installFixture(['typescript']);
+    it('normalizes configuration with the same YAML schema as ConfigService', async () => {
+      const metadataText = await registryMetadata();
+      await publishCategory(
+        'typescript',
+        refFor(metadataText, 'typescript'),
+        '1'.repeat(40),
+      );
+      publishDefaultBranch();
+      await writeConfig(['typescript']);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = await new ConfigService().loadConfig(tempDir);
+      if (!config) throw new Error('test config did not load');
+      const sync = new SyncService(transport as unknown as GithubService);
 
-    const output = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
-    const destinations = routerDestinations(output);
-    expect(destinations.get('ts')).toEqual(new Set(['typescript']));
-    await expectIndexedSkillTrigger(
-      'typescript',
-      'typescript-language',
-      '**/*.ts',
-    );
+      await sync.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: tempDir,
+      });
+      try {
+        const skills = await sync.assembleSkills(
+          Object.keys(config.skills),
+          config,
+        );
+        await sync.writeSkills(skills, config);
+        const ref = config.skills.typescript.ref;
+        // `0123` is a YAML 1.1 octal integer under the default schema (the
+        // schema ConfigService uses), so it is dropped as a non-string include
+        // entry. JSON_SCHEMA would instead read it as the string "0123" and
+        // refuse an otherwise truthful candidate.
+        await fs.writeFile(
+          configPath,
+          [
+            'registry: https://github.com/example/repo',
+            'agents:',
+            '  - claude',
+            'skills_mode: explicit',
+            'skills:',
+            '  typescript:',
+            `    ref: "${String(ref)}"`,
+            '    include: [0123]',
+            'custom_overrides: []',
+            '',
+          ].join('\n'),
+        );
+        await sync.completeInstall(config, {
+          skills,
+          workflows: [],
+          specialistsOk: true,
+          refreshIndices: true,
+          completedSkillCategories: Object.keys(config.skills),
+        });
+      } finally {
+        await sync.abortInstall();
+      }
 
-    const plainPackage = await fileRouting(
-      'packages/plain-ts/src/config.ts',
-    );
-    expect(plainPackage).toContain(TYPESCRIPT.key);
-    expect(plainPackage).not.toContain(NESTJS.key);
-  });
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
+      ).toBe(true);
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+    });
 
-  it('characterizes legacy NestJS filename routing across a mixed workspace', async () => {
-    await writeWorkspacePackages(true);
-    await installFixture(['typescript', 'nestjs']);
+    it('characterizes legacy NestJS filename routing across a mixed workspace', async () => {
+      await writeWorkspacePackages(true);
+      await installFixture(['typescript', 'nestjs']);
 
-    const output = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
-    const destinations = routerDestinations(output);
-    expect(destinations.get('ts')).toEqual(new Set(['nestjs', 'typescript']));
-    expect(destinations.get('tsx')).toEqual(new Set(['typescript']));
-    await expectIndexedSkillTrigger(
-      'typescript',
-      'typescript-language',
-      '**/*.ts',
-    );
-    await expectIndexedSkillTrigger(
-      'nestjs',
-      'nestjs-configuration',
-      '**/config.ts',
-    );
+      const output = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
+      const destinations = routerDestinations(output);
+      expect(destinations.get('ts')).toEqual(new Set(['nestjs', 'typescript']));
+      expect(destinations.get('tsx')).toEqual(new Set(['typescript']));
+      await expectIndexedSkillTrigger(
+        'typescript',
+        'typescript-language',
+        '**/*.ts',
+      );
+      await expectIndexedSkillTrigger(
+        'nestjs',
+        'nestjs-configuration',
+        '**/config.ts',
+      );
 
-    const plainPackage = await fileRouting(
-      'packages/plain-ts/src/config.ts',
-    );
-    expect(plainPackage).toContain(TYPESCRIPT.key);
-    expect(plainPackage).toContain(NESTJS.key);
+      const plainPackage = await fileRouting('packages/plain-ts/src/config.ts');
+      expect(plainPackage).toContain(TYPESCRIPT.key);
+      expect(plainPackage).toContain(NESTJS.key);
 
-    const nestPackage = await fileRouting(
-      'packages/nestjs-app/src/config.ts',
-    );
-    expect(nestPackage).toContain(TYPESCRIPT.key);
-    expect(nestPackage).toContain(NESTJS.key);
-  });
+      const nestPackage = await fileRouting(
+        'packages/nestjs-app/src/config.ts',
+      );
+      expect(nestPackage).toContain(TYPESCRIPT.key);
+      expect(nestPackage).toContain(NESTJS.key);
+    });
   });
 });

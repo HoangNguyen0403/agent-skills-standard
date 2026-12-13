@@ -65,6 +65,10 @@ import {
   ResolvedRefs,
   ResolvedSource,
 } from './install/RefResolver';
+import {
+  acquireRoutingSyncLock,
+  publishRoutingManifest,
+} from './RoutingManifestService';
 
 const defaultExec = (
   cmd: string,
@@ -248,6 +252,7 @@ export class SyncService {
   private lockfileService = new LockfileService();
   private writer: InstallWriter = new PassthroughWriter(process.cwd());
   private ownership: OwnershipWriter | null = null;
+  private releaseRoutingSyncLock: (() => Promise<void>) | null = null;
   private dryRun = false;
   private cachedRegistryMetadata: RegistryMetadata | null | undefined =
     undefined;
@@ -271,6 +276,13 @@ export class SyncService {
     AttributionPackageRecord
   > | null = null;
 
+  private routingMetadata: RegistryMetadata | null = null;
+  private routingIndicesReady = false;
+  private routingIndicesMatch = false;
+  private routingSyncProjectRoot: string | null = null;
+  /** Project-relative category indexes this run actually generated or emptied. */
+  private writtenIndexPaths = new Set<string>();
+  private routingInstallInitialized = false;
   constructor(
     githubService: GithubService = new GithubService(process.env.GITHUB_TOKEN),
   ) {
@@ -519,37 +531,87 @@ export class SyncService {
       scope?: 'all' | 'skills';
       /** Pre-resolved skill commits held from a prepared selection. */
       resolvedRefs?: ResolvedRefs;
+      /** Root whose cooperating install writers must be serialized. */
+      projectRoot?: string;
     },
   ): Promise<void> {
-    const agents = await this.resolveTargetAgents(config);
-    const { lock, migratedFromV1 } = await this.lockfileService.load(
-      process.cwd(),
-      agents,
-    );
-    this.dryRun = opts.dryRun;
-    this.previousLock = lock;
-    this.skillAttributionPackages = null;
-    this.pendingWorkflowWrites = { canonical: [], bindings: [] };
-    this.installScope = opts.scope ?? 'all';
-    if (opts.resolvedRefs) {
-      this.resolvedRefs = opts.resolvedRefs;
+    let claimedRoutingLock = false;
+    try {
+      if (!opts.dryRun && opts.projectRoot) {
+        await this.ensureRoutingInstall(opts.projectRoot);
+        claimedRoutingLock = true;
+      }
+      const agents = await this.resolveTargetAgents(config);
+      const { lock, migratedFromV1 } = await this.lockfileService.load(
+        process.cwd(),
+        agents,
+      );
+      this.dryRun = opts.dryRun;
+      this.previousLock = lock;
+      this.skillAttributionPackages = null;
+      this.pendingWorkflowWrites = { canonical: [], bindings: [] };
+      this.routingMetadata = null;
+      this.routingIndicesReady = false;
+      this.routingIndicesMatch = false;
+      this.installScope = opts.scope ?? 'all';
+      if (opts.resolvedRefs) {
+        this.resolvedRefs = opts.resolvedRefs;
+      }
+      if (this.installScope === 'skills') {
+        this.previousLockSources = lock?.sources ?? null;
+      }
+      this.ownership = new OwnershipWriter({
+        rootDir: process.cwd(),
+        previous: lock?.entries ?? {},
+        dryRun: this.dryRun,
+        force: new Set(
+          opts.force.map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
+        ),
+        adoptUnknown: migratedFromV1,
+        overrides: config.custom_overrides ?? [],
+        backups: new BackupService(),
+      });
+      this.writer = this.ownership;
+    } catch (error) {
+      if (claimedRoutingLock) await this.releaseInstallLock();
+      throw error;
     }
-    if (this.installScope === 'skills') {
-      // Scoped lock writes must not invent provenance for unrelated sources.
-      this.previousLockSources = lock?.sources ?? null;
+  }
+
+  async reserveRoutingInstall(projectRoot: string): Promise<void> {
+    const normalizedRoot = path.resolve(projectRoot);
+    if (this.releaseRoutingSyncLock) {
+      throw new Error('An install is already in progress.');
     }
-    this.ownership = new OwnershipWriter({
-      rootDir: process.cwd(),
-      previous: lock?.entries ?? {},
-      dryRun: this.dryRun,
-      force: new Set(
-        opts.force.map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
-      ),
-      adoptUnknown: migratedFromV1,
-      overrides: config.custom_overrides ?? [],
-      backups: new BackupService(),
-    });
-    this.writer = this.ownership;
+    this.releaseRoutingSyncLock = await acquireRoutingSyncLock(normalizedRoot);
+    this.routingSyncProjectRoot = normalizedRoot;
+  }
+
+  private async ensureRoutingInstall(projectRoot: string): Promise<void> {
+    const normalizedRoot = path.resolve(projectRoot);
+    if (!this.releaseRoutingSyncLock) {
+      await this.reserveRoutingInstall(normalizedRoot);
+    } else if (
+      this.routingSyncProjectRoot !== normalizedRoot ||
+      this.routingInstallInitialized
+    ) {
+      throw new Error('An install is already in progress.');
+    }
+    this.routingInstallInitialized = true;
+  }
+
+  private async releaseInstallLock(): Promise<void> {
+    const release = this.releaseRoutingSyncLock;
+    this.releaseRoutingSyncLock = null;
+    this.routingSyncProjectRoot = null;
+    this.routingInstallInitialized = false;
+    await release?.();
+  }
+
+  async abortInstall(): Promise<void> {
+    await this.releaseInstallLock();
+    this.ownership = null;
+    this.writer = new PassthroughWriter(process.cwd());
   }
 
   async completeInstall(
@@ -597,6 +659,15 @@ export class SyncService {
         (Array.isArray(config.workflows) && config.workflows.length === 0));
     const pruneEnabled = config.prune !== false;
     const scope = this.installScope;
+    const shadowSkillIds = Object.fromEntries(
+      [...configured].map((category) => [
+        category,
+        desiredSkillIds[category] ?? [],
+      ]),
+    );
+    const routingSelectionComplete = [...configured].every((category) =>
+      completed.has(category),
+    );
     const refreshIndices = !run.refreshIndices
       ? undefined
       : scope === 'skills'
@@ -608,7 +679,24 @@ export class SyncService {
               desiredSkillIds,
               { strict: true },
             )
-        : () => this.applyIndices(config, resolvedAgents, run.localMetadata);
+        : async () => {
+            if (configured.size === 0) {
+              await this.applyIndices(
+                config,
+                resolvedAgents,
+                run.localMetadata,
+              );
+              return;
+            }
+            await this.applyIndices(
+              config,
+              resolvedAgents,
+              run.localMetadata,
+              undefined,
+              { shadowSkillIds },
+            );
+            if (!routingSelectionComplete) this.routingIndicesMatch = false;
+          };
     const categoryOf = (source: string) =>
       source
         .replace(/^(skill|index):/, '')
@@ -676,7 +764,39 @@ export class SyncService {
       );
       if (attribution) lock.attributionCatalog = attribution;
       await this.lockfileService.write(process.cwd(), lock);
+      if (
+        run.refreshIndices &&
+        this.routingIndicesReady &&
+        this.routingIndicesMatch &&
+        (await fs.pathExists(
+          path.join(this.routingSyncProjectRoot ?? process.cwd(), '.skillsrc'),
+        ))
+      ) {
+        try {
+          const result = await publishRoutingManifest({
+            projectRoot: this.routingSyncProjectRoot ?? process.cwd(),
+            config,
+            entries,
+            skills: run.skills,
+            targetAgents: resolvedAgents,
+            routing: this.routingMetadata,
+            writtenIndexPaths: [...this.writtenIndexPaths],
+          });
+          if (result.status === 'refused') {
+            console.log(
+              pc.yellow(
+                `  ⚠️  Shadow routing candidate withheld: ${result.reason}.`,
+              ),
+            );
+          }
+        } catch (error) {
+          console.log(
+            pc.yellow(`  ⚠️  Shadow routing candidate withheld: ${error}`),
+          );
+        }
+      }
     }
+    await this.releaseInstallLock();
     return plan;
   }
 
@@ -1477,6 +1597,8 @@ export class SyncService {
        * failed; ordinary sync keeps its report-and-continue behavior.
        */
       strict?: boolean;
+      /** Compare legacy output with selected-only shadow output without writing it. */
+      shadowSkillIds?: Record<string, string[]>;
     },
   ): Promise<void> {
     const agents = targetAgents || (await this.resolveTargetAgents(config));
@@ -1489,6 +1611,9 @@ export class SyncService {
       );
     }
 
+    this.routingIndicesReady = false;
+    this.routingIndicesMatch = false;
+    this.writtenIndexPaths.clear();
     try {
       const generator = new IndexGeneratorServiceImpl();
       // Use agent path if available, otherwise fallback to .cursor/skills as a reasonable default
@@ -1517,6 +1642,7 @@ export class SyncService {
       // generator in-memory. This gives assembleRouterIndex the file_routing, broad_globs,
       // and base_language_skills it needs without writing anything to disk.
       const meta = localMetadata ?? (await this.fetchRegistryMetadata(config));
+      this.routingMetadata = meta ?? null;
       if (meta) {
         generator.withMetadata(meta as never);
       }
@@ -1527,6 +1653,35 @@ export class SyncService {
         allowedCategories,
         selectedSkills,
       );
+      let shadowIndicesMatch = true;
+      // An empty configuration still needs the selected-only comparison:
+      // legacy generation admits a retained `common` category, while the
+      // empty selection excludes it. Publishing then would advertise retained
+      // skills nobody selected.
+      const shadowSelection =
+        options?.shadowSkillIds ??
+        (desiredSkillIds || Object.keys(config.skills ?? {}).length > 0
+          ? undefined
+          : {});
+      if (shadowSelection) {
+        const shadowIndices = await generator.generateAllCategoryIndices(
+          baseDir,
+          allowedCategories,
+          shadowSelection,
+        );
+        const sameKeys =
+          Object.keys(categoryIndices).length ===
+            Object.keys(shadowIndices).length &&
+          Object.keys(categoryIndices).every((category) =>
+            Object.prototype.hasOwnProperty.call(shadowIndices, category),
+          );
+        shadowIndicesMatch =
+          sameKeys &&
+          !Object.entries(categoryIndices).some(
+            ([category, content]) => shadowIndices[category] !== content,
+          );
+      }
+      let generatedIndicesMatch = shadowIndicesMatch;
       for (const agentId of agents) {
         const def = SUPPORTED_AGENTS.find((a) => a.id === agentId);
         if (!def) continue;
@@ -1540,6 +1695,13 @@ export class SyncService {
             source: `index:${category}`,
             agent: agentId,
           });
+          this.writtenIndexPaths.add(toPosixRel(process.cwd(), indexMdPath));
+          if (
+            !this.dryRun &&
+            !(await fs.readFile(indexMdPath)).equals(Buffer.from(indexContent))
+          ) {
+            generatedIndicesMatch = false;
+          }
         }
         if (!selectedSkills) continue;
         // A retained index (prune disabled, or a directory with protected
@@ -1561,6 +1723,13 @@ export class SyncService {
             source: `index:${category}`,
             agent: agentId,
           });
+          this.writtenIndexPaths.add(toPosixRel(process.cwd(), indexMdPath));
+          if (
+            !this.dryRun &&
+            !(await fs.readFile(indexMdPath)).equals(Buffer.alloc(0))
+          ) {
+            generatedIndicesMatch = false;
+          }
         }
       }
       if (Object.keys(categoryIndices).length > 0) {
@@ -1627,6 +1796,8 @@ export class SyncService {
       await bridgeService.bridge(process.cwd(), agents, this.writer, {
         dryRun: this.dryRun,
       });
+      this.routingIndicesReady = true;
+      this.routingIndicesMatch = generatedIndicesMatch;
     } catch (error) {
       if (options?.strict) throw error;
       console.log(pc.yellow(`  ⚠️  Failed to update index: ${error}`));

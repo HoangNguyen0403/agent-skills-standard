@@ -27,6 +27,7 @@ import {
   verifyEvalRun,
 } from "../services/EvalsIndex";
 import { PolicyView } from "../services/PolicyIndex";
+import { getRoutingStatus } from "../services/RoutingManifest";
 
 import {
   automaticRetrospectiveText,
@@ -240,6 +241,18 @@ export async function loadSkillsForKeywords(
     matches,
     ctx,
   );
+}
+
+// ---------- get_routing_status ----------
+
+export const getRoutingStatusSchema = z.object({}).strict();
+
+export async function getRoutingStatusTool(
+  _args: Record<string, never>,
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  const status = await getRoutingStatus(ctx.projectRoot);
+  return { content: [{ type: "text", text: JSON.stringify(status) }] };
 }
 
 // ---------- get_skill ----------

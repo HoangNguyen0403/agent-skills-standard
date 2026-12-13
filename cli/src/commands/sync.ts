@@ -1,3 +1,4 @@
+import path from 'node:path';
 import inquirer from 'inquirer';
 import pc from 'picocolors';
 import { Agent } from '../constants';
@@ -257,89 +258,92 @@ export class SyncCommand {
       console.log(pc.cyan(`🚀 Syncing skills from ${config.registry}...`));
     }
 
-    // 4. Read-only ownership state, then acquire everything before publishing.
-    await this.syncService.beginInstall(config, {
-      dryRun: Boolean(options.dryRun),
-      force: options.force ?? [],
-    });
-
-    const enabledCategories = Object.keys(config.skills);
-    const skillCategories = enabledCategories.filter(
-      (category) => category !== 'specialists',
-    );
-    const skills = await this.syncService.assembleSkills(
-      skillCategories,
-      config,
-    );
-
-    const workflowAcquisition = await this.syncService.acquireWorkflows(config);
-    if (workflowAcquisition.status === 'incomplete') {
-      throw new SyncFailureError({
-        code: 'sync-failed',
-        message:
-          'Workflow acquisition incomplete; existing files, lock and saved refs were preserved.',
-        details: { workflowFailures: workflowAcquisition.failures },
-      });
-    }
-    const workflows = workflowAcquisition.workflows;
-
-    const specialistAcquisition =
-      await this.syncService.acquireSpecialists(config);
-    if (specialistAcquisition.status === 'incomplete') {
-      throw new SyncFailureError({
-        code: 'sync-failed',
-        message:
-          'Specialist acquisition incomplete; existing files, lock and saved refs were preserved.',
-        details: { specialistFailures: specialistAcquisition.failures },
-      });
-    }
-
-    // A latched throttle must never be reported as a successful acquisition,
-    // even if every selected package happened to be served by the cache.
-    const latched = this.syncService.rateLimitFailure;
-    if (latched) throw latched;
-
-    // 5. Attribution plan/consent gate (no writes yet).
-    let attribution: AttributionComparison | null = null;
+    // Assigned inside the install closure below; the cast keeps TypeScript
+    // from narrowing the outer binding to `null`.
+    let attribution = null as AttributionComparison | null;
     let attributionRequiresConsent = false;
-    if (!options.dryRun) {
-      const plan = await this.syncService.planAttribution(skills, config);
-      attribution = plan.comparison;
-      attributionRequiresConsent =
-        plan.comparison.requiresConsent || plan.installedOnly.length > 0;
-      this.printAttributionPreview(plan);
-      await this.ensureAttributionConsent(plan, options);
-    }
-
-    // 6. Configuration publication is the first write of the run. It is a
-    // compare-and-swap against the snapshot read at preflight, so a stale
-    // `.skillsrc` is refused before any managed file changes. An unchanged
-    // configuration performs the same identity check read-only.
     let publishedSnapshot = snapshot;
-    if (!options.dryRun) {
-      publishedSnapshot = configChanged
-        ? await this.configService.saveReviewedConfig(snapshot, config)
-        : await this.assertSnapshotUnchanged(snapshot);
-    }
+    const plan = await (async () => {
+      try {
+        await this.syncService.beginInstall(config, {
+          dryRun: Boolean(options.dryRun),
+          force: options.force ?? [],
+          projectRoot: path.dirname(snapshot.sourcePath),
+        });
 
-    // 7. Publish managed files through the existing ownership writer.
-    await this.syncService.writeSkills(skills, config);
-    await this.syncService.writeWorkflows(workflows, config);
-    const specialistsOk = await this.syncService.writeSpecialists(
-      specialistAcquisition,
-      config,
-    );
+        const enabledCategories = Object.keys(config.skills);
+        const skillCategories = enabledCategories.filter(
+          (category) => category !== 'specialists',
+        );
+        const skills = await this.syncService.assembleSkills(
+          skillCategories,
+          config,
+        );
 
-    // Finalize ownership before refreshing indices so pruned members do not
-    // remain in the generated category indexes or router.
-    const plan = await this.syncService.completeInstall(config, {
-      skills,
-      workflows,
-      specialistsOk,
-      refreshIndices: true,
-      completedSkillCategories: skillCategories,
-      workflowAcquisition,
-    });
+        const workflowAcquisition =
+          await this.syncService.acquireWorkflows(config);
+        if (workflowAcquisition.status === 'incomplete') {
+          throw new SyncFailureError({
+            code: 'sync-failed',
+            message:
+              'Workflow acquisition incomplete; existing files, lock and saved refs were preserved.',
+            details: { workflowFailures: workflowAcquisition.failures },
+          });
+        }
+        const workflows = workflowAcquisition.workflows;
+
+        const specialistAcquisition =
+          await this.syncService.acquireSpecialists(config);
+        if (specialistAcquisition.status === 'incomplete') {
+          throw new SyncFailureError({
+            code: 'sync-failed',
+            message:
+              'Specialist acquisition incomplete; existing files, lock and saved refs were preserved.',
+            details: { specialistFailures: specialistAcquisition.failures },
+          });
+        }
+
+        const latched = this.syncService.rateLimitFailure;
+        if (latched) throw latched;
+
+        if (!options.dryRun) {
+          const attributionPlan = await this.syncService.planAttribution(
+            skills,
+            config,
+          );
+          attribution = attributionPlan.comparison;
+          attributionRequiresConsent =
+            attributionPlan.comparison.requiresConsent ||
+            attributionPlan.installedOnly.length > 0;
+          this.printAttributionPreview(attributionPlan);
+          await this.ensureAttributionConsent(attributionPlan, options);
+        }
+
+        if (!options.dryRun) {
+          publishedSnapshot = configChanged
+            ? await this.configService.saveReviewedConfig(snapshot, config)
+            : await this.assertSnapshotUnchanged(snapshot);
+        }
+
+        await this.syncService.writeSkills(skills, config);
+        await this.syncService.writeWorkflows(workflows, config);
+        const specialistsOk = await this.syncService.writeSpecialists(
+          specialistAcquisition,
+          config,
+        );
+
+        return await this.syncService.completeInstall(config, {
+          skills,
+          workflows,
+          specialistsOk,
+          refreshIndices: true,
+          completedSkillCategories: skillCategories,
+          workflowAcquisition,
+        });
+      } finally {
+        await this.syncService.abortInstall();
+      }
+    })();
 
     if (options.dryRun) {
       if (options.json) {

@@ -88,6 +88,7 @@ describe('SyncCommand', () => {
       }),
       discloseCapabilities: vi.fn().mockResolvedValue(undefined),
       beginInstall: vi.fn().mockResolvedValue(undefined),
+      abortInstall: vi.fn().mockResolvedValue(undefined),
       completeInstall: vi.fn().mockResolvedValue({
         added: [],
         updated: [],
@@ -229,6 +230,7 @@ describe('SyncCommand', () => {
         {
           dryRun: false,
           force: ['a/b.md', './c/d.md'],
+          projectRoot: expect.any(String),
         },
       );
     });
