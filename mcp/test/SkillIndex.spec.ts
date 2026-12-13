@@ -80,6 +80,20 @@ async function writeSkill(
   await fs.writeFile(path.join(dir, "SKILL.md"), fm);
 }
 
+async function writeFlattenedSkill(
+  skillsDir: string,
+  packageName: string,
+  id: string,
+  metadata: {
+    triggers: { files?: string[]; keywords?: string[]; exclude?: string[] };
+  },
+): Promise<void> {
+  const dir = path.join(skillsDir, packageName);
+  await fs.ensureDir(dir);
+  const fm = `---\nname: ${id}\ndescription: ${id} description\nmetadata:\n  triggers:\n    files: ${JSON.stringify(metadata.triggers.files ?? [])}\n    keywords: ${JSON.stringify(metadata.triggers.keywords ?? [])}\n    exclude: ${JSON.stringify(metadata.triggers.exclude ?? [])}\n---\n# ${id}\nbody`;
+  await fs.writeFile(path.join(dir, "SKILL.md"), fm);
+}
+
 describe("SkillIndex", () => {
   let fixture: { root: string; cleanup: () => Promise<void> };
   let index: SkillIndex;
@@ -227,6 +241,59 @@ describe("SkillIndex", () => {
     expect(() => freshIndex.listCategories()).toThrow(
       "SkillIndex.load() must be called before querying.",
     );
+  });
+
+  it("reads Kiro's flattened packages using the metadata category list", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-mcp-kiro-"));
+    const skills = path.join(root, ".kiro", "skills");
+    await fs.ensureDir(skills);
+    const metadataPath = path.join(skills, "metadata.json");
+    await fs.writeJson(metadataPath, {
+      categories: {
+        typescript: { version: "1.0.0" },
+        common: { version: "1.0.0" },
+        "react-native": { version: "1.0.0" },
+      },
+      file_routing: { ts: ["typescript"], tsx: ["react-native"] },
+      broad_globs: [],
+      base_language_skills: {},
+    });
+    await writeFlattenedSkill(
+      skills,
+      "typescript-typescript-language",
+      "typescript-language",
+      { triggers: { files: ["**/*.ts"], keywords: [] } },
+    );
+    await writeFlattenedSkill(skills, "common-common-alpha", "common-alpha", {
+      triggers: { files: [], keywords: ["alpha"] },
+    });
+    await writeFlattenedSkill(
+      skills,
+      "react-native-react-native-architecture",
+      "react-native-architecture",
+      { triggers: { files: ["**/*.tsx"], keywords: [] } },
+    );
+
+    const kiroIndex = new SkillIndex(skills, metadataPath);
+    await kiroIndex.load();
+
+    expect(kiroIndex.listCategories()).toEqual([
+      "common",
+      "react-native",
+      "typescript",
+    ]);
+    expect(
+      kiroIndex.findSkill("react-native", "react-native-architecture")?.path,
+    ).toBe(
+      path.join(skills, "react-native-react-native-architecture", "SKILL.md"),
+    );
+    expect(
+      kiroIndex.matchFiles(["src/app.ts"]).map((match) => match.skill.id),
+    ).toContain("typescript-language");
+    expect(
+      kiroIndex.matchFiles(["src/App.tsx"]).map((match) => match.skill.id),
+    ).toContain("react-native-architecture");
+    await fs.remove(root);
   });
 });
 

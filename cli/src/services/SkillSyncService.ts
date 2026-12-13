@@ -601,12 +601,13 @@ export class SkillSyncService {
   }
 
   /**
-   * Kiro has no file/keyword routing concept, so `metadata.triggers` is
-   * intentionally dropped here (Kiro users get skills with no auto-routing
-   * — a known, documented limitation, not a bug). Every other declared
-   * field — including the optional Universal-Skill-Format fields
-   * (version/risk_tier/allowed-tools/permissions/content_hash/signature) —
-   * is preserved rather than silently discarded.
+   * Kiro has no file/keyword routing concept of its own, but the installed
+   * `metadata.triggers` block is preserved: the AGS MCP server reads the
+   * installed SKILL.md to serve `load_skills_for_files` for a Kiro project.
+   * Kiro already ignores other preserved metadata fields (upstream,
+   * version, risk_tier, ...), so triggers are another ignored key rather
+   * than a host contract change. Every declared field is preserved rather
+   * than silently discarded.
    *
    * Uses a real YAML parse + js-yaml dump (matching SpecialistTransformer)
    * instead of regex-extract-and-reinterpolate: the previous implementation
@@ -641,12 +642,6 @@ export class SkillSyncService {
       description:
         typeof metadata.description === 'string' ? metadata.description : '',
     };
-    const kiroMetadata = fm.metadata;
-    if (this.isRecord(kiroMetadata)) {
-      const preservedMetadata = { ...kiroMetadata };
-      delete preservedMetadata.triggers;
-      fm.metadata = preservedMetadata;
-    }
     return `---\n${yaml.dump(fm, { lineWidth: -1 }).trimEnd()}\n---\n\n${body}`;
   }
 
@@ -687,10 +682,6 @@ export class SkillSyncService {
     if (detail && !this.failureDetails.has(key)) {
       this.failureDetails.set(key, detail);
     }
-  }
-
-  private isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
   }
 
   private isOverridden(targetPath: string, overrides: string[]): boolean {

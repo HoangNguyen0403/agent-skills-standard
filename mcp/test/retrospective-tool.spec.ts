@@ -725,7 +725,7 @@ describe("retrospective MCP tools and nudge", () => {
     const root = await temporaryDirectory();
     const ctx: ToolContext = {
       projectRoot: root,
-      index: new SkillIndex(root, null, { kind: "ready" }),
+      index: new SkillIndex(root, null),
       tracker: new SessionTracker(),
       setup: { kind: "ready" },
       policy: loadPolicyView(root),
@@ -1163,7 +1163,7 @@ describe("retrospective MCP tools and nudge", () => {
 
       const ctx: ToolContext = {
         projectRoot: workspace,
-        index: new SkillIndex(workspace, null, { kind: "ready" }),
+        index: new SkillIndex(workspace, null),
         tracker: new SessionTracker(),
         setup: { kind: "ready" },
         policy: loadPolicyView(workspace),
@@ -1223,7 +1223,7 @@ describe("retrospective MCP tools and nudge", () => {
 
       const ctx: ToolContext = {
         projectRoot: workspace,
-        index: new SkillIndex(workspace, null, { kind: "ready" }),
+        index: new SkillIndex(workspace, null),
         tracker: new SessionTracker(),
         setup: { kind: "ready" },
         policy: loadPolicyView(workspace),
@@ -1252,7 +1252,7 @@ describe("retrospective MCP tools and nudge", () => {
 
       const ctx: ToolContext = {
         projectRoot: workspace,
-        index: new SkillIndex(workspace, null, { kind: "ready" }),
+        index: new SkillIndex(workspace, null),
         tracker: new SessionTracker(),
         setup: { kind: "ready" },
         policy: loadPolicyView(workspace),
@@ -1322,7 +1322,7 @@ describe("retrospective MCP tools and nudge", () => {
 
     const ctx: ToolContext = {
       projectRoot: workspace,
-      index: new SkillIndex(workspace, null, { kind: "ready" }),
+      index: new SkillIndex(workspace, null),
       tracker: new SessionTracker(),
       setup: { kind: "ready" },
       policy: loadPolicyView(workspace),

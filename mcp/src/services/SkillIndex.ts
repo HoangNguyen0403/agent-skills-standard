@@ -316,6 +316,8 @@ export interface RegistryMetadata {
   file_routing: Record<string, string[]>;
   broad_globs: string[];
   base_language_skills: Record<string, string>;
+  /** Category names declared by the registry metadata. */
+  categories: string[];
   /**
    * Map of foundational skill id → list of substring patterns. When ANY skill
    * whose id contains one of these substrings appears in a match result, the
@@ -356,18 +358,22 @@ export class SkillIndex {
     file_routing: {},
     broad_globs: [],
     base_language_skills: {},
+    categories: [],
     foundational_composite_rules: {},
   };
+  private knownCategories: string[];
   private loaded = false;
 
   constructor(
     skillsDir: string | null,
     metadataPath?: string,
     routingIngressLoader?: () => Promise<NativeIngressLoadResult>,
+    knownCategories: readonly string[] = [],
   ) {
     this.skillsDir = skillsDir;
     this.metadataPath = metadataPath;
     this.routingIngressLoader = routingIngressLoader ?? loadNativeIngress;
+    this.knownCategories = [...knownCategories];
   }
 
   async load(): Promise<void> {
@@ -377,7 +383,10 @@ export class SkillIndex {
       return;
     }
     this.metadata = await this.loadMetadata();
-    this.skills = await this.scanSkills();
+    this.knownCategories = Array.from(
+      new Set([...this.knownCategories, ...this.metadata.categories]),
+    );
+    this.skills = await this.scanSkills(this.knownCategories);
     // When metadata.json is absent (no sync step run), derive file_routing
     // directly from the triggers.files globs already parsed from SKILL.md files.
     // This makes load_skills_for_files work out-of-the-box without requiring
@@ -768,12 +777,17 @@ export class SkillIndex {
         file_routing: {},
         broad_globs: [],
         base_language_skills: {},
+        categories: [],
         foundational_composite_rules: {},
       };
     }
     const raw = await fs.readFile(this.metadataPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<RegistryMetadata> & {
+    const parsed = JSON.parse(raw) as {
+      file_routing?: Record<string, string[]>;
+      broad_globs?: string[];
       base_language_skills?: Record<string, string>;
+      foundational_composite_rules?: Record<string, string[]>;
+      categories?: Record<string, unknown>;
     };
 
     const baseSkills = { ...(parsed.base_language_skills ?? {}) };
@@ -791,12 +805,18 @@ export class SkillIndex {
       file_routing: fileRouting,
       broad_globs: parsed.broad_globs ?? [],
       base_language_skills: baseSkills,
+      categories: Object.keys(parsed.categories ?? {}),
       foundational_composite_rules: composites,
     };
   }
 
-  private async scanSkills(): Promise<SkillMetadata[]> {
+  private async scanSkills(
+    knownCategories: readonly string[],
+  ): Promise<SkillMetadata[]> {
     if (this.skillsDir === null) return [];
+    if (this.isKiroFlatLayout()) {
+      return this.scanFlattenedSkills(knownCategories);
+    }
     const out: SkillMetadata[] = [];
     const categories = await fs.readdir(this.skillsDir);
 
@@ -815,5 +835,62 @@ export class SkillIndex {
     }
 
     return out;
+  }
+
+  /**
+   * Kiro is the one host whose CLI sync writes `<category>-<skill>/SKILL.md`
+   * directly under its skills root. Category names contain hyphens, so the
+   * split uses the known category list (longest prefix wins), never the first
+   * hyphen. Without a list, fall back to the category prefix Kiro bakes into
+   * the skill's display name (`<Category> - <skill>`).
+   */
+  private isKiroFlatLayout(): boolean {
+    return (
+      this.skillsDir !== null &&
+      path.basename(path.dirname(this.skillsDir)) === ".kiro"
+    );
+  }
+
+  private async scanFlattenedSkills(
+    knownCategories: readonly string[],
+  ): Promise<SkillMetadata[]> {
+    if (this.skillsDir === null) return [];
+    const out: SkillMetadata[] = [];
+    const categories = [...knownCategories].sort(
+      (left, right) => right.length - left.length,
+    );
+    const entries = await fs.readdir(this.skillsDir);
+
+    for (const entry of entries) {
+      if (entry.startsWith(".")) continue;
+      const packageDir = path.join(this.skillsDir, entry);
+      const stat = await fs.stat(packageDir).catch(() => null);
+      if (!stat?.isDirectory()) continue;
+      const skillPath = path.join(packageDir, "SKILL.md");
+      if (!(await fs.pathExists(skillPath))) continue;
+
+      const category =
+        categories.find((candidate) => entry.startsWith(`${candidate}-`)) ??
+        (await this.categoryFromDisplayName(skillPath, entry));
+      if (!category) continue;
+      const skillId = entry.slice(category.length + 1);
+      if (!skillId) continue;
+      const parsed = await parseSkill(skillPath, category, skillId);
+      if (parsed) out.push(parsed);
+    }
+
+    return out;
+  }
+
+  private async categoryFromDisplayName(
+    skillPath: string,
+    entry: string,
+  ): Promise<string | null> {
+    const preview = await parseSkill(skillPath, "", entry);
+    const separator = preview?.name.indexOf(" - ") ?? -1;
+    if (separator <= 0) return null;
+    const prefix = preview!.name.slice(0, separator);
+    const category = prefix.charAt(0).toLowerCase() + prefix.slice(1);
+    return entry.startsWith(`${category}-`) ? category : null;
   }
 }

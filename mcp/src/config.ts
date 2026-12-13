@@ -1,6 +1,7 @@
 import os from "os";
 import path from "path";
 import fs from "fs-extra";
+import * as yaml from "js-yaml";
 
 /** Reason a project state may be incomplete — surfaced to the LLM via tool responses. */
 export type SetupHint =
@@ -35,6 +36,11 @@ export interface ResolvedConfig {
   skillsDir: string | null;
   /** Optional: absolute path to a metadata.json. */
   metadataPath?: string;
+  /**
+   * Category names declared in the project `.skillsrc`. Used to split Kiro's
+   * flattened `<category>-<skill>/` packages without guessing at hyphens.
+   */
+  categories?: string[];
   /** Setup state. `kind: 'ready'` means everything resolved. Otherwise the LLM gets a guided hint. */
   setup: SetupHint;
 }
@@ -58,6 +64,8 @@ export interface ResolvedConfig {
  *   <root>/.antigravity/skills
  *   <root>/.trae/skills
  *   <root>/.roo/skills
+ *   <root>/.github/skills
+ *   <root>/.opencode/skills
  *
  * Never throws — returns a config with `setup.kind !== 'ready'` if anything is missing,
  * so tools can deliver helpful guidance instead of the server crashing on first run.
@@ -114,11 +122,13 @@ export async function resolveConfig(): Promise<ResolvedConfig> {
     }
   }
 
+  const categories = await readConfiguredCategories(projectRoot);
   const skillsDir = await findSkillsDir(projectRoot);
   if (!skillsDir) {
     return {
       projectRoot,
       skillsDir: null,
+      categories,
       setup:
         setup.kind === "ready"
           ? {
@@ -135,10 +145,16 @@ export async function resolveConfig(): Promise<ResolvedConfig> {
     ? metadataCandidate
     : undefined;
 
-  return { projectRoot, skillsDir, metadataPath, setup };
+  return { projectRoot, skillsDir, metadataPath, categories, setup };
 }
 
-const SKILL_DIR_CANDIDATES = [
+/**
+ * Every editor skill root the CLI can install into. Kept in sync with
+ * `AGENT_CAPABILITIES` in the CLI by a cross-package test; the MCP package
+ * cannot import CLI code, so the list stays literal here. Existing order is
+ * preserved for compatibility, with later editor roots appended.
+ */
+export const SKILL_DIR_CANDIDATES = [
   "skills",
   ".agents/skills",
   ".claude/skills",
@@ -151,7 +167,30 @@ const SKILL_DIR_CANDIDATES = [
   ".antigravity/skills",
   ".trae/skills",
   ".roo/skills",
+  ".github/skills",
+  ".opencode/skills",
 ];
+
+async function readConfiguredCategories(
+  projectRoot: string,
+): Promise<string[]> {
+  const configPath = path.join(projectRoot, ".skillsrc");
+  if (!(await fs.pathExists(configPath))) return [];
+  try {
+    const parsed = yaml.load(await fs.readFile(configPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return [];
+    }
+    if (!("skills" in parsed)) return [];
+    const skills = parsed.skills;
+    if (!skills || typeof skills !== "object" || Array.isArray(skills)) {
+      return [];
+    }
+    return Object.keys(skills);
+  } catch {
+    return [];
+  }
+}
 
 async function findSkillsDir(root: string): Promise<string | null> {
   for (const candidate of SKILL_DIR_CANDIDATES) {
