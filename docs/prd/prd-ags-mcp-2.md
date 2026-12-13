@@ -44,7 +44,18 @@ Release approval remains separate. REQ-3 remains on hold.
 
 The two removed skills are Angular SSR and the performance-engineering composite it triggered, as AC-2 requires. TypeScript and best-practice rules stay. The 25% target holds only for affected lookups, so the real saving depends on how often lookups hit plain-Node packages.
 
-Outcome quality is still unmeasured. Four subscription runs are prepared (2 tasks × pre-change/routing arms, fixed assertions), but they're paused until the Codex quota resets. One harness issue: `codexRunner` checks stderr for quota errors, but Codex reports them as JSON on stdout, so a quota pause surfaces as an empty failure.
+**REQ-5 outcome check (2026-12-14, subscription quota only):** four Codex runs (`gpt-5.6-luna`, medium effort): 2 tasks × 2 arms. The tasks are plain Node and the mixed workspace's API package. The arms are the pre-change response and the routing response, fed as loaded skills. Assertions were fixed before the runs: no Angular SSR advice, uses `node:http` `createServer`, JSON `/health`, and a 404 path.
+
+| Task | Pre-change | Routing |
+|---|---|---|
+| Plain Node health server | pass (4/4) | pass (4/4) |
+| Mixed workspace, API package | pass (4/4) | pass (4/4) |
+
+Result: routing removed about 48% of skill context for these tasks with no loss in answer quality on this small sample. The sample is too small to show a quality *gain*. Per-run token usage was not captured: `parseUsageFromJsonl` returned `null` for this Codex CLI version (0.167.0), so cost per success is measured only through the deterministic context figures above.
+
+Harness issues found, not fixed here:
+- `codexRunner` checks stderr for quota errors, but Codex reports them as JSON on stdout, so a quota pause surfaces as an empty failure.
+- Usage parsing returns `null` on Codex CLI 0.167.0.
 
 **REQ-5 native discovery checklist (manual, interactive Claude Code ≥ v2.1.331):** Claude Code serves MCP skills only in interactive sessions, not in `claude -p`, GitHub Actions or the Agent SDK, so this part runs by hand. Use one supported model and the same project for both columns.
 
@@ -56,7 +67,14 @@ Outcome quality is still unmeasured. Four subscription runs are prepared (2 task
 | 4. Change the workflow source, reconnect | new body on next `get_workflow` | new digest; Claude Code prompts again for the changed version |
 | 5. Older client (no extension) | tools work | tools still work, with unchanged output |
 
-Pass: steps 1–5 behave as listed, with no extra tool round-trips and no rise in tokens for the same task. Record the tool-call count, prompt count and session tokens for each column.
+Pass: steps 1–5 behave as listed, with no extra tool round-trips and no rise in tokens for the same task. Record the tool-call count, prompt count and session tokens for each column. Status: not yet run. It needs an interactive Claude Code session against PR #386.
+
+**Delivery status (2026-12-14):**
+- REQ-2 routing and its review follow-ups: PR #384.
+- REQ-4 native discovery on SDK v2: PR #386.
+- REQ-1/REQ-5: deterministic context baseline and the minimal outcome check recorded above; the native-discovery checklist remains manual.
+- REQ-3: on hold.
+- Release approval: with the operator.
 
 | Requirement and priority | Proposed lead / effort | Deliverable |
 |---|---|---|
