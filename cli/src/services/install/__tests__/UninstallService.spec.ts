@@ -1148,6 +1148,63 @@ describe('UninstallService', () => {
       ).toBeGreaterThan(0);
     });
 
+    it('fails before deleting anything when the candidate cannot be withdrawn', async () => {
+      const config: SkillConfig = {
+        registry: 'https://github.com/owner/repo',
+        agents: [Agent.Claude],
+        skills: { common: { ref: 'v1' } },
+      };
+      const removedPath = '.claude/skills/common/SKILL.md';
+      const body = 'common';
+      await fs.outputFile(path.join(tempDir, removedPath), body);
+      await lockfileService.write(tempDir, {
+        version: 2,
+        registry: config.registry,
+        generatedAt: new Date().toISOString(),
+        sources: {},
+        entries: {
+          [removedPath]: {
+            owner: 'skill',
+            source: 'skill:common/core@v1',
+            agent: Agent.Claude,
+            sha256: sha256(body),
+          },
+        },
+      });
+      const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      await fs.outputFile(manifestPath, '{}\n');
+      const svc = new UninstallService(
+        mockDeps,
+        lockfileService,
+        backupService,
+      );
+      const plan = await svc.plan(tempDir, config, { categories: ['common'] });
+      const originalRemove = fs.remove.bind(fs);
+      const remove = vi.spyOn(fs, 'remove').mockImplementation(((
+        target: string,
+      ) => {
+        if (target.endsWith('.ags/routing-manifest.json')) {
+          return Promise.reject(new Error('withdraw failed'));
+        }
+        return originalRemove(target);
+      }) as never);
+
+      try {
+        await expect(svc.apply(tempDir, config, plan)).rejects.toThrow(
+          /withdraw failed/,
+        );
+      } finally {
+        remove.mockRestore();
+      }
+
+      // Fail early: no file removed and no backup directory created.
+      expect(await fs.pathExists(path.join(tempDir, removedPath))).toBe(true);
+      expect(
+        (await fs.readdir(path.join(tempDir, '.ags/backups')).catch(() => []))
+          .length,
+      ).toBe(0);
+    });
+
     it('refuses to apply while another writer holds the routing lock', async () => {
       const config: SkillConfig = {
         registry: 'https://github.com/owner/repo',

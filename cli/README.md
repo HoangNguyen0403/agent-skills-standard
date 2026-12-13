@@ -83,8 +83,8 @@ These are **installation checks only**. They prove what `ags sync` writes and wh
 Sync and skill-selection apply serialize cooperating writers through `.ags/routing-sync.lock`. A second writer is refused with the holder's pid and start time, plus whether that pid is still running on this host.
 
 - `Ctrl-C` (`SIGINT`) or `SIGTERM` withdraws the shadow routing candidate and releases the lock before the process exits; the lock and install epoch are also released on normal completion or failure. SIGTERM delivery is POSIX only: Windows has no catchable SIGTERM, so a forced Windows termination behaves like a killed process below.
-- After a forced kill (`SIGKILL`), power loss, or CI cancellation that skips cleanup, confirm that no `ags sync` or skill-selection apply process is running, then delete the stale `.ags/routing-sync.lock` and rerun `ags sync`. The CLI never deletes a lock automatically.
-- `.ags/routing-manifest.json`, `.ags/routing-epoch`, `.ags/routing-sync.lock`, and their temporary files are ignored through `.ags/.gitignore`; `.ags/backups/` remains ignored too. A managed line you delete on purpose stays deleted; only newly shipped managed lines are added.
+- After a forced kill (`SIGKILL`), power loss, or CI cancellation that skips cleanup, confirm that no `ags sync`, `ags uninstall`, or skill-selection apply process is running, then delete the stale `.ags/routing-sync.lock` and rerun `ags sync` or `ags uninstall`. The CLI never deletes a lock automatically.
+- `.ags/routing-manifest.json`, `.ags/routing-epoch`, `.ags/routing-sync.lock`, and their temporary files are ignored by a marked `# >>> ags managed` block in `.ags/.gitignore`; `.ags/backups/` remains ignored too. Guarantee: deleting a managed line inside that block records a `#- line` tombstone in the block, so the opt-out is committed and survives fresh clones and CI; newly shipped managed lines are added once. Editing or removing the markers, or replacing the file with a non-regular file, makes ags warn once and leave the file untouched. `.ags/.gitignore` itself is user-visible configuration and is never deleted.
 
 > [!WARNING]
 > **First-use check, observed 2026-11-03:** `@latest` resolved to published `2.6.6`. An isolated global install and `ags init` (Next.js/Codex template, MCP disabled) succeeded, but the follow-up `ags sync` was rejected because the configured category refs `common-v2.9.3` and `quality-engineering-v1.6.2` were unavailable; no native agent assets or `.skills-lock.json` were installed, and the CLI exit code was not captured. Separately, the `specialists` ref `v1.5.2` was unavailable, and native export completeness is unverified. This is a dated record of that attempt, not a forecast for other releases: check `ags --version` on your install, and use [GitHub Issues](https://github.com/HoangNguyen0403/agent-skills-standard/issues) if sync fails.
@@ -124,6 +124,7 @@ Sync and skill-selection apply serialize cooperating writers through `.ags/routi
   - Keeps user-edited files byte-identical.
   - Automatically creates a backup of removed files and `.skills-lock.json` before deleting.
   - `--all` removes all owned files, cleans MCP and hook registrations, clears `AGENTS.md` index block, and deletes `.skills-lock.json`. `CLAUDE.md` and `.skillsrc` are left unchanged.
+  - Uninstall leaves `.ags/routing-epoch` (if present) and the managed block in `.ags/.gitignore` in place; both are shared project state, not installed files, and ags warns about them instead of deleting them.
   - Non-interactive environments without `--yes` exit 1 with a preview.
 
 ### Verification: `ags verify`

@@ -24,9 +24,12 @@ describe('BackupService', () => {
     await service.begin(root, 'test-begin');
     const gitignorePath = path.join(root, '.ags', '.gitignore');
     expect(await fs.pathExists(gitignorePath)).toBe(true);
-    expect(await fs.readFile(gitignorePath, 'utf8')).toBe(
-      `${AGS_GITIGNORE_LINES.join('\n')}\n`,
-    );
+    const fresh = await fs.readFile(gitignorePath, 'utf8');
+    expect(fresh).toContain('# >>> ags managed');
+    expect(fresh).toContain('# <<< ags managed');
+    for (const line of AGS_GITIGNORE_LINES) {
+      expect(fresh.split('\n')).toContain(line);
+    }
   });
 
   it('migrates existing *\\n in .ags/.gitignore to the managed defaults', async () => {
@@ -36,20 +39,19 @@ describe('BackupService', () => {
     await fs.writeFile(gitignorePath, '*\n', 'utf8');
 
     await service.begin(root, 'test-migration');
-    expect(await fs.readFile(gitignorePath, 'utf8')).toBe(
-      `${AGS_GITIGNORE_LINES.join('\n')}\n`,
-    );
+    const fresh = await fs.readFile(gitignorePath, 'utf8');
+    expect(fresh).toContain('# >>> ags managed');
+    expect(fresh).toContain('# <<< ags managed');
+    for (const line of AGS_GITIGNORE_LINES) {
+      expect(fresh.split('\n')).toContain(line);
+    }
   });
 
   it('keeps custom .ags/.gitignore lines and adds missing routing lines', async () => {
     const agsDir = path.join(root, '.ags');
     await fs.ensureDir(agsDir);
     const gitignorePath = path.join(agsDir, '.gitignore');
-    await fs.writeFile(
-      gitignorePath,
-      'backups/\ncustom-ignored\n',
-      'utf8',
-    );
+    await fs.writeFile(gitignorePath, 'backups/\ncustom-ignored\n', 'utf8');
 
     await service.begin(root, 'test-custom');
     const lines = (await fs.readFile(gitignorePath, 'utf8')).split('\n');

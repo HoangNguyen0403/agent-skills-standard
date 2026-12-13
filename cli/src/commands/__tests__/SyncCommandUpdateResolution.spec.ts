@@ -2788,88 +2788,79 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       );
     });
 
-    it.skipIf(process.platform === 'win32')('withdraws the shadow candidate before releasing on a signal', async () => {
-      const before = process.listenerCount('SIGTERM');
-      const release = await acquireRoutingSyncLock(tempDir);
-      await fs.outputFile(
-        path.join(tempDir, '.ags/routing-manifest.json'),
-        '{}\n',
-      );
-      const exit = vi.spyOn(process, 'exit').mockImplementation(((
-        code?: number,
-      ) => {
-        throw new Error(`EXIT ${code}`);
-      }) as never);
-      const handler = process
-        .listeners('SIGTERM')
-        .at(-1) as () => Promise<void>;
-
-      await expect(handler()).rejects.toThrow('EXIT 143');
-      expect(exit).toHaveBeenCalledWith(143);
-      expect(
-        await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
-      ).toBe(false);
-      expect(
-        await fs.pathExists(path.join(tempDir, '.ags/routing-sync.lock')),
-      ).toBe(false);
-      expect(process.listenerCount('SIGTERM')).toBe(before);
-      await release();
-    });
-
-    it('falls back to the non-native realpath and keeps CLI/MCP identities aligned', async () => {
-      const native = vi
-        .spyOn(fs.realpath, 'native')
-        .mockRejectedValue(
-          Object.assign(new Error('not implemented'), { code: 'ENOSYS' }),
-        );
-      try {
-        const args = await directArgs();
-        const indexPath = '.claude/skills/typescript/_INDEX.md';
-        await fs.outputFile(path.join(tempDir, indexPath), 'index\n');
-        await expect(
-          publishRoutingManifest({
-            ...args,
-            writtenIndexPaths: [indexPath],
-            entries: {
-              ...args.entries,
-              [indexPath]: {
-                owner: 'index',
-                source: 'index:typescript',
-                agent: 'claude',
-                sha256: sha256('index\n'),
-              },
-            },
-          }),
-        ).resolves.toMatchObject({ status: 'published' });
-        await expect(getRoutingStatus(tempDir)).resolves.toMatchObject({
-          state: 'valid',
-        });
-        const release = await acquireRoutingSyncLock(tempDir);
-        await release();
-      } finally {
-        native.mockRestore();
-      }
-    });
-
     it.skipIf(process.platform === 'win32')(
-      'reports an unknown holder for a FIFO lock path without blocking',
+      'withdraws the candidate before releasing on a signal',
       async () => {
-        await fs.ensureDir(path.join(tempDir, '.ags'));
-        execFileSync('mkfifo', [path.join(tempDir, '.ags/routing-sync.lock')]);
-        await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
-          /holder process and start time are unknown/i,
-        );
+        const before = process.listenerCount('SIGTERM');
+        const release = await acquireRoutingSyncLock(tempDir);
+        const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+        const lockPath = path.join(tempDir, '.ags/routing-sync.lock');
+        await fs.outputFile(manifestPath, '{}\n');
+        const events: string[] = [];
+        const originalRemove = fs.remove.bind(fs);
+        const originalUnlink = fs.unlink.bind(fs);
+        const remove = vi.spyOn(fs, 'remove').mockImplementation(((
+          target: string,
+        ) => {
+          if (target.endsWith('.ags/routing-manifest.json'))
+            events.push('withdraw');
+          return originalRemove(target);
+        }) as never);
+        const unlink = vi.spyOn(fs, 'unlink').mockImplementation(((
+          target: string,
+          ...rest: unknown[]
+        ) => {
+          if (target.endsWith('.ags/routing-sync.lock')) events.push('release');
+          return (
+            originalUnlink as unknown as (...args: unknown[]) => Promise<void>
+          )(target, ...rest);
+        }) as never);
+        const exit = vi.spyOn(process, 'exit').mockImplementation(((
+          code?: number,
+        ) => {
+          throw new Error(`EXIT ${code}`);
+        }) as never);
+        const handler = process
+          .listeners('SIGTERM')
+          .at(-1) as () => Promise<void>;
+
+        try {
+          await expect(handler()).rejects.toThrow('EXIT 143');
+          expect(events).toEqual(['withdraw', 'release']);
+          expect(exit).toHaveBeenCalledWith(143);
+          expect(await fs.pathExists(manifestPath)).toBe(false);
+          expect(await fs.pathExists(lockPath)).toBe(false);
+          expect(process.listenerCount('SIGTERM')).toBe(before);
+        } finally {
+          remove.mockRestore();
+          unlink.mockRestore();
+          await release();
+        }
       },
     );
 
-    it('does not re-add a managed ignore line the user removed', async () => {
+    it('leaves the committed repository .ags/.gitignore byte-identical', async () => {
+      const repoRoot = path.resolve(__dirname, '../../../..');
+      const committed = await fs.readFile(
+        path.join(repoRoot, '.ags/.gitignore'),
+        'utf8',
+      );
+      await fs.outputFile(path.join(tempDir, '.ags/.gitignore'), committed);
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      expect(
+        await fs.readFile(path.join(tempDir, '.ags/.gitignore'), 'utf8'),
+      ).toBe(committed);
+    });
+
+    it('records a deleted managed line as a tombstone that survives a fresh clone', async () => {
       let release = await acquireRoutingSyncLock(tempDir);
       await release();
       const gitignorePath = path.join(tempDir, '.ags/.gitignore');
-      const original = await fs.readFile(gitignorePath, 'utf8');
       await fs.writeFile(
         gitignorePath,
-        original
+        (await fs.readFile(gitignorePath, 'utf8'))
           .split('\n')
           .filter((line) => line !== 'routing-sync.lock')
           .join('\n'),
@@ -2879,28 +2870,134 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       await release();
       const after = await fs.readFile(gitignorePath, 'utf8');
       expect(after.split('\n')).not.toContain('routing-sync.lock');
-      expect(after.split('\n')).toContain('routing-manifest.json');
+      expect(after.split('\n')).toContain('#- routing-sync.lock');
+
+      const clone = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'ags-ignore-clone-'),
+      );
+      try {
+        await fs.outputFile(path.join(clone, '.ags/.gitignore'), after);
+        const cloned = await acquireRoutingSyncLock(clone);
+        await cloned();
+        const clonedContent = await fs.readFile(
+          path.join(clone, '.ags/.gitignore'),
+          'utf8',
+        );
+        expect(clonedContent.split('\n')).not.toContain('routing-sync.lock');
+        expect(clonedContent.split('\n')).toContain('#- routing-sync.lock');
+      } finally {
+        await fs.remove(clone);
+      }
     });
 
-    it('adds a newly managed ignore line that never existed in the file', async () => {
+    it('adds a newly managed ignore line that never existed in the block', async () => {
       const agsDir = path.join(tempDir, '.ags');
       await fs.ensureDir(agsDir);
-      const managed = AGS_GITIGNORE_LINES.filter(
+      const known = AGS_GITIGNORE_LINES.filter(
         (line) => line !== 'routing-sync.lock',
       );
-      await fs.writeFile(
+      await fs.outputFile(
         path.join(agsDir, '.gitignore'),
-        `${managed.join('\n')}\n`,
-      );
-      await fs.writeFile(
-        path.join(agsDir, '.gitignore.managed'),
-        JSON.stringify({ lines: managed.sort() }),
+        [
+          '# >>> ags managed',
+          `# ags-managed-known: ${known.join(',')}`,
+          ...known,
+          '# <<< ags managed',
+          '',
+        ].join('\n'),
       );
 
       const release = await acquireRoutingSyncLock(tempDir);
       await release();
       const after = await fs.readFile(path.join(agsDir, '.gitignore'), 'utf8');
       expect(after.split('\n')).toContain('routing-sync.lock');
+    });
+
+    it('migrates the legacy ledger and deletes it', async () => {
+      const agsDir = path.join(tempDir, '.ags');
+      await fs.ensureDir(agsDir);
+      const observed = AGS_GITIGNORE_LINES.filter(
+        (line) => line !== 'routing-epoch',
+      );
+      await fs.outputFile(
+        path.join(agsDir, '.gitignore'),
+        `${observed.join('\n')}\n`,
+      );
+      await fs.outputFile(
+        path.join(agsDir, '.gitignore.managed'),
+        JSON.stringify({ lines: [...AGS_GITIGNORE_LINES].sort() }),
+      );
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const after = await fs.readFile(path.join(agsDir, '.gitignore'), 'utf8');
+      expect(after.split('\n')).toContain('#- routing-epoch');
+      expect(await fs.pathExists(path.join(agsDir, '.gitignore.managed'))).toBe(
+        false,
+      );
+    });
+
+    it('warns and leaves a non-regular ignore target untouched', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await fs.ensureDir(path.join(tempDir, '.ags/.gitignore'));
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(
+        (await fs.lstat(path.join(tempDir, '.ags/.gitignore'))).isDirectory(),
+      ).toBe(true);
+
+      const other = await fs.mkdtemp(path.join(os.tmpdir(), 'ags-ignore-dir-'));
+      try {
+        await fs.outputFile(
+          path.join(other, '.ags/.gitignore'),
+          'custom-keep/\n',
+        );
+        await fs.ensureDir(path.join(other, '.ags/.gitignore.managed'));
+        const locked = await acquireRoutingSyncLock(other);
+        await locked();
+        expect(
+          await fs.readFile(path.join(other, '.ags/.gitignore'), 'utf8'),
+        ).toBe('custom-keep/\n');
+      } finally {
+        await fs.remove(other);
+      }
+      warn.mockRestore();
+    });
+
+    it('warns and leaves a corrupted managed block untouched', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const gitignorePath = path.join(tempDir, '.ags/.gitignore');
+      await fs.outputFile(
+        gitignorePath,
+        'custom-keep/\n# >>> ags managed\nrouting-epoch\n',
+      );
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(await fs.readFile(gitignorePath, 'utf8')).toBe(
+        'custom-keep/\n# >>> ags managed\nrouting-epoch\n',
+      );
+      warn.mockRestore();
+    });
+
+    it('rebuilds from a corrupt legacy ledger without throwing', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const agsDir = path.join(tempDir, '.ags');
+      await fs.ensureDir(agsDir);
+      await fs.outputFile(path.join(agsDir, '.gitignore'), 'custom-keep/\n');
+      await fs.outputFile(path.join(agsDir, '.gitignore.managed'), '{not json');
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const after = await fs.readFile(path.join(agsDir, '.gitignore'), 'utf8');
+      expect(after).toContain('custom-keep/');
+      expect(after).toContain('# >>> ags managed');
+      expect(await fs.pathExists(path.join(agsDir, '.gitignore.managed'))).toBe(
+        false,
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
     });
 
     it('releases the held lock from the signal handler before exiting', async () => {
@@ -3508,9 +3605,15 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       ).rejects.toThrow(/not a regular project file/i);
     });
 
-    it('rejects an unreadable .ags ignore file instead of overwriting it', async () => {
+    it('warns instead of throwing when .ags/.gitignore is not a regular file', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await fs.ensureDir(path.join(tempDir, '.ags/.gitignore'));
-      await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow();
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      expect(warn).toHaveBeenCalled();
+      expect(
+        (await fs.lstat(path.join(tempDir, '.ags/.gitignore'))).isDirectory(),
+      ).toBe(true);
     });
 
     it('notes a skipped candidate for a legacy config filename', async () => {

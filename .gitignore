@@ -24,3 +24,8 @@ __pycache__/
 
 # freshness audit output; the weekly workflow uploads it as an artifact
 /benchmarks/freshness/
+
+# test runs have written agent skill trees into the CLI package root; those are
+# runtime artifacts, not sources (see AGENTS.md and the generated skills under
+# /skills). Keep stray copies out of commits.
+/cli/.claude/
