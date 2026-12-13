@@ -14,8 +14,11 @@ import {
 import { parseSkill, SkillMetadata } from "./SkillParser";
 
 const MAX_ROUTING_FILE_BYTES = 64 * 1024;
-/** Cap parsing work so a single lookup stays bounded. */
-const MAX_ROUTING_CANDIDATE_FILES = 32;
+/**
+ * Total candidate files one lookup may inspect. Work stays bounded per
+ * request; above this ceiling the untouched legacy result is returned.
+ */
+const MAX_ROUTING_TOTAL_CANDIDATE_FILES = 256;
 /** Cap no-follow directory traversal so one lookup stays bounded. */
 const MAX_ROUTING_COMPONENTS = 64;
 const readFd = promisify(readDescriptor);
@@ -93,7 +96,6 @@ function hasNodeBuiltinSideEffectImport(source: string): boolean {
   // Statements and tokens are both in source order, so one forward cursor
   // classifies every declaration in O(tokens + statements) total.
   let cursor = 0;
-  // Comment tokens carry a null label; only real tokens count.
   const hasTokenValue = (
     from: number,
     to: number,
@@ -102,6 +104,8 @@ function hasNodeBuiltinSideEffectImport(source: string): boolean {
     while (cursor < tokens.length && tokens[cursor].start < from) cursor++;
     for (let i = cursor; i < tokens.length && tokens[i].end <= to; i++) {
       const token = tokens[i];
+      // Comment tokens have a string `type` and no label; skip them so their
+      // text cannot masquerade as a `from`/`with` keyword.
       if (
         typeof token.type.label === "string" &&
         values.includes(token.value)
@@ -484,7 +488,9 @@ export class SkillIndex {
       ),
     );
     if (candidateFiles.length === 0) return matches;
-    if (candidateFiles.length > MAX_ROUTING_CANDIDATE_FILES) return matches;
+    if (candidateFiles.length > MAX_ROUTING_TOTAL_CANDIDATE_FILES) {
+      return matches;
+    }
 
     let ingress: NativeIngressLoadResult;
     try {
@@ -502,6 +508,8 @@ export class SkillIndex {
     }
 
     try {
+      // Per-request only: files sharing a directory reuse its resolved
+      // manifest identity instead of re-reading and re-parsing it.
       const packageCache = new Map<string, PackageRoutingIdentity>();
       for (const file of candidateFiles) {
         const identity = await readRoutingIdentity(
@@ -528,7 +536,15 @@ export class SkillIndex {
   }
 
   private loadRoutingIngressOnce(): Promise<NativeIngressLoadResult> {
-    this.routingIngress ??= this.routingIngressLoader();
+    if (this.routingIngress === null) {
+      const pending = this.routingIngressLoader();
+      this.routingIngress = pending;
+      // A rejected load is not cached, so a later lookup can retry.
+      pending.catch(() => {
+        if (this.routingIngress === pending) this.routingIngress = null;
+      });
+      return pending;
+    }
     return this.routingIngress;
   }
 

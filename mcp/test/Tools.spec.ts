@@ -766,6 +766,8 @@ describe("tools — project policy integration", () => {
         "",
       ].join("\n"),
     );
+    const bestPracticesBodyLine =
+      "- **SOLID**: Follow SRP (One reason to change), OCP (Open to extension), LSP, ISP, DIP.";
     const fallbackFiles = Object.keys(evidenceSources);
     const plainNodeRoot = path.join(policyFixture.root, "qa-node");
     await fs.ensureDir(path.join(plainNodeRoot, "src"));
@@ -825,6 +827,7 @@ describe("tools — project policy integration", () => {
     expect(plainNode).not.toContain("common/common-performance-engineering");
     expect(plainNode).toContain("<!-- skill: typescript/typescript-language |");
     expect(plainNode).toContain("<!-- skill: common/common-best-practices |");
+    expect(plainNode).toContain(bestPracticesBodyLine);
 
     const apiOnly = text(
       await loadSkillsForFiles({ files: ["packages/api/server.ts"] }, ctx),
@@ -833,6 +836,7 @@ describe("tools — project policy integration", () => {
     expect(apiOnly).not.toContain("common/common-performance-engineering");
     expect(apiOnly).toContain("<!-- skill: typescript/typescript-language |");
     expect(apiOnly).toContain("<!-- skill: common/common-best-practices |");
+    expect(apiOnly).toContain(bestPracticesBodyLine);
     const apiMulti = text(
       await loadSkillsForFiles(
         { files: ["packages/api/multi.server.ts"] },

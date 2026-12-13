@@ -26,6 +26,38 @@ REQ-1 establishes the baseline. REQ-2 and REQ-4 can then proceed independently, 
 
 **Root-confinement approval:** The operator approved using AGS’s existing native ingress for AC-2. Enable suppression only where the verified ingress is available; otherwise return the full legacy guidance without reading routing files through a pathname fallback. Native MCP discovery (REQ-4) remains separate and is not authorized.
 
+**Plan completion approval (2026-12-14):** The operator approved finishing the remaining plan with PRs raised:
+- **Routing follow-ups:** the four review Nits on REQ-2 ship in PR #384.
+- **REQ-4:** implemented by migrating the MCP server to the official TypeScript SDK v2 (`@modelcontextprotocol/server` 2.5.0, Apache-2.0, Node ≥20) and its `ext/skills` support. It ships as a separate PR.
+- **REQ-1/REQ-5 evaluations:** may run only on existing subscription quota within one 5-hour window. No pay-as-you-go API spend; use as few runs as possible.
+
+Release approval remains separate. REQ-3 remains on hold.
+
+**REQ-5 context checkpoint (2026-12-14):** Real stdio `load_skills_for_files` calls compared the pre-change server (`595e83a8`) with the routing server on the frozen REQ-1 fixtures.
+
+| Fixture | Skills | Context (chars) |
+|---|---|---|
+| Plain Node | 4 → 2 | 11,103 → 5,784 (−48%) |
+| Mixed workspace, API package only | 4 → 2 | 11,103 → 5,784 (−48%) |
+| Angular; mixed (both orders); mixed web only; no manifest; Angular+Nest; no specialist | unchanged | byte-identical |
+| All 9 fixtures | — | 121,220 → 110,582 (−8.8%; ≈30.3k → 27.6k tokens at 4 chars/token) |
+
+The two removed skills are Angular SSR and the performance-engineering composite it triggered, as AC-2 requires. TypeScript and best-practice rules stay. The 25% target holds only for affected lookups, so the real saving depends on how often lookups hit plain-Node packages.
+
+Outcome quality is still unmeasured. Four subscription runs are prepared (2 tasks × pre-change/routing arms, fixed assertions), but they're paused until the Codex quota resets. One harness issue: `codexRunner` checks stderr for quota errors, but Codex reports them as JSON on stdout, so a quota pause surfaces as an empty failure.
+
+**REQ-5 native discovery checklist (manual, interactive Claude Code ≥ v2.1.331):** Claude Code serves MCP skills only in interactive sessions, not in `claude -p`, GitHub Actions or the Agent SDK, so this part runs by hand. Use one supported model and the same project for both columns.
+
+| Step | Pre-change server (tools only) | Native-skills server |
+|---|---|---|
+| 1. Start the `code-review` workflow on a small diff | Agent must call `list_workflows` then `get_workflow code-review` (2 tool calls) | `/ags:code-review` appears under `/skills` and runs directly |
+| 2. Approval | none | one "Allow this version" prompt in Manual mode; none in auto mode |
+| 3. Supporting reference loaded | via tool output | only when the skill asks for it (`resources/read`) |
+| 4. Change the workflow source, reconnect | new body on next `get_workflow` | new digest; Claude Code prompts again for the changed version |
+| 5. Older client (no extension) | tools work | tools still work, with unchanged output |
+
+Pass: steps 1–5 behave as listed, with no extra tool round-trips and no rise in tokens for the same task. Record the tool-call count, prompt count and session tokens for each column.
+
 | Requirement and priority | Proposed lead / effort | Deliverable |
 |---|---|---|
 | REQ-1 · P0 · Establish baseline | QA · ½ week | Freeze Node, Angular, mixed-project, missing-manifest and no-specialist cases. Record expected mandatory rules, selected skills, host context where available, first-pass results and correction time. |
@@ -39,7 +71,7 @@ REQ-1 establishes the baseline. REQ-2 and REQ-4 can then proceed independently, 
 | Check | Owner / verification | Pass condition |
 |---|---|---|
 | AC-1 → REQ-1 | QA / baseline review | Expected results and scoring are fixed before candidate runs. Report server returns separately from host-confirmed delivery; unavailable host measurements are unknown, not zero. |
-| AC-2 → REQ-2 | QA / routing integration tests | Plain Node `server.ts` does not select Angular guidance; Angular still does, including when both packages are in one lookup. Uncertain project identity preserves current routing. No frozen case loses mandatory guidance or changes project policy behavior. Accepted bound (operator, 2026-12-14): a lookup over 32 files skips project-aware routing and returns the full legacy result; batching large lookups is a follow-up. |
+| AC-2 → REQ-2 | QA / routing integration tests | Plain Node `server.ts` does not select Angular guidance; Angular still does, including when both packages are in one lookup. Uncertain project identity preserves current routing. No frozen case loses mandatory guidance or changes project policy behavior. Bound: package identity is resolved once per directory per request, and a lookup with more than 256 candidate files returns the full legacy result. |
 | AC-3 → REQ-3 | Host engineer / future integration gate | Trusted host evidence at outgoing request assembly binds the retained current body to worker, project/worktree, context generation, skill identity and digest. Content change, compaction, truncation, reset, context switch, fresh worker or uncertain evidence forces full delivery. Re-evaluate policy on every lookup; unreadable mandatory guidance blocks dependent work. Report retained and returned bodies separately. Verify isolation, fallback and rollback; show value versus routing alone before reopening release scope. |
 | AC-4 → REQ-4 | QA / client compatibility tests | Supported Claude Code discovers each workflow once and loads its declared references. Changed manifests resolve to current content; access denial and undeclared reads stay denied. Existing CLI and older MCP clients retain tool access over stdio and HTTP. |
 | AC-5 → REQ-5 | Manager / release evidence review | Neither release may reduce first-pass executable success or miss mandatory guidance. Routing must lower correction-adjusted cost per success; retain 25% less skill context as a target, not an observed result. Native discovery must demonstrably remove a manual discovery step without increasing cost per success. Inconclusive evidence holds only the affected release. |
@@ -72,3 +104,19 @@ REQ-1 establishes the baseline. REQ-2 and REQ-4 can then proceed independently, 
 **Verification owner:** Implementer provides scoped RED/GREEN via `pnpm --filter ./mcp test test/SkillIndex.spec.ts test/Tools.spec.ts` and a production package smoke on Node 20. Orchestrator reruns focused checks after freeze; independent QA reviews AC-2 and parser compatibility evidence.
 **Handoff / freeze:** Report FINAL with exact changes, commands and outcomes; stop editing before independent review.
 **Correction route:** One evidence-backed correction for any failed AC-2 criterion; no scope expansion or premium fallback.
+
+### Task 4: Native workflow discovery
+
+**Files:** `mcp/package.json`, `pnpm-lock.yaml`, `mcp/src/server.ts`, `mcp/src/http.ts`, `mcp/src/index.ts`, a new `mcp/src/skills/` module, and the MCP tests that import the SDK (`http-transport`, `retrospective-http-transport`, `retrospective-slice`, `skill-delivery`) plus new native-skills tests.
+**Scope / owned write set:** Only the files above. Replace `@modelcontextprotocol/sdk` 1.x with `@modelcontextprotocol/server` 2.5.0, pinned exactly. Do not change tool names, input schemas, tool output, policy behavior, routing logic, the CLI, the skills catalog or native ingress code.
+**Inputs:** REQ-4 and AC-4, the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (SEP-2640, Final), the SDK's `ext/skills` and `ext/skills/node` exports, and the existing `lookupWorkflow`/`scanWorkflows` resolution behind `get_workflow`.
+**Outputs:** An MCP server on SDK v2 that keeps every existing tool and serves `brainstorm` and `code-review` as Skills-extension skills with complete manifests, while older clients keep tool access.
+**Real Ingress:** Real stdio and Streamable HTTP clients: `initialize`, tool calls, `skills/list`, `skills/get` and `resources/read` against the built server.
+**Invariants:**
+- Positive: The server declares the `resources` capability and `io.modelcontextprotocol/skills`. Each served skill's `SKILL.md` and supporting files appear in its manifest with correct SHA-256 digest and size. Its frontmatter `name` matches its directory segment. Responses carry `resultType`, `ttlMs` and `cacheScope`. Content comes from the same canonical workflow source as `get_workflow`, so a source change produces a new digest.
+- Negative: Only declared manifest files are readable, so traversal, undeclared paths and other workflows return an error. Existing tools and their outputs don't change for clients that never negotiate the extension. No file is read ahead of a request.
+**Gate / rollback:** previous pinned MCP server release; control: native skills only on clients that negotiate the extension, tools unchanged; rollback: revert; reversibility: revertible
+**Delegated method / stop:** Prefer the SDK's `SkillCatalog` and `SkillsExtension` over hand-rolled handlers. Keep CommonJS output and Node 20 support. Stop and report if the SDK v2 migration requires changing a tool contract, dropping a protocol version older clients use, or a dependency with an incompatible license.
+**Verification owner:** Implementer runs the full MCP test suite, `tsc --noEmit`, scoped lint and format, and the build. Orchestrator reruns these after freeze and performs packed Node 20.0.0 and late-20 stdio and HTTP smoke tests, covering tools on an older client plus `skills/list`, `skills/get` and `resources/read`. Independent QA reviews AC-4.
+**Handoff / freeze:** Report FINAL with exact changes, commands and outcomes; stop editing before independent review.
+**Correction route:** One evidence-backed correction for any failed AC-4 criterion; then escalate to the next eligible route.

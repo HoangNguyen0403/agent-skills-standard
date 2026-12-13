@@ -1173,6 +1173,8 @@ describe("SkillIndex — repository trigger routing", () => {
         "parse-error.server.ts": 'import "node:http";\nconst broken = ;\n',
         "comment-line.server.ts": '// import "node:http";\nexport {};\n',
         "comment-block.server.ts": '/*\nimport "node:http";\n*/\nexport {};\n',
+        "comment-before-source.server.ts": 'import/*from*/"node:http";\n',
+        "comment-after-source.server.ts": 'import "node:http"/*with*/;\n',
         "string-literal.server.ts":
           "const source = 'import \"node:http\";';\nexport { source };\n",
         "template-literal.server.ts":
@@ -1187,7 +1189,12 @@ describe("SkillIndex — repository trigger routing", () => {
         await fs.writeFile(path.join(root, file), source);
       }
 
-      const runtimeEvidence = ["bare.server.ts", "multi.server.ts"];
+      const runtimeEvidence = [
+        "bare.server.ts",
+        "multi.server.ts",
+        "comment-before-source.server.ts",
+        "comment-after-source.server.ts",
+      ];
       for (const file of runtimeEvidence) {
         const ids = (
           await registryIndex.matchFilesForProject([file], root)
@@ -1283,32 +1290,21 @@ describe("SkillIndex — repository trigger routing", () => {
         name: "qa-fanout",
         private: true,
       });
-      const bounded = Array.from(
-        { length: 32 },
+      const fanOut = Array.from(
+        { length: 33 },
         (_, index) => `server-${index}.server.ts`,
       );
-      for (const file of bounded) {
+      for (const file of fanOut) {
         await fs.writeFile(
           path.join(fanOutRoot, file),
           'import "node:http";\n',
         );
       }
-      expect(
-        (await registryIndex.matchFilesForProject(bounded, fanOutRoot)).map(
-          (match) => match.skill.id,
-        ),
-      ).not.toContain("angular-ssr");
-
-      const unbounded = [...bounded, "server-32.server.ts"];
-      await fs.writeFile(
-        path.join(fanOutRoot, "server-32.server.ts"),
-        'import "node:http";\n',
-      );
-      expect(
-        (await registryIndex.matchFilesForProject(unbounded, fanOutRoot)).map(
-          (match) => match.skill.id,
-        ),
-      ).toContain("angular-ssr");
+      const fanOutIds = (
+        await registryIndex.matchFilesForProject(fanOut, fanOutRoot)
+      ).map((match) => match.skill.id);
+      expect(fanOutIds).not.toContain("angular-ssr");
+      expect(fanOutIds).toContain("typescript-language");
     } finally {
       await Promise.all([fs.remove(root), fs.remove(fanOutRoot)]);
     }
@@ -1387,6 +1383,90 @@ describe("SkillIndex — repository trigger routing", () => {
       expect(await ids("late-bare.server.ts")).not.toContain(
         "angular/angular-ssr",
       );
+    } finally {
+      await fs.remove(root);
+    }
+  });
+
+  it("drops Angular SSR at exactly 256 candidates and keeps it above the ceiling", async (context) => {
+    const ingress = await loadNativeIngress();
+    if (ingress.state !== "available") context.skip();
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "ags-routing-ceiling-")),
+    );
+    try {
+      await fs.writeJson(path.join(root, "package.json"), {
+        name: "qa-ceiling",
+        private: true,
+        devDependencies: { typescript: "5.9.0" },
+      });
+      const files = Array.from(
+        { length: 257 },
+        (_, index) => `server-${index}.server.ts`,
+      );
+      for (const file of files) {
+        await fs.writeFile(path.join(root, file), 'import "node:http";\n');
+      }
+
+      const atCeiling = (
+        await registryIndex.matchFilesForProject(files.slice(0, 256), root)
+      ).map((match) => `${match.skill.category}/${match.skill.id}`);
+      expect(atCeiling).not.toContain("angular/angular-ssr");
+      expect(atCeiling).toContain("typescript/typescript-language");
+
+      const overCeiling = (
+        await registryIndex.matchFilesForProject(files, root)
+      ).map((match) => `${match.skill.category}/${match.skill.id}`);
+      expect(overCeiling).toContain("angular/angular-ssr");
+      expect(overCeiling).toEqual(
+        registryIndex
+          .matchFiles(files)
+          .map((match) => `${match.skill.category}/${match.skill.id}`),
+      );
+    } finally {
+      await fs.remove(root);
+    }
+  });
+
+  it("retries a rejected routing ingress load on a later lookup", async (context) => {
+    const ingress = await loadNativeIngress();
+    if (ingress.state !== "available") context.skip();
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "ags-routing-retry-")),
+    );
+    let loads = 0;
+    const retryingIndex = new SkillIndex(
+      repositorySkillsDir,
+      path.join(repositorySkillsDir, "metadata.json"),
+      async () => {
+        loads += 1;
+        if (loads === 1) throw new Error("transient ingress load failure");
+        return loadNativeIngress();
+      },
+    );
+    try {
+      await retryingIndex.load();
+      await fs.writeJson(path.join(root, "package.json"), {
+        name: "qa-retry",
+        private: true,
+        devDependencies: { typescript: "5.9.0" },
+      });
+      await fs.writeFile(path.join(root, "server.ts"), 'import "node:http";\n');
+
+      const first = (
+        await retryingIndex.matchFilesForProject(["server.ts"], root)
+      ).map((match) => `${match.skill.category}/${match.skill.id}`);
+      expect(loads).toBe(1);
+      expect(first).toContain("angular/angular-ssr");
+
+      const second = (
+        await retryingIndex.matchFilesForProject(["server.ts"], root)
+      ).map((match) => `${match.skill.category}/${match.skill.id}`);
+      expect(loads).toBe(2);
+      expect(second).not.toContain("angular/angular-ssr");
+
+      await retryingIndex.matchFilesForProject(["server.ts"], root);
+      expect(loads).toBe(2);
     } finally {
       await fs.remove(root);
     }
