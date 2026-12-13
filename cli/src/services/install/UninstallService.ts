@@ -305,6 +305,12 @@ export class UninstallService {
       );
     }
 
+    // Withdraw before touching files: a withdrawal failure must fail the
+    // uninstall early, while the project and backup set are still intact. If
+    // it ran after deletion but before the backup commit, a failure would
+    // leave an unlistable backup that `ags restore` cannot reach.
+    await withdrawRoutingManifest(rootDir);
+
     let backupId: string | null = null;
     const needsBackup = plan.remove.length > 0 || plan.deleteLock;
     let session: BackupSession | null = null;
@@ -395,10 +401,6 @@ export class UninstallService {
         await this.lockfile.write(rootDir, lock);
       }
     }
-
-    // The installed set changed, so any previously published candidate no
-    // longer describes this project and must not keep reading `valid`.
-    await withdrawRoutingManifest(rootDir);
 
     if (session) {
       backupId = await session.commit();

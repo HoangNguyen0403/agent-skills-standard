@@ -1,3 +1,6 @@
+# >>> ags managed
+# do not edit inside; delete a line to opt out
+# ags-managed-known: .routing-manifest-*.tmp,backups/,policy-candidates.json,routing-epoch,routing-epoch.*.tmp,routing-manifest.json,routing-sync.lock
 backups/
 policy-candidates.json
 routing-manifest.json
@@ -5,4 +8,4 @@ routing-epoch
 routing-sync.lock
 routing-epoch.*.tmp
 .routing-manifest-*.tmp
-.gitignore.managed
+# <<< ags managed

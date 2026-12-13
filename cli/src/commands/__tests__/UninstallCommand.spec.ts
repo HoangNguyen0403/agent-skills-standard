@@ -202,6 +202,9 @@ describe('UninstallCommand', () => {
     expect(output).toContain(
       'Remove the matching entries from .skillsrc or the next ags sync reinstalls them.',
     );
+    expect(output).toContain(
+      'Left in place: .ags/routing-epoch (if present), .ags/.gitignore, and its managed block. Remove them yourself if you no longer use ags.',
+    );
     expect(output).toContain('CLAUDE.md was left unchanged.');
   });
 

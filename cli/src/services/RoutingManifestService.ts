@@ -162,7 +162,7 @@ export async function acquireRoutingSyncLock(
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         const holder = await describeLockHolder(root);
         throw new Error(
-          `A skill install is already in progress. ${holder} If no ordinary \`ags sync\` or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.`,
+          `A skill install is already in progress. ${holder} If no ordinary \`ags sync\`, \`ags uninstall\`, or skill-selection apply process is running, remove the stale .ags/routing-sync.lock and retry.`,
         );
       }
       throw error;

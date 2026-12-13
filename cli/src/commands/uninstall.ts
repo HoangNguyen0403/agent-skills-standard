@@ -155,5 +155,10 @@ export class UninstallCommand {
     if (options.all) {
       console.log(pc.gray('CLAUDE.md was left unchanged.'));
     }
+    console.log(
+      pc.gray(
+        'Left in place: .ags/routing-epoch (if present), .ags/.gitignore, and its managed block. Remove them yourself if you no longer use ags.',
+      ),
+    );
   }
 }
