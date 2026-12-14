@@ -2420,6 +2420,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     it('regenerates the Claude index when Kiro becomes the first agent', async () => {
       await installFixture(['typescript']);
       const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
+      const previousManifest = await fs.readJson(manifestPath);
       const configPath = path.join(tempDir, '.skillsrc');
       const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
         string,
