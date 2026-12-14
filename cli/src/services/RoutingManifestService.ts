@@ -9,6 +9,7 @@ import type { CollectedSkill, RemoteMetadata } from '../models/types';
 import type { SkillConfig } from '../models/config';
 import type { ManifestEntry } from './LockfileService';
 import { ensureAgsGitignore } from './install/agsGitignore';
+import { renameWithRetry } from './install/renameWithRetry';
 import { assertNoSymlinksUnderRoot } from './install/safePath';
 
 export const ROUTING_MANIFEST_RELATIVE_PATH = '.ags/routing-manifest.json';
@@ -269,27 +270,6 @@ async function readInstallEpoch(root: string): Promise<number> {
   }
   const parsed = Number.parseInt(bytes.toString('utf8').trim(), 10);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-}
-
-const RETRYABLE_RENAME_CODES: Record<string, true> = {
-  EPERM: true,
-  EBUSY: true,
-  EACCES: true,
-};
-
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await fs.rename(from, to);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? '';
-      if (!RETRYABLE_RENAME_CODES[code] || attempt >= 4) throw error;
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 10 * (attempt + 1));
-      });
-    }
-  }
 }
 
 async function bumpInstallEpoch(root: string): Promise<void> {
