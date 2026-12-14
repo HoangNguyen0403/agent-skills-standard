@@ -784,9 +784,39 @@ export class SkillIndex {
     }
     if (ingress.state !== "available") return { matches: legacy, report: null };
 
+    // Canonicalize the root once. Hosts may launch the server with a cwd that
+    // walks through a symlink (macOS `/tmp` → `/private/tmp`), which the
+    // component-only ingress correctly refuses; scoping to the real path keeps
+    // the same confinement without silently degrading to legacy routing.
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await fs.realpath(projectRoot);
+    } catch {
+      // A host may pass its canonical root separately; honor it before
+      // reporting the root as unresolvable.
+      canonicalRoot = await fs.realpath(realProjectRoot).catch(() => "");
+      if (canonicalRoot.length === 0) {
+        return {
+          matches: legacy,
+          report: {
+            entries: files.map((file) => ({
+              file,
+              packagePath: null,
+              frameworks: [],
+              excludedCategories: [],
+              note: "project root could not be resolved; kept all legacy categories",
+              configured: false,
+              outside: true,
+            })),
+            warnings: [],
+          },
+        };
+      }
+    }
+
     let rootDirectory: NativeDirectory;
     try {
-      rootDirectory = await ingress.api.openRoot(projectRoot);
+      rootDirectory = await ingress.api.openRoot(canonicalRoot);
     } catch {
       return { matches: legacy, report: null };
     }
@@ -798,7 +828,7 @@ export class SkillIndex {
       );
       if (!settings.packageAware) {
         return {
-          matches: await this.matchFilesForProject(files, projectRoot),
+          matches: await this.matchFilesForProject(files, canonicalRoot),
           report: null,
         };
       }
@@ -812,7 +842,7 @@ export class SkillIndex {
       );
       const resolved = files.map((file) => ({
         file,
-        ...projectRelative(projectRoot, realProjectRoot, file),
+        ...projectRelative(projectRoot, canonicalRoot, file),
       }));
       const routable = resolved.filter(({ rel, outside }) => {
         if (outside) return false;
@@ -827,7 +857,7 @@ export class SkillIndex {
       const packageCache = new Map<string, PackageLookup>();
       const angularEvidenceCache = new Map<string, AngularPathEvidence>();
       const excludedSkillsByFile = new Map<string, Set<string>>();
-      const baseline = await this.matchFilesForProject(files, projectRoot);
+      const baseline = await this.matchFilesForProject(files, canonicalRoot);
       const excludedByFile = new Map<string, Set<string>>();
       const entries: PackageRoutingEntry[] = [];
       let configuredApplied = false;
@@ -993,9 +1023,16 @@ export class SkillIndex {
     }
     if (ingress.state !== "available") return matches;
 
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await fs.realpath(projectRoot);
+    } catch {
+      return matches;
+    }
+
     let rootDirectory: NativeDirectory;
     try {
-      rootDirectory = await ingress.api.openRoot(projectRoot);
+      rootDirectory = await ingress.api.openRoot(canonicalRoot);
     } catch {
       return matches;
     }

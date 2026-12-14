@@ -1344,15 +1344,17 @@ describe("SkillIndex — repository trigger routing", () => {
         .map((match) => `${match.skill.category}/${match.skill.id}`);
       expect(missingProjectIds).toEqual(missingLegacyIds);
       expect(missingProjectIds).toContain("angular/angular-ssr");
-      const legacyNodeIds = registryIndex
-        .matchFiles(["server.ts"])
-        .map((match) => `${match.skill.category}/${match.skill.id}`);
+      // A root reached through a symlink is canonicalized, so it now gets the
+      // same package evidence as the real path instead of falling back.
+      const canonicalNodeIds = (
+        await registryIndex.matchFilesForProject(["server.ts"], root)
+      ).map((match) => `${match.skill.category}/${match.skill.id}`);
       for (const aliasedRoot of [rootAlias, ancestorAliasedRoot]) {
         const aliasedIds = (
           await registryIndex.matchFilesForProject(["server.ts"], aliasedRoot)
         ).map((match) => `${match.skill.category}/${match.skill.id}`);
-        expect(aliasedIds).toEqual(legacyNodeIds);
-        expect(aliasedIds).toContain("angular/angular-ssr");
+        expect(aliasedIds).toEqual(canonicalNodeIds);
+        expect(aliasedIds).not.toContain("angular/angular-ssr");
       }
       for (const file of [
         path.relative(root, path.join(outsideRoot, "server.ts")),
@@ -1937,6 +1939,97 @@ describe("SkillIndex — repository trigger routing", () => {
         expect(symlinked.report?.entries[0]?.note).toContain("uncertain");
       } finally {
         await fs.remove(symlinkRoot);
+      }
+    });
+
+    it("gates a root reached through a symlink exactly like its real path", async (context) => {
+      if (process.platform === "win32") context.skip();
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      const linkRoot = `${root}-link`;
+      try {
+        await fs.outputJson(path.join(root, "package.json"), {
+          private: true,
+          devDependencies: { typescript: "5.9.0" },
+        });
+        await fs.outputFile(path.join(root, "src/config.ts"), "export {};\n");
+        await fs.symlink(root, linkRoot);
+
+        const real = await registryIndex.matchFilesForProjectRouting(
+          ["src/config.ts"],
+          root,
+        );
+        const linked = await registryIndex.matchFilesForProjectRouting(
+          ["src/config.ts"],
+          linkRoot,
+          root,
+        );
+        expect(linked.matches).toEqual(real.matches);
+        expect(ids(linked.matches)).toContain("typescript/typescript-language");
+        expect(ids(linked.matches)).not.toContain(
+          "nestjs/nestjs-configuration",
+        );
+        expect(linked.report).not.toBeNull();
+      } finally {
+        await fs.remove(linkRoot);
+        await fs.remove(root);
+      }
+    });
+
+    it("still refuses a manifest symlink escaping the canonical root", async (context) => {
+      if (process.platform === "win32") context.skip();
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      const linkRoot = `${root}-link`;
+      const outside = await routingRoot();
+      try {
+        await fs.outputJson(path.join(root, "package.json"), {
+          private: true,
+          devDependencies: { typescript: "5.9.0" },
+        });
+        await fs.outputJson(path.join(outside, "angular.json"), {});
+        await fs.symlink(
+          path.join(outside, "angular.json"),
+          path.join(root, "angular.json"),
+        );
+        await fs.outputFile(path.join(root, "src/server.ts"), "export {};\n");
+        await fs.symlink(root, linkRoot);
+        const result = await registryIndex.matchFilesForProjectRouting(
+          ["src/server.ts"],
+          linkRoot,
+          root,
+        );
+        // The escaping link is never followed: Angular evidence stays
+        // uncertain and every legacy category is kept.
+        expect(ids(result.matches)).toContain("angular/angular-ssr");
+        expect(result.report?.entries[0]?.note).toMatch(/uncertain/i);
+        expect(result.report?.entries[0]?.frameworks ?? []).toEqual([]);
+      } finally {
+        await fs.remove(linkRoot);
+        await fs.remove(root);
+        await fs.remove(outside);
+      }
+    });
+
+    it("falls back with a reason when the project root cannot be resolved", async () => {
+      const root = await routingRoot();
+      try {
+        const result = await registryIndex.matchFilesForProjectRouting(
+          ["src/config.ts"],
+          path.join(root, "does-not-exist"),
+        );
+        expect(result.report).not.toBeNull();
+        expect(result.report?.entries[0]).toMatchObject({
+          outside: true,
+          note: expect.stringContaining("could not be resolved"),
+        });
+        expect(result.matches).toEqual(
+          await registryIndex.matchFilesForProject(["src/config.ts"], root),
+        );
+      } finally {
+        await fs.remove(root);
       }
     });
 
@@ -3596,6 +3689,41 @@ describe("SkillIndex — Unity/C# registry routing", () => {
     expect(matchedKeywords(metadataFreeIndex, ["Unity lifecycle"])).toContain(
       "unity/unity-lifecycle",
     );
+  });
+
+  it("applies package-aware routing when the project root is a symlink", async (context) => {
+    if (process.platform === "win32") context.skip();
+    const ingress = await loadNativeIngress();
+    if (ingress.state !== "available") context.skip();
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "ags-symlink-root-")),
+    );
+    const linkRoot = `${root}-link`;
+    try {
+      await fs.outputJson(path.join(root, "package.json"), {
+        private: true,
+        devDependencies: { typescript: "5.9.0" },
+      });
+      await fs.outputFile(path.join(root, "src/config.ts"), "export {};\n");
+      await fs.symlink(root, linkRoot);
+
+      const output = rendered(
+        await loadSkillsForFiles(
+          { files: ["src/config.ts"] },
+          {
+            ...toolContext(registryIndex),
+            projectRoot: linkRoot,
+            policy: loadPolicyView(linkRoot),
+          },
+        ),
+      );
+      expect(output).toContain("Package context");
+      expect(output).toContain("<!-- skill: typescript/typescript-language");
+      expect(output).not.toContain("<!-- skill: nestjs/");
+    } finally {
+      await fs.remove(linkRoot);
+      await fs.remove(root);
+    }
   });
 
   it("returns the C# body and no Unity body for a .cs file", async () => {
