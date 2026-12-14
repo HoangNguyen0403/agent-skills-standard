@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ags-hook-version: 2.9.0
+// ags-hook-version: 2.10.0
 /**
  * PreToolUse hook: require load_skills_for_files() before any code edit.
  * Installed by agent-skills-standard (ags sync). Remove via: ags hooks uninstall

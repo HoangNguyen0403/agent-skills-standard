@@ -17,6 +17,7 @@ import { FakeRegistryTransport } from './fixtures/FakeRegistryTransport';
 import { LOCKFILE_NAME, sha256 } from '../../services/LockfileService';
 import {
   acquireRoutingSyncLock,
+  canonicalRoutingPolicy as cliCanonicalRoutingPolicy,
   publishRoutingManifest,
   withdrawRoutingManifest,
 } from '../../services/RoutingManifestService';
@@ -35,7 +36,11 @@ import {
   type ToolContext,
   type ToolResult,
 } from '../../../../mcp/src/tools';
-import { getRoutingStatus } from '../../../../mcp/src/services/RoutingManifest';
+import {
+  canonicalRoutingPolicy as mcpCanonicalRoutingPolicy,
+  getRoutingStatus,
+} from '../../../../mcp/src/services/RoutingManifest';
+import { normalizePackagePath } from '../../../../mcp/src/services/PackageRouting';
 import { SyncCommand, SyncOutcome } from '../sync';
 import { loadNativeIngress } from '../../../../mcp/src/retrospective/native-ingress';
 
@@ -2040,7 +2045,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const manifest = await fs.readJson(
         path.join(tempDir, '.ags', 'routing-manifest.json'),
       );
-      expect(manifest.schemaVersion).toBe(2);
+      expect(manifest.schemaVersion).toBe(3);
       expect(manifest.projectId).toMatch(/^[a-f0-9]{64}$/);
       expect(manifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(
@@ -2797,7 +2802,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         path.join(tempDir, 'package.json'),
         JSON.stringify({ dependencies: { '@nestjs/core': '^10.0.0' } }),
       );
-      await fs.outputFile(path.join(tempDir, 'api/app.py'), 'def handler():\n  pass\n');
+      await fs.outputFile(
+        path.join(tempDir, 'api/app.py'),
+        'def handler():\n  pass\n',
+      );
       await fs.outputFile(
         path.join(tempDir, 'ios/AppDelegate.swift'),
         'import UIKit\n',
@@ -2806,7 +2814,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(python.some((key) => key.startsWith('python/'))).toBe(true);
       const ios = await fileRouting('ios/AppDelegate.swift');
       expect(ios.some((key) => key.startsWith('ios/'))).toBe(true);
-      expect((await fileRoutingText('api/app.py'))).not.toContain(
+      expect(await fileRoutingText('api/app.py')).not.toContain(
         '## Package context',
       );
     });
@@ -2871,9 +2879,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       );
       const plain = await fileRouting('packages/plain-ts/src/config.ts');
       expect(plain).toContain(NESTJS.key);
-      expect((await fileRoutingText('packages/plain-ts/src/config.ts'))).toContain(
-        '(configured)',
-      );
+      expect(
+        await fileRoutingText('packages/plain-ts/src/config.ts'),
+      ).toContain('(configured)');
     });
 
     it('keeps the legacy result when package-aware routing is opted out', async (context) => {
@@ -3041,6 +3049,108 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     });
   });
 
+  describe('routing policy canonicalization parity', () => {
+    const cases: unknown[] = [
+      undefined,
+      {},
+      { package_aware: true, packages: [] },
+      { package_aware: false },
+      {
+        packages: [
+          { path: 'apps/Web', frameworks: ['react', 'angular'] },
+          { path: 'apps/api', frameworks: ['nestjs'] },
+        ],
+      },
+      {
+        packages: [
+          { path: 'apps/api', frameworks: ['nestjs'] },
+          { path: 'apps/Web', frameworks: ['react', 'angular'] },
+        ],
+      },
+      {
+        packages: [
+          { path: './apps//api/', frameworks: ['nestjs'] },
+          { path: 'apps\\api', frameworks: ['other'] },
+          { path: 'apps/api', frameworks: ['nestjs'] },
+        ],
+      },
+      {
+        packages: [
+          { path: '/abs', frameworks: ['react'] },
+          { path: '../escape' },
+          { path: 'C:/win', frameworks: ['react'] },
+          { path: '\\\\server\\share' },
+          { path: 'src/../lib' },
+          { path: 'src' },
+        ],
+      },
+      { packages: [{ path: 'a-b', frameworks: [] }, { path: 'a_b' }] },
+    ];
+
+    it('canonicalizes identically on the CLI and MCP sides', () => {
+      for (const raw of cases) {
+        expect(mcpCanonicalRoutingPolicy(raw), JSON.stringify(raw)).toEqual(
+          cliCanonicalRoutingPolicy(raw),
+        );
+      }
+    });
+
+    it('keeps the first entry for duplicate normalized paths', () => {
+      const duplicate = {
+        packages: [
+          { path: './apps/api/', frameworks: ['first'] },
+          { path: 'apps/api', frameworks: ['second'] },
+        ],
+      };
+      expect(cliCanonicalRoutingPolicy(duplicate)).toEqual({
+        package_aware: true,
+        packages: [{ path: 'apps/api', frameworks: ['first'] }],
+      });
+      expect(mcpCanonicalRoutingPolicy(duplicate)).toEqual(
+        cliCanonicalRoutingPolicy(duplicate),
+      );
+      const reordered = {
+        packages: [
+          { path: 'apps/api', frameworks: ['second'] },
+          { path: './apps/api/', frameworks: ['first'] },
+        ],
+      };
+      expect(cliCanonicalRoutingPolicy(reordered)).not.toEqual(
+        cliCanonicalRoutingPolicy(duplicate),
+      );
+    });
+
+    it('matches the runtime package path rules', () => {
+      for (const raw of cases) {
+        const canonical = cliCanonicalRoutingPolicy(raw);
+        if (!canonical) continue;
+        const rawPackages =
+          raw && typeof raw === 'object'
+            ? ((raw as { packages?: { path?: unknown }[] }).packages ?? [])
+            : [];
+        const expected = rawPackages
+          .map((entry) =>
+            typeof entry?.path === 'string'
+              ? normalizePackagePath(entry.path)
+              : null,
+          )
+          .filter((path): path is string => path !== null);
+        const seen: string[] = [];
+        for (const path of expected) {
+          if (!seen.includes(path)) seen.push(path);
+        }
+        expect(
+          canonical.packages.map((entry) => entry.path),
+          JSON.stringify(raw),
+        ).toEqual(
+          [...seen].sort((left, right) =>
+            left < right ? -1 : left > right ? 1 : 0,
+          ),
+        );
+      }
+    });
+  });
+
   describe('shadow publication and lock hardening', () => {
     const bodyRelative =
       '.claude/skills/typescript/typescript-language/SKILL.md';
@@ -3085,6 +3195,147 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         writtenIndexPaths: [] as string[],
       };
     };
+
+    it('binds routing policy and refuses a configuration changed after selection', async () => {
+      const indexRelative = '.claude/skills/typescript/_INDEX.md';
+      const indexBody = '# typescript\n';
+      await fs.outputFile(path.join(tempDir, indexRelative), indexBody);
+      const base = await directArgs();
+      const args = {
+        ...base,
+        entries: {
+          ...base.entries,
+          [indexRelative]: {
+            owner: 'index' as const,
+            source: 'index:typescript',
+            agent: 'claude',
+            sha256: sha256(indexBody),
+          },
+        },
+        writtenIndexPaths: [indexRelative],
+      };
+      // Absent routing and an explicit `package_aware: true` with no packages
+      // are the same runtime policy.
+      await fs.outputFile(
+        path.join(tempDir, '.skillsrc'),
+        JSON.stringify({
+          ...directConfig(),
+          routing: { package_aware: true, packages: [] },
+        }),
+      );
+      await expect(publishRoutingManifest(args)).resolves.toMatchObject({
+        status: 'published',
+      });
+
+      await fs.outputFile(
+        path.join(tempDir, '.skillsrc'),
+        JSON.stringify({
+          ...directConfig(),
+          routing: { package_aware: false },
+        }),
+      );
+      await expect(publishRoutingManifest(args)).resolves.toEqual({
+        status: 'refused',
+        reason: 'configuration-mismatch',
+      });
+    });
+
+    it('refuses malformed routing policy and normalizes dropped entries', async () => {
+      const indexRelative = '.claude/skills/typescript/_INDEX.md';
+      const indexBody = '# typescript\n';
+      await fs.outputFile(path.join(tempDir, indexRelative), indexBody);
+      const base = await directArgs();
+      const args = {
+        ...base,
+        entries: {
+          ...base.entries,
+          [indexRelative]: {
+            owner: 'index' as const,
+            source: 'index:typescript',
+            agent: 'claude',
+            sha256: sha256(indexBody),
+          },
+        },
+        writtenIndexPaths: [indexRelative],
+      };
+      const malformed: unknown[] = [
+        'packages',
+        { package_aware: 'yes' },
+        { packages: 'src' },
+        { packages: [null] },
+        { packages: [{ frameworks: [] }] },
+        { packages: [{ path: 'src', frameworks: 'react' }] },
+        { packages: [{ path: 'src', frameworks: [1] }] },
+      ];
+      for (const routing of malformed) {
+        await fs.outputFile(
+          path.join(tempDir, '.skillsrc'),
+          JSON.stringify({
+            ...directConfig(),
+            routing,
+          }),
+        );
+        await expect(
+          publishRoutingManifest(args),
+          JSON.stringify(routing),
+        ).resolves.toEqual({
+          status: 'refused',
+          reason: 'configuration-unreadable',
+        });
+      }
+
+      // Absolute, parent-escaping, drive-qualified and UNC entries are
+      // runtime-ignored, so they must not make the candidate mismatch.
+      await fs.outputFile(
+        path.join(tempDir, '.skillsrc'),
+        JSON.stringify({
+          ...directConfig(),
+          routing: {
+            packages: [
+              { path: '/abs' },
+              { path: '../escape' },
+              { path: 'C:/win' },
+              { path: '\\\\server\\share' },
+              { path: 'src/../lib' },
+            ],
+          },
+        }),
+      );
+      await expect(publishRoutingManifest(args)).resolves.toMatchObject({
+        status: 'published',
+      });
+    });
+
+    it('stales on a routing change and republishes on the next sync', async () => {
+      await installFixture(['typescript']);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const editRouting = async (routing: unknown) => {
+        const config = yaml.load(
+          await fs.readFile(configPath, 'utf8'),
+        ) as Record<string, unknown>;
+        await fs.writeFile(configPath, yaml.dump({ ...config, routing }));
+      };
+
+      await editRouting({ package_aware: false });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'configuration-changed',
+      });
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+
+      await editRouting({
+        package_aware: true,
+        packages: [{ path: 'apps/web', frameworks: ['react'] }],
+      });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'configuration-changed',
+      });
+      expect((await runCommand()).status).toBe('success');
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+    });
 
     it('refuses publication without a target agent', async () => {
       const args = await directArgs();

@@ -223,6 +223,11 @@ routing:
       frameworks: [nestjs]
 ```
 
+The shadow routing candidate binds this policy: changing `routing.package_aware` or `routing.packages`
+makes `get_routing_status` report `stale` until the next `ags sync` republishes. Absent `routing` and
+an explicit `package_aware: true` with no packages are equivalent; key and list order do not matter.
+Candidates published before schema v3 read as `unsupported`, never `valid`. The same applies across versions: an older MCP server that predates schema v3 reports a current candidate as `unsupported`.
+
 `routing.package_aware: false` restores #400's merged `load_skills_for_files` output, including its
 manifest-based Angular SSR correction and no Package context block. `routing.packages` overrides package evidence for files
 under the given project-relative path; without it the MCP reads `dependencies`, `devDependencies`,
