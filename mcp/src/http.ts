@@ -1,10 +1,22 @@
 import type { Express, RequestHandler } from "express";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import { createMcpExpressApp } from "@modelcontextprotocol/express";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { ResolvedConfig } from "./config";
 import { buildServer } from "./server";
 import { SessionTracker } from "./services/SessionTracker";
+
+function logHttpRejection(error: unknown): void {
+  process.stderr.write(
+    `[ags-mcp] HTTP error: ${error instanceof Error ? error.message : String(error)}\n`,
+  );
+}
+
+function logHttpFailure(error: unknown): void {
+  process.stderr.write(
+    `[ags-mcp] HTTP request failed: ${error instanceof Error ? error.stack : String(error)}\n`,
+  );
+}
 
 export function createMcpHttpApp(
   config: ResolvedConfig,
@@ -12,70 +24,30 @@ export function createMcpHttpApp(
 ): Express {
   const app = createMcpExpressApp();
 
-  const handleRequest: RequestHandler = async (req, res, next) => {
-    let server: McpServer | undefined;
-    let responseClosed = false;
-    let cleanupPromise: Promise<void> | undefined;
+  // `createMcpHandler` owns era negotiation and per-request server instances,
+  // so the HTTP surface keeps stateless 2025-era serving while also answering
+  // 2026-07-28 requests (including the Skills extension).
+  const handler = createMcpHandler(
+    () => buildServer(config, { tracker, transport: "sse" }),
+    { onerror: logHttpRejection },
+  );
+  const nodeHandler = toNodeHandler(handler);
 
-    const cleanup = (): Promise<void> => {
-      responseClosed = true;
-      if (!server) return Promise.resolve();
-      cleanupPromise ??= server.close();
-      return cleanupPromise;
-    };
-    const cleanupOnClose = (): void => {
-      void cleanup().catch((error: unknown) => {
-        process.stderr.write(
-          `[ags-mcp] HTTP cleanup failed: ${error instanceof Error ? error.stack : String(error)}\n`,
-        );
-      });
-    };
-
-    res.once("finish", cleanupOnClose);
-    res.once("close", cleanupOnClose);
-
-    try {
-      // The SDK requires fresh stateless transport and protocol instances per request.
-      // The transport is pinned here: the retrospective tools exist on stdio only, so
-      // an ambient MCP_TRANSPORT (or its absence) must never widen this HTTP surface.
-      server = await buildServer(config, { tracker, transport: "sse" });
-      if (responseClosed) {
-        await cleanup();
-        return;
-      }
-
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-      });
-      await server.connect(transport);
-      if (responseClosed) {
-        await cleanup();
-        return;
-      }
-
-      await transport.handleRequest(req, res, req.body);
-    } catch (error) {
-      try {
-        await cleanup();
-      } catch (cleanupError) {
-        process.stderr.write(
-          `[ags-mcp] HTTP cleanup failed: ${cleanupError instanceof Error ? cleanupError.stack : String(cleanupError)}\n`,
-        );
-      }
-
+  const handleRequest: RequestHandler = (req, res, next) => {
+    // `req.body` comes from the app's JSON parser; passing it explicitly keeps
+    // the adapter from re-reading a stream that Express already consumed.
+    void nodeHandler(req, res, req.body).catch((error: unknown) => {
+      logHttpFailure(error);
       if (res.headersSent) {
         next(error);
         return;
       }
-      process.stderr.write(
-        `[ags-mcp] HTTP request failed: ${error instanceof Error ? error.stack : String(error)}\n`,
-      );
       res.status(500).json({
         jsonrpc: "2.0",
         error: { code: -32603, message: "Internal server error" },
         id: null,
       });
-    }
+    });
   };
 
   app.all("/mcp", handleRequest);

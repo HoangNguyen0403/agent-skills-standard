@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpHttpApp } from "./http";
+import { createStdioServer } from "./stdio";
 import { buildServer, SERVER_VERSION } from "./server";
 import { resolveConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
@@ -85,11 +85,14 @@ async function main() {
       );
     });
   } else {
-    const server = await buildServer(config, { tracker, transport: "stdio" });
-    const transport = new StdioServerTransport();
-    transport.onclose = flushOnce;
-    await server.connect(transport);
-    process.stdin.once("end", flushOnce);
+    // Build one instance before serving so a configuration or catalog error
+    // exits non-zero instead of surfacing as a per-request -32603.
+    const preflight = await buildServer(config, {
+      tracker,
+      transport: "stdio",
+    });
+    await preflight.close();
+    createStdioServer(config, tracker, { onClose: flushOnce });
     process.stderr.write(`[ags-mcp] stdio transport connected\n`);
   }
 }
