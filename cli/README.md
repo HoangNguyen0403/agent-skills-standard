@@ -214,7 +214,21 @@ mcp:
   enabled: true
   scope: project # project | user | snippets-only | disabled
   prompted: true # set to false to be re-asked next sync
+
+# MCP package-aware routing (on by default; MCP-only, no effect on sync output)
+routing:
+  package_aware: true
+  packages: # optional explicit overrides; longest path wins
+    - path: packages/api
+      frameworks: [nestjs]
 ```
+
+`routing.package_aware: false` restores the legacy repository-wide
+`load_skills_for_files` output. `routing.packages` overrides package evidence for files under the
+given project-relative path; without it the MCP uses the nearest package's dependencies. Only
+`nestjs`, `nextjs`, `react`, `react-native` and `angular` are gated; uncertain packages keep every
+legacy category. Package lookup requires the packaged native ingress; without it the MCP returns the
+full legacy set. Generated `_INDEX.md` files stay repository-wide regardless of this setting.
 
 A project without pins gets `workflows_ref` and `specialists_ref` written once to `.skillsrc` on first sync from the registry's latest releases (`--dry-run` never writes them). If the registry does not publish releases, sync falls back to the default branch with a warning.
 

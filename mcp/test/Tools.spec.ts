@@ -795,6 +795,8 @@ describe("tools — project policy integration", () => {
       }),
     );
 
+    const skillBodies = (value: string): string =>
+      value.split("\n\n## ")[0];
     for (const file of fallbackFiles) {
       const actual = text(
         await loadSkillsForFiles({ files: [file] }, unavailableCtx),
@@ -802,7 +804,10 @@ describe("tools — project policy integration", () => {
       const legacy = text(
         await loadSkillsForFiles({ files: [file] }, legacyCtx),
       );
-      expect(actual, file).toEqual(legacy);
+      // No ingress means no package-aware decision, so no context block; the
+      // skill bodies stay the legacy set.
+      expect(actual, file).not.toContain("## Package context");
+      expect(skillBodies(actual), file).toEqual(skillBodies(legacy));
     }
     const legacyApi = text(
       await loadSkillsForFiles(
@@ -910,17 +915,21 @@ describe("tools — project policy integration", () => {
       const legacy = text(
         await loadSkillsForFiles({ files: [file] }, legacyCtx),
       );
-      expect(actual, file).toEqual(legacy);
+      expect(skillBodies(actual), file).toEqual(skillBodies(legacy));
       expect(actual, file).toContain("angular/angular-ssr");
     }
     for (const file of fallbackFiles.filter(
       (candidate) => !safetyFiles.includes(candidate),
     )) {
       const actual = text(await loadSkillsForFiles({ files: [file] }, ctx));
+      // Package-aware gating removes the whole Angular category when the
+      // nearest package declares dependencies but no Angular evidence, which
+      // is broader than #400's angular-ssr-only correction.
       expect(actual, file).not.toContain("angular/angular-ssr");
       expect(actual, file).toContain(
         "<!-- skill: typescript/typescript-language |",
       );
+      expect(actual, file).toContain("## Package context");
     }
 
     const noManifestRoot = await fs.realpath(

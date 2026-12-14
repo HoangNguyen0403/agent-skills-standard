@@ -29,6 +29,50 @@ This MCP follows the [Core Architecture](../ARCHITECTURE.md) inspired by **Rust 
 
 The server honours the same tier model as `agent-skills-standard`'s index generator: broad globs (`**/*.dart`) only match if the skill is the registered `base_language_skills` for that category. Everything else is demoted to keyword match.
 
+### Package-aware file routing
+
+`load_skills_for_files` is package-aware by default. For each requested file it resolves the nearest
+`package.json` at or below the project root and gates only these framework categories on the
+package's `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`:
+
+`nestjs` (`@nestjs/core`, `@nestjs/common`), `nextjs` (`next`), `react` (`react`, `react-dom`),
+`react-native` (`react-native`), `angular` (`@angular/core`).
+
+`python`, `golang`, `ios`, `android`, `spring-boot`, `flutter`, `laravel` and every language or
+cross-cutting category are never gated. Dependencies are not inherited from parent packages; a
+workspace root's dependencies apply only when the root is the nearest package.
+
+Resolution order per file:
+
+1. Explicit `.skillsrc` `routing.packages` (`path` + `frameworks`); the longest matching path wins.
+2. Package evidence from the nearest `package.json`.
+3. Uncertain: no package, an unreadable, oversized or malformed manifest, a non-`package.json`
+   manifest, a member with no dependency section, or explicit settings naming an unknown or
+   non-gated framework. Every legacy category is kept; the response explains why.
+
+Gating never removes the last category a file's extension routes to. A request with more than 256
+candidate files returns the full legacy result.
+
+Package lookup uses the packaged native ingress (root-confined, no-follow directory handles). When
+that ingress is unavailable, or a path cannot be resolved safely, the full legacy set is returned
+with no context block — there is no pathname fallback.
+
+A `## Package context` block is added when routing changed the result or the decision is uncertain.
+It lists the project-relative package path, detected or configured frameworks, excluded categories
+with reasons, and configuration warnings (by entry index). Unchanged lookups keep the legacy
+response text. No absolute paths or file bodies appear. `load_skills_for_keywords` is unchanged.
+
+Opt out with:
+
+```yaml
+routing:
+  package_aware: false
+```
+
+The opt-out restores the previous repository-wide output byte for byte. Static `_INDEX.md` files
+stay repository-wide: editors that read only those files, without calling the MCP, do not get
+package precision.
+
 ### Shadow routing status
 
 Successful CLI syncs may write `.ags/routing-manifest.json` as a deterministic schema-v2 shadow candidate. It records selected rule identities and refs, resolved target agents, and project-relative digests for selected installed `SKILL.md` bodies and generated category indexes. Publication is refused if any selected body is an explicit override, differs from its current ownership digest, lacks a complete per-agent binding, if the legacy generated index advertises more than the selected skill set (including an empty selection whose retained `common` index still lists skills), or if `.skillsrc` changed after the selection was resolved. Body and index paths must equal the exact managed destination for the named agent, including Kiro's flattened `<category>-<id>/SKILL.md` layout. Kiro's `.kiro/skills/<category>/_INDEX.md` is accepted when legacy sync writes it (Kiro not the first target agent) and omitted when it does not (Kiro first); other agents' category indexes remain required. `include`/`exclude` list order is not significant, and a category index is certified only when this install regenerated or emptied it. Legacy sync/index behavior remains unchanged; refusal is not an install failure. The manifest does not change routing, MCP lookups, editor settings, or activation state. The CLI releases its routing lock on `SIGINT`/`SIGTERM` after withdrawing the candidate; SIGTERM is POSIX only (Windows cannot catch it), so a forced Windows termination needs the manual stale-lock recovery described in the CLI README.

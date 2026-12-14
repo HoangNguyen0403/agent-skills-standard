@@ -589,6 +589,7 @@ export async function buildGenerationPlan(
   const declared = new Set<string>();
   declared.add("skills/metadata.json");
   declared.add("skills/index.json");
+  declared.add("mcp/src/generated/framework-detection.ts");
   for (const rel of ["README.md", "skills/README.md", "cli/README.md"]) {
     if (await fs.pathExists(path.join(repoRoot, rel))) declared.add(rel);
   }
@@ -4671,6 +4672,11 @@ export async function runIsolatedGeneration(
       }
       if (phase.name === "calculate-tokens") {
         await prepareMetadataCandidate(stageRoot, metadataBaselineBytes);
+        await updateStageMetadataOwnership(stageRoot);
+      }
+      if (phase.name === "generate-indices") {
+        // The index generator owns framework_detection (SRS-004); rebind the
+        // metadata digest after it rewrites the shared file.
         await updateStageMetadataOwnership(stageRoot);
       }
     }

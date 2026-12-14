@@ -61,6 +61,24 @@ export interface McpConfig {
 }
 
 /**
+ * Explicit package routing override. `path` is project-relative; files under
+ * it use the listed framework categories instead of package evidence.
+ */
+export interface RoutingPackageSetting {
+  path: string;
+  frameworks?: string[];
+}
+
+/**
+ * MCP package-aware routing settings. On by default; `package_aware: false`
+ * restores the legacy repository-wide route.
+ */
+export interface RoutingConfig {
+  package_aware?: boolean;
+  packages?: RoutingPackageSetting[];
+}
+
+/**
  * The main configuration structure for agent-skills-standard (usually .skillsrc).
  */
 export interface SkillConfig {
@@ -94,4 +112,6 @@ export interface SkillConfig {
   mcp?: McpConfig;
   /** Opt-in local MCP usage log (never uploaded). See docs/FRESHNESS.md "Usage telemetry". */
   telemetry?: boolean;
+  /** MCP package-aware routing settings; MCP-only, no effect on installs. */
+  routing?: RoutingConfig;
 }

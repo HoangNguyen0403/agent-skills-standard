@@ -8,6 +8,11 @@ import { MarkdownUtils } from '../cli/src/services/utils/MarkdownUtils';
 import { ConfigService } from '../cli/src/services/ConfigService';
 import { SyncService } from '../cli/src/services/SyncService';
 import { CollectedSkill, RegistryMetadata } from '../cli/src/models/types';
+import {
+  buildFrameworkDetection,
+  renderFrameworkDetectionModule,
+  serializeMetadata,
+} from './generation/framework-detection';
 
 function getFirstLine(text: string): string {
   if (!text) return "";
@@ -133,6 +138,36 @@ async function generate() {
     const p = path.join(skillsDir, f);
     return fs.statSync(p).isDirectory() && !f.startsWith(".");
   });
+
+  // SRS-004: publish the CLI framework detection data so the MCP can gate
+  // framework categories without importing CLI code.
+  const metadataPath = path.join(skillsDir, "metadata.json");
+  const metadataText = await fs.readFile(metadataPath, "utf8");
+  const metadata = JSON.parse(metadataText) as Record<string, unknown>;
+  const frameworkDetection = buildFrameworkDetection(categories);
+  metadata.framework_detection = frameworkDetection;
+  const nextMetadataText = serializeMetadata(metadata);
+  if (nextMetadataText !== metadataText) {
+    await fs.writeFile(metadataPath, nextMetadataText, "utf8");
+    console.log("✅ Updated skills/metadata.json framework_detection");
+  }
+
+  // Consumer installs do not ship metadata.json, so the MCP package carries a
+  // generated copy of the same table. --check fails when it drifts.
+  const bundledModulePath = path.join(
+    repoRoot,
+    "mcp/src/generated/framework-detection.ts",
+  );
+  const bundledModuleText =
+    await renderFrameworkDetectionModule(frameworkDetection);
+  const currentBundledModule = (await fs.pathExists(bundledModulePath))
+    ? await fs.readFile(bundledModulePath, "utf8")
+    : null;
+  if (currentBundledModule !== bundledModuleText) {
+    await fs.ensureDir(path.dirname(bundledModulePath));
+    await fs.writeFile(bundledModulePath, bundledModuleText, "utf8");
+    console.log("✅ Updated mcp/src/generated/framework-detection.ts");
+  }
 
   const frameworkIndices: Record<string, string> = {};
 

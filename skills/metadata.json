@@ -943,5 +943,34 @@
       "tag_prefix": "workflows-v"
     }
   },
-  "revocations": []
+  "revocations": [],
+  "framework_detection": {
+    "nestjs": {
+      "dependencies": [
+        "@nestjs/core",
+        "@nestjs/common"
+      ]
+    },
+    "nextjs": {
+      "dependencies": [
+        "next"
+      ]
+    },
+    "react": {
+      "dependencies": [
+        "react",
+        "react-dom"
+      ]
+    },
+    "react-native": {
+      "dependencies": [
+        "react-native"
+      ]
+    },
+    "angular": {
+      "dependencies": [
+        "@angular/core"
+      ]
+    }
+  }
 }
