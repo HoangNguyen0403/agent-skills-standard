@@ -8,8 +8,9 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ResolvedConfig } from "../src/config";
 import { createMcpHttpApp } from "../src/http";
 import { buildServer } from "../src/server";
@@ -23,6 +24,11 @@ import type {
 } from "../../cli/src/models/types";
 import type { GithubService } from "../../cli/src/services/GithubService";
 import { SyncService } from "../../cli/src/services/SyncService";
+import {
+  acquireRoutingSyncLock,
+  ROUTING_EPOCH_RELATIVE_PATH,
+} from "../../cli/src/services/RoutingManifestService";
+import { getRoutingStatus } from "../src/services/RoutingManifest";
 
 interface SkillFixture {
   files: string[];
@@ -429,30 +435,33 @@ const repositorySkillsDir = fileURLToPath(
 it.each([
   ["golang", "golang/golang-language"],
   ["metrics", "common/common-observability"],
-])("workload bounds skill delivery: returns the body for %s", async (keyword, id) => {
-  const tracker = new SessionTracker();
-  const { client, server } = await connectInMemory(
-    path.dirname(repositorySkillsDir),
-    tracker,
-  );
-  try {
-    const result = await client.callTool({
-      name: "load_skills_for_keywords",
-      arguments: { keywords: [keyword] },
-    });
-    const body = await fs.readFile(
-      path.join(repositorySkillsDir, id, "SKILL.md"),
-      "utf8",
+])(
+  "workload bounds skill delivery: returns the body for %s",
+  async (keyword, id) => {
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(
+      path.dirname(repositorySkillsDir),
+      tracker,
     );
+    try {
+      const result = await client.callTool({
+        name: "load_skills_for_keywords",
+        arguments: { keywords: [keyword] },
+      });
+      const body = await fs.readFile(
+        path.join(repositorySkillsDir, id, "SKILL.md"),
+        "utf8",
+      );
 
-    expect(result.isError).not.toBe(true);
-    expect(textOf(result)).toContain(body.trim());
-    expect(tracker.loadedSkills()).toContain(id);
-  } finally {
-    await client.close();
-    await server.close();
-  }
-});
+      expect(result.isError).not.toBe(true);
+      expect(textOf(result)).toContain(body.trim());
+      expect(tracker.loadedSkills()).toContain(id);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  },
+);
 
 async function makeCSharpConsumer(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-csharp-delivery-"));
@@ -473,10 +482,7 @@ describe("C# opt-in skill delivery", () => {
     const { client, server } = await connectInMemory(root, tracker);
     try {
       const installedBody = await fs.readFile(
-        path.join(
-          root,
-          "skills/csharp/csharp-language/SKILL.md",
-        ),
+        path.join(root, "skills/csharp/csharp-language/SKILL.md"),
         "utf8",
       );
       const first = textOf(
@@ -720,6 +726,7 @@ async function runSyncedConsumer(
   const originalCwd = process.cwd();
   process.chdir(root);
   try {
+    await fs.writeFile(path.join(root, ".skillsrc"), JSON.stringify(config));
     const sync = new SyncService(registry.github);
     const collected = await sync.assembleSkills(
       [category],
@@ -732,6 +739,7 @@ async function runSyncedConsumer(
       dryRun: false,
       force: [],
       scope: "skills",
+      projectRoot: root,
     });
     await sync.writeSkills(collected, config);
     await sync.completeInstall(config, {
@@ -775,152 +783,143 @@ async function connectSyncedConsumer(root: string): Promise<SyncedSession> {
 }
 
 describe("C# synced-consumer MCP ingress", () => {
-  it(
-    "serves exact full C# bodies and repeats them from the synced selected consumer",
-    async () => {
-      const config: SkillConfig = {
-        registry: LOCAL_REGISTRY,
-        agents: [Agent.Codex],
-        skills: { csharp: { ref: LOCAL_PIN } },
-        workflows: [],
-        custom_overrides: [],
-      };
-      const { root, registry } = await runSyncedConsumer(config, "csharp");
-      let session: SyncedSession | undefined;
+  it("serves exact full C# bodies and repeats them from the synced selected consumer", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root, registry } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
 
-      try {
-        expect(registry.calls.treeRefs).toContain(LOCAL_COMMIT);
-        expect(registry.calls.rawPaths).toContain(
-          `${LOCAL_DEFAULT_BRANCH}:skills/metadata.json`,
-        );
+    try {
+      expect(registry.calls.treeRefs).toContain(LOCAL_COMMIT);
+      expect(registry.calls.rawPaths).toContain(
+        `${LOCAL_DEFAULT_BRANCH}:skills/metadata.json`,
+      );
 
-        const sourceRoot = path.join(repositorySkillsDir, "csharp");
-        const installedRoot = path.join(root, ".codex", "skills", "csharp");
-        const installable = await listInstallableFiles(sourceRoot);
-        expect(installable.length).toBeGreaterThan(0);
-        for (const rel of installable) {
-          expect(
-            await fs.readFile(path.join(installedRoot, rel)),
-            rel,
-          ).toEqual(await fs.readFile(path.join(sourceRoot, rel)));
-        }
-
-        const index = await fs.readFile(
-          path.join(installedRoot, "_INDEX.md"),
-          "utf8",
+      const sourceRoot = path.join(repositorySkillsDir, "csharp");
+      const installedRoot = path.join(root, ".codex", "skills", "csharp");
+      const installable = await listInstallableFiles(sourceRoot);
+      expect(installable.length).toBeGreaterThan(0);
+      for (const rel of installable) {
+        expect(await fs.readFile(path.join(installedRoot, rel)), rel).toEqual(
+          await fs.readFile(path.join(sourceRoot, rel)),
         );
-        for (const skill of [
-          "csharp-language",
-          "csharp-tooling",
-          "csharp-testing",
-          "csharp-async",
-        ]) {
-          expect(index, skill).toContain(skill);
-        }
-        const router = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
-        expect(router).toMatch(
-          /\| `\*\.cs`, `\*\.csproj` \| `<SKILLS>\/csharp\/_INDEX\.md` \|/,
-        );
-
-        session = await connectSyncedConsumer(root);
-        const languageBody = await fs.readFile(
-          path.join(installedRoot, "csharp-language", "SKILL.md"),
-          "utf8",
-        );
-        const asyncBody = await fs.readFile(
-          path.join(installedRoot, "csharp-async", "SKILL.md"),
-          "utf8",
-        );
-
-        const firstFile = textOf(
-          await session.client.callTool({
-            name: "load_skills_for_files",
-            arguments: { files: ["src/Order.cs"] },
-          }),
-        );
-        const repeatFile = textOf(
-          await session.client.callTool({
-            name: "load_skills_for_files",
-            arguments: { files: ["src/Order.cs"] },
-          }),
-        );
-        expect(firstFile).toContain(languageBody);
-        expect(repeatFile).toBe(firstFile);
-
-        const firstKeyword = textOf(
-          await session.client.callTool({
-            name: "load_skills_for_keywords",
-            arguments: { keywords: ["C# async cancellation"] },
-          }),
-        );
-        const repeatKeyword = textOf(
-          await session.client.callTool({
-            name: "load_skills_for_keywords",
-            arguments: { keywords: ["C# async cancellation"] },
-          }),
-        );
-        expect(firstKeyword).toContain(asyncBody);
-        expect(repeatKeyword).toBe(firstKeyword);
-      } finally {
-        await session?.close();
-        await fs.remove(root);
       }
-    },
-    20_000,
-  );
 
-  it(
-    "does not serve C# bodies from the synced unselected consumer",
-    async () => {
-      const config: SkillConfig = {
-        registry: LOCAL_REGISTRY,
-        agents: [Agent.Codex],
-        skills: { common: { ref: LOCAL_PIN } },
-        workflows: [],
-        custom_overrides: [],
-      };
-      const { root } = await runSyncedConsumer(config, "common");
-      let session: SyncedSession | undefined;
-
-      try {
-        expect(
-          await fs.pathExists(path.join(root, ".codex", "skills", "csharp")),
-        ).toBe(false);
-        const router = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
-        expect(router).not.toContain("csharp/_INDEX.md");
-        expect(router).not.toContain("*.csproj");
-
-        const languageBody = await fs.readFile(
-          path.join(repositorySkillsDir, "csharp/csharp-language/SKILL.md"),
-          "utf8",
-        );
-        const asyncBody = await fs.readFile(
-          path.join(repositorySkillsDir, "csharp/csharp-async/SKILL.md"),
-          "utf8",
-        );
-
-        session = await connectSyncedConsumer(root);
-        const fileText = textOf(
-          await session.client.callTool({
-            name: "load_skills_for_files",
-            arguments: { files: ["src/Order.cs"] },
-          }),
-        );
-        const keywordText = textOf(
-          await session.client.callTool({
-            name: "load_skills_for_keywords",
-            arguments: { keywords: ["C# async cancellation"] },
-          }),
-        );
-        expect(fileText).not.toContain(languageBody);
-        expect(keywordText).not.toContain(asyncBody);
-      } finally {
-        await session?.close();
-        await fs.remove(root);
+      const index = await fs.readFile(
+        path.join(installedRoot, "_INDEX.md"),
+        "utf8",
+      );
+      for (const skill of [
+        "csharp-language",
+        "csharp-tooling",
+        "csharp-testing",
+        "csharp-async",
+      ]) {
+        expect(index, skill).toContain(skill);
       }
-    },
-    20_000,
-  );
+      const router = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
+      expect(router).toMatch(
+        /\| `\*\.cs`, `\*\.csproj` \| `<SKILLS>\/csharp\/_INDEX\.md` \|/,
+      );
+
+      session = await connectSyncedConsumer(root);
+      const languageBody = await fs.readFile(
+        path.join(installedRoot, "csharp-language", "SKILL.md"),
+        "utf8",
+      );
+      const asyncBody = await fs.readFile(
+        path.join(installedRoot, "csharp-async", "SKILL.md"),
+        "utf8",
+      );
+
+      const firstFile = textOf(
+        await session.client.callTool({
+          name: "load_skills_for_files",
+          arguments: { files: ["src/Order.cs"] },
+        }),
+      );
+      const repeatFile = textOf(
+        await session.client.callTool({
+          name: "load_skills_for_files",
+          arguments: { files: ["src/Order.cs"] },
+        }),
+      );
+      expect(firstFile).toContain(languageBody);
+      expect(repeatFile).toBe(firstFile);
+
+      const firstKeyword = textOf(
+        await session.client.callTool({
+          name: "load_skills_for_keywords",
+          arguments: { keywords: ["C# async cancellation"] },
+        }),
+      );
+      const repeatKeyword = textOf(
+        await session.client.callTool({
+          name: "load_skills_for_keywords",
+          arguments: { keywords: ["C# async cancellation"] },
+        }),
+      );
+      expect(firstKeyword).toContain(asyncBody);
+      expect(repeatKeyword).toBe(firstKeyword);
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  }, 20_000);
+
+  it("does not serve C# bodies from the synced unselected consumer", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { common: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "common");
+    let session: SyncedSession | undefined;
+
+    try {
+      expect(
+        await fs.pathExists(path.join(root, ".codex", "skills", "csharp")),
+      ).toBe(false);
+      const router = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
+      expect(router).not.toContain("csharp/_INDEX.md");
+      expect(router).not.toContain("*.csproj");
+
+      const languageBody = await fs.readFile(
+        path.join(repositorySkillsDir, "csharp/csharp-language/SKILL.md"),
+        "utf8",
+      );
+      const asyncBody = await fs.readFile(
+        path.join(repositorySkillsDir, "csharp/csharp-async/SKILL.md"),
+        "utf8",
+      );
+
+      session = await connectSyncedConsumer(root);
+      const fileText = textOf(
+        await session.client.callTool({
+          name: "load_skills_for_files",
+          arguments: { files: ["src/Order.cs"] },
+        }),
+      );
+      const keywordText = textOf(
+        await session.client.callTool({
+          name: "load_skills_for_keywords",
+          arguments: { keywords: ["C# async cancellation"] },
+        }),
+      );
+      expect(fileText).not.toContain(languageBody);
+      expect(keywordText).not.toContain(asyncBody);
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  }, 20_000);
 });
 
 describe("backend request diagnosis through canonical MCP ingress", () => {
@@ -1077,4 +1076,430 @@ describe("backend fundamentals discovery through canonical MCP ingress", () => {
       await server.close();
     }
   });
+});
+describe("routing manifest MCP status", () => {
+  it("reports a missing generation over the MCP SDK transport without changing lookup", async () => {
+    const root = await makeFixture();
+    const tracker = new SessionTracker();
+    const { client, server } = await connectInMemory(root, tracker);
+    try {
+      const before = await client.callTool({
+        name: "load_skills_for_files",
+        arguments: { files: ["lib/cart_bloc.dart"] },
+      });
+      const statusResult = await client.callTool({
+        name: "get_routing_status",
+        arguments: {},
+      });
+      expect(JSON.parse(textOf(statusResult))).toMatchObject({
+        state: "absent",
+        supportedSchemas: [2],
+        activation: "inactive",
+      });
+      const after = await client.callTool({
+        name: "load_skills_for_files",
+        arguments: { files: ["lib/cart_bloc.dart"] },
+      });
+      expect(after.content).toEqual(before.content);
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.remove(root);
+    }
+  });
+
+  it("validates a synced generation and fails closed on stale, corrupt and unsupported inputs", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      const readStatus = async (): Promise<string> =>
+        textOf(
+          await session!.client.callTool({
+            name: "get_routing_status",
+            arguments: {},
+          }),
+        );
+      const initialText = await readStatus();
+      const initial = JSON.parse(initialText) as {
+        state: string;
+        projectId: string;
+        generation: string;
+        activation: string;
+      };
+      expect(initial).toMatchObject({
+        state: "valid",
+        activation: "inactive",
+      });
+      expect(initialText).not.toContain(root);
+      expect(initialText).not.toContain("Revision marker:");
+      expect(initialText).not.toContain("SKILL.md");
+
+      const configPath = path.join(root, ".skillsrc");
+      const originalConfig = await fs.readJson(configPath);
+      await fs.writeJson(configPath, {
+        ...originalConfig,
+        mcp: { enabled: true, scope: "project", prompted: true },
+      });
+      expect(JSON.parse(await readStatus())).toMatchObject({ state: "valid" });
+      await fs.writeJson(configPath, {
+        ...originalConfig,
+        skills: {
+          ...originalConfig.skills,
+          csharp: { ...originalConfig.skills.csharp, ref: "changed-ref" },
+        },
+      });
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "stale",
+        reason: "configuration-changed",
+      });
+      await fs.writeJson(configPath, originalConfig);
+
+      const installLockPath = path.join(root, ".ags/routing-sync.lock");
+      await fs.outputFile(installLockPath, "{}\n");
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "stale",
+        reason: "install-in-progress",
+      });
+      await fs.remove(installLockPath);
+
+      await fs.writeFile(
+        path.join(root, ".ags", ".routing-manifest-interrupted.tmp"),
+        "{",
+      );
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "valid",
+        generation: initial.generation,
+      });
+
+      const bodyPath = path.join(
+        root,
+        ".codex/skills/csharp/csharp-language/SKILL.md",
+      );
+      const originalBody = await fs.readFile(bodyPath);
+      await fs.appendFile(bodyPath, "\nmodified after sync\n");
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "stale",
+        reason: "body-changed",
+      });
+      await fs.writeFile(bodyPath, originalBody);
+
+      const indexPath = path.join(root, ".codex/skills/csharp/_INDEX.md");
+      const originalIndex = await fs.readFile(indexPath);
+      await fs.appendFile(indexPath, "\nretained excluded skill\n");
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "stale",
+        reason: "index-changed",
+      });
+      await fs.writeFile(indexPath, originalIndex);
+
+      const manifestPath = path.join(root, ".ags/routing-manifest.json");
+      const validManifest = await fs.readFile(manifestPath);
+      await fs.writeFile(manifestPath, "{");
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "invalid",
+        reason: "manifest-json-invalid",
+      });
+      await fs.writeJson(manifestPath, { schemaVersion: 99 });
+      expect(JSON.parse(await readStatus())).toMatchObject({
+        state: "unsupported",
+        observedSchema: 99,
+      });
+      await fs.writeFile(manifestPath, validManifest);
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+  it("normalizes a legacy bare-category routing config", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: {} },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      const configPath = path.join(root, ".skillsrc");
+      const legacy = await fs.readJson(configPath);
+      legacy.skills.csharp = null;
+      await fs.writeJson(configPath, legacy);
+      session = await connectSyncedConsumer(root);
+      expect(
+        JSON.parse(
+          textOf(
+            await session.client.callTool({
+              name: "get_routing_status",
+              arguments: {},
+            }),
+          ),
+        ),
+      ).toMatchObject({ state: "valid" });
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+  it("rejects incomplete and duplicate selected-skill bindings", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      const manifestPath = path.join(root, ".ags/routing-manifest.json");
+      const manifest = await fs.readJson(manifestPath);
+      manifest.bodies.pop();
+      await fs.writeJson(manifestPath, manifest);
+      const incomplete = JSON.parse(
+        textOf(
+          await session.client.callTool({
+            name: "get_routing_status",
+            arguments: {},
+          }),
+        ),
+      );
+      expect(incomplete).toMatchObject({
+        state: "invalid",
+        reason: "bindings-invalid",
+      });
+
+      manifest.bodies = [
+        ...(await fs.readJson(manifestPath)).bodies,
+        (await fs.readJson(manifestPath)).bodies[0],
+      ];
+      await fs.writeJson(manifestPath, manifest);
+      const duplicate = JSON.parse(
+        textOf(
+          await session.client.callTool({
+            name: "get_routing_status",
+            arguments: {},
+          }),
+        ),
+      );
+      expect(duplicate).toMatchObject({
+        state: "invalid",
+        reason: "bindings-invalid",
+      });
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+
+  it("rejects wrong-project candidates before following their target paths", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    const { root: wrongRoot } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      const manifest = await fs.readJson(
+        path.join(root, ".ags/routing-manifest.json"),
+      );
+      manifest.bodies[0].path = "/outside/should-not-be-read";
+      await fs.ensureDir(path.join(wrongRoot, ".ags"));
+      await fs.writeJson(
+        path.join(wrongRoot, ".ags/routing-manifest.json"),
+        manifest,
+      );
+      session = await connectSyncedConsumer(wrongRoot);
+      const text = textOf(
+        await session.client.callTool({
+          name: "get_routing_status",
+          arguments: {},
+        }),
+      );
+      expect(JSON.parse(text)).toMatchObject({
+        state: "mismatch",
+        reason: "project-mismatch",
+      });
+      expect(text).not.toContain("/outside/should-not-be-read");
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+      await fs.remove(wrongRoot);
+    }
+  });
+
+  it("rejects symlinked body files and parent directories", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      const bodyPath = path.join(
+        root,
+        ".codex/skills/csharp/csharp-language/SKILL.md",
+      );
+      const alternateBody = path.join(
+        root,
+        ".codex/skills/csharp/csharp-tooling/SKILL.md",
+      );
+      const backupBody = `${bodyPath}.saved`;
+      const originalSkillDir = path.dirname(bodyPath);
+      const backupSkillDir = `${originalSkillDir}.saved`;
+
+      await fs.rename(bodyPath, backupBody);
+      await fs.symlink(alternateBody, bodyPath);
+      const fileStatus = JSON.parse(
+        textOf(
+          await session.client.callTool({
+            name: "get_routing_status",
+            arguments: {},
+          }),
+        ),
+      );
+      expect(fileStatus).toMatchObject({ state: "invalid" });
+      await fs.remove(bodyPath);
+      await fs.rename(backupBody, bodyPath);
+
+      await fs.rename(originalSkillDir, backupSkillDir);
+      await fs.symlink(
+        path.join(root, ".codex/skills/csharp/csharp-tooling"),
+        originalSkillDir,
+        "dir",
+      );
+      const parentStatus = JSON.parse(
+        textOf(
+          await session.client.callTool({
+            name: "get_routing_status",
+            arguments: {},
+          }),
+        ),
+      );
+      expect(parentStatus).toMatchObject({ state: "invalid" });
+      await fs.remove(originalSkillDir);
+      await fs.rename(backupSkillDir, originalSkillDir);
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+
+  it("reports stale when an overlapping install finishes without replacing the candidate", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    const bodyPath = await fs.realpath(
+      path.join(root, ".codex/skills/csharp/csharp-language/SKILL.md"),
+    );
+    const actualLstat = fs.lstat.bind(fs);
+    let overlapped = false;
+    const overlap = vi
+      .spyOn(fs, "lstat")
+      .mockImplementation(async (target, options) => {
+        const stats = await actualLstat(target, options);
+        if (
+          !overlapped &&
+          path.resolve(String(target)) === path.resolve(bodyPath)
+        ) {
+          // A cooperating writer starts and finishes while the reader is
+          // inspecting installed bytes; the manifest itself is never replaced.
+          overlapped = true;
+          const release = await acquireRoutingSyncLock(root);
+          await release();
+        }
+        return stats;
+      });
+    try {
+      const status = await getRoutingStatus(root);
+      expect(overlapped).toBe(true);
+      expect(status).toMatchObject({
+        state: "stale",
+        reason: "install-epoch-changed",
+      });
+      const epoch = await fs.readFile(
+        path.join(root, ROUTING_EPOCH_RELATIVE_PATH),
+        "utf8",
+      );
+      expect(Number.isSafeInteger(Number(epoch.trim()))).toBe(true);
+    } finally {
+      overlap.mockRestore();
+      await fs.remove(root);
+    }
+  });
+
+  it("rejects a body binding outside the named agent managed directory", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    try {
+      const manifestPath = path.join(root, ".ags/routing-manifest.json");
+      const manifest = await fs.readJson(manifestPath);
+      const body = manifest.bodies[0] as { category: string; id: string };
+      manifest.bodies[0].path = `.claude/skills/${body.category}/${body.id}/SKILL.md`;
+      await fs.writeJson(manifestPath, manifest);
+      await expect(getRoutingStatus(root)).resolves.toMatchObject({
+        state: "invalid",
+        reason: "bindings-invalid",
+      });
+    } finally {
+      await fs.remove(root);
+    }
+  });
+
+  const itPosix = process.platform === "win32" ? it.skip : it;
+  itPosix(
+    "rejects a pre-existing FIFO leaf without opening it",
+    { timeout: 3000 },
+    async () => {
+      const config: SkillConfig = {
+        registry: LOCAL_REGISTRY,
+        agents: [Agent.Codex],
+        skills: { csharp: { ref: LOCAL_PIN } },
+        workflows: [],
+        custom_overrides: [],
+      };
+      const { root } = await runSyncedConsumer(config, "csharp");
+      const bodyPath = path.join(
+        root,
+        ".codex/skills/csharp/csharp-language/SKILL.md",
+      );
+      await fs.remove(bodyPath);
+      execFileSync("mkfifo", [bodyPath]);
+      try {
+        await expect(getRoutingStatus(root)).resolves.toMatchObject({
+          state: "invalid",
+        });
+      } finally {
+        await fs.remove(root);
+      }
+    },
+  );
 });

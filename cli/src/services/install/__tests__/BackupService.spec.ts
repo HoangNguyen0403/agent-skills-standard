@@ -2,6 +2,7 @@ import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AGS_GITIGNORE_LINES } from '../agsGitignore';
 import { BackupService } from '../BackupService';
 
 describe('BackupService', () => {
@@ -19,16 +20,16 @@ describe('BackupService', () => {
     await fs.remove(root);
   });
 
-  it('begin creates .ags/.gitignore containing backups/ and policy-candidates.json', async () => {
+  it('begin creates .ags/.gitignore with backups and routing artifacts', async () => {
     await service.begin(root, 'test-begin');
     const gitignorePath = path.join(root, '.ags', '.gitignore');
     expect(await fs.pathExists(gitignorePath)).toBe(true);
     expect(await fs.readFile(gitignorePath, 'utf8')).toBe(
-      'backups/\npolicy-candidates.json\n',
+      `${AGS_GITIGNORE_LINES.join('\n')}\n`,
     );
   });
 
-  it('migrates existing *\\n in .ags/.gitignore to new default', async () => {
+  it('migrates existing *\\n in .ags/.gitignore to the managed defaults', async () => {
     const agsDir = path.join(root, '.ags');
     await fs.ensureDir(agsDir);
     const gitignorePath = path.join(agsDir, '.gitignore');
@@ -36,19 +37,26 @@ describe('BackupService', () => {
 
     await service.begin(root, 'test-migration');
     expect(await fs.readFile(gitignorePath, 'utf8')).toBe(
-      'backups/\npolicy-candidates.json\n',
+      `${AGS_GITIGNORE_LINES.join('\n')}\n`,
     );
   });
 
-  it('leaves custom .ags/.gitignore untouched', async () => {
+  it('keeps custom .ags/.gitignore lines and adds missing routing lines', async () => {
     const agsDir = path.join(root, '.ags');
     await fs.ensureDir(agsDir);
     const gitignorePath = path.join(agsDir, '.gitignore');
-    const customContent = 'backups/\ncustom-ignored\n';
-    await fs.writeFile(gitignorePath, customContent, 'utf8');
+    await fs.writeFile(
+      gitignorePath,
+      'backups/\ncustom-ignored\n',
+      'utf8',
+    );
 
     await service.begin(root, 'test-custom');
-    expect(await fs.readFile(gitignorePath, 'utf8')).toBe(customContent);
+    const lines = (await fs.readFile(gitignorePath, 'utf8')).split('\n');
+    expect(lines).toContain('backups/');
+    expect(lines).toContain('custom-ignored');
+    expect(lines).toContain('routing-manifest.json');
+    expect(lines).toContain('routing-sync.lock');
   });
 
   it('add of a file and commit produces backed-up file and manifest.json', async () => {
