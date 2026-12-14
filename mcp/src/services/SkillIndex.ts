@@ -791,17 +791,14 @@ export class SkillIndex {
     try {
       canonicalRoot = await fs.realpath(projectRoot);
     } catch {
-      // Without a canonical root the settings cannot be read through the
-      // ingress, so read the opt-out from disk before deciding to report.
-      const settings = await this.readRoutingSettingsFromDisk(projectRoot);
+      // The settings are unreadable without a root, so the opt-out is unknown
+      // and only the gated-route check can suppress this entry.
       return {
         matches: legacy,
-        report: settings.packageAware
-          ? this.gatedRootFailureReport(
-              files,
-              "project root could not be resolved; kept all legacy categories",
-            )
-          : null,
+        report: this.gatedRootFailureReport(
+          files,
+          "project root could not be resolved; kept all legacy categories",
+        ),
       };
     }
 
@@ -809,15 +806,12 @@ export class SkillIndex {
     try {
       rootDirectory = await ingress.api.openRoot(canonicalRoot);
     } catch {
-      const settings = await this.readRoutingSettingsFromDisk(canonicalRoot);
       return {
         matches: legacy,
-        report: settings.packageAware
-          ? this.gatedRootFailureReport(
-              files,
-              "project root could not be opened; kept all legacy categories",
-            )
-          : null,
+        report: this.gatedRootFailureReport(
+          files,
+          "project root could not be opened; kept all legacy categories",
+        ),
       };
     }
 
@@ -1063,28 +1057,6 @@ export class SkillIndex {
     } finally {
       await ingress.api.closeDirectory(rootDirectory).catch(() => undefined);
     }
-  }
-
-  /**
-   * Fallback settings read when the ingress cannot open the root. Only the two
-   * config names at the root are considered, a final symlink is refused, and
-   * any failure means "no opt-out" so the caller reports only gated routes.
-   */
-  private async readRoutingSettingsFromDisk(
-    root: string,
-  ): Promise<RoutingSettings> {
-    for (const name of [".skillsrc", ".skillsrc.yaml"]) {
-      const target = path.join(root, name);
-      try {
-        const stat = await fs.lstat(target);
-        if (!stat.isFile()) return parseRoutingSettings(null);
-        return parseRoutingSettings(await fs.readFile(target, "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        return parseRoutingSettings(null);
-      }
-    }
-    return parseRoutingSettings(null);
   }
 
   /**

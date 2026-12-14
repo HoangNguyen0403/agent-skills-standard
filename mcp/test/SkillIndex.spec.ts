@@ -2054,7 +2054,7 @@ describe("SkillIndex — repository trigger routing", () => {
       }
     });
 
-    it("does not report an unopenable root for an opted-out project", async (context) => {
+    it("reports an unopenable root even when the project opted out", async (context) => {
       const ingress = await loadNativeIngress();
       if (ingress.state !== "available") context.skip();
       const root = await routingRoot();
@@ -2081,7 +2081,11 @@ describe("SkillIndex — repository trigger routing", () => {
           ["src/config.ts"],
           root,
         );
-        expect(result.report).toBeNull();
+        // Settings need the root, so the opt-out cannot suppress this entry.
+        expect(result.report?.entries[0]).toMatchObject({
+          outside: false,
+          note: expect.stringContaining("could not be opened"),
+        });
         expect(result.matches.length).toBeGreaterThan(0);
       } finally {
         await fs.remove(root);
