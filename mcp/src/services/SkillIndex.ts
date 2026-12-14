@@ -436,68 +436,106 @@ async function readPackageEvidence(
   }
 }
 
+type AngularPathEvidence = "angular" | "none" | "uncertain";
+
 /**
- * #400's Angular evidence for one file's path: an `angular.json` or an Angular
- * dependency in any readable manifest from the file's directory up to the
- * project root. The per-directory cache keeps the walk order-independent.
+ * #400's Angular evidence folded from the project root down to the file's
+ * directory. A directory contributes Angular evidence when it holds
+ * `angular.json` or a manifest declaring `@angular/core`/`@angular/ssr`.
+ * Unsafe or unreadable files, malformed manifests and failed opens make the
+ * path uncertain, matching #400's `unknown`.
+ *
+ * The cache stores the cumulative fold for every visited key, so a cached
+ * answer already includes all ancestors and is never order-dependent.
  */
 async function resolveAngularPathEvidence(
   api: NativeIngressApi,
   directories: NativeDirectory[],
   components: string[],
-  cache: Map<string, boolean>,
-): Promise<boolean> {
-  for (let depth = directories.length - 1; depth >= 0; depth--) {
+  cache: Map<string, AngularPathEvidence>,
+): Promise<AngularPathEvidence> {
+  let identity: AngularPathEvidence | null = null;
+  for (let depth = 0; depth < directories.length; depth++) {
     const key = directoryKey(components, depth);
     const cached = cache.get(key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      identity = cached;
+      if (identity !== "none") break;
+      continue;
+    }
 
-    let local = false;
+    let local: AngularPathEvidence = "none";
     const workspace = await readChildFile(
       api,
       directories[depth],
       "angular.json",
     );
-    if (workspace.state === "read") {
-      local = true;
+    if (workspace.state === "unsafe") {
+      local = "uncertain";
+    } else if (workspace.state === "read") {
+      local = "angular";
     } else {
       const manifest = await readChildFile(
         api,
         directories[depth],
         "package.json",
       );
-      if (manifest.state === "read") {
+      if (manifest.state === "unsafe") {
+        local = "uncertain";
+      } else if (manifest.state === "read") {
         try {
           const parsed = JSON.parse(manifest.source) as unknown;
-          if (isRecord(parsed)) {
-            local = ROUTING_DEPENDENCY_SECTIONS.some((section) => {
-              const dependencies = parsed[section];
-              return (
-                isRecord(dependencies) &&
-                (typeof dependencies["@angular/core"] === "string" ||
-                  typeof dependencies["@angular/ssr"] === "string")
-              );
-            });
+          if (!isRecord(parsed)) {
+            local = "uncertain";
+          } else {
+            for (const sectionName of ROUTING_DEPENDENCY_SECTIONS) {
+              const section = parsed[sectionName];
+              if (section === undefined) continue;
+              if (!isRecord(section)) {
+                local = "uncertain";
+                break;
+              }
+              for (const name of ["@angular/core", "@angular/ssr"]) {
+                const entry = section[name];
+                if (entry === undefined) continue;
+                if (typeof entry !== "string") {
+                  local = "uncertain";
+                  break;
+                }
+                local = "angular";
+              }
+              if (local === "uncertain") break;
+            }
           }
         } catch {
-          local = false;
+          local = "uncertain";
         }
       }
     }
-    cache.set(key, local);
-    if (local) return true;
+
+    // Uncertain outranks Angular, matching #400's fold order.
+    const ancestor: AngularPathEvidence | null = identity;
+    const folded: AngularPathEvidence =
+      ancestor === "uncertain" || local === "uncertain"
+        ? "uncertain"
+        : ancestor === "angular" || local === "angular"
+          ? "angular"
+          : "none";
+    identity = folded;
+    cache.set(key, folded);
+    if (folded !== "none") break;
   }
-  return false;
+  return identity ?? "none";
 }
 
 async function readAngularPathEvidence(
   api: NativeIngressApi,
   root: NativeDirectory,
   file: string,
-  cache: Map<string, boolean>,
-): Promise<boolean> {
+  cache: Map<string, AngularPathEvidence>,
+): Promise<AngularPathEvidence> {
   const components = routeComponents(file);
-  if (components === null) return false;
+  if (components === null) return "uncertain";
   const directories: NativeDirectory[] = [root];
   try {
     let current = root;
@@ -512,7 +550,7 @@ async function readAngularPathEvidence(
       cache,
     );
   } catch {
-    return false;
+    return "uncertain";
   } finally {
     for (let index = directories.length - 1; index >= 1; index--) {
       await api.closeDirectory(directories[index]).catch(() => undefined);
@@ -779,7 +817,9 @@ export class SkillIndex {
       }
 
       const packageCache = new Map<string, PackageLookup>();
-      const angularEvidenceCache = new Map<string, boolean>();
+      const angularEvidenceCache = new Map<string, AngularPathEvidence>();
+      const excludedSkillsByFile = new Map<string, Set<string>>();
+      const baseline = await this.matchFilesForProject(files, projectRoot);
       const excludedByFile = new Map<string, Set<string>>();
       const entries: PackageRoutingEntry[] = [];
       let configuredApplied = false;
@@ -815,14 +855,16 @@ export class SkillIndex {
         );
         // #400 evidence: angular.json or an Angular dependency anywhere on the
         // path keeps Angular. Only Angular-routed files need the extra walk.
-        const angularPathEvidence =
-          categories.includes("angular") &&
-          (await readAngularPathEvidence(
-            ingress.api,
-            rootDirectory,
-            rel,
-            angularEvidenceCache,
-          ));
+        const angularPathEvidence: AngularPathEvidence = categories.includes(
+          "angular",
+        )
+          ? await readAngularPathEvidence(
+              ingress.api,
+              rootDirectory,
+              rel,
+              angularEvidenceCache,
+            )
+          : "none";
         const decision = decidePackageRouting({
           file: rel,
           lookup,
@@ -833,6 +875,26 @@ export class SkillIndex {
         });
         if (decision.excludedCategories.size > 0) {
           excludedByFile.set(file, decision.excludedCategories);
+        }
+        // M2: gating never keeps what #400 removes. When the decision keeps
+        // Angular, still drop `angular-ssr` if #400's baseline did.
+        const keptAngular =
+          categories.includes("angular") &&
+          !decision.excludedCategories.has("angular");
+        if (keptAngular) {
+          const hadSsr = legacy.some(
+            (match) =>
+              match.skill.category === "angular" &&
+              match.skill.id === "angular-ssr",
+          );
+          const baselineHasSsr = baseline.some(
+            (match) =>
+              match.skill.category === "angular" &&
+              match.skill.id === "angular-ssr",
+          );
+          if (hadSsr && !baselineHasSsr) {
+            excludedSkillsByFile.set(file, new Set(["angular/angular-ssr"]));
+          }
         }
         configuredApplied = configuredApplied || decision.configured;
         uncertainGated =
@@ -850,7 +912,11 @@ export class SkillIndex {
         });
       }
 
-      const matches = this.matchFiles(files, excludedByFile);
+      const matches = this.matchFiles(
+        files,
+        excludedByFile,
+        excludedSkillsByFile,
+      );
       const matchedIds = new Set(
         matches.map((match) => `${match.skill.category}/${match.skill.id}`),
       );
@@ -995,6 +1061,7 @@ export class SkillIndex {
   matchFiles(
     files: string[],
     excludedByFile?: ReadonlyMap<string, ReadonlySet<string>>,
+    excludedSkillsByFile?: ReadonlyMap<string, ReadonlySet<string>>,
   ): MatchResult[] {
     this.ensureLoaded();
     const results: MatchResult[] = [];
@@ -1004,6 +1071,8 @@ export class SkillIndex {
       const file = fileRaw.replace(/\\/g, "/");
       const excluded =
         excludedByFile?.get(fileRaw) ?? excludedByFile?.get(file);
+      const excludedSkills =
+        excludedSkillsByFile?.get(fileRaw) ?? excludedSkillsByFile?.get(file);
       const categories = this.routeCategories(file).filter(
         (category) => !excluded?.has(category),
       );
@@ -1014,6 +1083,7 @@ export class SkillIndex {
 
         for (const skill of categorySkills) {
           if (this.isExcluded(skill, file)) continue;
+          if (excludedSkills?.has(`${skill.category}/${skill.id}`)) continue;
 
           for (const glob of skill.triggers.files) {
             if (!minimatch(file, glob, { matchBase: true })) continue;

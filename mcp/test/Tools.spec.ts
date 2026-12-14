@@ -795,7 +795,16 @@ describe("tools — project policy integration", () => {
       }),
     );
 
-    const skillBodies = (value: string): string => value.split("\n\n## ")[0];
+    // Remove only the Package context block (to the next section or the end),
+    // so every other section is still compared.
+    const stripContext = (value: string): string => {
+      const start = value.indexOf("\n\n## Package context");
+      if (start < 0) return value;
+      const next = value.indexOf("\n\n## ", start + 2);
+      return next < 0
+        ? value.slice(0, start)
+        : value.slice(0, start) + value.slice(next);
+    };
     for (const file of fallbackFiles) {
       const actual = text(
         await loadSkillsForFiles({ files: [file] }, unavailableCtx),
@@ -806,7 +815,7 @@ describe("tools — project policy integration", () => {
       // No ingress means no package-aware decision, so no context block; the
       // skill bodies stay the legacy set.
       expect(actual, file).not.toContain("## Package context");
-      expect(skillBodies(actual), file).toEqual(skillBodies(legacy));
+      expect(stripContext(actual), file).toEqual(stripContext(legacy));
       expect(legacy, file).toContain("## Package context");
       expect(legacy, file).toContain("no supported package manifest found");
     }
@@ -911,13 +920,23 @@ describe("tools — project policy integration", () => {
       "packages/ambiguous/server.ts",
       "packages/manifest-entry/server.server.ts",
     ];
+    const safetyExplains: Record<string, boolean> = {
+      "packages/malformed/server.ts": true,
+      "packages/ambiguous/server.ts": false,
+      "packages/manifest-entry/server.server.ts": true,
+    };
     for (const file of safetyFiles) {
       const actual = text(await loadSkillsForFiles({ files: [file] }, ctx));
       const legacy = text(
         await loadSkillsForFiles({ files: [file] }, legacyCtx),
       );
-      expect(skillBodies(actual), file).toEqual(skillBodies(legacy));
+      expect(stripContext(actual), file).toEqual(stripContext(legacy));
       expect(actual, file).toContain("angular/angular-ssr");
+      if (safetyExplains[file]) {
+        expect(actual, file).toContain("## Package context");
+      } else {
+        expect(actual, file).not.toContain("## Package context");
+      }
     }
     for (const file of fallbackFiles.filter(
       (candidate) => !safetyFiles.includes(candidate),
