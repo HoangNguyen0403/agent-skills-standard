@@ -1414,16 +1414,23 @@ describe("routing manifest MCP status", () => {
     const bodyPath = await fs.realpath(
       path.join(root, ".codex/skills/csharp/csharp-language/SKILL.md"),
     );
+    // Windows may report the real path with a `\\?\` prefix, expanded 8.3
+    // temp names or different drive-letter case than `lstat` receives, so
+    // match the project-relative suffix with normalised separators.
+    const bodySuffix = "/.codex/skills/csharp/csharp-language/SKILL.md";
+    const isBody = (value: string): boolean =>
+      value
+        .replace(/\\/g, "/")
+        .toLowerCase()
+        .endsWith(bodySuffix.toLowerCase());
+    expect(isBody(bodyPath)).toBe(true);
     const actualLstat = fs.lstat.bind(fs);
     let overlapped = false;
     const overlap = vi
       .spyOn(fs, "lstat")
       .mockImplementation(async (target, options) => {
         const stats = await actualLstat(target, options);
-        if (
-          !overlapped &&
-          path.resolve(String(target)) === path.resolve(bodyPath)
-        ) {
+        if (!overlapped && isBody(String(target))) {
           // A cooperating writer starts and finishes while the reader is
           // inspecting installed bytes; the manifest itself is never replaced.
           overlapped = true;
