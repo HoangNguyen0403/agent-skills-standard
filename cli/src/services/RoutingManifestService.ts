@@ -329,9 +329,7 @@ function parseLegacyList(value: string): string[] {
  * whitespace never change the digest. Keep in step with the MCP mirror in
  * mcp/src/services/RoutingManifest.ts.
  */
-function canonicalRoutingPolicy(
-  raw: unknown,
-): {
+export function canonicalRoutingPolicy(raw: unknown): {
   package_aware: boolean;
   packages: { path: string; frameworks: string[] }[];
 } | null {
@@ -380,6 +378,9 @@ function canonicalRoutingPolicy(
     ) {
       continue;
     }
+    // The runtime keeps the first entry for an equal normalized path, so
+    // later duplicates must not reach the digest.
+    if (packages.some((entry) => entry.path === normalizedPath)) continue;
     packages.push({
       path: normalizedPath,
       frameworks: [...((frameworks as string[] | undefined) ?? [])].sort(

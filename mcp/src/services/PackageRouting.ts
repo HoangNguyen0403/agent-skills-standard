@@ -65,7 +65,7 @@ const RoutingConfigSchema = z.object({
     .optional(),
 });
 
-function normalizePackagePath(value: string): string | null {
+export function normalizePackagePath(value: string): string | null {
   const normalized = value
     .replace(/\\/g, "/")
     .replace(/^\.\//, "")

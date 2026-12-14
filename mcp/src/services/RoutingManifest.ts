@@ -210,7 +210,7 @@ function stripAngleBrackets(value: string): string {
  * defaults to true and packages drop non-project-relative paths, matching
  * parseRoutingSettings in PackageRouting.ts.
  */
-function canonicalRoutingPolicy(raw: unknown): {
+export function canonicalRoutingPolicy(raw: unknown): {
   package_aware: boolean;
   packages: { path: string; frameworks: string[] }[];
 } | null {
@@ -257,6 +257,9 @@ function canonicalRoutingPolicy(raw: unknown): {
     ) {
       continue;
     }
+    // The runtime keeps the first entry for an equal normalized path, so
+    // later duplicates must not reach the digest.
+    if (packages.some((entry) => entry.path === normalizedPath)) continue;
     packages.push({
       path: normalizedPath,
       frameworks: [...((frameworks as string[] | undefined) ?? [])].sort(),
@@ -264,8 +267,8 @@ function canonicalRoutingPolicy(raw: unknown): {
   }
   packages.sort(
     (left, right) =>
-      left.path.localeCompare(right.path) ||
-      left.frameworks.join(",").localeCompare(right.frameworks.join(",")),
+      compareText(left.path, right.path) ||
+      compareText(left.frameworks.join(","), right.frameworks.join(",")),
   );
   return { package_aware: routing.package_aware !== false, packages };
 }

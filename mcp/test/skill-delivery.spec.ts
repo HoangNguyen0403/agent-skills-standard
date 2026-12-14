@@ -1367,6 +1367,107 @@ describe("routing manifest MCP status", () => {
       await fs.remove(root);
     }
   });
+  it("validates mixed-case package paths published by the CLI", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+      routing: {
+        packages: [
+          { path: "apps/Web", frameworks: ["react"] },
+          { path: "apps/api", frameworks: ["nestjs"] },
+        ],
+      },
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      expect(
+        JSON.parse(
+          textOf(
+            await session.client.callTool({
+              name: "get_routing_status",
+              arguments: {},
+            }),
+          ),
+        ),
+      ).toMatchObject({ state: "valid" });
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+  it("reports configuration-invalid for malformed routing policy", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      const configPath = path.join(root, ".skillsrc");
+      const cases: unknown[] = [
+        { routing: "packages" },
+        { routing: { package_aware: "yes" } },
+        { routing: { packages: "src" } },
+        { routing: { packages: [null] } },
+        { routing: { packages: [{ frameworks: [] }] } },
+        { routing: { packages: [{ path: "src", frameworks: "react" }] } },
+        { routing: { packages: [{ path: "src", frameworks: [1] }] } },
+      ];
+      for (const malformed of cases) {
+        await fs.writeJson(configPath, { ...config, ...malformed });
+        expect(
+          JSON.parse(
+            textOf(
+              await session.client.callTool({
+                name: "get_routing_status",
+                arguments: {},
+              }),
+            ),
+          ),
+          JSON.stringify(malformed),
+        ).toMatchObject({
+          state: "stale",
+          reason: "configuration-invalid",
+        });
+      }
+      // Runtime-ignored entries keep the effective policy unchanged.
+      for (const dropped of [
+        "/abs",
+        "../escape",
+        "C:/win",
+        "\\\\server\\share",
+        "src/../lib",
+      ]) {
+        await fs.writeJson(configPath, {
+          ...config,
+          routing: { packages: [{ path: dropped }] },
+        });
+        expect(
+          JSON.parse(
+            textOf(
+              await session.client.callTool({
+                name: "get_routing_status",
+                arguments: {},
+              }),
+            ),
+          ),
+          dropped,
+        ).toMatchObject({ state: "valid" });
+      }
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
   it("refuses a pre-binding schema as unsupported", async () => {
     const config: SkillConfig = {
       registry: LOCAL_REGISTRY,
