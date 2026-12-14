@@ -1,7 +1,5 @@
-import { parse } from "@babel/parser";
 import fs from "fs-extra";
 import { close as closeDescriptor, read as readDescriptor } from "node:fs";
-import { isBuiltin } from "node:module";
 import { promisify } from "node:util";
 import { minimatch } from "minimatch";
 import path from "path";
@@ -37,10 +35,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function packageRoutingIdentity(
-  value: unknown,
-  hasNodeBuiltinImport: boolean,
-): PackageRoutingIdentity {
+function packageRoutingIdentity(value: unknown): PackageRoutingIdentity {
   if (!isRecord(value)) return "unknown";
 
   const dependencies: Record<string, unknown>[] = [];
@@ -69,83 +64,7 @@ function packageRoutingIdentity(
 
   if (isAngular && isNest) return "ambiguous";
   if (isAngular) return "angular";
-  return hasNodeBuiltinImport ? "node" : "unknown";
-}
-
-/**
- * True only for a top-level bare side-effect import of a Node built-in. That
- * form always executes at runtime, while type-only imports, empty clauses and
- * binding imports may be erased by the compiler. The whole bounded source is
- * parsed as a TypeScript module without error recovery; any parse failure
- * keeps the legacy routing decision.
- */
-function hasNodeBuiltinSideEffectImport(source: string): boolean {
-  let parsed;
-  try {
-    parsed = parse(source, {
-      sourceType: "module",
-      plugins: ["typescript"],
-      errorRecovery: false,
-      tokens: true,
-    });
-  } catch {
-    return false;
-  }
-
-  const tokens = parsed.tokens ?? [];
-  // Statements and tokens are both in source order, so one forward cursor
-  // classifies every declaration in O(tokens + statements) total.
-  let cursor = 0;
-  const hasTokenValue = (
-    from: number,
-    to: number,
-    values: string[],
-  ): boolean => {
-    while (cursor < tokens.length && tokens[cursor].start < from) cursor++;
-    for (let i = cursor; i < tokens.length && tokens[i].end <= to; i++) {
-      const token = tokens[i];
-      // Comment tokens have a string `type` and no label; skip them so their
-      // text cannot masquerade as a `from`/`with` keyword.
-      if (
-        typeof token.type.label === "string" &&
-        values.includes(token.value)
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  return parsed.program.body.some((statement) => {
-    if (statement.type !== "ImportDeclaration") return false;
-    if (statement.importKind === "type" || statement.importKind === "typeof") {
-      return false;
-    }
-    if (statement.specifiers.length > 0) return false;
-    if (statement.attributes && statement.attributes.length > 0) return false;
-
-    const moduleSource = statement.source.value;
-    if (!moduleSource.startsWith("node:") || !isBuiltin(moduleSource)) {
-      return false;
-    }
-
-    const statementStart = statement.start;
-    const statementEnd = statement.end;
-    const sourceStart = statement.source.start;
-    const sourceEnd = statement.source.end;
-    if (
-      typeof statementStart !== "number" ||
-      typeof statementEnd !== "number" ||
-      typeof sourceStart !== "number" ||
-      typeof sourceEnd !== "number"
-    ) {
-      return false;
-    }
-
-    if (hasTokenValue(statementStart, sourceStart, ["from"])) return false;
-    // An attribute clause is not plain runtime evidence, even when empty.
-    return !hasTokenValue(sourceEnd, statementEnd, ["with", "assert"]);
-  });
+  return "node";
 }
 
 type FileReadResult =
@@ -230,58 +149,99 @@ function directoryKey(components: string[], depth: number): string {
 }
 
 /**
- * Nearest manifest identity using the already-open directory chain. Only a
- * confirmed NATIVE_NOT_FOUND from the native ingress allows ascending; any
- * other outcome stops as unknown so the caller keeps legacy routing.
+ * Merge one directory's evidence into the fold for the directories above it.
+ * Any unknown or Angular evidence outranks Node-only evidence, because the
+ * correction needs every manifest on the path to be Angular-free.
  */
-async function resolvePackageIdentity(
+function foldRoutingIdentity(
+  ancestor: PackageRoutingIdentity | null,
+  local: PackageRoutingIdentity | null,
+): PackageRoutingIdentity | null {
+  if (ancestor === "unknown" || local === "unknown") return "unknown";
+  if (ancestor === "ambiguous" || local === "ambiguous") return "ambiguous";
+  if (ancestor === "angular" || local === "angular") return "angular";
+  if (ancestor === "node" || local === "node") return "node";
+  return null;
+}
+
+/**
+ * Combined identity for the path from the project root down to the file's
+ * directory, walking the already-open directory chain from the root. A
+ * directory contributes Angular evidence when it holds `angular.json` or a
+ * manifest declaring Angular, and Node evidence only when its manifest parses
+ * and every section is well formed. Only a confirmed NATIVE_NOT_FOUND reads
+ * as absent; unreadable, oversized or unexpected reads make the path unknown
+ * so legacy routing is kept.
+ *
+ * The per-request cache stores the fold for a directory prefix alone, so a
+ * shallower entry never carries evidence from directories below it and any
+ * file order yields the same result. The fold is final once it is non-node.
+ */
+async function resolvePathIdentity(
   api: NativeIngressApi,
   directories: NativeDirectory[],
   components: string[],
-  cache: Map<string, PackageRoutingIdentity>,
+  cache: Map<string, PackageRoutingIdentity | null>,
 ): Promise<PackageRoutingIdentity> {
-  const checked: string[] = [];
-  let identity: PackageRoutingIdentity = "unknown";
-  for (let depth = directories.length - 1; depth >= 0; depth--) {
+  // Fold of the routing identity from the project root down to the current
+  // directory: null while every directory so far is neutral, and `node` only
+  // once at least one manifest has been read.
+  let identity: PackageRoutingIdentity | null = null;
+  for (let depth = 0; depth < directories.length; depth++) {
     const key = directoryKey(components, depth);
     const cached = cache.get(key);
     if (cached !== undefined) {
       identity = cached;
-      break;
+      if (identity !== null && identity !== "node") break;
+      continue;
     }
-    checked.push(key);
-    const manifest = await readChildFile(
+
+    const workspace = await readChildFile(
       api,
       directories[depth],
-      "package.json",
+      "angular.json",
     );
-    if (manifest.state === "missing") continue;
-    if (manifest.state === "read") {
-      try {
-        identity = packageRoutingIdentity(
-          JSON.parse(manifest.source) as unknown,
-          true,
-        );
-      } catch {
-        identity = "unknown";
+    let local: PackageRoutingIdentity | null = null;
+    if (workspace.state === "unsafe") {
+      local = "unknown";
+    } else if (workspace.state === "read") {
+      local = "angular";
+    } else {
+      const manifest = await readChildFile(
+        api,
+        directories[depth],
+        "package.json",
+      );
+      if (manifest.state === "unsafe") {
+        local = "unknown";
+      } else if (manifest.state === "read") {
+        try {
+          local = packageRoutingIdentity(
+            JSON.parse(manifest.source) as unknown,
+          );
+        } catch {
+          local = "unknown";
+        }
       }
     }
-    break;
+
+    identity = foldRoutingIdentity(identity, local);
+    cache.set(key, identity);
+    if (identity !== null && identity !== "node") break;
   }
-  for (const key of checked) cache.set(key, identity);
-  return identity;
+
+  // At least one manifest on the path is required; `node` implies one.
+  return identity ?? "unknown";
 }
 
 async function readRoutingIdentity(
   api: NativeIngressApi,
   root: NativeDirectory,
   file: string,
-  cache: Map<string, PackageRoutingIdentity>,
+  cache: Map<string, PackageRoutingIdentity | null>,
 ): Promise<PackageRoutingIdentity> {
   const components = routeComponents(file);
   if (components === null) return "unknown";
-  const fileName = components[components.length - 1];
-  if (fileName === undefined) return "unknown";
   const directoryComponents = components.slice(0, -1);
   const directories: NativeDirectory[] = [root];
   try {
@@ -290,14 +250,7 @@ async function readRoutingIdentity(
       current = await api.openChildDirectory(current, component);
       directories.push(current);
     }
-    const source = await readChildFile(api, current, fileName);
-    if (
-      source.state !== "read" ||
-      !hasNodeBuiltinSideEffectImport(source.source)
-    ) {
-      return "unknown";
-    }
-    return await resolvePackageIdentity(
+    return await resolvePathIdentity(
       api,
       directories,
       directoryComponents,
@@ -458,8 +411,9 @@ export class SkillIndex {
 
   /**
    * Apply only the confirmed Angular SSR correction when the native ingress
-   * proves the file and its nearest package manifest are Node-only. Every
-   * unavailable or unsafe condition returns the untouched legacy matches.
+   * proves every manifest from the file's directory up to the project root is
+   * Node-only and no `angular.json` appears on that path. Every unavailable or
+   * unsafe condition returns the untouched legacy matches.
    */
   async matchFilesForProject(
     files: string[],
@@ -510,7 +464,7 @@ export class SkillIndex {
     try {
       // Per-request only: files sharing a directory reuse its resolved
       // manifest identity instead of re-reading and re-parsing it.
-      const packageCache = new Map<string, PackageRoutingIdentity>();
+      const packageCache = new Map<string, PackageRoutingIdentity | null>();
       for (const file of candidateFiles) {
         const identity = await readRoutingIdentity(
           ingress.api,
