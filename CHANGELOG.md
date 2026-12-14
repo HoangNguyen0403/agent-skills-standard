@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.10.1] - 2026-12-14
+
+**Category**: CLI Tool
+
+### Changed
+- MCP configs written by `ags sync` now pin `agent-skills-standard-mcp@0.10.4`: the routing "Package context" note now says "folder does not exist yet" for a file whose folder doesn't exist yet, instead of "file path is not safe to resolve" (#406)
+
 ## [mcp-v0.10.4] - 2026-12-14
 
 **Category**: MCP Server
