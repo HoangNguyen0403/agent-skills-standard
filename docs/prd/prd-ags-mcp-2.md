@@ -67,14 +67,15 @@ Harness issues found, not fixed here:
 | 4. Change the workflow source, reconnect | new body on next `get_workflow` | new digest; Claude Code prompts again for the changed version |
 | 5. Older client (no extension) | tools work | tools still work, with unchanged output |
 
-Pass: steps 1–5 behave as listed, with no extra tool round-trips and no rise in tokens for the same task. Record the tool-call count, prompt count and session tokens for each column. Status: not yet run. It needs an interactive Claude Code session against PR #386.
+Pass: steps 1–5 behave as listed, with no extra tool round-trips and no rise in tokens for the same task. Record the tool-call count, prompt count and session tokens for each column. Status: not yet run. It needs an interactive, logged-in Claude Code session against MCP 0.10.x.
 
 **Delivery status (2026-12-14):**
-- REQ-002 routing and its review follow-ups: PR #384.
-- REQ-004 native discovery on SDK v2: PR #386.
+- REQ-002 routing and its review follow-ups: merged in PR #384, released in MCP 0.10.0.
+- REQ-004 native discovery on SDK v2: merged in PR #386, released in MCP 0.10.0. MCP 0.10.1 restores draft-07 tool `inputSchema`s, which SDK v2 had changed to draft 2020-12, so the tool list is semantically identical to 0.9.0 for older hosts.
+- Host checks on 0.10.0: Codex 0.167.0 discovered and called the tools in a real turn. Claude Code 2.1.346, Gemini CLI 0.42.0 and OpenCode 1.19.6 connect. Cursor, Copilot, Windsurf, Trae, Roo, Kiro and Antigravity were not exercised.
+- Known limit (REQ-002): the Angular SSR correction applies only when the file has a top-level bare side-effect import of a Node built-in (for example `import "node:http";`). Other Node files keep the legacy match, so the −48% REQ-005 fixture result does not represent typical projects. Broadening the evidence rule needs a separate design decision.
 - REQ-001/REQ-005: deterministic context baseline and the minimal outcome check recorded above; the native-discovery checklist remains manual.
 - REQ-003: on hold.
-- Release approval: with the operator.
 
 | REQ ID | Requirement and priority | Proposed lead / effort | Deliverable |
 |---|---|---|---|
