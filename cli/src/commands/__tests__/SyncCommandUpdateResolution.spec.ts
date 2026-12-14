@@ -1275,12 +1275,10 @@ describe('SyncCommand category selection — Unity and C#', () => {
         rel.replace(/^skills\//, ''),
       );
       expect(await fs.pathExists(installed), rel).toBe(true);
-      // A Windows checkout may rewrite text fixtures to CRLF while generated
-      // output is always LF; compare content independent of that.
+      // A Windows checkout may rewrite text fixtures to CRLF: copied bodies
+      // keep that, generated indexes are always LF. Compare EOL-independently.
       const normalizeEol = (text: string) => text.replace(/\r\n/g, '\n');
-      // Normalise only the fixture: checkout EOL is not product output, but
-      // CRLF leaking into installed bytes must still fail on POSIX.
-      expect(await fs.readFile(installed, 'utf8'), rel).toBe(
+      expect(normalizeEol(await fs.readFile(installed, 'utf8')), rel).toBe(
         normalizeEol(content),
       );
     }
