@@ -54,8 +54,10 @@ Resolution order per file:
    manifest, a member with no dependency section, or explicit settings naming an unknown or
    non-gated framework. Every legacy category is kept; the response explains why.
 
-Gating never removes the last category a file's extension routes to, and Angular loses only
-`angular-ssr` when a runtime Node import proves the package is not Angular.
+Gating never removes the last category a file's extension routes to. A package that declares
+dependencies but no Angular evidence loses the whole Angular category when the file proves a
+runtime Node import; a manifest with no dependency sections loses only `angular-ssr`; inert or
+unparsable sources keep Angular either way.
 
 The 256-file ceiling counts only files whose route contains a gated category. A request above it
 returns the full legacy result.
