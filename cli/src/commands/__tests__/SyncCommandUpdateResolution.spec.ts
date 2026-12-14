@@ -2892,6 +2892,63 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       warn.mockRestore();
     });
 
+    it('migrates a seven-line pre-block install silently and leaves a trailing newline', async () => {
+      const legacy = `${AGS_GITIGNORE_LINES.join('\n')}\n`;
+      await fs.outputFile(path.join(tempDir, '.ags/.gitignore'), legacy);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+
+      const migrated = await fs.readFile(
+        path.join(tempDir, '.ags/.gitignore'),
+        'utf8',
+      );
+      expect(migrated).toContain('# >>> ags managed');
+      expect(migrated.endsWith('\n')).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('warns about deleted markers only when block residue is present', async () => {
+      await fs.outputFile(
+        path.join(tempDir, '.ags/.gitignore'),
+        '# user\n#- routing-epoch\n',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+
+      expect(
+        warn.mock.calls.some((args) =>
+          String(args[0]).match(/markers were deleted/i),
+        ),
+      ).toBe(true);
+    });
+
+    it('does not count blank lines inside the block as moved user lines', async () => {
+      await fs.outputFile(
+        path.join(tempDir, '.ags/.gitignore'),
+        [
+          '# >>> ags managed',
+          '# ags-managed-known: backups/',
+          'backups/',
+          '',
+          '# my note',
+          '# <<< ags managed',
+        ].join('\n') + '\n',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+
+      const moved = warn.mock.calls
+        .map((args) => String(args[0]))
+        .find((line) => /Moved \d+ user line/i.test(line));
+      expect(moved).toContain('Moved 1 user line');
+    });
+
     it('keeps a CRLF file byte-identical on repeated runs', async () => {
       const release = await acquireRoutingSyncLock(tempDir);
       await release();
@@ -2929,7 +2986,12 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const gitignorePath = path.join(tempDir, '.ags/.gitignore');
       await fs.outputFile(
         gitignorePath,
-        ['custom-keep/', ...AGS_GITIGNORE_LINES, ''].join('\n'),
+        [
+          'custom-keep/',
+          '# ags-managed-known: backups/',
+          ...AGS_GITIGNORE_LINES,
+          '',
+        ].join('\n'),
       );
 
       const release = await acquireRoutingSyncLock(tempDir);
@@ -2946,6 +3008,33 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         'markers were deleted; re-adding the default block',
       );
       warn.mockRestore();
+    });
+
+    it('retries transient rename failures for the managed ignore file', async () => {
+      const originalRename = fs.rename.bind(fs);
+      let calls = 0;
+      const retrying = vi.spyOn(fs, 'rename').mockImplementation(((
+        from: string,
+        to: string,
+      ) => {
+        if (to.endsWith('.ags/.gitignore') && calls < 3) {
+          calls += 1;
+          return Promise.reject(
+            Object.assign(new Error('busy'), { code: 'EBUSY' }),
+          );
+        }
+        return (
+          originalRename as unknown as (...args: unknown[]) => Promise<void>
+        )(from, to);
+      }) as never);
+
+      try {
+        const release = await acquireRoutingSyncLock(tempDir);
+        await release();
+        expect(calls).toBe(3);
+      } finally {
+        retrying.mockRestore();
+      }
     });
 
     it('releases the lock when writing the managed ignore file fails', async () => {
@@ -3139,7 +3228,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(await fs.pathExists(path.join(agsDir, '.gitignore.managed'))).toBe(
         false,
       );
-      expect(warn).toHaveBeenCalledTimes(1);
+      // Two warnings: the ledger is unreadable, and its presence is also the
+      // residue that proves a managed block existed here.
+      expect(warn).toHaveBeenCalledTimes(2);
       warn.mockRestore();
     });
 

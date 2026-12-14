@@ -135,6 +135,8 @@ describe('SyncService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fs.lstat as (path: string) => Promise<Stats>).mockResolvedValue({
+      isFile: () => true,
+      isDirectory: () => true,
       isSymbolicLink: () => false,
     } as Stats);
 
@@ -2149,235 +2151,218 @@ describe('C# category opt-in sync (real filesystem)', () => {
     return { github, calls };
   }
 
-  it(
-    'acquires a SHA-pinned C# category from a local registry and installs exact bodies, references, index, and router',
-    async () => {
-      const localMetadata = await metadata();
-      const registry = await makeLocalRegistry(localMetadata);
-      const tempDir = await realFs.mkdtemp(
-        path.join(os.tmpdir(), 'ags-csharp-sync-'),
+  it('acquires a SHA-pinned C# category from a local registry and installs exact bodies, references, index, and router', async () => {
+    const localMetadata = await metadata();
+    const registry = await makeLocalRegistry(localMetadata);
+    const tempDir = await realFs.mkdtemp(
+      path.join(os.tmpdir(), 'ags-csharp-sync-'),
+    );
+    const originalCwd = process.cwd();
+    process.chdir(tempDir);
+
+    try {
+      const config: SkillConfig = {
+        registry: 'https://github.com/acme/local-registry',
+        agents: [Agent.Codex],
+        skills: { csharp: { ref: LOCAL_PIN } },
+        workflows: [],
+        custom_overrides: [],
+      };
+      const sync = new RealSyncService(registry.github);
+      const selected = await sync.assembleSkills(
+        ['csharp'],
+        config,
+        undefined,
+        { csharp: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+        true,
       );
-      const originalCwd = process.cwd();
-      process.chdir(tempDir);
+      expect(selected.map((skill) => skill.skill).sort()).toEqual([
+        'csharp-async',
+        'csharp-language',
+        'csharp-testing',
+        'csharp-tooling',
+      ]);
 
-      try {
-        const config: SkillConfig = {
-          registry: 'https://github.com/acme/local-registry',
-          agents: [Agent.Codex],
-          skills: { csharp: { ref: LOCAL_PIN } },
-          workflows: [],
-          custom_overrides: [],
-        };
-        const sync = new RealSyncService(registry.github);
-        const selected = await sync.assembleSkills(
-          ['csharp'],
-          config,
-          undefined,
-          { csharp: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
-          true,
-        );
-        expect(selected.map((skill) => skill.skill).sort()).toEqual([
-          'csharp-async',
-          'csharp-language',
-          'csharp-testing',
-          'csharp-tooling',
-        ]);
+      await sync.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        scope: 'skills',
+        projectRoot: tempDir,
+      });
+      await sync.writeSkills(selected, config);
+      await sync.completeInstall(config, {
+        skills: selected,
+        workflows: [],
+        specialistsOk: true,
+        refreshIndices: true,
+        completedSkillCategories: ['csharp'],
+      });
 
-        await sync.beginInstall(config, {
-          dryRun: false,
-          force: [],
-          scope: 'skills',
-          projectRoot: tempDir,
-        });
-        await sync.writeSkills(selected, config);
-        await sync.completeInstall(config, {
-          skills: selected,
-          workflows: [],
-          specialistsOk: true,
-          refreshIndices: true,
-          completedSkillCategories: ['csharp'],
-        });
-
-        expect(registry.calls.treeRefs).toContain(LOCAL_COMMIT);
-        expect(registry.calls.rawPaths).toContain(
-          `${DEFAULT_BRANCH}:skills/metadata.json`,
-        );
-
-        const sourceRoot = path.join(REPOSITORY_ROOT, 'skills', 'csharp');
-        const installedRoot = path.join(
-          tempDir,
-          '.codex',
-          'skills',
-          'csharp',
-        );
-        const installable = await listInstallableFiles(sourceRoot);
-        expect(installable.length).toBeGreaterThan(0);
-        for (const rel of installable) {
-          expect(
-            await realFs.readFile(path.join(installedRoot, rel)),
-            rel,
-          ).toEqual(await realFs.readFile(path.join(sourceRoot, rel)));
-        }
-
-        const index = await realFs.readFile(
-          path.join(installedRoot, '_INDEX.md'),
-          'utf8',
-        );
-        for (const skill of [
-          'csharp-language',
-          'csharp-tooling',
-          'csharp-testing',
-          'csharp-async',
-        ]) {
-          expect(index, skill).toContain(skill);
-        }
-
-        const router = await realFs.readFile(
-          path.join(tempDir, 'AGENTS.md'),
-          'utf8',
-        );
-        expect(router).toMatch(
-          /\| `\*\.cs`, `\*\.csproj` \| `<SKILLS>\/csharp\/_INDEX\.md` \|/,
-        );
-      } finally {
-        process.chdir(originalCwd);
-        await realFs.remove(tempDir);
-      }
-    },
-    20_000,
-  );
-
-  it(
-    'does not install or serve C# for an unselected consumer using the same local registry',
-    async () => {
-      const localMetadata = await metadata();
-      const registry = await makeLocalRegistry(localMetadata);
-      const tempDir = await realFs.mkdtemp(
-        path.join(os.tmpdir(), 'ags-no-csharp-sync-'),
+      expect(registry.calls.treeRefs).toContain(LOCAL_COMMIT);
+      expect(registry.calls.rawPaths).toContain(
+        `${DEFAULT_BRANCH}:skills/metadata.json`,
       );
-      const originalCwd = process.cwd();
-      process.chdir(tempDir);
 
-      try {
-        const config: SkillConfig = {
-          registry: 'https://github.com/acme/local-registry',
-          agents: [Agent.Codex],
-          skills: { common: { ref: LOCAL_PIN } },
-          workflows: [],
-          custom_overrides: [],
-        };
-        const sync = new RealSyncService(registry.github);
-        const control = await sync.assembleSkills(
-          ['common'],
-          config,
-          undefined,
-          { common: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
-          true,
-        );
-
-        await sync.beginInstall(config, {
-          dryRun: false,
-          force: [],
-          scope: 'skills',
-          projectRoot: tempDir,
-        });
-        await sync.writeSkills(control, config);
-        await sync.completeInstall(config, {
-          skills: control,
-          workflows: [],
-          specialistsOk: true,
-          refreshIndices: true,
-          completedSkillCategories: ['common'],
-        });
-
+      const sourceRoot = path.join(REPOSITORY_ROOT, 'skills', 'csharp');
+      const installedRoot = path.join(tempDir, '.codex', 'skills', 'csharp');
+      const installable = await listInstallableFiles(sourceRoot);
+      expect(installable.length).toBeGreaterThan(0);
+      for (const rel of installable) {
         expect(
-          await realFs.pathExists(
-            path.join(tempDir, '.codex', 'skills', 'csharp'),
-          ),
-        ).toBe(false);
-        const router = await realFs.readFile(
-          path.join(tempDir, 'AGENTS.md'),
-          'utf8',
-        );
-        expect(router).not.toContain('csharp/_INDEX.md');
-        expect(router).not.toContain('*.csproj');
-      } finally {
-        process.chdir(originalCwd);
-        await realFs.remove(tempDir);
+          await realFs.readFile(path.join(installedRoot, rel)),
+          rel,
+        ).toEqual(await realFs.readFile(path.join(sourceRoot, rel)));
       }
-    },
-    20_000,
-  );
 
-  it(
-    'does not emit a C# router row when the default branch metadata lacks the routes',
-    async () => {
-      const localMetadata = await metadata();
-      const stripped = structuredClone(localMetadata);
-      delete stripped.file_routing.cs;
-      delete stripped.file_routing.csproj;
-      delete stripped.base_language_skills.csharp;
-      const registry = await makeLocalRegistry(stripped);
-      const tempDir = await realFs.mkdtemp(
-        path.join(os.tmpdir(), 'ags-csharp-prereq-'),
+      const index = await realFs.readFile(
+        path.join(installedRoot, '_INDEX.md'),
+        'utf8',
       );
-      const originalCwd = process.cwd();
-      process.chdir(tempDir);
-
-      try {
-        const config: SkillConfig = {
-          registry: 'https://github.com/acme/local-registry',
-          agents: [Agent.Codex],
-          skills: { csharp: { ref: LOCAL_PIN } },
-          workflows: [],
-          custom_overrides: [],
-        };
-        const sync = new RealSyncService(registry.github);
-        const selected = await sync.assembleSkills(
-          ['csharp'],
-          config,
-          undefined,
-          { csharp: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
-          true,
-        );
-        await sync.beginInstall(config, {
-          dryRun: false,
-          force: [],
-          scope: 'skills',
-          projectRoot: tempDir,
-        });
-        await sync.writeSkills(selected, config);
-        await sync.completeInstall(config, {
-          skills: selected,
-          workflows: [],
-          specialistsOk: true,
-          refreshIndices: true,
-          completedSkillCategories: ['csharp'],
-        });
-
-        expect(
-          await realFs.pathExists(
-            path.join(
-              tempDir,
-              '.codex',
-              'skills',
-              'csharp',
-              'csharp-language',
-              'SKILL.md',
-            ),
-          ),
-        ).toBe(true);
-        const router = await realFs.readFile(
-          path.join(tempDir, 'AGENTS.md'),
-          'utf8',
-        );
-        expect(router).not.toContain('csharp/_INDEX.md');
-        expect(router).not.toContain('*.csproj');
-      } finally {
-        process.chdir(originalCwd);
-        await realFs.remove(tempDir);
+      for (const skill of [
+        'csharp-language',
+        'csharp-tooling',
+        'csharp-testing',
+        'csharp-async',
+      ]) {
+        expect(index, skill).toContain(skill);
       }
-    },
-    20_000,
-  );
+
+      const router = await realFs.readFile(
+        path.join(tempDir, 'AGENTS.md'),
+        'utf8',
+      );
+      expect(router).toMatch(
+        /\| `\*\.cs`, `\*\.csproj` \| `<SKILLS>\/csharp\/_INDEX\.md` \|/,
+      );
+    } finally {
+      process.chdir(originalCwd);
+      await realFs.remove(tempDir);
+    }
+  }, 20_000);
+
+  it('does not install or serve C# for an unselected consumer using the same local registry', async () => {
+    const localMetadata = await metadata();
+    const registry = await makeLocalRegistry(localMetadata);
+    const tempDir = await realFs.mkdtemp(
+      path.join(os.tmpdir(), 'ags-no-csharp-sync-'),
+    );
+    const originalCwd = process.cwd();
+    process.chdir(tempDir);
+
+    try {
+      const config: SkillConfig = {
+        registry: 'https://github.com/acme/local-registry',
+        agents: [Agent.Codex],
+        skills: { common: { ref: LOCAL_PIN } },
+        workflows: [],
+        custom_overrides: [],
+      };
+      const sync = new RealSyncService(registry.github);
+      const control = await sync.assembleSkills(
+        ['common'],
+        config,
+        undefined,
+        { common: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+        true,
+      );
+
+      await sync.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        scope: 'skills',
+        projectRoot: tempDir,
+      });
+      await sync.writeSkills(control, config);
+      await sync.completeInstall(config, {
+        skills: control,
+        workflows: [],
+        specialistsOk: true,
+        refreshIndices: true,
+        completedSkillCategories: ['common'],
+      });
+
+      expect(
+        await realFs.pathExists(
+          path.join(tempDir, '.codex', 'skills', 'csharp'),
+        ),
+      ).toBe(false);
+      const router = await realFs.readFile(
+        path.join(tempDir, 'AGENTS.md'),
+        'utf8',
+      );
+      expect(router).not.toContain('csharp/_INDEX.md');
+      expect(router).not.toContain('*.csproj');
+    } finally {
+      process.chdir(originalCwd);
+      await realFs.remove(tempDir);
+    }
+  }, 20_000);
+
+  it('does not emit a C# router row when the default branch metadata lacks the routes', async () => {
+    const localMetadata = await metadata();
+    const stripped = structuredClone(localMetadata);
+    delete stripped.file_routing.cs;
+    delete stripped.file_routing.csproj;
+    delete stripped.base_language_skills.csharp;
+    const registry = await makeLocalRegistry(stripped);
+    const tempDir = await realFs.mkdtemp(
+      path.join(os.tmpdir(), 'ags-csharp-prereq-'),
+    );
+    const originalCwd = process.cwd();
+    process.chdir(tempDir);
+
+    try {
+      const config: SkillConfig = {
+        registry: 'https://github.com/acme/local-registry',
+        agents: [Agent.Codex],
+        skills: { csharp: { ref: LOCAL_PIN } },
+        workflows: [],
+        custom_overrides: [],
+      };
+      const sync = new RealSyncService(registry.github);
+      const selected = await sync.assembleSkills(
+        ['csharp'],
+        config,
+        undefined,
+        { csharp: { ref: LOCAL_PIN, commit: LOCAL_COMMIT } },
+        true,
+      );
+      await sync.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        scope: 'skills',
+        projectRoot: tempDir,
+      });
+      await sync.writeSkills(selected, config);
+      await sync.completeInstall(config, {
+        skills: selected,
+        workflows: [],
+        specialistsOk: true,
+        refreshIndices: true,
+        completedSkillCategories: ['csharp'],
+      });
+
+      expect(
+        await realFs.pathExists(
+          path.join(
+            tempDir,
+            '.codex',
+            'skills',
+            'csharp',
+            'csharp-language',
+            'SKILL.md',
+          ),
+        ),
+      ).toBe(true);
+      const router = await realFs.readFile(
+        path.join(tempDir, 'AGENTS.md'),
+        'utf8',
+      );
+      expect(router).not.toContain('csharp/_INDEX.md');
+      expect(router).not.toContain('*.csproj');
+    } finally {
+      process.chdir(originalCwd);
+      await realFs.remove(tempDir);
+    }
+  }, 20_000);
 });

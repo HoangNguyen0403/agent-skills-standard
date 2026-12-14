@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import fs from 'fs-extra';
 import path from 'path';
+import { renameWithRetry } from './renameWithRetry';
 
 /** Routing and backup artifacts under `.ags/` that must never be committed. */
 export const AGS_GITIGNORE_LINES = [
@@ -69,6 +70,8 @@ function parseBlock(lines: string[]): BlockParse {
   for (const line of lines.slice(start + 1, end)) {
     const trimmed = line.trim();
     if (trimmed === BLOCK_HINT) continue;
+    // Blank lines carry no meaning inside the block; ignore them silently.
+    if (trimmed === '') continue;
     if (trimmed.startsWith(KNOWN_PREFIX)) {
       known = trimmed
         .slice(KNOWN_PREFIX.length)
@@ -201,13 +204,7 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
     }
   }
   if (agsStat) {
-    // A partial stat shape (test doubles or exotic filesystems) must not crash
-    // callers; only a real symlink or a real non-directory is rejected.
-    const isLink =
-      typeof agsStat.isSymbolicLink === 'function' && agsStat.isSymbolicLink();
-    const isDirectory =
-      typeof agsStat.isDirectory !== 'function' || agsStat.isDirectory();
-    if (isLink || !isDirectory) {
+    if (agsStat.isSymbolicLink() || !agsStat.isDirectory()) {
       warnOnce(
         `${keyBase}:ags`,
         `Skipping ${LOCKFILE_PATH}: .ags is not a real directory.`,
@@ -259,7 +256,7 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
         encoding: 'utf8',
         flag: 'wx',
       });
-      await fs.rename(temporaryPath, gitignorePath);
+      await renameWithRetry(temporaryPath, gitignorePath);
     } finally {
       await fs.remove(temporaryPath);
     }
@@ -298,10 +295,16 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
 
   if (parsed.kind === 'none') {
     const observed = new Set(lines.map((line) => line.trim()));
-    const hadManagedState = [...observed].some((line) =>
-      (AGS_GITIGNORE_LINES as readonly string[]).includes(line),
-    );
-    if (hadManagedState) {
+    // Only warn when the file shows signs a block existed here: a leftover
+    // known-lines marker, tombstones, or the legacy ledger. An older install
+    // (pre-block managed lines) is a silent upgrade, not a deletion.
+    const hasBlockResidue =
+      ledger.status === 'regular' ||
+      lines.some((line) => {
+        const trimmed = line.trim();
+        return trimmed.startsWith(KNOWN_PREFIX) || trimmed.startsWith('#- ');
+      });
+    if (hasBlockResidue) {
       warnOnce(
         `${keyBase}:block-missing`,
         'The ags managed block markers were deleted; re-adding the default block.',
@@ -328,7 +331,7 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
       renderFile(
         kept,
         renderBlock(active, tombstones, [...AGS_GITIGNORE_LINES], eol),
-        [],
+        [''],
         eol,
       ),
     );
