@@ -2460,6 +2460,116 @@ describe("SkillIndex — repository trigger routing", () => {
         await fs.remove(root);
       }
     });
+
+    it("reports a missing folder as not existing yet", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        await fs.outputJson(path.join(root, "package.json"), {
+          private: true,
+          dependencies: { react: "^19.0.0" },
+        });
+        await fs.ensureDir(path.join(root, "src"));
+        const file = "src/newdir/App.tsx";
+        const legacy = registryIndex.matchFiles([file]);
+        const result = await registryIndex.matchFilesForProjectRouting(
+          [file],
+          root,
+        );
+        expect(result.report?.entries[0]?.note).toBe(
+          "folder does not exist yet; kept all legacy categories",
+        );
+        // Uncertainty still keeps every legacy category.
+        expect(ids(result.matches)).toEqual(ids(legacy));
+      } finally {
+        await fs.remove(root);
+      }
+    });
+
+    it("keeps the unsafe reason for an invalid route component", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        await fs.outputJson(path.join(root, "package.json"), {
+          private: true,
+          dependencies: { react: "^19.0.0" },
+        });
+        // For relative and absolute inputs, path.resolve removes dot segments
+        // first (the POSIX drive-letter branch in PackageRouting.ts:162 can
+        // still pass `..`, rejected at SkillIndex.ts:116-118). A NUL component
+        // reaches the same guard from here.
+        const file = `src/bad${String.fromCharCode(0)}name.ts`;
+        const result = await registryIndex.matchFilesForProjectRouting(
+          [file],
+          root,
+        );
+        expect(result.report?.entries[0]?.note).toBe(
+          "file path is not safe to resolve; kept all legacy categories",
+        );
+      } finally {
+        await fs.remove(root);
+      }
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "keeps the unsafe reason for a rejected non-missing child directory",
+      async (context) => {
+        const ingress = await loadNativeIngress();
+        if (ingress.state !== "available") context.skip();
+        const root = await routingRoot();
+        try {
+          await fs.outputJson(path.join(root, "package.json"), {
+            private: true,
+            dependencies: { react: "^19.0.0" },
+          });
+          await fs.ensureDir(path.join(root, "src/real"));
+          await fs.symlink(
+            path.join(root, "src/real"),
+            path.join(root, "src/linked"),
+          );
+          const result = await registryIndex.matchFilesForProjectRouting(
+            ["src/linked/App.tsx"],
+            root,
+          );
+          // The native ingress rejects symlinked children as SYMLINK_REJECTED or
+          // NOT_DIRECTORY, never as NATIVE_NOT_FOUND.
+          expect(result.report?.entries[0]?.note).toBe(
+            "file path is not safe to resolve; kept all legacy categories",
+          );
+        } finally {
+          await fs.remove(root);
+        }
+      },
+    );
+
+    it("keeps the unsafe reason when a path component is a regular file", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        await fs.outputJson(path.join(root, "package.json"), {
+          private: true,
+          dependencies: { react: "^19.0.0" },
+        });
+        await fs.outputFile(path.join(root, "src/file.ts"), "export {};\n");
+        const file = "src/file.ts/inner/App.tsx";
+        const legacy = registryIndex.matchFiles([file]);
+        const result = await registryIndex.matchFilesForProjectRouting(
+          [file],
+          root,
+        );
+        // ENOTDIR is not an absence signal: only NATIVE_NOT_FOUND may report a
+        // missing folder.
+        expect(result.report?.entries[0]?.note).toBe(
+          "file path is not safe to resolve; kept all legacy categories",
+        );
+        expect(ids(result.matches)).toEqual(ids(legacy));
+      } finally {
+        await fs.remove(root);
+      }
+    });
   });
 });
 

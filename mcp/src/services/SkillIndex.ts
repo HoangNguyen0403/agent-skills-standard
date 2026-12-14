@@ -427,8 +427,16 @@ async function readPackageEvidence(
       components.slice(0, -1),
       cache,
     );
-  } catch {
-    return { evidence: null, reason: "file path is not safe to resolve" };
+  } catch (error) {
+    // A missing child directory is the common "new folder" case; every other
+    // ingress failure is unsafe. NATIVE_NOT_FOUND is the only absence signal.
+    return {
+      evidence: null,
+      reason:
+        nativeErrorCode(error) === "NATIVE_NOT_FOUND"
+          ? "folder does not exist yet"
+          : "file path is not safe to resolve",
+    };
   } finally {
     for (let index = directories.length - 1; index >= 1; index--) {
       await api.closeDirectory(directories[index]).catch(() => undefined);
