@@ -56,6 +56,43 @@ interface ToolDef {
 }
 
 /**
+ * JSON Schema dialect of every advertised tool `inputSchema`. 0.9.x (SDK 1.x)
+ * published draft-07; SDK 2.x hard-codes draft-2020-12 for every Standard
+ * Schema conversion. Hosts that validate tool schemas with draft-07-only
+ * validators need the older dialect back.
+ */
+const TOOL_JSON_SCHEMA_TARGET = "draft-07";
+
+type JsonSchemaOptions = Parameters<
+  z.ZodType["~standard"]["jsonSchema"]["input"]
+>[0];
+
+/**
+ * Keeps zod's Standard Schema `validate` and parsing untouched and overrides
+ * only the JSON Schema converter, forcing draft-07 whatever target the SDK
+ * requests. Uses zod's own converter rather than `z.toJSONSchema` so the
+ * emitted dialect details (e.g. omitting `additionalProperties` for
+ * non-strict objects) match the 0.9.x wire contract.
+ */
+function withDraft07JsonSchema<T extends z.ZodType>(schema: T): T {
+  const standard = schema["~standard"];
+  const converter = standard.jsonSchema;
+  const wrapped = Object.create(schema) as T;
+  Object.defineProperty(wrapped, "~standard", {
+    value: {
+      ...standard,
+      jsonSchema: {
+        input: (options: JsonSchemaOptions) =>
+          converter.input({ ...options, target: TOOL_JSON_SCHEMA_TARGET }),
+        output: (options: JsonSchemaOptions) =>
+          converter.output({ ...options, target: TOOL_JSON_SCHEMA_TARGET }),
+      },
+    },
+  });
+  return wrapped;
+}
+
+/**
  * Wrapper that erases the SDK's deeply-recursive `registerTool` generic, which
  * trips TypeScript's instantiation-depth limit (TS2589). The runtime contract
  * is unchanged — only the static type is loosened at this seam.
@@ -66,7 +103,7 @@ function register(server: McpServer, tool: ToolDef): void {
     {
       title: tool.title,
       description: tool.description,
-      inputSchema: tool.inputSchema,
+      inputSchema: withDraft07JsonSchema(tool.inputSchema),
     },
     tool.handler,
   );

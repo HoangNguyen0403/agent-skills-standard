@@ -32,6 +32,7 @@ import { SkillIndex } from "../src/services/SkillIndex";
 import { loadPolicyView } from "../src/services/PolicyIndex";
 
 import { renderRunResultText } from "../src/tools/retrospective";
+import { expectRegisteredSchemaContract } from "./fixtures/schema-contract";
 const temporaryRoots: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
@@ -1034,7 +1035,26 @@ describe("retrospective MCP tools and nudge", () => {
     ];
     expect(tool).toBeDefined();
     expect(tool.description).toBe(RECORD_DECISION_DESCRIPTION);
-    expect(tool.inputSchema).toBe(recordDecisionSchema);
+    await expectRegisteredSchemaContract(
+      tool.inputSchema,
+      recordDecisionSchema,
+      {
+        valid: {
+          basis: "default-pending-review",
+          impact: "high",
+          reversible: false,
+          label: "Defer the irreversible choice",
+        },
+        invalid: {
+          basis: "rule",
+          impact: "high",
+          reversible: false,
+          label: "Use a named rule",
+          extra: "rejected",
+        },
+      },
+      "record_decision",
+    );
     expect(tool.description).toContain("not approval or proof");
 
     const valid = await tool.handler({
@@ -1279,8 +1299,14 @@ describe("retrospective MCP tools and nudge", () => {
       const registeredTools = (server as unknown as ServerWithTools)
         ._registeredTools;
       expect(registeredTools["prepare_retrospective_index"]).toBeDefined();
-      expect(registeredTools["prepare_retrospective_index"].inputSchema).toBe(
+      await expectRegisteredSchemaContract(
+        registeredTools["prepare_retrospective_index"].inputSchema,
         prepareRetrospectiveIndexSchema,
+        {
+          valid: { since: "2026-10-01", until: "2026-10-20" },
+          invalid: { since: 42 },
+        },
+        "prepare_retrospective_index",
       );
     });
   });
@@ -1373,8 +1399,14 @@ describe("retrospective MCP tools and nudge", () => {
     const registeredTools = (server as unknown as ServerWithTools)
       ._registeredTools;
     expect(registeredTools["prepare_retrospective"]).toBeDefined();
-    expect(registeredTools["prepare_retrospective"].inputSchema).toBe(
+    await expectRegisteredSchemaContract(
+      registeredTools["prepare_retrospective"].inputSchema,
       prepareRetrospectiveSchema,
+      {
+        valid: { title: "Refactor MCP server input schema registration" },
+        invalid: { title: 42 },
+      },
+      "prepare_retrospective",
     );
 
     const serverTitle = "Refactor MCP server input schema registration";
