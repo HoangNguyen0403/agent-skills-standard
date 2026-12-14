@@ -618,16 +618,13 @@ describe('two-agent installation check: Claude + Kiro', () => {
     ).toContain('specialist installation body');
   });
 
-  it.fails(
-    'does not copy Claude category indexes into Kiro flattened layout (known gap: shared index base uses the first agent)',
-    async () => {
-      expect(
-        await fs.pathExists(
-          path.join(tempDir, '.kiro/skills/typescript/_INDEX.md'),
-        ),
-      ).toBe(false);
-    },
-  );
+  it('does not copy Claude category indexes into Kiro flattened layout', async () => {
+    expect(
+      await fs.pathExists(
+        path.join(tempDir, '.kiro/skills/typescript/_INDEX.md'),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('two-agent installation check: Kiro + Claude (Kiro first)', () => {
@@ -644,21 +641,18 @@ describe('two-agent installation check: Kiro + Claude (Kiro first)', () => {
     await pair.restore();
   });
 
-  it.fails(
-    'writes Claude category indexes and router rows when Kiro is listed first',
-    async () => {
-      const router = await fs.readFile(
-        path.join(pair.tempDir, 'AGENTS.md'),
-        'utf8',
-      );
-      expect(router).toContain(`<SKILLS>/${TYPESCRIPT_CATEGORY}/_INDEX.md`);
-      expect(
-        await fs.pathExists(
-          path.join(pair.tempDir, '.claude/skills/typescript/_INDEX.md'),
-        ),
-      ).toBe(true);
-    },
-  );
+  it('writes Claude category indexes and router rows when Kiro is listed first', async () => {
+    const router = await fs.readFile(
+      path.join(pair.tempDir, 'AGENTS.md'),
+      'utf8',
+    );
+    expect(router).toContain(`<SKILLS>/${TYPESCRIPT_CATEGORY}/_INDEX.md`);
+    expect(
+      await fs.pathExists(
+        path.join(pair.tempDir, '.claude/skills/typescript/_INDEX.md'),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('two-agent installation check: Claude + Antigravity', () => {

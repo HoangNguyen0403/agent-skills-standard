@@ -2405,6 +2405,11 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         await fs.pathExists(
           path.join(tempDir, '.kiro/skills/typescript/_INDEX.md'),
         ),
+      ).toBe(false);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/typescript/_INDEX.md'),
+        ),
       ).toBe(true);
       expect(await getRoutingStatus(tempDir)).toMatchObject({
         state: 'valid',
@@ -2412,28 +2417,152 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       });
     });
 
-    it('withholds a category index this run did not regenerate', async () => {
+    it('regenerates the Claude index when Kiro becomes the first agent', async () => {
       await installFixture(['typescript']);
       const manifestPath = path.join(tempDir, '.ags/routing-manifest.json');
-      const previousManifest = await fs.readJson(manifestPath);
       const configPath = path.join(tempDir, '.skillsrc');
       const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
         string,
         any
       >;
-      // Kiro becomes the first target, so index generation reads flattened
-      // `.kiro/skills` directories and writes no category indexes at all. The
-      // old Claude index would still advertise the newly excluded skill.
       config.agents = ['kiro', 'claude'];
       config.skills.typescript.exclude = ['typescript-security'];
       await fs.writeFile(configPath, yaml.dump(config));
 
       expect((await runCommand()).status).toBe('success');
+      // #388 withheld the candidate only because the Kiro-first run produced
+      // no Claude index to certify. #396 regenerates it, so a valid publish is
+      // now correct; staleness still advances the generation.
       expect(previousManifest.generation).toMatch(/^[a-f0-9]{64}$/);
-      expect(await fs.pathExists(manifestPath)).toBe(false);
+      const claudeIndex = await fs.readFile(
+        path.join(tempDir, '.claude/skills/typescript/_INDEX.md'),
+        'utf8',
+      );
+      expect(claudeIndex).not.toContain('typescript-security');
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.kiro/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(false);
+      expect((await fs.readJson(manifestPath)).generation).not.toBe(
+        previousManifest.generation,
+      );
       expect(await getRoutingStatus(tempDir)).toMatchObject({
-        state: 'absent',
+        state: 'valid',
+        activation: 'inactive',
       });
+    });
+
+    it('leaves single-agent index bytes unchanged across runs', async () => {
+      await installFixture(['typescript']);
+      const indexPath = path.join(
+        tempDir,
+        '.claude/skills/typescript/_INDEX.md',
+      );
+      const first = await fs.readFile(indexPath);
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await fs.readFile(indexPath)).toEqual(first);
+    });
+
+    it('publishes a valid candidate when Kiro is listed before Claude', async () => {
+      await installFixture(['typescript'], [Agent.Kiro, Agent.Claude]);
+
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'valid',
+        activation: 'inactive',
+      });
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(true);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.kiro/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(false);
+    });
+
+    it('prunes a stale Kiro index the ownership lock says this install owns', async () => {
+      await installFixture(['typescript'], [Agent.Claude]);
+      const stalePath = path.join(tempDir, '.kiro/skills/typescript/_INDEX.md');
+      const stale = '# stale kiro index\n';
+      await fs.outputFile(stalePath, stale);
+      const lockPath = path.join(tempDir, '.skills-lock.json');
+      const lock = await fs.readJson(lockPath);
+      lock.entries['.kiro/skills/typescript/_INDEX.md'] = {
+        owner: 'index',
+        source: 'index:typescript',
+        agent: 'kiro',
+        sha256: sha256(stale),
+      };
+      await fs.writeJson(lockPath, lock);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.agents = ['claude', 'kiro'];
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await fs.pathExists(stalePath)).toBe(false);
+    });
+
+    it('keeps a stale Kiro index the ownership lock does not own', async () => {
+      await installFixture(['typescript'], [Agent.Claude]);
+      const stalePath = path.join(tempDir, '.kiro/skills/typescript/_INDEX.md');
+      await fs.outputFile(stalePath, '# unowned\n');
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.agents = ['claude', 'kiro'];
+      await fs.writeFile(configPath, yaml.dump(config));
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await fs.pathExists(stalePath)).toBe(true);
+      expect(
+        log.mock.calls.some((args) =>
+          String(args[0]).match(/Keeping .*not owned by ags/i),
+        ),
+      ).toBe(true);
+      log.mockRestore();
+    });
+
+    it('keeps an edited stale Kiro index and says so', async () => {
+      await installFixture(['typescript'], [Agent.Claude]);
+      const stalePath = path.join(tempDir, '.kiro/skills/typescript/_INDEX.md');
+      await fs.outputFile(stalePath, '# user edited\n');
+      const lockPath = path.join(tempDir, '.skills-lock.json');
+      const lock = await fs.readJson(lockPath);
+      lock.entries['.kiro/skills/typescript/_INDEX.md'] = {
+        owner: 'index',
+        source: 'index:typescript',
+        agent: 'kiro',
+        sha256: sha256('# original\n'),
+      };
+      await fs.writeJson(lockPath, lock);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.agents = ['claude', 'kiro'];
+      await fs.writeFile(configPath, yaml.dump(config));
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await fs.pathExists(stalePath)).toBe(true);
+      expect(
+        log.mock.calls.some((args) =>
+          String(args[0]).match(/Keeping .*typescript\/_INDEX\.md.*edited/i),
+        ),
+      ).toBe(true);
+      log.mockRestore();
     });
 
     it('reports configuration-unreadable when the configuration cannot be parsed', async () => {
@@ -3395,7 +3524,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       }
     });
 
-    it('refuses a Kiro-first generation with a later index-requiring agent', async () => {
+    it('publishes when Kiro is first and Claude supplies the indexes', async () => {
       await installFixture(['typescript'], [Agent.Kiro, Agent.Claude]);
 
       const noted = vi
@@ -3403,12 +3532,13 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         .mock.calls.some((args) =>
           String(args[0]).match(/incomplete-index-bindings/i),
         );
-      expect(noted).toBe(true);
+      expect(noted).toBe(false);
       expect(
         await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
-      ).toBe(false);
+      ).toBe(true);
       expect(await getRoutingStatus(tempDir)).toMatchObject({
-        state: 'absent',
+        state: 'valid',
+        activation: 'inactive',
       });
     });
 

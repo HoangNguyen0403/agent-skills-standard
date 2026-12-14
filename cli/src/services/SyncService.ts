@@ -29,7 +29,11 @@ import { DetectionService } from './DetectionService';
 import { GithubService, ReleaseManifest } from './GithubService';
 import type { GithubRequestError } from './GithubService';
 import { IndexGeneratorServiceImpl } from './IndexGeneratorServiceImpl';
-import { SkillAssemblyError, SkillSyncService } from './SkillSyncService';
+import {
+  isFlatSkillLayout,
+  SkillAssemblyError,
+  SkillSyncService,
+} from './SkillSyncService';
 import { WorkflowSyncService } from './WorkflowSyncService';
 import type {
   WorkflowAcquisition,
@@ -271,6 +275,8 @@ export class SyncService {
   };
   private warnedMovedTags = new Set<string>();
   private installScope: 'all' | 'skills' = 'all';
+  /** Stale flat-layout indexes proven owned and unedited by the lock. */
+  private pruneUnsupportedIndices = new Set<string>();
   /** Attribution records for the packages actually published by this run. */
   private skillAttributionPackages: Record<
     string,
@@ -559,6 +565,7 @@ export class SyncService {
       this.routingIndicesReady = false;
       this.routingIndicesMatch = false;
       this.installScope = opts.scope ?? 'all';
+      this.pruneUnsupportedIndices = new Set();
       if (opts.resolvedRefs) {
         this.resolvedRefs = opts.resolvedRefs;
       }
@@ -707,6 +714,10 @@ export class SyncService {
         .replace(/^(skill|index):/, '')
         .split('/')[0]
         .split('@')[0];
+    // Flat-layout agents keep no category folders, so any index below one is
+    // stale output. Detect before finalize so the prune loop can remove only
+    // entries the lock proves owned and unedited.
+    await this.collectStaleFlatIndexes(resolvedAgents);
     const { plan, entries } = await this.ownership.finalize((_rel, e) => {
       if (!pruneEnabled) return false;
       // In a skill-only apply, workflow/specialist installations belong to
@@ -730,6 +741,9 @@ export class SyncService {
           return !configured.has(cat) || completed.has(cat);
         }
         case 'index': {
+          // A flat-layout agent has no category folders, so an index under
+          // `.kiro/skills/<category>/` is stale output from an older version.
+          if (this.pruneUnsupportedIndices.has(_rel)) return true;
           const cat = categoryOf(e.source);
           if (run.refreshIndices && configured.has(cat)) {
             // A completed category with no desired skill has no index
@@ -1647,6 +1661,13 @@ export class SyncService {
         pc.yellow(`  ⚠️  Agent definition not found for ${agents[0]}.`),
       );
     }
+    // Index content and router rows reference `<category>/<skill>/SKILL.md`,
+    // which only exists in a nested layout. A flat-layout agent (Kiro) would
+    // produce paths that do not resolve there, so generation always uses a
+    // nested agent, never the first entry.
+    const indexAgentDef = SUPPORTED_AGENTS.find(
+      (agent) => agents.includes(agent.id) && !isFlatSkillLayout(agent.id),
+    );
 
     this.routingIndicesReady = false;
     this.routingIndicesMatch = false;
@@ -1654,8 +1675,8 @@ export class SyncService {
     try {
       const generator = new IndexGeneratorServiceImpl();
       // Use agent path if available, otherwise fallback to .cursor/skills as a reasonable default
-      const baseDir = agentDef
-        ? path.join(process.cwd(), agentDef.path)
+      const baseDir = indexAgentDef
+        ? path.join(process.cwd(), indexAgentDef.path)
         : path.join(process.cwd(), '.cursor/skills');
 
       const allowedCategories = desiredSkillIds
@@ -1685,11 +1706,13 @@ export class SyncService {
       }
 
       // Generate per-category _INDEX.md files for all target agents
-      const categoryIndices = await generator.generateAllCategoryIndices(
-        baseDir,
-        allowedCategories,
-        selectedSkills,
-      );
+      const categoryIndices = indexAgentDef
+        ? await generator.generateAllCategoryIndices(
+            baseDir,
+            allowedCategories,
+            selectedSkills,
+          )
+        : {};
       let shadowIndicesMatch = true;
       // An empty configuration still needs the selected-only comparison:
       // legacy generation admits a retained `common` category, while the
@@ -1700,7 +1723,7 @@ export class SyncService {
         (desiredSkillIds || Object.keys(config.skills ?? {}).length > 0
           ? undefined
           : {});
-      if (shadowSelection) {
+      if (shadowSelection && indexAgentDef) {
         const shadowIndices = await generator.generateAllCategoryIndices(
           baseDir,
           allowedCategories,
@@ -1722,6 +1745,7 @@ export class SyncService {
       for (const agentId of agents) {
         const def = SUPPORTED_AGENTS.find((a) => a.id === agentId);
         if (!def) continue;
+        if (isFlatSkillLayout(agentId)) continue;
         const agentBase = path.join(process.cwd(), def.path);
         for (const [category, indexContent] of Object.entries(
           categoryIndices as Record<string, string>,
@@ -1795,13 +1819,17 @@ export class SyncService {
       // section so AI agents (and sub-agents that read AGENTS.md) are told to
       // prefer the MCP tool calls.
       const mcpEnabled = config.mcp?.enabled === true;
-      const routerIndex = await generator.assembleRouterIndex(
-        baseDir,
-        allowedCategories,
-        mcpEnabled,
-        selectedSkills,
-      );
-      if (this.dryRun) {
+      const routerIndex = indexAgentDef
+        ? await generator.assembleRouterIndex(
+            baseDir,
+            allowedCategories,
+            mcpEnabled,
+            selectedSkills,
+          )
+        : null;
+      if (!routerIndex) {
+        // Flat-only target sets have no nested skills tree for router rows.
+      } else if (this.dryRun) {
         console.log(pc.gray('  (dry-run) would update AGENTS.md router index'));
       } else {
         const updatedAgentsFiles = await MarkdownUtils.injectIndex(
@@ -1851,6 +1879,52 @@ export class SyncService {
     } catch (error) {
       if (options?.strict) throw error;
       console.log(pc.yellow(`  ⚠️  Failed to update index: ${error}`));
+    }
+  }
+
+  /**
+   * Removes stale category indexes under a flat-layout agent only when the
+   * ownership lock proves AGS wrote the bytes and the user has not edited
+   * them; everything else is kept and reported.
+   */
+  private async collectStaleFlatIndexes(agents: Agent[]): Promise<void> {
+    for (const agentId of agents) {
+      if (!isFlatSkillLayout(agentId)) continue;
+      const def = SUPPORTED_AGENTS.find((a) => a.id === agentId);
+      if (!def) continue;
+      await this.collectStaleFlatIndexesIn(path.join(process.cwd(), def.path));
+    }
+  }
+
+  private async collectStaleFlatIndexesIn(agentBase: string): Promise<void> {
+    if (!(await fs.pathExists(agentBase))) return;
+    for (const category of await fs.readdir(agentBase)) {
+      if (category.startsWith('.') || category === '_INDEX.md') continue;
+      const absPath = path.join(agentBase, category, '_INDEX.md');
+      if (!(await fs.pathExists(absPath))) continue;
+      const rel = toPosixRel(process.cwd(), absPath);
+      const entry = this.previousLock?.entries[rel];
+      if (entry?.owner !== 'index') {
+        console.log(
+          pc.yellow(
+            `  ⚠️  Keeping ${rel}: it is not owned by ags (not in the lockfile).`,
+          ),
+        );
+        continue;
+      }
+      let edited: boolean;
+      try {
+        edited = sha256(await fs.readFile(absPath)) !== entry.sha256;
+      } catch {
+        edited = true;
+      }
+      if (edited) {
+        console.log(
+          pc.yellow(`  ⚠️  Keeping ${rel}: it was edited since ags wrote it.`),
+        );
+        continue;
+      }
+      this.pruneUnsupportedIndices.add(rel);
     }
   }
 
