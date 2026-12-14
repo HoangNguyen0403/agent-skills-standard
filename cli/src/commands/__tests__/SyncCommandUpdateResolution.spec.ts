@@ -1903,6 +1903,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const result = await loadSkillsForFiles({ files: [filename] }, context);
       return [...blocksFrom(rendered(result)).keys()];
     };
+    const fileRoutingText = async (filename: string): Promise<string> => {
+      const { context } = await loadConsumerPackage();
+      return rendered(await loadSkillsForFiles({ files: [filename] }, context));
+    };
     /**
      * Loads the installed package with a host-supplied metadata.json so
      * multi-dot route keys and composite rules reach the MCP index.
@@ -2742,7 +2746,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
     });
 
-    it('characterizes legacy NestJS filename routing across a mixed workspace', async () => {
+    it('routes a mixed workspace by nearest package in MCP', async () => {
       await writeWorkspacePackages(true);
       await installFixture(['typescript', 'nestjs']);
 
@@ -2763,13 +2767,107 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
 
       const plainPackage = await fileRouting('packages/plain-ts/src/config.ts');
       expect(plainPackage).toContain(TYPESCRIPT.key);
-      expect(plainPackage).toContain(NESTJS.key);
+      expect(plainPackage).not.toContain(NESTJS.key);
 
       const nestPackage = await fileRouting(
         'packages/nestjs-app/src/config.ts',
       );
       expect(nestPackage).toContain(TYPESCRIPT.key);
       expect(nestPackage).toContain(NESTJS.key);
+    });
+
+    it('keeps python and iOS guidance in a web package and explains the routing', async () => {
+      await installFixture(['typescript', 'python', 'ios', 'common']);
+      await fs.outputFile(
+        path.join(tempDir, 'package.json'),
+        JSON.stringify({ dependencies: { '@nestjs/core': '^10.0.0' } }),
+      );
+      await fs.outputFile(path.join(tempDir, 'api/app.py'), 'def handler():\n  pass\n');
+      await fs.outputFile(
+        path.join(tempDir, 'ios/AppDelegate.swift'),
+        'import UIKit\n',
+      );
+      const python = await fileRouting('api/app.py');
+      expect(python.some((key) => key.startsWith('python/'))).toBe(true);
+      const ios = await fileRouting('ios/AppDelegate.swift');
+      expect(ios.some((key) => key.startsWith('ios/'))).toBe(true);
+      expect((await fileRoutingText('api/app.py'))).toContain(
+        '## Package context',
+      );
+    });
+
+    it('keeps Angular through peer dependencies and an Nx root', async () => {
+      await installFixture(['typescript', 'angular', 'common']);
+      await fs.outputFile(
+        path.join(tempDir, 'libs/ui/package.json'),
+        JSON.stringify({ peerDependencies: { '@angular/core': '^17.0.0' } }),
+      );
+      await fs.outputFile(
+        path.join(tempDir, 'libs/ui/src/app.component.ts'),
+        'export class AppComponent {}\n',
+      );
+      const peer = await fileRouting('libs/ui/src/app.component.ts');
+      expect(peer.some((key) => key.startsWith('angular/'))).toBe(true);
+    });
+
+    it('keeps everything for a hoisted empty member', async () => {
+      await writeWorkspacePackages(true);
+      await installFixture(['typescript', 'nestjs', 'common']);
+      await fs.outputFile(
+        path.join(tempDir, 'packages/empty/package.json'),
+        JSON.stringify({ name: 'empty' }),
+      );
+      await fs.outputFile(
+        path.join(tempDir, 'packages/empty/src/config.ts'),
+        'export {};\n',
+      );
+      const hoisted = await fileRouting('packages/empty/src/config.ts');
+      expect(hoisted).toContain(TYPESCRIPT.key);
+      expect(hoisted).toContain(NESTJS.key);
+    });
+
+    it('applies explicit routing packages over evidence', async () => {
+      await writeWorkspacePackages(false);
+      await installFixture(['typescript', 'nestjs', 'common']);
+      await fs.appendFile(
+        path.join(tempDir, '.skillsrc'),
+        '\nrouting:\n  packages:\n    - path: packages/plain-ts\n      frameworks: [nestjs]\n',
+      );
+      const plain = await fileRouting('packages/plain-ts/src/config.ts');
+      expect(plain).toContain(NESTJS.key);
+      expect((await fileRoutingText('packages/plain-ts/src/config.ts'))).toContain(
+        '(configured)',
+      );
+    });
+
+    it('keeps the legacy result when package-aware routing is opted out', async () => {
+      await writeWorkspacePackages(true);
+      await installFixture(['typescript', 'nestjs', 'common']);
+      await fs.appendFile(
+        path.join(tempDir, '.skillsrc'),
+        '\nrouting:\n  package_aware: false\n',
+      );
+      const plain = await fileRouting('packages/plain-ts/src/config.ts');
+      expect(plain).toContain(TYPESCRIPT.key);
+      expect(plain).toContain(NESTJS.key);
+      expect(
+        await fileRoutingText('packages/plain-ts/src/config.ts'),
+      ).not.toContain('## Package context');
+    });
+
+    it('normalizes absolute and Windows-style inputs', async () => {
+      await writeWorkspacePackages(false);
+      await installFixture(['typescript', 'nestjs', 'common']);
+      const absolute = path.join(
+        tempDir,
+        'packages/plain-ts/src/config.ts',
+      );
+      const windows = `C:\\work\\${path.basename(tempDir)}\\packages\\plain-ts\\src\\config.ts`;
+      for (const file of [absolute, windows]) {
+        const routed = await fileRouting(file);
+        expect(routed, file).toContain(TYPESCRIPT.key);
+        expect(routed, file).not.toContain(NESTJS.key);
+      }
     });
 
     it('exposes routing metadata as manifest inputs', async () => {

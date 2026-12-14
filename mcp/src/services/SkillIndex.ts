@@ -10,6 +10,15 @@ import {
   type NativeIngressLoadResult,
 } from "../retrospective/native-ingress";
 import { parseSkill, SkillMetadata } from "./SkillParser";
+import { BUNDLED_FRAMEWORK_DETECTION } from "../generated/framework-detection";
+import {
+  decidePackageRouting,
+  parseRoutingSettings,
+  projectRelative,
+  type FrameworkDetection,
+  type PackageLookup,
+  type RoutingSettings,
+} from "./PackageRouting";
 
 const MAX_ROUTING_FILE_BYTES = 64 * 1024;
 /**
@@ -19,6 +28,16 @@ const MAX_ROUTING_FILE_BYTES = 64 * 1024;
 const MAX_ROUTING_TOTAL_CANDIDATE_FILES = 256;
 /** Cap no-follow directory traversal so one lookup stays bounded. */
 const MAX_ROUTING_COMPONENTS = 64;
+const PACKAGE_MANIFEST_NAMES = [
+  "package.json",
+  "pubspec.yaml",
+  "build.gradle",
+  "build.gradle.kts",
+  "pom.xml",
+  "composer.json",
+  "pyproject.toml",
+  "go.mod",
+];
 const readFd = promisify(readDescriptor);
 const closeFd = promisify(closeDescriptor);
 const ROUTING_DEPENDENCIES = ["@angular/core", "@angular/ssr", "@nestjs/core"];
@@ -265,6 +284,242 @@ async function readRoutingIdentity(
   }
 }
 
+function packageEvidenceFromManifest(
+  value: unknown,
+): { dependencies: string[]; hasDependencySections: boolean } | null {
+  if (!isRecord(value)) return null;
+  const dependencies: string[] = [];
+  let hasDependencySections = false;
+  for (const sectionName of ROUTING_DEPENDENCY_SECTIONS) {
+    const section = value[sectionName];
+    if (section === undefined) continue;
+    if (!isRecord(section)) return null;
+    hasDependencySections = true;
+    for (const [name, version] of Object.entries(section)) {
+      if (typeof version !== "string") return null;
+      dependencies.push(name);
+    }
+  }
+  return { dependencies, hasDependencySections };
+}
+
+async function manifestKindAt(
+  api: NativeIngressApi,
+  directory: NativeDirectory,
+): Promise<"package.json" | "other" | "none" | "unsafe"> {
+  for (const name of PACKAGE_MANIFEST_NAMES) {
+    try {
+      const fd = await api.openRegularFile(directory, name);
+      await closeFd(fd).catch(() => undefined);
+    } catch (error) {
+      if (nativeErrorCode(error) === "NATIVE_NOT_FOUND") continue;
+      return "unsafe";
+    }
+    return name === "package.json" ? "package.json" : "other";
+  }
+  return "none";
+}
+
+/**
+ * Nearest package evidence using the already-open directory chain. Only a
+ * confirmed NATIVE_NOT_FOUND allows ascending; any other outcome is uncertain
+ * so the caller keeps legacy routing.
+ */
+async function resolvePackageEvidence(
+  api: NativeIngressApi,
+  directories: NativeDirectory[],
+  components: string[],
+  cache: Map<string, PackageLookup>,
+): Promise<PackageLookup> {
+  const checked: string[] = [];
+  let lookup: PackageLookup = {
+    evidence: null,
+    reason: "no supported package manifest found",
+  };
+  for (let depth = directories.length - 1; depth >= 0; depth--) {
+    const key = directoryKey(components, depth);
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      lookup = cached;
+      break;
+    }
+    checked.push(key);
+    const kind = await manifestKindAt(api, directories[depth]);
+    if (kind === "none") continue;
+    if (kind === "unsafe") {
+      lookup = {
+        evidence: null,
+        reason: "package manifest is not a regular file",
+      };
+      break;
+    }
+    if (kind === "other") {
+      lookup = {
+        evidence: {
+          relativePath: key,
+          dependencies: new Set(),
+          hasDependencySections: false,
+          manifestKind: "other",
+        },
+        reason: null,
+      };
+      break;
+    }
+    const manifest = await readChildFile(
+      api,
+      directories[depth],
+      "package.json",
+    );
+    if (manifest.state !== "read") {
+      lookup = { evidence: null, reason: "package.json is unreadable" };
+      break;
+    }
+    let parsed: {
+      dependencies: string[];
+      hasDependencySections: boolean;
+    } | null;
+    try {
+      parsed = packageEvidenceFromManifest(
+        JSON.parse(manifest.source) as unknown,
+      );
+    } catch {
+      parsed = null;
+    }
+    if (parsed === null) {
+      lookup = { evidence: null, reason: "package.json is malformed" };
+      break;
+    }
+    lookup = {
+      evidence: {
+        relativePath: key,
+        dependencies: new Set(parsed.dependencies),
+        hasDependencySections: parsed.hasDependencySections,
+        manifestKind: "package.json",
+      },
+      reason: null,
+    };
+    break;
+  }
+  for (const key of checked) cache.set(key, lookup);
+  return lookup;
+}
+
+async function readPackageEvidence(
+  api: NativeIngressApi,
+  root: NativeDirectory,
+  file: string,
+  cache: Map<string, PackageLookup>,
+): Promise<PackageLookup> {
+  const components = routeComponents(file);
+  if (components === null) {
+    return { evidence: null, reason: "file path is not safe to resolve" };
+  }
+  const directories: NativeDirectory[] = [root];
+  try {
+    let current = root;
+    for (const component of components.slice(0, -1)) {
+      current = await api.openChildDirectory(current, component);
+      directories.push(current);
+    }
+    return await resolvePackageEvidence(
+      api,
+      directories,
+      components.slice(0, -1),
+      cache,
+    );
+  } catch {
+    return { evidence: null, reason: "file path is not safe to resolve" };
+  } finally {
+    for (let index = directories.length - 1; index >= 1; index--) {
+      await api.closeDirectory(directories[index]).catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * #400's Angular evidence for one file's path: an `angular.json` or an Angular
+ * dependency in any readable manifest from the file's directory up to the
+ * project root. The per-directory cache keeps the walk order-independent.
+ */
+async function resolveAngularPathEvidence(
+  api: NativeIngressApi,
+  directories: NativeDirectory[],
+  components: string[],
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  for (let depth = directories.length - 1; depth >= 0; depth--) {
+    const key = directoryKey(components, depth);
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+
+    let local = false;
+    const workspace = await readChildFile(
+      api,
+      directories[depth],
+      "angular.json",
+    );
+    if (workspace.state === "read") {
+      local = true;
+    } else {
+      const manifest = await readChildFile(
+        api,
+        directories[depth],
+        "package.json",
+      );
+      if (manifest.state === "read") {
+        try {
+          const parsed = JSON.parse(manifest.source) as unknown;
+          if (isRecord(parsed)) {
+            local = ROUTING_DEPENDENCY_SECTIONS.some((section) => {
+              const dependencies = parsed[section];
+              return (
+                isRecord(dependencies) &&
+                (typeof dependencies["@angular/core"] === "string" ||
+                  typeof dependencies["@angular/ssr"] === "string")
+              );
+            });
+          }
+        } catch {
+          local = false;
+        }
+      }
+    }
+    cache.set(key, local);
+    if (local) return true;
+  }
+  return false;
+}
+
+async function readAngularPathEvidence(
+  api: NativeIngressApi,
+  root: NativeDirectory,
+  file: string,
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  const components = routeComponents(file);
+  if (components === null) return false;
+  const directories: NativeDirectory[] = [root];
+  try {
+    let current = root;
+    for (const component of components.slice(0, -1)) {
+      current = await api.openChildDirectory(current, component);
+      directories.push(current);
+    }
+    return await resolveAngularPathEvidence(
+      api,
+      directories,
+      components.slice(0, -1),
+      cache,
+    );
+  } catch {
+    return false;
+  } finally {
+    for (let index = directories.length - 1; index >= 1; index--) {
+      await api.closeDirectory(directories[index]).catch(() => undefined);
+    }
+  }
+}
+
 export interface RegistryMetadata {
   file_routing: Record<string, string[]>;
   broad_globs: string[];
@@ -280,6 +535,29 @@ export interface RegistryMetadata {
    * Format: { "common/best-practices": ["architecture", "api", "error-handling", ...] }
    */
   foundational_composite_rules: Record<string, string[]>;
+  /** Framework evidence per gated category, generated into metadata.json. */
+  framework_detection?: FrameworkDetection;
+}
+
+export interface PackageRoutingEntry {
+  file: string;
+  packagePath: string | null;
+  frameworks: string[];
+  excludedCategories: string[];
+  note: string | null;
+  configured: boolean;
+  outside: boolean;
+}
+
+export interface PackageRoutingReport {
+  entries: PackageRoutingEntry[];
+  warnings: string[];
+}
+
+export interface ProjectRoutingResult {
+  matches: MatchResult[];
+  /** Null when routing is off, unavailable or unsafe; output stays legacy. */
+  report: PackageRoutingReport | null;
 }
 
 export interface MatchResult {
@@ -319,6 +597,7 @@ export class SkillIndex {
     base_language_skills: {},
     categories: [],
     foundational_composite_rules: {},
+    framework_detection: undefined,
   };
   private knownCategories: string[];
   private loaded = false;
@@ -388,6 +667,16 @@ export class SkillIndex {
     return this.skillsDir === null || this.skills.length === 0;
   }
 
+  /**
+   * Framework detection published by the index generator. Installed metadata
+   * wins (it describes the installed release); the generated bundle is the
+   * fallback because consumer installs do not ship metadata.json.
+   */
+  getFrameworkDetection(): FrameworkDetection {
+    this.ensureLoaded();
+    return this.metadata.framework_detection ?? BUNDLED_FRAMEWORK_DETECTION;
+  }
+
   ensureLoaded(): void {
     if (!this.loaded) {
       throw new Error("SkillIndex.load() must be called before querying.");
@@ -422,6 +711,167 @@ export class SkillIndex {
     return this.skills.find(
       (s) => s.category === category && s.id === prefixed,
     );
+  }
+
+  /**
+   * Package-aware routing. Framework categories are gated by the nearest
+   * `package.json` dependencies; explicit settings win; uncertain evidence
+   * keeps every legacy category; gating never removes the last route and the
+   * 256-file ceiling counts only files with a gated route. Unavailable
+   * ingress, unsafe paths or `routing.package_aware: false` return unchanged
+   * matches; the opt-out still applies #384's Angular SSR rule through its
+   * original code path.
+   */
+  async matchFilesForProjectRouting(
+    files: string[],
+    projectRoot: string,
+    realProjectRoot: string = projectRoot,
+  ): Promise<ProjectRoutingResult> {
+    const legacy = this.matchFiles(files);
+    if (files.length === 0) return { matches: legacy, report: null };
+
+    let ingress: NativeIngressLoadResult;
+    try {
+      ingress = await this.loadRoutingIngressOnce();
+    } catch {
+      return { matches: legacy, report: null };
+    }
+    if (ingress.state !== "available") return { matches: legacy, report: null };
+
+    let rootDirectory: NativeDirectory;
+    try {
+      rootDirectory = await ingress.api.openRoot(projectRoot);
+    } catch {
+      return { matches: legacy, report: null };
+    }
+
+    try {
+      const settings = await this.readRoutingSettings(
+        ingress.api,
+        rootDirectory,
+      );
+      if (!settings.packageAware) {
+        return {
+          matches: await this.matchFilesForProject(files, projectRoot),
+          report: null,
+        };
+      }
+
+      const gated = this.getFrameworkDetection();
+      const gatedEntries = Object.entries(gated).filter(
+        ([, entry]) => (entry.dependencies?.length ?? 0) > 0,
+      );
+      const gatedCategories = new Set(
+        gatedEntries.map(([category]) => category),
+      );
+      const resolved = files.map((file) => ({
+        file,
+        ...projectRelative(projectRoot, realProjectRoot, file),
+      }));
+      const routable = resolved.filter(({ rel, outside }) => {
+        if (outside) return false;
+        return this.routeCategories(rel).some((category) =>
+          gatedCategories.has(category),
+        );
+      });
+      if (routable.length > MAX_ROUTING_TOTAL_CANDIDATE_FILES) {
+        return { matches: legacy, report: null };
+      }
+
+      const packageCache = new Map<string, PackageLookup>();
+      const angularEvidenceCache = new Map<string, boolean>();
+      const excludedByFile = new Map<string, Set<string>>();
+      const entries: PackageRoutingEntry[] = [];
+      let configuredApplied = false;
+      let uncertainGated = false;
+
+      for (const { file, rel, outside } of resolved) {
+        if (outside) {
+          uncertainGated =
+            uncertainGated ||
+            this.routeCategories(rel).some((category) =>
+              gatedCategories.has(category),
+            );
+          entries.push({
+            file: rel,
+            packagePath: null,
+            frameworks: [],
+            excludedCategories: [],
+            note: "file is outside the project root; kept all legacy categories",
+            configured: false,
+            outside: true,
+          });
+          continue;
+        }
+        const categories = this.routeCategories(rel);
+        const hasGatedRoute = categories.some((category) =>
+          gatedCategories.has(category),
+        );
+        const lookup = await readPackageEvidence(
+          ingress.api,
+          rootDirectory,
+          rel,
+          packageCache,
+        );
+        // #400 evidence: angular.json or an Angular dependency anywhere on the
+        // path keeps Angular. Only Angular-routed files need the extra walk.
+        const angularPathEvidence =
+          categories.includes("angular") &&
+          (await readAngularPathEvidence(
+            ingress.api,
+            rootDirectory,
+            rel,
+            angularEvidenceCache,
+          ));
+        const decision = decidePackageRouting({
+          file: rel,
+          lookup,
+          settings,
+          gated,
+          legacyCategories: categories,
+          angularPathEvidence,
+        });
+        if (decision.excludedCategories.size > 0) {
+          excludedByFile.set(file, decision.excludedCategories);
+        }
+        configuredApplied = configuredApplied || decision.configured;
+        uncertainGated =
+          uncertainGated || (decision.uncertain && hasGatedRoute);
+        entries.push({
+          file: rel,
+          packagePath: decision.packagePath,
+          frameworks: decision.frameworks.filter((category) =>
+            gatedCategories.has(category),
+          ),
+          excludedCategories: [...decision.excludedCategories],
+          note: decision.note,
+          configured: decision.configured,
+          outside: false,
+        });
+      }
+
+      const matches = this.matchFiles(files, excludedByFile);
+      const matchedIds = new Set(
+        matches.map((match) => `${match.skill.category}/${match.skill.id}`),
+      );
+      // "Removed" is computed once against the final match set, never per file.
+      const anyLegacyRemoved = legacy.some(
+        (match) => !matchedIds.has(`${match.skill.category}/${match.skill.id}`),
+      );
+      const wantsReport =
+        anyLegacyRemoved ||
+        configuredApplied ||
+        settings.warnings.length > 0 ||
+        uncertainGated;
+      return {
+        matches,
+        report: wantsReport ? { entries, warnings: settings.warnings } : null,
+      };
+    } catch {
+      return { matches: legacy, report: null };
+    } finally {
+      await ingress.api.closeDirectory(rootDirectory).catch(() => undefined);
+    }
   }
 
   /**
@@ -504,6 +954,20 @@ export class SkillIndex {
     }
   }
 
+  private async readRoutingSettings(
+    api: NativeIngressApi,
+    root: NativeDirectory,
+  ): Promise<RoutingSettings> {
+    for (const name of [".skillsrc", ".skillsrc.yaml"]) {
+      const config = await readChildFile(api, root, name);
+      if (config.state === "missing") continue;
+      return parseRoutingSettings(
+        config.state === "read" ? config.source : null,
+      );
+    }
+    return parseRoutingSettings(null);
+  }
+
   private loadRoutingIngressOnce(): Promise<NativeIngressLoadResult> {
     if (this.routingIngress === null) {
       const pending = this.routingIngressLoader();
@@ -526,14 +990,20 @@ export class SkillIndex {
    *     if they are the registered `base_language_skills` for that category
    *   - `exclude` patterns in a skill suppress matches
    */
-  matchFiles(files: string[]): MatchResult[] {
+  matchFiles(
+    files: string[],
+    excludedByFile?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): MatchResult[] {
     this.ensureLoaded();
     const results: MatchResult[] = [];
     const seen = new Set<string>();
 
     for (const fileRaw of files) {
       const file = fileRaw.replace(/\\/g, "/");
-      const categories = this.routeCategories(file);
+      const excluded = excludedByFile?.get(fileRaw) ?? excludedByFile?.get(file);
+      const categories = this.routeCategories(file).filter(
+        (category) => !excluded?.has(category),
+      );
 
       for (const category of categories) {
         const categorySkills = this.listSkillsInCategory(category);
@@ -766,6 +1236,7 @@ export class SkillIndex {
         base_language_skills: {},
         categories: [],
         foundational_composite_rules: {},
+        framework_detection: undefined,
       };
     }
     const raw = await fs.readFile(this.metadataPath, "utf8");
@@ -775,6 +1246,7 @@ export class SkillIndex {
       base_language_skills?: Record<string, string>;
       foundational_composite_rules?: Record<string, string[]>;
       categories?: Record<string, unknown>;
+      framework_detection?: FrameworkDetection;
     };
 
     const baseSkills = { ...(parsed.base_language_skills ?? {}) };
@@ -794,6 +1266,7 @@ export class SkillIndex {
       base_language_skills: baseSkills,
       categories: Object.keys(parsed.categories ?? {}),
       foundational_composite_rules: composites,
+      framework_detection: parsed.framework_detection,
     };
   }
 

@@ -59,6 +59,19 @@ const SkillConfigSchema = z.object({
   specialists_ref: z.string().optional(),
   mcp: McpConfigSchema.optional(),
   telemetry: z.boolean().optional(),
+  routing: z
+    .object({
+      package_aware: z.boolean().optional(),
+      packages: z
+        .array(
+          z.object({
+            path: z.string(),
+            frameworks: z.array(z.string()).optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
 });
 
 /**

@@ -19,6 +19,11 @@ import {
 } from "./isolated-stage";
 import { sha256 } from "../../cli/src/services/LockfileService";
 import { Agent } from "../../cli/src/constants";
+import { PACKAGE_GATED_FRAMEWORKS } from "../../cli/src/constants/package-routing";
+import {
+  buildFrameworkDetection,
+  renderFrameworkDetectionModule,
+} from "./framework-detection";
 import type { SkillConfig } from "../../cli/src/models/config";
 import type { CollectedSkill } from "../../cli/src/models/types";
 import { SyncService } from "../../cli/src/services/SyncService";
@@ -26,6 +31,72 @@ import { SpecialistTransformer } from "../../cli/src/services/utils/SpecialistTr
 import { lookupWorkflow } from "../../mcp/src/services/WorkflowIndex";
 
 const REPOSITORY_ROOT = path.resolve(__dirname, "..", "..");
+
+test("framework detection mirrors the gating table for every installed gated category", () => {
+  const categories = [
+    ...PACKAGE_GATED_FRAMEWORKS.map((framework) => framework.category),
+    "typescript",
+    "common",
+    "database",
+  ];
+  const detection = buildFrameworkDetection(categories);
+
+  assert.deepEqual(
+    Object.keys(detection).sort(),
+    PACKAGE_GATED_FRAMEWORKS.map((framework) => framework.category).sort(),
+  );
+  for (const framework of PACKAGE_GATED_FRAMEWORKS) {
+    assert.deepEqual(detection[framework.category], {
+      dependencies: [...framework.dependencies],
+    });
+  }
+  assert.ok(detection.nestjs.dependencies.includes("@nestjs/core"));
+  assert.ok(detection.nestjs.dependencies.includes("@nestjs/common"));
+});
+
+test("framework detection gates only dependency-evidenced web frameworks", () => {
+  const detection = buildFrameworkDetection(
+    PACKAGE_GATED_FRAMEWORKS.map((framework) => framework.category).concat([
+      "python",
+      "ios",
+      "android",
+      "spring-boot",
+      "flutter",
+      "laravel",
+      "golang",
+    ]),
+  );
+  assert.deepEqual(Object.keys(detection).sort(), [
+    "angular",
+    "nestjs",
+    "nextjs",
+    "react",
+    "react-native",
+  ]);
+});
+
+test("committed MCP framework bundle matches the CLI table", async () => {
+  const entries = await fs.readdir(path.join(REPOSITORY_ROOT, "skills"), {
+    withFileTypes: true,
+  });
+  const categories = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  const expected = await renderFrameworkDetectionModule(
+    buildFrameworkDetection(categories),
+  );
+  const actual = await fs.readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "mcp",
+      "src",
+      "generated",
+      "framework-detection.ts",
+    ),
+    "utf8",
+  );
+  assert.equal(actual, expected);
+});
 
 function orderedFixtureJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(orderedFixtureJson);

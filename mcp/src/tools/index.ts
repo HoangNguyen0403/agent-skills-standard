@@ -14,7 +14,11 @@ import path from "path";
 import { z } from "zod";
 import { SetupHint } from "../config";
 import { SessionTracker, type LoadEvent } from "../services/SessionTracker";
-import { MatchResult, SkillIndex } from "../services/SkillIndex";
+import {
+  MatchResult,
+  SkillIndex,
+  type PackageRoutingReport,
+} from "../services/SkillIndex";
 import { summarizeSessionCostCoverage } from "../services/WorkflowTelemetry";
 import {
   scanWorkflows,
@@ -189,6 +193,38 @@ function renderPolicySection(
   return lines.join("\n");
 }
 
+function renderPackageContext(report: PackageRoutingReport): string {
+  const lines = ["## Package context"];
+  for (const warning of report.warnings) {
+    lines.push(`- warning: ${warning}`);
+  }
+  for (const entry of report.entries) {
+    const frameworks =
+      entry.frameworks.length > 0 ? entry.frameworks.join(", ") : "none";
+    lines.push(
+      `- ${entry.outside ? "outside project" : entry.file}: package: ${
+        entry.packagePath ?? "unknown"
+      }; frameworks: ${frameworks}${entry.configured ? " (configured)" : ""}`,
+    );
+    if (entry.excludedCategories.length > 0) {
+      lines.push(
+        `  excluded: ${entry.excludedCategories
+          .map(
+            (category) =>
+              `${category} (${
+                entry.configured
+                  ? "not configured for this path"
+                  : "no matching dependency evidence"
+              })`,
+          )
+          .join(", ")}`,
+      );
+    }
+    if (entry.note) lines.push(`  ${entry.note}`);
+  }
+  return lines.join("\n");
+}
+
 export async function loadSkillsForFiles(
   args: { files: string[] },
   ctx: ToolContext,
@@ -196,9 +232,19 @@ export async function loadSkillsForFiles(
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
 
-  const matches = await ctx.index.matchFilesForProject(
-    args.files,
+  const realRoot = await fs
+    .realpath(ctx.projectRoot)
+    .catch(() => ctx.projectRoot);
+  // Canonicalize host-absolute inputs without touching Windows drive paths.
+  const lookupFiles = await Promise.all(
+    args.files.map(async (file) =>
+      path.isAbsolute(file) ? await fs.realpath(file).catch(() => file) : file,
+    ),
+  );
+  const { matches, report } = await ctx.index.matchFilesForProjectRouting(
+    lookupFiles,
     ctx.projectRoot,
+    realRoot,
   );
   const result = await finalize(
     "load_skills_for_files",
@@ -207,12 +253,17 @@ export async function loadSkillsForFiles(
     ctx,
   );
 
-  const policyText = renderPolicySection(args.files, ctx.policy);
-  if (policyText) {
+  const extraText = [
+    report ? renderPackageContext(report) : null,
+    renderPolicySection(args.files, ctx.policy),
+  ]
+    .filter((text): text is string => Boolean(text))
+    .join("\n\n");
+  if (extraText) {
     if (result.content.length > 0) {
-      result.content[0].text += `\n\n${policyText}`;
+      result.content[0].text += `\n\n${extraText}`;
     } else {
-      result.content.push({ type: "text", text: policyText });
+      result.content.push({ type: "text", text: extraText });
     }
   }
 
