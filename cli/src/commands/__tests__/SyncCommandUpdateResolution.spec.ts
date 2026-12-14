@@ -19,6 +19,7 @@ import {
   acquireRoutingSyncLock,
   canonicalRoutingPolicy as cliCanonicalRoutingPolicy,
   publishRoutingManifest,
+  ROUTING_MANIFEST_SCHEMA,
   withdrawRoutingManifest,
 } from '../../services/RoutingManifestService';
 import {
@@ -2045,7 +2046,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const manifest = await fs.readJson(
         path.join(tempDir, '.ags', 'routing-manifest.json'),
       );
-      expect(manifest.schemaVersion).toBe(3);
+      expect(manifest.schemaVersion).toBe(ROUTING_MANIFEST_SCHEMA);
       expect(manifest.projectId).toMatch(/^[a-f0-9]{64}$/);
       expect(manifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(

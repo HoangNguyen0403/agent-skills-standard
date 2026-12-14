@@ -14,7 +14,7 @@ const INSTALL_EPOCH_PATH = ".ags/routing-epoch";
  * unsupported check, and `supportedSchemas` all derive from it so they cannot
  * drift; the CLI publisher has a matching constant (parity-tested).
  */
-export const ROUTING_MANIFEST_SCHEMA = 3;
+export const ROUTING_MANIFEST_SCHEMA = 3 as const;
 export const SUPPORTED_SCHEMAS = [ROUTING_MANIFEST_SCHEMA];
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 
