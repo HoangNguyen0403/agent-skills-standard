@@ -41,6 +41,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.10.0] - 2026-12-14
+
+**Category**: CLI Tool
+
+### Added
+- `.skillsrc` accepts `routing` for MCP package-aware routing (shipped in mcp-v0.10.2): on by default, `routing.package_aware: false` restores the previous output, and `routing.packages` sets explicit per-path frameworks. NestJS, Next.js, React, React Native and Angular guidance is limited to packages that declare them. Windows and musl hosts keep the previous routing, and package-based monorepos that declare Angular at the root keep Angular guidance in nested packages.
+- feat: bind routing settings into the shadow routing manifest (schema v3; pair with mcp-v0.10.3)
+
+### Fixed
+- fix: build category indexes from a nested-layout agent. Projects listing Kiro first now get Claude/Cursor/other category indexes and router rows; Kiro no longer receives a broken nested `_INDEX.md`. Old Kiro indexes are removed only when AGS wrote them and they are unedited; edited ones are kept and reported.
+- fix: settle stale Kiro indexes and router on agent changes (switching to Kiro-only clears stale AGENTS.md router rows; the index base follows your configured agent order)
+- fix: keep managed .ags ignore rules in the committed file, preserving user lines and line endings
+- fix: quiet ignore-file upgrades and retry Windows renames
+- fix: tighten shadow routing follow-ups (routing lock, epoch and candidate withdrawal hardening)
+- fix: canonicalise routing packages identically in CLI and MCP
+
+### Maintenance
+- test: make lock and ignore hardening tests portable to Windows
+- test: reconcile Kiro-first expectations with routing hardening
+- MCP pin bumped to 0.10.3
+
+## [mcp-v0.10.3] - 2026-12-14
+
+**Category**: MCP Server
+
+### Added
+- feat: bind routing settings into the shadow routing manifest. `get_routing_status` now reports a candidate as stale when `.skillsrc` `routing` (`package_aware`, `packages`) changes, until the next `ags sync` republishes it. The manifest schema is now v3: v2 candidates read as `unsupported` until the next sync.
+
+### Fixed
+- fix: canonicalise routing packages identically in CLI and MCP (code-unit order, first entry wins for duplicate paths)
+
+### Maintenance
+- docs(mcp): restore the get_routing_status instruction
+- docs(mcp): describe Kiro index bindings after per-agent indexes
+
+Pair with cli-v2.10.0: an older CLI writes v2 candidates, which this server reports as `unsupported`.
+
 ## [mcp-v0.10.2] - 2026-12-14
 
 **Category**: MCP Server
