@@ -4,6 +4,16 @@
 
 > Delivery mode is a routing decision, not an approval. `brief` requires an approved low-risk, nonsensitive task carrying outcome, scope fence, owner, observable criteria, approval reference, and verification lane. A sensitive change is always `extended` with its applicable technical design and human gate, regardless of the label.
 
+## Short product-owner view
+
+When the owner asks for a shorter, plain-language plan and the full PRD is too dense, make `docs/prd/prd-[slug].md` a standalone one-page read:
+
+- **What people will notice:** Describe what changes, what does not, and what people can still do if something goes wrong.
+- **How we’ll know it works:** Name the evidence the owner needs and when to hold. Distinguish planned checks from observed results.
+- **What happens next:** Name the next step or decision, who owns it, and what the current approval does not authorize.
+
+Use the full template below in one linked engineering appendix; link back to the owner page. Keep the canonical requirements, acceptance criteria, verification, owners, risks, and approval evidence in that appendix. On a readability revision, carry forward IDs, inbound references, scope, and gates; don’t ask the owner to reopen settled decisions. Do not duplicate the tables or hide the same long PRD under a collapsed section.
+
 ## 1. Decision Brief
 
 - **Changes since approved revision**: [what changed, or "initial draft"]

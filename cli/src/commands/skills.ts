@@ -954,7 +954,7 @@ function describeSavedSelection(config: SkillConfig): string {
 function canonicalSelection(config: SkillConfig): string {
   return JSON.stringify({
     skills: skillSelectionFingerprint(config.skills),
-    skills_mode: config.skills_mode ?? 'auto',
+    skills_mode: config.skills_mode,
   });
 }
 

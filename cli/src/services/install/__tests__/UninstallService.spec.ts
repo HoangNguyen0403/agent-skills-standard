@@ -867,7 +867,11 @@ describe('UninstallService', () => {
       process.chdir(tempDir);
       try {
         const sync = new SyncService();
-        await sync.beginInstall(config, { dryRun: false, force: [] });
+        await sync.beginInstall(config, {
+          dryRun: false,
+          force: [],
+          projectRoot: tempDir,
+        });
         await sync.writeWorkflows([fixture], config);
         await sync.completeInstall(config, {
           skills: [],
@@ -891,7 +895,11 @@ describe('UninstallService', () => {
       process.chdir(tempDir);
       try {
         const sync = new SyncService();
-        await sync.beginInstall(config, { dryRun: false, force: [] });
+        await sync.beginInstall(config, {
+          dryRun: false,
+          force: [],
+          projectRoot: tempDir,
+        });
         await sync.writeWorkflows([fixture], config);
         await sync.completeInstall(config, {
           skills: [],

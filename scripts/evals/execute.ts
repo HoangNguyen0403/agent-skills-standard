@@ -76,16 +76,74 @@ export function codexExecArgs(
   ];
 }
 
-function quotaPausedError(stderr: string): EvalQuotaPausedError | undefined {
-  if (!/hit your usage limit|usage limit|rate limit/i.test(stderr)) {
+function quotaPausedError(errorText: string): EvalQuotaPausedError | undefined {
+  if (!/hit your usage limit|usage limit|rate limit/i.test(errorText)) {
     return undefined;
   }
-  const retryAt = stderr.match(/try again at ([^.\n]+(?:\.[^.\n]+)?)/i)?.[1];
+  const retryAt = errorText.match(/try again at ([^.\n]+(?:\.[^.\n]+)?)/i)?.[1];
   return new EvalQuotaPausedError(
     retryAt
       ? `Codex usage limit reached; try again at ${retryAt}.`
       : "Codex usage limit reached; retry after quota access is restored.",
   );
+}
+
+/**
+ * Read the terminal error from stdout JSON events. Codex 0.167 also prints
+ * retryable errors on stdout but exits non-zero only for a terminal failure,
+ * so the last `turn.failed` wins, then the last `error`, then stderr.
+ */
+function terminalStdoutError(stdout: string): string | undefined {
+  let lastError: string | undefined;
+  let lastTurnFailed: string | undefined;
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    const event = parsed as {
+      type?: unknown;
+      message?: unknown;
+      error?: { message?: unknown };
+    };
+    if (event.type === "error" && typeof event.message === "string") {
+      lastError = event.message;
+      continue;
+    }
+    if (
+      event.type === "turn.failed" &&
+      typeof event.error?.message === "string"
+    ) {
+      lastTurnFailed = event.error.message;
+    }
+  }
+  return lastTurnFailed ?? lastError;
+}
+
+/**
+ * Classify a non-zero `codex exec` exit. Codex 0.167 reports failures on
+ * stdout JSON with empty stderr, so the terminal stdout error is preferred
+ * over stderr. Pure so this is testable without spawning a real worker.
+ */
+export function codexFailureError(stdout: string, stderr: string): Error {
+  const terminalError = terminalStdoutError(stdout)?.trim();
+  const quotaError = quotaPausedError(terminalError || stderr);
+  if (quotaError) return quotaError;
+  const detail = Array.from(
+    new Set(
+      [terminalError, stderr.trim()].filter((part): part is string =>
+        Boolean(part),
+      ),
+    ),
+  ).join("\n");
+  return detail
+    ? new Error(`Codex eval worker failed: ${detail}`)
+    : new Error("Codex eval worker failed with no error output.");
 }
 
 /** Count unfilled lanes without starting a worker or reading prompt content. */
@@ -190,9 +248,7 @@ export function codexRunner(
       execution.on("close", (code) => {
         try {
           if (code !== 0) {
-            const quotaError = quotaPausedError(stderr);
-            if (quotaError) throw quotaError;
-            throw new Error(`Codex eval worker failed: ${stderr}`);
+            throw codexFailureError(stdout, stderr);
           }
           const answer = fs.readFileSync(outputPath, "utf8").trim();
           if (!answer)

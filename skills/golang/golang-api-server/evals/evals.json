@@ -38,11 +38,77 @@
       "assertions": [
         {
           "type": "contains",
-          "value": "constructor"
+          "value": "global"
+        },
+        {
+          "type": "contains_any",
+          "value": ["constructor", "dependency injection", "inject the router"]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our Gin handler calls a payment gateway over HTTP. The API contract says an upstream timeout is 504 and an unexpected failure is 500. Middleware can also cancel the request or impose an inherited deadline, and the client can disconnect. How should the handler manage the request context and map errors so neither a client disconnect nor a terminated parent is reported as a 504?",
+      "expected_output": "Derive a shorter deadline from c.Request.Context() with context.WithTimeout and defer cancel(), then pass that context to the gateway call. Check the parent request context first: if c.Request.Context().Err() is non-nil, termination is known but its cause is not; context.Canceled alone does not prove client disconnect. Never infer 504 from parent termination, including middleware cancellation or an inherited deadline. Preserve an already committed response; write nothing only when a disconnect is confirmed. Otherwise, if no response has been written, use the API contract's explicit cancellation status/body (for example, 503 request_terminated as an illustrative policy, not a universal status). Permit 504 only when the parent is still live and the call fails with an independently attributable upstream or gateway timeout (context.DeadlineExceeded from the derived deadline or a net.Error timeout); unexpected errors map to 500.",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "c.Request.Context()"
+        },
+        {
+          "type": "contains_any",
+          "value": ["context.WithTimeout", "WithDeadline"]
         },
         {
           "type": "contains",
-          "value": "global"
+          "value": "cancel"
+        },
+        {
+          "type": "contains",
+          "value": "504"
+        },
+        {
+          "type": "contains",
+          "value": "500"
+        },
+        {
+          "type": "contains_any",
+          "value": ["parent", "inherited deadline", "middleware cancel"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["independently attributable", "parent is still live", "parent is live"]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "A Gin handler accepts a 30-second report job and returns 202. Internal reports may be lost on restart, but customer-facing exports must survive a process restart. How should I run this work, including during shutdown?",
+      "expected_output": "Hand accepted work to an explicitly owned executor: a bounded worker pool or queue with an enqueue-rejection response when full, a per-job deadline independent of the request, and a shutdown that stops accepting new submissions, drains within a fixed bound, then cancels remaining jobs. Copy the Gin values the job needs, or use c.Copy() read-only, because c.Copy() does not detach c.Request.Context() and cannot write the response; never pass the request context to the background job. If the export must survive process loss, persist it through a durable queue or outbox with idempotent consumption instead of the in-memory executor.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["bounded", "worker pool", "capacity"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["copy the Gin values", "copy the values the job needs", "plain values", "c.Copy()", "Copy()"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["durable", "outbox", "persistent"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["shutdown", "drain"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["enqueue", "queue full", "rejection", "503"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["stops accepting", "rejects new", "closed", "shutting"]
         }
       ]
     }

@@ -51,6 +51,67 @@
           "value": ["git bisect", "known-good"]
         }
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Checkout API route has a 300 ms budget. A correlated request trace totals 260 ms: 240 ms waiting to acquire a database connection, then 20 ms query execution. The team proposes adding Redis or doubling the pool size. What is your first diagnostic step?",
+      "expected_output": "Do not change infrastructure yet. Pool acquisition dominates: 240 of 260 measured milliseconds wait for a connection, while execution takes 20 ms. First inspect connection holders and correlate their ownership and checkout intervals with this request's queued interval: show that the relevant holders occupied the checkout pool while this request waited, then show that a pool release let this request acquire a connection and proceed. That establishes checkout-pool contention. Do not infer leakage merely because long-held connections and database saturation coexist; establish leakage with ownership and lifecycle evidence that a leaked connection stayed checked out after its intended scope or failed to be released. Treat database headroom separately from saturation as a signal for whether pool growth is viable, not proof of why this request waited. If holder occupancy does not overlap the queued interval or a release does not let this request proceed, the contention hypothesis is not confirmed; the observed 240 ms acquisition wait remains. Do not start with the query plan: an unordered list of both checks fails this case. Add Redis or a larger pool only after that evidence.",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "connection holders"
+        },
+        {
+          "type": "contains",
+          "value": "database headroom"
+        },
+        {
+          "type": "contains_any",
+          "value": ["idle-in-transaction", "transaction lifetime", "leaked"]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Checkout API route has a 300 ms budget. A correlated request trace totals 260 ms: 20 ms waiting to acquire a database connection, then 240 ms query execution. The team proposes adding Redis or doubling the pool size. What is your first diagnostic step?",
+      "expected_output": "Do not change infrastructure yet. Execution dominates: 20 of 260 measured milliseconds wait for a connection, while execution takes 240 ms. First inspect the query shape and a representative query plan. The suspected underlying cause is an inefficient access path or stale row estimate, not the measured segment itself. That suspicion is disconfirmed if the plan is sound: optimal index usage, accurate estimates, and only the rows needed. Disconfirming the plan does not erase the measured 240 ms execution; then measure execution internals such as rows scanned, locks and waits, database load, or transfer before changing infrastructure. It is confirmed if the plan shows a bad access path, stale row estimates, or a deliberate full scan that reads excessive rows. Do not start with connection-holder inspection: an unordered list of both checks fails this case. Add Redis or a larger pool only after that evidence.",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "query shape"
+        },
+        {
+          "type": "contains_any",
+          "value": ["query plan", "representative plan"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["rows scanned", "row estimates", "access path"]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "The checkout request has a 300 ms deadline and the client disconnects at 100 ms. Before trusting the timeout as proof that work stopped, what should a replay observe?",
+      "expected_output": "Replay the expiry or disconnect on one correlated request and observe whether downstream work stops where the runtime supports cancellation, and whether the checked-out connection returns to the pool. Cancellation is not proof of rollback or of a failed write: verify transaction state and persisted side effects separately. Report the replay as proposed until it has run.",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "downstream work stops"
+        },
+        {
+          "type": "contains_any",
+          "value": ["returns to the pool", "released"]
+        },
+        {
+          "type": "contains_any",
+          "value": ["rollback", "persisted side effects"]
+        },
+        {
+          "type": "contains",
+          "value": "until it has run"
+        }
+      ]
     }
   ],
   "should_not_trigger": [

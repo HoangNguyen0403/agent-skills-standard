@@ -16,17 +16,28 @@ This MCP follows the [Core Architecture](../ARCHITECTURE.md) inspired by **Rust 
 
 ## What it does
 
-| Tool                                 | What it returns                                                                                   |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `list_workflows()`                   | Returns available standard operating procedures (e.g. `dev-fix`, `plan-feature`).                 |
-| `get_workflow(name)`                 | Returns exact step-by-step markdown instructions for a specific workflow.                         |
-| `load_skills_for_files(files)`       | Matches files against the router and returns the matched `SKILL.md` content. Call before editing. |
-| `load_skills_for_keywords(keywords)` | Matches concept words against keyword triggers. Use for tasks that don't reference a file yet.    |
-| `get_skill(category, name)`          | Direct lookup for a known skill.                                                                  |
-| `list_categories()`                  | Returns categories, file extensions they handle, and skill counts.                                |
-| `audit_session_compliance()`         | Returns which skills were loaded this session and the tool calls that loaded them.                |
+| Tool                                 | What it returns                                                                                                                           |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_workflows()`                   | Returns available standard operating procedures (e.g. `dev-fix`, `plan-feature`).                                                         |
+| `get_workflow(name)`                 | Returns exact step-by-step markdown instructions for a specific workflow.                                                                 |
+| `load_skills_for_files(files)`       | Matches files against the router and returns the matched `SKILL.md` content. Call before editing.                                         |
+| `load_skills_for_keywords(keywords)` | Matches concept words against keyword triggers. Use for tasks that don't reference a file yet.                                            |
+| `get_skill(category, name)`          | Direct lookup for a known skill.                                                                                                          |
+| `list_categories()`                  | Returns categories, file extensions they handle, and skill counts.                                                                        |
+| `audit_session_compliance()`         | Returns which skills were loaded this session and the tool calls that loaded them.                                                        |
+| `get_routing_status()`               | Validates the inactive local routing shadow manifest and reports absent, unsupported, invalid, stale, mismatched-project, or valid state. |
 
 The server honours the same tier model as `agent-skills-standard`'s index generator: broad globs (`**/*.dart`) only match if the skill is the registered `base_language_skills` for that category. Everything else is demoted to keyword match.
+
+### Shadow routing status
+
+Successful CLI syncs may write `.ags/routing-manifest.json` as a deterministic schema-v2 shadow candidate. It records selected rule identities and refs, resolved target agents, and project-relative digests for selected installed `SKILL.md` bodies and generated category indexes. Publication is refused if any selected body is an explicit override, differs from its current ownership digest, lacks a complete per-agent binding, if the legacy generated index advertises more than the selected skill set (including an empty selection whose retained `common` index still lists skills), or if `.skillsrc` changed after the selection was resolved. Body and index paths must equal the exact managed destination for the named agent, including Kiro's flattened `<category>-<id>/SKILL.md` layout. Kiro's `.kiro/skills/<category>/_INDEX.md` is accepted when legacy sync writes it (Kiro not the first target agent) and omitted when it does not (Kiro first); other agents' category indexes remain required. `include`/`exclude` list order is not significant, and a category index is certified only when this install regenerated or emptied it. Legacy sync/index behavior remains unchanged; refusal is not an install failure. The manifest does not change routing, MCP lookups, editor settings, or activation state.
+
+Call the read-only MCP tool `get_routing_status` on the server serving the project to inspect the candidate. `valid` means the manifest, project identity, routing-relevant `.skillsrc` fields (registry, agents, selected categories/refs/filters, and overrides), complete body/index bindings, installed body bytes, and generated index bytes match. The routing view follows the CLI's legacy configuration normalization, so accepted shapes such as a bare category or a scalar `exclude` list do not read as invalid. Unrelated MCP consent/settings and YAML formatting do not invalidate it. A valid candidate is not evidence that an editor supports the schema or is ready for activation. `stale`, `invalid`, `mismatch`, `unsupported`, and `absent` are non-ready. The response contains no rule bodies or paths.
+
+CLI installs serialize cooperating writers with `.ags/routing-sync.lock` and bump a durable `.ags/routing-epoch` counter when an install starts and finishes; status returns `stale` while the marker exists, and `install-epoch-changed` when the counter moves during validation — including an install that starts and finishes without replacing the candidate. The lock is not automatically reclaimed: after confirming no ordinary `ags sync` or skill-selection apply process is running, remove a stale marker and rerun ordinary `ags sync`. Manifest validation rejects pre-existing symlinked project paths, checks the leaf type before opening so a FIFO cannot block the reader, and opens files with no-follow where supported. Node path checks cannot prevent an active local process from swapping a parent path between validation and filesystem use; this shadow does not claim portable race immunity.
+
+The manifest is atomically replaced only after successful install/index finalization. An interrupted install is non-ready until recovery; a prior complete candidate remains usable only when it still validates. The read-only status call claims no managed-host capability or deployment readiness.
 
 ### Consultation is not enforcement
 
@@ -105,11 +116,11 @@ The package ships **three stdio-only MCP tools plus a retrospective subcommand**
   refuses with a version message, and a pre-release build can be tested with `AGS_MCP_PACKAGE_SPEC=file:/absolute/path/agent-skills-standard-mcp-<version>.tgz` (a `file:` prefix is required; a bare path is run as a command by `npx`).
   The package declares an `exports` map (`"."`, `"./session-journal-cli"`, `"./package.json"`, `"./README.md"`,
   `"./SESSION_REPORT.md"`, and `"./dist/*"` retained so existing deep imports keep working).
-**None of it is in a published release**: no registry version ships these tools or this
-binary. Locally, the fresh build, the MCP suite, and a packed-tarball consumer smoke pass on
-macOS; redaction, git-arg, and environment rules were mutation-checked; an earlier `tsup --dts` attempt had failed against the installed TypeScript compiler API and
-that failure is kept as history, with the temporary compatibility dev dependency removed.
-**Host integration is still not claimed.**
+  **None of it is in a published release**: no registry version ships these tools or this
+  binary. Locally, the fresh build, the MCP suite, and a packed-tarball consumer smoke pass on
+  macOS; redaction, git-arg, and environment rules were mutation-checked; an earlier `tsup --dts` attempt had failed against the installed TypeScript compiler API and
+  that failure is kept as history, with the temporary compatibility dev dependency removed.
+  **Host integration is still not claimed.**
 
 Opt-in is a one-time human action; an agent can never do it (no terminal, no flag, no tool). `enable`
 requires an interactive terminal, prints the fixed consent text with the store root and the exact
@@ -264,6 +275,8 @@ The server supports two transport modes: **stdio** (default) and **sse** (HTTP).
 
 Used by most IDE-based agents. No extra configuration required. The agent manages the process lifecycle.
 
+Stdio mode builds one server instance before serving so a configuration or catalog error exits non-zero instead of appearing only as a failed request. Each subsequent connection still gets its own fresh server instance.
+
 ### HTTP Mode (SSE)
 
 To run the MCP as a standalone HTTP service (e.g., for GoClaw agents):
@@ -275,6 +288,8 @@ npx -y --prefer-offline agent-skills-standard-mcp@0.8.1
 ```
 
 HTTP mode is stateless. Each request uses a fresh MCP server and transport, so clients can initialize and then make subsequent tool calls without a server-side session.
+
+HTTP mode validates the `Host` header and, when a browser sends one, the `Origin` header. An `Origin` from a non-localhost hostname, or the literal `null`, is rejected with `403` to block DNS-rebinding and cross-site requests. Non-browser clients that omit `Origin` are unaffected.
 
 ### Usage Telemetry (Opt-In)
 
@@ -372,7 +387,7 @@ composite via nestjs/nestjs-transport        system-design/system-design-princip
 | `common-best-practices`          | Functions < 30 lines, guard clauses, intention-revealing names |
 | `common-api-design`              | Status codes, pagination, idempotency, OpenAPI conventions     |
 | `common-security-standards`      | Authn/authz, input sanitization, secret handling               |
-| `system-design-principles`      | Module boundaries, coupling rules                              |
+| `system-design-principles`       | Module boundaries, coupling rules                              |
 | `common-performance-engineering` | Async patterns, N+1 query checks                               |
 
 ### 5. The agent writes the code AND calls the audit before claiming done
@@ -401,15 +416,15 @@ Skills loaded: 11
 
 The agent reads `AGENTS.md` (maybe), walks the router (maybe), reads the matched `_INDEX.md` (maybe), and reads matched `SKILL.md` files (often skipped — especially in sub-agents that don't inherit `CLAUDE.md`). Result:
 
-|                                                                        | With MCP                      | Without MCP                           |
-| ---------------------------------------------------------------------- | ----------------------------- | ------------------------------------- |
-| `typescript-language` rules                                            | ✅ Loaded                     | ⚠️ Sometimes                          |
-| `nestjs-*` framework rules                                             | ✅ All 5 loaded               | ⚠️ One or two if lucky                |
-| `common-best-practices` (function size, naming, guard clauses)         | ✅ Loaded via composite       | ❌ Almost never                       |
-| `common-api-design` (status codes, pagination)                         | ✅ Loaded via composite       | ❌ Almost never                       |
-| `common-security-standards` (input validation, auth)                   | ✅ Loaded via composite       | ❌ Almost never                       |
-| Session-local record of standards body returns                        | ✅ `audit_session_compliance` | ❌ No MCP consultation record         |
-| Sub-agent standards delivery                                         | Each child must load its own standards | Depends on the host's context setup |
+|                                                                | With MCP                               | Without MCP                         |
+| -------------------------------------------------------------- | -------------------------------------- | ----------------------------------- |
+| `typescript-language` rules                                    | ✅ Loaded                              | ⚠️ Sometimes                        |
+| `nestjs-*` framework rules                                     | ✅ All 5 loaded                        | ⚠️ One or two if lucky              |
+| `common-best-practices` (function size, naming, guard clauses) | ✅ Loaded via composite                | ❌ Almost never                     |
+| `common-api-design` (status codes, pagination)                 | ✅ Loaded via composite                | ❌ Almost never                     |
+| `common-security-standards` (input validation, auth)           | ✅ Loaded via composite                | ❌ Almost never                     |
+| Session-local record of standards body returns                 | ✅ `audit_session_compliance`          | ❌ No MCP consultation record       |
+| Sub-agent standards delivery                                   | Each child must load its own standards | Depends on the host's context setup |
 
 The MCP makes applicable standards available through explicit lookups. Whether a runtime invokes those lookups, delivers full bodies, and follows them requires separate host and behavioral evidence.
 

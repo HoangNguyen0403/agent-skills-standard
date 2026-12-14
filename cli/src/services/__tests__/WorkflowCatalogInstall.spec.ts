@@ -126,7 +126,11 @@ describe('WorkflowCatalogInstall', () => {
     workflows: CollectedSkill[],
     acquisition: WorkflowAcquisition,
   ) {
-    await syncService.beginInstall(config, { dryRun: false, force: [] });
+    await syncService.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await syncService.writeWorkflows(workflows, config);
     return syncService.completeInstall(config, {
       skills: [],
@@ -202,7 +206,11 @@ describe('WorkflowCatalogInstall', () => {
       const skill = repoDecisionDisciplineSkill();
       const workflows = [workflowFixture('brainstorm', repoWorkflow('brainstorm'))];
 
-      await syncService.beginInstall(config, { dryRun: false, force: [] });
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: tempDir,
+      });
       await syncService.writeSkills([skill], config);
       await syncService.writeWorkflows(workflows, config);
       await syncService.completeInstall(config, {

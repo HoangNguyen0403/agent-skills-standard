@@ -1,5 +1,6 @@
 import fs from 'fs-extra';
 import path from 'path';
+import { ensureAgsGitignore } from './agsGitignore';
 import { assertNoSymlinksUnderRoot } from './safePath';
 export interface BackupManifest {
   id: string;
@@ -93,17 +94,7 @@ export class BackupService {
     const agsDir = path.join(rootDir, '.ags');
     await assertNoSymlinksUnderRoot(rootDir, agsDir);
     await fs.ensureDir(agsDir);
-    const gitignorePath = path.join(agsDir, '.gitignore');
-    await assertNoSymlinksUnderRoot(rootDir, gitignorePath);
-    const defaultGitignore = 'backups/\npolicy-candidates.json\n';
-    if (!(await fs.pathExists(gitignorePath))) {
-      await fs.writeFile(gitignorePath, defaultGitignore, 'utf8');
-    } else {
-      const existing = await fs.readFile(gitignorePath, 'utf8');
-      if (existing === '*\n') {
-        await fs.writeFile(gitignorePath, defaultGitignore, 'utf8');
-      }
-    }
+    await ensureAgsGitignore(rootDir);
 
     const backupsDir = path.join(agsDir, 'backups');
     await assertNoSymlinksUnderRoot(rootDir, backupsDir);

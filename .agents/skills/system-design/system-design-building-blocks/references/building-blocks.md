@@ -33,13 +33,23 @@ The same arithmetic constrains downstream, in matching units. `autoscaled caller
 | --- | --- | --- | --- |
 | Cache-aside | App checks cache, on miss loads store and populates | App writes store, invalidates key | Default for read-heavy, tolerant reads |
 | Read-through | Cache loads from store on miss | Same as cache-aside | Uniform access via a cache library/proxy |
-| Write-through | Read from cache | Write cache and store synchronously | Read-after-write must be exact |
+| Write-through | Read from cache | Write cache and store synchronously | Warm the cache on write; no cross-instance exactness |
 | Write-behind | Read from cache | Write cache, flush to store async | Write-heavy, loss window acceptable |
 | Refresh-ahead | Cache refreshes hot keys before TTL | Unchanged | Predictable hot keys, latency-critical |
 
-Invalidation options, in order of preference: TTL expiry (simplest, bounded staleness), explicit
-delete on write (exact, needs full write coverage), versioned keys (no delete needed, costs memory),
+Invalidation options, in order of preference: TTL expiry (simplest, caps entry age; data
+staleness also depends on fill-source freshness), explicit delete on write (fresh only if every
+write path invalidates, needs full coverage), versioned keys (no delete needed, costs memory),
 event-driven invalidation (works across services, adds a dependency).
+
+### Read-After-Write Visibility
+
+Write-through fills the cache on the write path; it does not prove the next read is fresh.
+- **Scope the guarantee**: "read my write" is a caller/session visibility promise for a stated window, not a promise to every reader.
+- **Enforce it** with an authoritative committed read (primary, or a session-pinned read-your-writes route) or a version/consistency fence: capture the committed version after the write, then accept a replica or cache entry only if its version is at or above that commit; otherwise route to the authority.
+- **Entry age is not data age**: TTL caps how long an entry lives and invalidation removes existing copies; neither bounds data staleness. A refill from a lagging replica re-caches stale data, and a missed or partial invalidation leaves old copies. Bound the refill source's freshness or verify a version at fill, and compose the end-to-end bound across cache layers from each layer's source lag plus entry age.
+- **When freshness is unavailable** — lagging replica, stale local copy, unreachable authority — return an explicit safe error or retry within the deadline. Never present an older version as the committed write.
+- **Contrast**: instance A commits and write-throughs; instance B keeps an older local copy and its replica lags. A's next read routed to B returns stale data unless A's read is pinned to the authority or fenced by the commit version; write-through changed nothing for B.
 
 Failure modes to design against:
 - **Stampede**: many misses on one hot key at expiry. Use request coalescing and, for predictable hot keys, refresh-ahead; size the burst against origin concurrency bounds in [Miss-Path Protection](#miss-path-protection). TTL jitter alone does not coalesce misses for one expired key.
@@ -51,7 +61,7 @@ Failure modes to design against:
 
 - Size an expiry burst before choosing machinery: `concurrent fills ≈ key request rate × fill latency`; state both units and compare the result with origin concurrency headroom.
 - Coalesce in-process for one fill per instance. Use a cross-instance lease with bounded expiry and version fencing only when the per-instance fill demand across instances exceeds origin headroom.
-- Serve stale only within the declared freshness bound. Use refresh-ahead for predictable hot keys; use TTL jitter only for correlated expiry.
+- Serve stale only within the declared data-staleness bound, which includes the fill source's lag and every cache layer, not just this entry's age. Use refresh-ahead for predictable hot keys; use TTL jitter only for correlated expiry.
 - Bound waiters by count and deadline, and declare overflow behavior (for example, serve eligible stale data or fail fast). Set the fill timeout shorter than the waiter deadline.
 - On owner error, use at most a short negative TTL and cap retries. A late fill must publish only if its version is still current; it must not overwrite newer data.
 - Cold start and flush miss across many keys at once; cap origin concurrency globally.

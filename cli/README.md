@@ -5,8 +5,6 @@
 
 **Sync 242 AI coding standards to any project in one command.** Works with Cursor, Claude Code, GitHub Copilot, Gemini, Windsurf, Trae, Kiro, and Roo.
 
-**Current release:** `v2.7.0` — `ags sync` manifest-check fix for repo-root LICENSE/NOTICE; skill validator accepts package directories under `scripts/`; SkillSpector security scanning, pull request evaluation gates, and verified release tags.
-
 ```bash
 npx agent-skills-standard@latest init   # detect your stack
 npx agent-skills-standard@latest sync   # install skills
@@ -21,9 +19,9 @@ npx agent-skills-standard@latest sync   # install skills
 ### Release and PATH Notes
 
 - **Published version:** Read it from the [npm package page](https://www.npmjs.com/package/agent-skills-standard) badge or your installed binary (`ags --version`). That is the version consumers get from `@latest`.
-- **Source target:** This checkout's CLI manifest (`cli/package.json`) is at `2.7.8` (see [CHANGELOG.md](../CHANGELOG.md)). A source version is a development target, not evidence that the same build is published to npm.
+- **Source target:** `2.8.2` (see [package.json](package.json)). This patch makes `ags sync` honor hand-edited `.skillsrc` filters without deleting the lockfile or changing the pinned ref. The source version is not a publication claim.
 - If `ags -V` still shows an older version after reinstalling, verify your shell's PATH order (e.g. `~/Library/pnpm` before `~/Library/pnpm/bin`), run `hash -r`, and verify with `ags -V` again.
-- **`ags skills` command availability:** `ags skills` exists in source (`cli-v2.7.0`+; `2.7.8` in this checkout) and is **not** available in every published release. The published `agent-skills-standard@2.6.6` package (installed from `@latest` during the 2026-11-03 verification) exposes `init`, `sync`, `verify`, and other commands, but no `skills` subcommand. Run `ags --help` against your installed build before relying on this step; if it is absent, edit `.skillsrc` directly.
+- **`ags skills` command availability:** Run `ags --help` to check whether your installed build supports `ags skills`. If it does not, edit `.skillsrc` directly.
 
 ---
 
@@ -42,6 +40,12 @@ npx agent-skills-standard sync
 ```
 
 The result: your AI agent reads `AGENTS.md`, follows the router to the right category, and loads only the skills that match what you're editing.
+
+## Editor installation checks
+
+`cli/src/commands/__tests__/SyncCommandEditorLayout.spec.ts` runs a real `ags sync` in an isolated temporary project for every provider in `cli/src/capabilities/agentCapabilities.ts`: Cursor, Trae, Claude Code, GitHub Copilot, Antigravity, Codex, OpenCode, Gemini, Roo Code, Windsurf, and Kiro. It checks installed skill bodies (including Kiro's flattened layout), category indexes for nested layouts, workflow/specialist outputs, and the MCP `load_skills_for_files` result. It does not cover rule/bridge files, hook files, or live editor discovery.
+
+These are **installation checks only**. They prove what `ags sync` writes and what the MCP scanner reads; they do not launch an editor or verify live editor discovery. Kiro's flattened skill-body checks pass. The expected-failing checks are Kiro MCP lookup (flattened packaging plus dropped `metadata.triggers`), the Copilot/OpenCode MCP discovery gaps, and copying nested category indexes between mixed-layout agents.
 
 ---
 
@@ -73,6 +77,14 @@ The result: your AI agent reads `AGENTS.md`, follows the router to the right cat
 - `--dry-run --json`: Emit the full install plan as machine-readable JSON (`schema_version: 1, kind: 'sync.plan'`).
 - `--force <paths...>`: Overwrite specified user-edited files with upstream versions (a backup is created first).
 - **Automatic Backups**: Destructive changes (pruning or forced overwrites) automatically snapshot previous files into `.ags/backups/<timestamp>/` (retaining the 3 most recent backups).
+
+#### Routing lock recovery
+
+Sync and skill-selection apply serialize cooperating writers through `.ags/routing-sync.lock`. A second writer is refused with the holder's pid and start time, plus whether that pid is still running on this host.
+
+- `Ctrl-C` (`SIGINT`) or `SIGTERM` releases the lock before the process exits; the lock and install epoch are also released on normal completion or failure.
+- After a forced kill (`SIGKILL`), power loss, or CI cancellation that skips cleanup, confirm that no `ags sync` or skill-selection apply process is running, then delete the stale `.ags/routing-sync.lock` and rerun `ags sync`. The CLI never deletes a lock automatically.
+- `.ags/routing-manifest.json`, `.ags/routing-epoch`, and their temporary files are ignored through `.ags/.gitignore`; `.ags/backups/` remains ignored too.
 
 > [!WARNING]
 > **First-use check, observed 2026-11-03:** `@latest` resolved to published `2.6.6`. An isolated global install and `ags init` (Next.js/Codex template, MCP disabled) succeeded, but the follow-up `ags sync` was rejected because the configured category refs `common-v2.9.3` and `quality-engineering-v1.6.2` were unavailable; no native agent assets or `.skills-lock.json` were installed, and the CLI exit code was not captured. Separately, the `specialists` ref `v1.5.2` was unavailable, and native export completeness is unverified. This is a dated record of that attempt, not a forecast for other releases: check `ags --version` on your install, and use [GitHub Issues](https://github.com/HoangNguyen0403/agent-skills-standard/issues) if sync fails.
@@ -152,6 +164,8 @@ ags hooks uninstall              # Deregister the hook (keeps the script file)
 ## Configuration
 
 The `.skillsrc` file controls everything:
+
+Edit a category's `include` or `exclude`, then run `ags sync`. Keep the lockfile and the pinned ref; the skill must exist at that ref. Sync preserves exclusions by default. Set `skills_mode: auto` if you want dependency detection to re-enable excluded skills, or `skills_mode: explicit` to disable automatic category discovery as well.
 
 ```yaml
 registry: https://github.com/HoangNguyen0403/agent-skills-standard

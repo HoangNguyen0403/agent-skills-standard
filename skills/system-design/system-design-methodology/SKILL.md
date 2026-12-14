@@ -4,6 +4,8 @@ description: "Facilitate system design by classifying mode, depth, and surface i
 metadata:
   triggers:
     keywords:
+      - backend fundamentals
+      - backend engineering
       - system design
       - design a system
       - design session
@@ -28,6 +30,13 @@ Classify work mode, depth, and system surface independently. Load only the relev
 - State mode (new design | review existing | interview practice), depth (quick | full), and surface (backend | mobile/client | SDK/library | full stack). A mixed system may name multiple surfaces.
 - Quick sketches use explicit assumptions and skip confirmation gates; full sessions follow the per-phase exit predicates in the [four-phase process](references/four-phase-process.md) and confirm consequential decisions. Escalate quick to full for hard constraints or irreversible choices; an unresolved material decision prevents a readiness claim.
 - Interview practice follows [interview coaching](../system-design-interview-coaching/SKILL.md); production review/design follows this process.
+
+## Discovery Lane - Backend Fundamentals
+
+- For learning/orientation requests ("backend fundamentals", "backend engineering"), return the compact request-path map from [backend fundamentals](references/backend-fundamentals.md) and stop; do not run the phases, intake gates, product scoping, or default skill fan-out.
+- Stand-alone default: ingress/edge -> protocol/HTTP -> runtime/middleware -> handler/service -> data or dependency -> response; for async work, name queue/worker, acknowledgment, and backpressure. If this reference cannot be read, answer from this path and name the owner to load; do not invent missing detail.
+- Route each actual constraint to its owner instead of expanding it here: protocol/HTTP -> `common-api-design`; runtime request path -> `common-debugging` for one-request diagnosis and `common-observability` for instrumentation; transactions and query work -> `database-transactions` and `database-query-performance`; caching/messaging -> `system-design-building-blocks`; wire evolution -> `common-api-design` and `system-design-integration-patterns`; defensive trust boundaries -> `common-security-standards` and `common-owasp`.
+- The reference is demand-loaded; this body does not contain its bytes or install category guides.
 
 ## Phase 1 - Intake
 

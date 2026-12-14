@@ -1,8 +1,9 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import pkg from "../package.json";
 import { ResolvedConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
+import { createNativeSkillsExtension } from "./skills/native-skills";
 import { loadPolicyView } from "./services/PolicyIndex";
 import { SkillIndex } from "./services/SkillIndex";
 import {
@@ -42,6 +43,8 @@ import {
   ToolResult,
   verifyEvalRunTool,
   verifyEvalRunSchema,
+  getRoutingStatusSchema,
+  getRoutingStatusTool,
 } from "./tools";
 
 interface ToolDef {
@@ -50,6 +53,43 @@ interface ToolDef {
   description: string;
   inputSchema: z.ZodObject<any>;
   handler: (args: Record<string, unknown>) => Promise<ToolResult>;
+}
+
+/**
+ * JSON Schema dialect of every advertised tool `inputSchema`. 0.9.x (SDK 1.x)
+ * published draft-07; SDK 2.x hard-codes draft-2020-12 for every Standard
+ * Schema conversion. Hosts that validate tool schemas with draft-07-only
+ * validators need the older dialect back.
+ */
+const TOOL_JSON_SCHEMA_TARGET = "draft-07";
+
+type JsonSchemaOptions = Parameters<
+  z.ZodType["~standard"]["jsonSchema"]["input"]
+>[0];
+
+/**
+ * Keeps zod's Standard Schema `validate` and parsing untouched and overrides
+ * only the JSON Schema converter, forcing draft-07 whatever target the SDK
+ * requests. Uses zod's own converter rather than `z.toJSONSchema` so the
+ * emitted dialect details (e.g. omitting `additionalProperties` for
+ * non-strict objects) match the 0.9.x wire contract.
+ */
+function withDraft07JsonSchema<T extends z.ZodType>(schema: T): T {
+  const standard = schema["~standard"];
+  const converter = standard.jsonSchema;
+  const wrapped = Object.create(schema) as T;
+  Object.defineProperty(wrapped, "~standard", {
+    value: {
+      ...standard,
+      jsonSchema: {
+        input: (options: JsonSchemaOptions) =>
+          converter.input({ ...options, target: TOOL_JSON_SCHEMA_TARGET }),
+        output: (options: JsonSchemaOptions) =>
+          converter.output({ ...options, target: TOOL_JSON_SCHEMA_TARGET }),
+      },
+    },
+  });
+  return wrapped;
 }
 
 /**
@@ -63,7 +103,7 @@ function register(server: McpServer, tool: ToolDef): void {
     {
       title: tool.title,
       description: tool.description,
-      inputSchema: tool.inputSchema,
+      inputSchema: withDraft07JsonSchema(tool.inputSchema),
     },
     tool.handler,
   );
@@ -428,6 +468,18 @@ export async function buildServer(
     handler: () => getEvalReport({}, ctx),
   });
 
+  register(server, {
+    name: "get_routing_status",
+    title: "Get routing manifest status",
+    description: `Read-only validation of the project's inactive shadow routing manifest.
+
+Returns supported schema versions, project identity, generation and one state: absent, unsupported, invalid, stale, mismatch or valid.
+It validates routing-relevant .skillsrc fields, installed rule bodies and generated category-index bytes.
+It never returns rule bodies or filesystem paths and does not activate routing.`,
+    inputSchema: getRoutingStatusSchema,
+    handler: (args) => getRoutingStatusTool(args as Record<string, never>, ctx),
+  });
+
   if (transport === "stdio") {
     register(server, {
       name: "record_decision",
@@ -496,6 +548,10 @@ export async function buildServer(
         ),
     });
   }
+
+  // Native workflow discovery is attach-only: the extension reads canonical
+  // workflow files lazily on each request and never widens the tool surface.
+  createNativeSkillsExtension(config.projectRoot).attach(server);
 
   return server;
 }

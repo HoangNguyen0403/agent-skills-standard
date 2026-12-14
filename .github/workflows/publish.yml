@@ -176,7 +176,7 @@ jobs:
           path: mcp/prebuilds
       - uses: actions/setup-node@v7
         with:
-          node-version: '20.x'
+          node-version: '22.x'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install pnpm

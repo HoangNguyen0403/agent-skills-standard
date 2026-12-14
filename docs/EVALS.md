@@ -247,8 +247,10 @@ persists into the manifest, `results.json`, and any run composed or pruned from 
 
 Each worker invocation runs `codex exec --json` in addition to `--output-last-message`. The answer
 is always read from the `--output-last-message` file, byte-identical to before; `--json` only adds
-a JSONL event stream on stdout that is parsed for `token_count` events (`info.total_token_usage`).
-Parsing is tolerant by construction: an empty stream, a stream with no `token_count` event, or a
+a JSONL event stream on stdout that is parsed for legacy `token_count` events
+(`info.total_token_usage`) and Codex 0.167 `turn.completed` usage events. Codex 0.167 emits one
+cumulative snapshot per exec; summing every `turn.completed` event keeps newer per-turn streams
+supported. Parsing is tolerant by construction: an empty stream, a stream with no usage event, or a
 line that fails to parse all resolve to `usage: null` for that lane. A missing usage number is
 never estimated or guessed and never fails the run — it is counted under `lanesUnmetered` and
 surfaced as "unavailable," per the `common-sdlc-metrics` report-unavailable rule.

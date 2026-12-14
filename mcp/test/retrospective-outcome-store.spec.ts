@@ -34,6 +34,7 @@ import {
   recordOutcomeSchema as toolOutcomeSchema,
 } from "../src/tools/outcome";
 import type { ToolContext } from "../src/tools";
+import { expectRegisteredSchemaContract } from "./fixtures/schema-contract";
 
 const CHECK = "11111111-1111-4111-8111-111111111111";
 const ATTEMPT_1 = "22222222-2222-4222-8222-222222222222";
@@ -568,7 +569,9 @@ describe("record_outcome producer and store", () => {
     });
     expect(before.storeHealth).toEqual({ corruptLines: 0 });
 
-    const validLine = (await fs.readFile(outcomeStoreFile(harness.storeRoot), "utf8")).trimEnd();
+    const validLine = (
+      await fs.readFile(outcomeStoreFile(harness.storeRoot), "utf8")
+    ).trimEnd();
     await fs.appendFile(
       outcomeStoreFile(harness.storeRoot),
       `not-json\n${validLine}${" ".repeat(4097)}\n`,
@@ -654,7 +657,8 @@ describe("record_outcome producer and store", () => {
     const result = await recordOutcome(validArgs(), ctx, {
       afterConsentRead: async () => {
         const current = await readConsent(harness.consentPath);
-        if (current.state !== "enabled") throw new Error("fixture consent missing");
+        if (current.state !== "enabled")
+          throw new Error("fixture consent missing");
         await writeConsent(
           {
             ...current.record,
@@ -764,7 +768,12 @@ describe("record_outcome tool registration", () => {
     const tool = tools["record_outcome"];
     expect(tool).toBeDefined();
     expect(tool.description).toBe(RECORD_OUTCOME_DESCRIPTION);
-    expect(tool.inputSchema).toBe(toolOutcomeSchema);
+    await expectRegisteredSchemaContract(
+      tool.inputSchema,
+      toolOutcomeSchema,
+      { valid: validArgs(), invalid: { ...validArgs(), extra: "rejected" } },
+      "record_outcome",
+    );
     expect(tool.description).toContain("not proof");
 
     const result = await tool.handler(validArgs());
