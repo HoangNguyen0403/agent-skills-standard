@@ -2,7 +2,15 @@ import { execFileSync } from "node:child_process";
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { fileURLToPath } from "node:url";
 import { SkillIndex } from "../src/services/SkillIndex";
 import { loadNativeIngress } from "../src/retrospective/native-ingress";
@@ -227,6 +235,122 @@ describe("SkillIndex", () => {
     expect(() => freshIndex.listCategories()).toThrow(
       "SkillIndex.load() must be called before querying.",
     );
+  });
+});
+
+describe("SkillIndex — multi-dot file routing", () => {
+  let root: string;
+  let index: SkillIndex;
+
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-mcp-multidot-"));
+    const skills = path.join(root, "skills");
+    await fs.ensureDir(skills);
+    await fs.writeJson(path.join(skills, "metadata.json"), {
+      file_routing: {
+        // Real metadata.json stores a documentation string here; the fixture
+        // stores a route so a leaked `_comment` key is visible to the test.
+        _comment: ["docs"],
+        ts: ["typescript", "nestjs"],
+        tsx: ["react"],
+        "entity.ts": ["database"],
+        "spec.ts": ["common"],
+        "spec.tsx": ["react-testing"],
+        "_test.go": ["golang"],
+      },
+      broad_globs: ["**/*.ts", "**/*.tsx"],
+      base_language_skills: {
+        typescript: "typescript-language",
+        react: "react-language",
+      },
+    });
+    await writeSkill(skills, "typescript", "typescript-language", {
+      triggers: { files: ["**/*.ts"], keywords: [] },
+    });
+    await writeSkill(skills, "nestjs", "nestjs-testing", {
+      triggers: { files: ["**/*.spec.ts"], keywords: [] },
+    });
+    await writeSkill(skills, "react", "react-language", {
+      triggers: { files: ["**/*.tsx"], keywords: [] },
+    });
+    await writeSkill(skills, "database", "database-entity", {
+      triggers: { files: ["**/*.entity.ts"], keywords: [] },
+    });
+    await writeSkill(skills, "database", "database-entity-exact", {
+      triggers: { files: ["entity.ts"], keywords: [] },
+    });
+    await writeSkill(skills, "common", "common-tdd", {
+      triggers: { files: ["**/*.spec.ts"], keywords: [] },
+    });
+    await writeSkill(skills, "react-testing", "react-testing-rtl", {
+      triggers: { files: ["**/*.spec.tsx"], keywords: [] },
+    });
+    await writeSkill(skills, "golang", "golang-testing", {
+      triggers: { files: ["**/*_test.go"], keywords: [] },
+    });
+    await writeSkill(skills, "docs", "docs-catchall", {
+      triggers: { files: ["**/*"], keywords: [] },
+    });
+    index = new SkillIndex(skills, path.join(skills, "metadata.json"));
+    await index.load();
+  });
+
+  afterAll(async () => {
+    await fs.remove(root);
+  });
+
+  const ids = (file: string): string[] =>
+    index
+      .matchFiles([file])
+      .map((match) => match.skill.id)
+      .sort();
+
+  it("adds the bare-extension categories after the multi-dot route", () => {
+    expect(ids("src/User.entity.ts")).toEqual([
+      "database-entity",
+      "typescript-language",
+    ]);
+  });
+
+  it("keeps framework guidance for compound spec files", () => {
+    expect(ids("src/users.service.spec.ts")).toEqual([
+      "common-tdd",
+      "nestjs-testing",
+      "typescript-language",
+    ]);
+  });
+
+  it("prefers the longest matching multi-dot key", () => {
+    expect(ids("src/user.spec.tsx")).toEqual([
+      "react-language",
+      "react-testing-rtl",
+    ]);
+  });
+
+  it("matches a file whose exact name is a routing key", () => {
+    expect(ids("entity.ts")).toEqual([
+      "database-entity-exact",
+      "typescript-language",
+    ]);
+  });
+
+  it("normalizes Windows separators before routing", () => {
+    expect(ids("src\\User.entity.ts")).toEqual([
+      "database-entity",
+      "typescript-language",
+    ]);
+  });
+
+  it("ignores the _comment documentation key", () => {
+    expect(ids("readme._comment")).toEqual([]);
+  });
+
+  it("falls back to the bare extension when no multi-dot key matches", () => {
+    expect(ids("src/user.ts")).toEqual(["typescript-language"]);
+  });
+
+  it("matches underscore-prefixed keys as suffixes like the CLI router", () => {
+    expect(ids("internal/order_test.go")).toEqual(["golang-testing"]);
   });
 });
 
