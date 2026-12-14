@@ -2453,6 +2453,69 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       });
     });
 
+    it('removes stale router rows when the project becomes Kiro-only', async () => {
+      await installFixture(['typescript'], [Agent.Claude]);
+      const routerPath = path.join(tempDir, 'AGENTS.md');
+      expect(await fs.readFile(routerPath, 'utf8')).toContain(
+        '<SKILLS>/typescript/_INDEX.md',
+      );
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.agents = ['kiro'];
+      await fs.writeFile(configPath, yaml.dump(config));
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await fs.readFile(routerPath, 'utf8')).not.toContain(
+        '/typescript/_INDEX.md',
+      );
+    });
+
+    it('uses the user agent order to pick the nested index base', async () => {
+      await installFixture(['typescript'], [Agent.Cursor, Agent.Claude]);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.cursor/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(true);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/typescript/_INDEX.md'),
+        ),
+      ).toBe(true);
+
+      const index = await fs.readFile(
+        path.join(tempDir, '.cursor/skills/typescript/_INDEX.md'),
+        'utf8',
+      );
+      expect(index).toContain('typescript-language');
+    });
+
+    it('stays silent about an unowned Kiro index in an unconfigured folder', async () => {
+      await installFixture(['typescript'], [Agent.Claude]);
+      const strayPath = path.join(tempDir, '.kiro/skills/unknown/_INDEX.md');
+      await fs.outputFile(strayPath, '# stray\n');
+      const configPath = path.join(tempDir, '.skillsrc');
+      const config = yaml.load(await fs.readFile(configPath, 'utf8')) as Record<
+        string,
+        any
+      >;
+      config.agents = ['claude', 'kiro'];
+      await fs.writeFile(configPath, yaml.dump(config));
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await fs.pathExists(strayPath)).toBe(true);
+      expect(
+        log.mock.calls.some((args) =>
+          String(args[0]).match(/Keeping .*unknown\/_INDEX\.md/i),
+        ),
+      ).toBe(false);
+      log.mockRestore();
+    });
+
     it('leaves single-agent index bytes unchanged across runs', async () => {
       await installFixture(['typescript']);
       const indexPath = path.join(
@@ -2559,9 +2622,19 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(await fs.pathExists(stalePath)).toBe(true);
       expect(
         log.mock.calls.some((args) =>
-          String(args[0]).match(/Keeping .*typescript\/_INDEX\.md.*edited/i),
+          String(args[0]).match(/typescript\/_INDEX\.md.*edited/i),
         ),
       ).toBe(true);
+      // The stale entry is dropped from the lock, so the shadow candidate no
+      // longer tries to bind bytes this run did not write.
+      const afterLock = await fs.readJson(lockPath);
+      expect(
+        afterLock.entries['.kiro/skills/typescript/_INDEX.md'],
+      ).toBeUndefined();
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-manifest.json')),
+      ).toBe(true);
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
       log.mockRestore();
     });
 

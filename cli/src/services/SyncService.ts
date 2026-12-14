@@ -717,7 +717,7 @@ export class SyncService {
     // Flat-layout agents keep no category folders, so any index below one is
     // stale output. Detect before finalize so the prune loop can remove only
     // entries the lock proves owned and unedited.
-    await this.collectStaleFlatIndexes(resolvedAgents);
+    await this.collectStaleFlatIndexes(resolvedAgents, configured);
     const { plan, entries } = await this.ownership.finalize((_rel, e) => {
       if (!pruneEnabled) return false;
       // In a skill-only apply, workflow/specialist installations belong to
@@ -1663,11 +1663,11 @@ export class SyncService {
     }
     // Index content and router rows reference `<category>/<skill>/SKILL.md`,
     // which only exists in a nested layout. A flat-layout agent (Kiro) would
-    // produce paths that do not resolve there, so generation always uses a
-    // nested agent, never the first entry.
-    const indexAgentDef = SUPPORTED_AGENTS.find(
-      (agent) => agents.includes(agent.id) && !isFlatSkillLayout(agent.id),
-    );
+    // produce paths that do not resolve there, so generation uses the first
+    // nested agent in the user's configured order.
+    const indexAgentDef = agents
+      .map((id) => SUPPORTED_AGENTS.find((agent) => agent.id === id))
+      .find((agent) => agent && !isFlatSkillLayout(agent.id));
 
     this.routingIndicesReady = false;
     this.routingIndicesMatch = false;
@@ -1828,7 +1828,30 @@ export class SyncService {
           )
         : null;
       if (!routerIndex) {
-        // Flat-only target sets have no nested skills tree for router rows.
+        // Flat-only target sets have no nested skills tree, so stale router
+        // rows from a previous nested agent would point at pruned indexes.
+        if (this.dryRun) {
+          console.log(
+            pc.gray('  (dry-run) would remove the AGENTS.md router index'),
+          );
+        } else {
+          const cleared = await MarkdownUtils.injectIndex(
+            process.cwd(),
+            ['AGENTS.md'],
+            '',
+          );
+          const serverDir = path.join(process.cwd(), 'server');
+          if (await fs.pathExists(serverDir)) {
+            await MarkdownUtils.injectIndex(serverDir, ['AGENTS.md'], '');
+          }
+          if (cleared.length > 0) {
+            console.log(
+              pc.green(
+                '  ✅ AGENTS.md router index removed: no nested-layout agent is targeted.',
+              ),
+            );
+          }
+        }
       } else if (this.dryRun) {
         console.log(pc.gray('  (dry-run) would update AGENTS.md router index'));
       } else {
@@ -1884,19 +1907,29 @@ export class SyncService {
 
   /**
    * Removes stale category indexes under a flat-layout agent only when the
-   * ownership lock proves AGS wrote the bytes and the user has not edited
-   * them; everything else is kept and reported.
+   * ownership lock proves AGS wrote the bytes; an edited file is kept as a
+   * keptOrphan and its lock entry dropped, and an unowned file is only
+   * reported for configured categories.
    */
-  private async collectStaleFlatIndexes(agents: Agent[]): Promise<void> {
+  private async collectStaleFlatIndexes(
+    agents: Agent[],
+    configured: Set<string>,
+  ): Promise<void> {
     for (const agentId of agents) {
       if (!isFlatSkillLayout(agentId)) continue;
       const def = SUPPORTED_AGENTS.find((a) => a.id === agentId);
       if (!def) continue;
-      await this.collectStaleFlatIndexesIn(path.join(process.cwd(), def.path));
+      await this.collectStaleFlatIndexesIn(
+        path.join(process.cwd(), def.path),
+        configured,
+      );
     }
   }
 
-  private async collectStaleFlatIndexesIn(agentBase: string): Promise<void> {
+  private async collectStaleFlatIndexesIn(
+    agentBase: string,
+    configured: Set<string>,
+  ): Promise<void> {
     if (!(await fs.pathExists(agentBase))) return;
     for (const category of await fs.readdir(agentBase)) {
       if (category.startsWith('.') || category === '_INDEX.md') continue;
@@ -1905,24 +1938,28 @@ export class SyncService {
       const rel = toPosixRel(process.cwd(), absPath);
       const entry = this.previousLock?.entries[rel];
       if (entry?.owner !== 'index') {
-        console.log(
-          pc.yellow(
-            `  ⚠️  Keeping ${rel}: it is not owned by ags (not in the lockfile).`,
-          ),
-        );
+        if (configured.has(category)) {
+          console.log(
+            pc.yellow(
+              `  ⚠️  Keeping ${rel}: it is not owned by ags (not in the lockfile).`,
+            ),
+          );
+        }
         continue;
       }
+      // Let finalize's own hash check decide: an edited file is kept as a
+      // keptOrphan and its lock entry is dropped, so the shadow candidate no
+      // longer references bytes this run did not write.
       let edited: boolean;
       try {
         edited = sha256(await fs.readFile(absPath)) !== entry.sha256;
       } catch {
         edited = true;
       }
-      if (edited) {
+      if (edited && configured.has(category)) {
         console.log(
           pc.yellow(`  ⚠️  Keeping ${rel}: it was edited since ags wrote it.`),
         );
-        continue;
       }
       this.pruneUnsupportedIndices.add(rel);
     }
