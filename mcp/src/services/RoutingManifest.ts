@@ -80,9 +80,9 @@ const AGENT_SKILLS_LAYOUT: Record<string, AgentSkillsLayout> = {
     flattenedBodies: false,
     requiresCategoryIndices: true,
   },
-  // Kiro installs flattened `<category>-<id>/SKILL.md` bodies. Legacy sync
-  // writes `.kiro/skills/<category>/_INDEX.md` only when Kiro is not the first
-  // target agent, so its index is allowed when present and never required.
+  // Kiro installs flattened `<category>-<id>/SKILL.md` bodies and never gets
+  // category-index files. Older installs may still own one, so an index under
+  // `.kiro/skills/<category>/` is allowed when present and never required.
   kiro: {
     skillsDir: ".kiro/skills",
     flattenedBodies: true,
