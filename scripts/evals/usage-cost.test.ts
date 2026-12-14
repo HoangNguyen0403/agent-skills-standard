@@ -79,6 +79,57 @@ test("parses cumulative token usage from a synthetic codex exec --json event str
   });
 });
 
+test("parses turn.completed usage from a real Codex 0.167 transcript", () => {
+  const jsonl = fs.readFileSync(
+    path.join(
+      process.cwd(),
+      "scripts",
+      "evals",
+      "__fixtures__",
+      "codex-0.167.0-turn-completed.jsonl",
+    ),
+    "utf8",
+  );
+  assert.deepEqual(parseUsageFromJsonl(jsonl, 4200), {
+    promptTokens: 19579,
+    completionTokens: 5,
+    cachedPromptTokens: 10240,
+    reasoningTokens: 0,
+    wallMs: 4200,
+  });
+});
+
+// Codex 0.167 emits one cumulative snapshot per exec; summing also tolerates
+// newer per-turn streams.
+test("tolerates multi-event turn.completed streams and ignores malformed usage", () => {
+  const jsonl = [
+    JSON.stringify({
+      type: "turn.completed",
+      usage: {
+        input_tokens: 10,
+        cached_input_tokens: 4,
+        output_tokens: 2,
+        reasoning_output_tokens: 1,
+      },
+    }),
+    JSON.stringify({
+      type: "turn.completed",
+      usage: { input_tokens: 5, output_tokens: 3 },
+    }),
+    JSON.stringify({
+      type: "turn.completed",
+      usage: { input_tokens: "lots", output_tokens: 1 },
+    }),
+  ].join("\n");
+  assert.deepEqual(parseUsageFromJsonl(jsonl, 10), {
+    promptTokens: 15,
+    completionTokens: 5,
+    cachedPromptTokens: 4,
+    reasoningTokens: 1,
+    wallMs: 10,
+  });
+});
+
 test("tolerantly fails open when the event stream is missing, empty, or malformed", () => {
   assert.equal(parseUsageFromJsonl("", 10), null);
   assert.equal(parseUsageFromJsonl("   \n  ", 10), null);

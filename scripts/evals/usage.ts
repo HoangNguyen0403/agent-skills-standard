@@ -17,26 +17,60 @@ import type {
   UsageTotals,
 } from "./types";
 
+interface RawUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+}
+
+function numericField(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function readUsage(raw: unknown): RawUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const totals = raw as Record<string, unknown>;
+  const inputTokens = numericField(totals.input_tokens);
+  const outputTokens = numericField(totals.output_tokens);
+  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens: numericField(totals.cached_input_tokens) ?? 0,
+    reasoningOutputTokens: numericField(totals.reasoning_output_tokens) ?? 0,
+  };
+}
+
+function addUsage(a: RawUsage, b: RawUsage): RawUsage {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    reasoningOutputTokens: a.reasoningOutputTokens + b.reasoningOutputTokens,
+  };
+}
+
 /**
- * Parse the cumulative token usage out of a `codex exec --json` JSONL event
- * stream. Tolerant by design: unparseable lines, missing fields, and streams
- * with no `token_count` event all return `null` rather than throwing or
- * guessing a value.
+ * Parse token usage out of a `codex exec --json` JSONL event stream.
+ *
+ * Supports two Codex transcript shapes:
+ * - legacy `{"msg":{"type":"token_count","info":{"total_token_usage":…}}}`,
+ *   where the last cumulative event wins; and
+ * - Codex 0.167+ `{"type":"turn.completed","usage":…}`, whose usage is one
+ *   cumulative snapshot per exec. Every `turn.completed` event is summed so
+ *   newer per-turn streams remain supported.
+ *
+ * Tolerant by design: unparseable lines, missing fields, and streams with no
+ * usage event all return `null` rather than throwing or guessing a value.
  */
 export function parseUsageFromJsonl(
   jsonl: string,
   wallMs: number,
 ): UsageSample | null {
   if (!jsonl || !jsonl.trim()) return null;
-  let last:
-    | {
-        inputTokens: number;
-        cachedInputTokens: number;
-        outputTokens: number;
-        reasoningOutputTokens: number;
-        totalTokens: number;
-      }
-    | undefined;
+  let cumulative: RawUsage | undefined;
+  let perTurn: RawUsage | undefined;
   for (const line of jsonl.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -46,39 +80,30 @@ export function parseUsageFromJsonl(
     } catch {
       continue;
     }
-    const msg = (parsed as { msg?: unknown } | null)?.msg as
-      { type?: unknown; info?: unknown } | undefined;
+    if (!parsed || typeof parsed !== "object") continue;
+    const event = parsed as {
+      type?: unknown;
+      usage?: unknown;
+      msg?: unknown;
+    };
+    if (event.type === "turn.completed") {
+      const usage = readUsage(event.usage);
+      if (usage) perTurn = perTurn ? addUsage(perTurn, usage) : usage;
+      continue;
+    }
+    const msg = event.msg as { type?: unknown; info?: unknown } | undefined;
     if (!msg || msg.type !== "token_count") continue;
     const info = msg.info as { total_token_usage?: unknown } | null | undefined;
-    const total = info?.total_token_usage as
-      Record<string, unknown> | undefined;
-    if (!total || typeof total !== "object") continue;
-    const inputTokens = total.input_tokens;
-    const outputTokens = total.output_tokens;
-    if (typeof inputTokens !== "number" || typeof outputTokens !== "number")
-      continue;
-    const cachedInputTokens = total.cached_input_tokens;
-    const reasoningOutputTokens = total.reasoning_output_tokens;
-    const totalTokens = total.total_tokens;
-    last = {
-      inputTokens,
-      cachedInputTokens:
-        typeof cachedInputTokens === "number" ? cachedInputTokens : 0,
-      outputTokens,
-      reasoningOutputTokens:
-        typeof reasoningOutputTokens === "number" ? reasoningOutputTokens : 0,
-      totalTokens:
-        typeof totalTokens === "number"
-          ? totalTokens
-          : inputTokens + outputTokens,
-    };
+    const total = readUsage(info?.total_token_usage);
+    if (total) cumulative = total;
   }
-  if (!last) return null;
+  const usage = cumulative ?? perTurn;
+  if (!usage) return null;
   return {
-    promptTokens: last.inputTokens,
-    completionTokens: last.outputTokens,
-    cachedPromptTokens: last.cachedInputTokens,
-    reasoningTokens: last.reasoningOutputTokens,
+    promptTokens: usage.inputTokens,
+    completionTokens: usage.outputTokens,
+    cachedPromptTokens: usage.cachedInputTokens,
+    reasoningTokens: usage.reasoningOutputTokens,
     wallMs,
   };
 }
