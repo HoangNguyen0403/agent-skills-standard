@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import fs from 'fs-extra';
 import path from 'path';
 
@@ -28,32 +30,45 @@ function warnOnce(key: string, message: string): void {
 }
 
 interface ParsedBlock {
-  before: string[];
+  start: number;
+  end: number;
   active: string[];
   tombstones: string[];
   known: string[];
-  after: string[];
+  userLines: string[];
 }
 
-function parseBlock(lines: string[]): ParsedBlock | null {
+type BlockParse =
+  | { kind: 'block'; block: ParsedBlock }
+  | { kind: 'malformed' }
+  | { kind: 'none' };
+
+function parseBlock(lines: string[]): BlockParse {
   let start = -1;
   let end = -1;
+  let sawMarker = false;
   for (let index = 0; index < lines.length; index += 1) {
     const trimmed = lines[index].trim();
     if (trimmed === BLOCK_START) {
-      if (start >= 0) return null;
+      sawMarker = true;
+      if (start >= 0) return { kind: 'malformed' };
       start = index;
     } else if (trimmed === BLOCK_END) {
-      if (start < 0 || end >= 0) return null;
+      sawMarker = true;
+      if (start < 0 || end >= 0) return { kind: 'malformed' };
       end = index;
     }
   }
-  if (start < 0 || end < 0) return null;
+  if (!sawMarker) return { kind: 'none' };
+  if (start < 0 || end < 0) return { kind: 'malformed' };
+
   const active: string[] = [];
   const tombstones: string[] = [];
+  const userLines: string[] = [];
   let known: string[] = [];
   for (const line of lines.slice(start + 1, end)) {
     const trimmed = line.trim();
+    if (trimmed === BLOCK_HINT) continue;
     if (trimmed.startsWith(KNOWN_PREFIX)) {
       known = trimmed
         .slice(KNOWN_PREFIX.length)
@@ -66,14 +81,17 @@ function parseBlock(lines: string[]): ParsedBlock | null {
       tombstones.push(trimmed.slice(3).trim());
       continue;
     }
-    if (trimmed && !trimmed.startsWith('#')) active.push(trimmed);
+    if ((AGS_GITIGNORE_LINES as readonly string[]).includes(trimmed)) {
+      active.push(trimmed);
+      continue;
+    }
+    // Anything else was added by the user (including comments); it must not be
+    // lost when the block is rendered.
+    userLines.push(line);
   }
   return {
-    before: lines.slice(0, start),
-    active,
-    tombstones,
-    known,
-    after: lines.slice(end + 1),
+    kind: 'block',
+    block: { start, end, active, tombstones, known, userLines },
   };
 }
 
@@ -81,6 +99,7 @@ function renderBlock(
   active: string[],
   tombstones: string[],
   known: string[],
+  eol: string,
 ): string {
   const body = [
     BLOCK_START,
@@ -93,14 +112,26 @@ function renderBlock(
       .map((line) => `#- ${line}`),
     BLOCK_END,
   ];
-  return body.join('\n');
+  return body.join(eol);
 }
 
-function joinFile(prefix: string[], block: string, suffix: string[]): string {
-  const head = prefix.filter((line) => line.trim() !== '');
-  const tail = suffix.filter((line) => line.trim() !== '');
-  const parts = [head.join('\n'), block, tail.join('\n')].filter(Boolean);
-  return `${parts.join('\n')}\n`;
+function renderFile(
+  before: string[],
+  block: string,
+  after: string[],
+  eol: string,
+): string {
+  let out = '';
+  if (before.length > 0) out += `${before.join(eol)}${eol}`;
+  out += block;
+  if (after.length > 0) out += `${eol}${after.join(eol)}`;
+  return out;
+}
+
+function detectEol(content: string): string {
+  const crlf = content.split('\r\n').length - 1;
+  const lf = content.split('\n').length - 1;
+  return lf > 0 && crlf >= lf - crlf ? '\r\n' : '\n';
 }
 
 async function readRegularFile(
@@ -139,20 +170,53 @@ function parseLedger(content: string): string[] | null {
  *
  * Guarantees:
  * - The full managed set is written only when the file is created or still the
- *   historic `*`/default content; otherwise user lines are preserved.
+ *   historic `*`/default content; otherwise user lines outside the block are
+ *   preserved byte-for-byte, including blank lines and the dominant line ending.
  * - A managed line removed by the user becomes a `#- line` tombstone inside the
  *   block, so the opt-out is committed and survives fresh clones and CI.
  * - A managed line that was never recorded in the block (a new release) is
  *   added once.
- * - A non-regular `.gitignore` or legacy ledger is never rewritten: the caller
- *   gets one warning and continues. Never throws for that case.
+ * - User lines found inside the block are moved after the end marker and warned
+ *   about once; nothing a user wrote is dropped.
+ * - A non-regular `.gitignore`/ledger, a symlinked `.ags`, or a malformed block
+ *   is never rewritten: one warning, then no change. Never throws for that.
+ * - Deleting both markers re-adds the default block after one warning.
  */
 export async function ensureAgsGitignore(rootDir: string): Promise<void> {
   const agsDir = path.join(rootDir, '.ags');
-  await fs.ensureDir(agsDir);
   const gitignorePath = path.join(agsDir, '.gitignore');
   const ledgerPath = path.join(agsDir, LEDGER_NAME);
   const keyBase = path.resolve(rootDir);
+
+  let agsStat: Stats | null = null;
+  try {
+    agsStat = await fs.lstat(agsDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      warnOnce(
+        `${keyBase}:ags`,
+        `Skipping ${LOCKFILE_PATH}: .ags could not be inspected.`,
+      );
+      return;
+    }
+  }
+  if (agsStat) {
+    // A partial stat shape (test doubles or exotic filesystems) must not crash
+    // callers; only a real symlink or a real non-directory is rejected.
+    const isLink =
+      typeof agsStat.isSymbolicLink === 'function' && agsStat.isSymbolicLink();
+    const isDirectory =
+      typeof agsStat.isDirectory !== 'function' || agsStat.isDirectory();
+    if (isLink || !isDirectory) {
+      warnOnce(
+        `${keyBase}:ags`,
+        `Skipping ${LOCKFILE_PATH}: .ags is not a real directory.`,
+      );
+      return;
+    }
+  } else {
+    await fs.ensureDir(agsDir);
+  }
 
   const existing = await readRegularFile(gitignorePath);
   if (existing.status === 'irregular') {
@@ -186,37 +250,45 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
     }
   }
 
+  // The epoch and manifest use the same temp+rename pattern: a crash never
+  // leaves a half-written ignore file for the next sync to read.
   const finish = async (nextContent: string): Promise<void> => {
-    await fs.writeFile(gitignorePath, nextContent, 'utf8');
+    const temporaryPath = path.join(agsDir, `.gitignore-${randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(temporaryPath, nextContent, {
+        encoding: 'utf8',
+        flag: 'wx',
+      });
+      await fs.rename(temporaryPath, gitignorePath);
+    } finally {
+      await fs.remove(temporaryPath);
+    }
     if (ledger.status === 'regular') await fs.remove(ledgerPath);
   };
 
-  if (existing.status === 'missing') {
-    await finish(
-      joinFile(
-        [],
-        renderBlock([...AGS_GITIGNORE_LINES], [], [...AGS_GITIGNORE_LINES]),
-        [],
-      ),
+  const fresh = (eol: string): string =>
+    renderFile(
+      [],
+      renderBlock([...AGS_GITIGNORE_LINES], [], [...AGS_GITIGNORE_LINES], eol),
+      [''],
+      eol,
     );
+
+  if (existing.status === 'missing') {
+    await finish(fresh('\n'));
     return;
   }
 
   const content = existing.content;
+  const eol = detectEol(content);
   if (content.trim() === '*' || content.trim() === LEGACY_DEFAULT.trim()) {
-    await finish(
-      joinFile(
-        [],
-        renderBlock([...AGS_GITIGNORE_LINES], [], [...AGS_GITIGNORE_LINES]),
-        [],
-      ),
-    );
+    await finish(fresh(eol));
     return;
   }
 
-  const lines = content.split('\n');
-  const block = parseBlock(lines);
-  if (lines.some((line) => line.trim() === BLOCK_START) && !block) {
+  const lines = content.split(/\r?\n/);
+  const parsed = parseBlock(lines);
+  if (parsed.kind === 'malformed') {
     warnOnce(
       `${keyBase}:block`,
       `Skipping ${LOCKFILE_PATH}: the ags managed block is malformed.`,
@@ -224,11 +296,21 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
     return;
   }
 
-  if (!block) {
-    // Migration: lines outside any block are user content. The legacy ledger,
-    // when readable, records which managed lines existed before; missing ones
-    // were deleted on purpose and become tombstones.
+  if (parsed.kind === 'none') {
     const observed = new Set(lines.map((line) => line.trim()));
+    const hadManagedState = [...observed].some((line) =>
+      (AGS_GITIGNORE_LINES as readonly string[]).includes(line),
+    );
+    if (hadManagedState) {
+      warnOnce(
+        `${keyBase}:block-missing`,
+        'The ags managed block markers were deleted; re-adding the default block.',
+      );
+    }
+    // Migration: lines outside any block are user content. A readable legacy
+    // ledger records which managed lines existed before; missing ones were
+    // deleted on purpose and become tombstones. Managed duplicates outside the
+    // block are dropped because the block renders them.
     const known = ledgerCorrupt ? [] : ledgerLines;
     const tombstones = known.filter(
       (line) =>
@@ -238,14 +320,27 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
     const active = (AGS_GITIGNORE_LINES as readonly string[]).filter(
       (line) => !tombstones.includes(line),
     );
+    const kept = lines.filter(
+      (line) =>
+        !(AGS_GITIGNORE_LINES as readonly string[]).includes(line.trim()),
+    );
     await finish(
-      joinFile(
-        lines,
-        renderBlock(active, tombstones, [...AGS_GITIGNORE_LINES]),
+      renderFile(
+        kept,
+        renderBlock(active, tombstones, [...AGS_GITIGNORE_LINES], eol),
         [],
+        eol,
       ),
     );
     return;
+  }
+
+  const block = parsed.block;
+  if (block.userLines.length > 0) {
+    warnOnce(
+      `${keyBase}:userlines`,
+      `Moved ${block.userLines.length} user line(s) out of the ags managed block.`,
+    );
   }
 
   // A tombstone that reappears as an active line means the user restored it.
@@ -255,11 +350,7 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
   const tombstones = new Set(
     block.tombstones.filter((line) => !restored.has(line)),
   );
-  const active = new Set(
-    block.active.filter((line) =>
-      (AGS_GITIGNORE_LINES as readonly string[]).includes(line),
-    ),
-  );
+  const active = new Set(block.active);
   for (const line of AGS_GITIGNORE_LINES) {
     if (active.has(line)) continue;
     if (block.known.includes(line) || ledgerLines.includes(line)) {
@@ -272,10 +363,13 @@ export async function ensureAgsGitignore(rootDir: string): Promise<void> {
   const known = [
     ...new Set([...block.known, ...ledgerLines, ...AGS_GITIGNORE_LINES]),
   ];
-  const next = joinFile(
-    block.before,
-    renderBlock([...active], [...tombstones], known),
-    block.after,
+  const before = lines.slice(0, block.start);
+  const after = [...block.userLines, ...lines.slice(block.end + 1)];
+  const next = renderFile(
+    before,
+    renderBlock([...active], [...tombstones], known, eol),
+    after,
+    eol,
   );
   if (next !== content) await finish(next);
   else if (ledger.status === 'regular') await fs.remove(ledgerPath);

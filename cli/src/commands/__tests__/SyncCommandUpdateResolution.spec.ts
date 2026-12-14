@@ -20,7 +20,10 @@ import {
   publishRoutingManifest,
   withdrawRoutingManifest,
 } from '../../services/RoutingManifestService';
-import { AGS_GITIGNORE_LINES } from '../../services/install/agsGitignore';
+import {
+  AGS_GITIGNORE_LINES,
+  ensureAgsGitignore,
+} from '../../services/install/agsGitignore';
 import { SyncService } from '../../services/SyncService';
 import { resolveConfig, type ResolvedConfig } from '../../../../mcp/src/config';
 import { SkillIndex } from '../../../../mcp/src/services/SkillIndex';
@@ -2854,6 +2857,146 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       ).toBe(committed);
     });
 
+    it('moves user lines out of the managed block instead of dropping them', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const gitignorePath = path.join(tempDir, '.ags/.gitignore');
+      const known = [...AGS_GITIGNORE_LINES].sort();
+      await fs.outputFile(
+        gitignorePath,
+        [
+          'custom-before',
+          '# >>> ags managed',
+          '# do not edit inside; delete a line to opt out',
+          `# ags-managed-known: ${known.join(',')}`,
+          ...known,
+          '# user-comment',
+          'user-rule.md',
+          '# <<< ags managed',
+          'custom-after',
+          '',
+        ].join('\n'),
+      );
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const lines = (await fs.readFile(gitignorePath, 'utf8')).split('\n');
+      const end = lines.indexOf('# <<< ags managed');
+      expect(lines.slice(0, end)).not.toContain('# user-comment');
+      expect(lines.slice(0, end)).not.toContain('user-rule.md');
+      expect(lines.slice(end)).toEqual(
+        expect.arrayContaining(['# user-comment', 'user-rule.md']),
+      );
+      expect(warn.mock.calls.flat().join('\n')).toContain(
+        'Moved 2 user line(s) out of the ags managed block',
+      );
+      warn.mockRestore();
+    });
+
+    it('keeps a CRLF file byte-identical on repeated runs', async () => {
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const gitignorePath = path.join(tempDir, '.ags/.gitignore');
+      const crlf = (await fs.readFile(gitignorePath, 'utf8')).replace(
+        /\r?\n/g,
+        '\r\n',
+      );
+      await fs.writeFile(gitignorePath, crlf);
+
+      const first = await acquireRoutingSyncLock(tempDir);
+      await first();
+      expect(await fs.readFile(gitignorePath, 'utf8')).toBe(crlf);
+
+      const second = await acquireRoutingSyncLock(tempDir);
+      await second();
+      expect(await fs.readFile(gitignorePath, 'utf8')).toBe(crlf);
+    });
+
+    it('warns and leaves the file untouched for a lone end marker', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const gitignorePath = path.join(tempDir, '.ags/.gitignore');
+      const content = 'custom-keep/\n# <<< ags managed\n';
+      await fs.outputFile(gitignorePath, content);
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(await fs.readFile(gitignorePath, 'utf8')).toBe(content);
+      warn.mockRestore();
+    });
+
+    it('warns once and re-adds the block when both markers were deleted', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const gitignorePath = path.join(tempDir, '.ags/.gitignore');
+      await fs.outputFile(
+        gitignorePath,
+        ['custom-keep/', ...AGS_GITIGNORE_LINES, ''].join('\n'),
+      );
+
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+      const after = await fs.readFile(gitignorePath, 'utf8');
+      expect(after).toContain('# >>> ags managed');
+      expect(after).toContain('# <<< ags managed');
+      for (const line of AGS_GITIGNORE_LINES) {
+        expect(
+          after.split('\n').filter((candidate) => candidate === line),
+        ).toHaveLength(1);
+      }
+      expect(warn.mock.calls.flat().join('\n')).toContain(
+        'markers were deleted; re-adding the default block',
+      );
+      warn.mockRestore();
+    });
+
+    it('releases the lock when writing the managed ignore file fails', async () => {
+      const originalRename = fs.rename.bind(fs);
+      const rename = vi.spyOn(fs, 'rename').mockImplementation(((
+        from: string,
+        to: string,
+      ) => {
+        if (to.endsWith('.ags/.gitignore')) {
+          return Promise.reject(
+            Object.assign(new Error('ignore write failed'), { code: 'EIO' }),
+          );
+        }
+        return originalRename(from, to);
+      }) as never);
+
+      try {
+        await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
+          /ignore write failed/,
+        );
+      } finally {
+        rename.mockRestore();
+      }
+
+      expect(
+        await fs.pathExists(path.join(tempDir, '.ags/routing-sync.lock')),
+      ).toBe(false);
+      const release = await acquireRoutingSyncLock(tempDir);
+      await release();
+    });
+
+    it('warns and writes nothing when .ags is a symlink', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'ags-ags-link-'));
+      const project = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'ags-link-proj-'),
+      );
+      try {
+        await fs.symlink(outside, path.join(project, '.ags'));
+        await expect(ensureAgsGitignore(project)).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(await fs.pathExists(path.join(outside, '.gitignore'))).toBe(
+          false,
+        );
+      } finally {
+        await fs.remove(outside);
+        await fs.remove(project);
+      }
+      warn.mockRestore();
+    });
+
     it('records a deleted managed line as a tombstone that survives a fresh clone', async () => {
       let release = await acquireRoutingSyncLock(tempDir);
       await release();
@@ -3521,8 +3664,8 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         from: string,
         to: string,
       ) => {
-        calls += 1;
-        if (calls < 3) {
+        if (to.endsWith('routing-epoch') && calls < 3) {
+          calls += 1;
           return Promise.reject(
             Object.assign(new Error('busy'), { code: 'EBUSY' }),
           );
@@ -3534,11 +3677,22 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       await release();
       transient.mockRestore();
 
-      const permanent = vi
-        .spyOn(fs, 'rename')
-        .mockRejectedValue(
-          Object.assign(new Error('denied'), { code: 'EISDIR' }),
-        );
+      const originalRenameAgain = fs.rename.bind(fs);
+      const permanent = vi.spyOn(fs, 'rename').mockImplementation(((
+        from: string,
+        to: string,
+      ) => {
+        if (to.endsWith('routing-epoch')) {
+          return Promise.reject(
+            Object.assign(new Error('denied'), { code: 'EISDIR' }),
+          );
+        }
+        return (
+          originalRenameAgain as unknown as (
+            ...args: unknown[]
+          ) => Promise<void>
+        )(from, to);
+      }) as never);
       await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(/denied/);
       permanent.mockRestore();
     });
