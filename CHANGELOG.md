@@ -41,6 +41,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [mcp-v0.10.2] - 2026-12-14
+
+**Category**: MCP Server
+
+### Added
+- feat(mcp): gate framework skills by nearest package
+- feat(mcp): route Angular SSR by package manifests (#400)
+
+### Fixed
+- fix(mcp): make Angular path evidence order-independent and #400-safe
+- fix(mcp): build package gating on #400's Angular evidence
+- fix(mcp): keep #384 on opt-out and explain only real routing changes
+- fix: settle stale Kiro indexes and router on agent changes
+- fix(mcp): find Copilot, OpenCode and Kiro skills
+- fix(mcp): honour multi-dot file_routing keys (#389)
+- fix: tighten shadow routing follow-ups
+
+### Maintenance
+- chore(deps): consolidate dependency bumps
+- test(mcp): make the Angular order test fail on per-folder caching
+- docs(mcp): state the Angular gating scope and pin context-block cases
+- test(mcp): guard flat skill layouts and Kiro display names
+- test(mcp): match the overlapping-install body by path suffix
+
 ## [cli-v2.9.0] - 2026-12-14
 
 **Category**: CLI Tool
