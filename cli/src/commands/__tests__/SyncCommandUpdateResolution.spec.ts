@@ -1278,7 +1278,9 @@ describe('SyncCommand category selection — Unity and C#', () => {
       // A Windows checkout may rewrite text fixtures to CRLF while generated
       // output is always LF; compare content independent of that.
       const normalizeEol = (text: string) => text.replace(/\r\n/g, '\n');
-      expect(normalizeEol(await fs.readFile(installed, 'utf8')), rel).toBe(
+      // Normalise only the fixture: checkout EOL is not product output, but
+      // CRLF leaking into installed bytes must still fail on POSIX.
+      expect(await fs.readFile(installed, 'utf8'), rel).toBe(
         normalizeEol(content),
       );
     }
@@ -3813,9 +3815,26 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       await fs.outputFile(path.join(tempDir, '.ags'), 'not a directory\n');
 
       await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
-        /EEXIST|ENOTDIR|not a (real |regular )?(project )?directory/i,
+        /Routing manifest directory is not a real project directory\./,
       );
     });
+
+    const itPosixHere = process.platform === 'win32' ? it.skip : it;
+    itPosixHere(
+      'reports an acquisition error when the lock directory is unwritable',
+      async () => {
+        if (process.getuid?.() === 0) return;
+        await fs.ensureDir(path.join(tempDir, '.ags'));
+        await fs.chmod(path.join(tempDir, '.ags'), 0o500);
+        try {
+          await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
+            /EACCES|EPERM/,
+          );
+        } finally {
+          await fs.chmod(path.join(tempDir, '.ags'), 0o700);
+        }
+      },
+    );
 
     it('refuses an index bound to a non-target agent', async () => {
       const args = await directArgs();
