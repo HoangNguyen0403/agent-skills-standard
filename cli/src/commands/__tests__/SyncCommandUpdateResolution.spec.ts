@@ -2040,7 +2040,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       const manifest = await fs.readJson(
         path.join(tempDir, '.ags', 'routing-manifest.json'),
       );
-      expect(manifest.schemaVersion).toBe(2);
+      expect(manifest.schemaVersion).toBe(3);
       expect(manifest.projectId).toMatch(/^[a-f0-9]{64}$/);
       expect(manifest.generation).toMatch(/^[a-f0-9]{64}$/);
       expect(
@@ -2797,7 +2797,10 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         path.join(tempDir, 'package.json'),
         JSON.stringify({ dependencies: { '@nestjs/core': '^10.0.0' } }),
       );
-      await fs.outputFile(path.join(tempDir, 'api/app.py'), 'def handler():\n  pass\n');
+      await fs.outputFile(
+        path.join(tempDir, 'api/app.py'),
+        'def handler():\n  pass\n',
+      );
       await fs.outputFile(
         path.join(tempDir, 'ios/AppDelegate.swift'),
         'import UIKit\n',
@@ -2806,7 +2809,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(python.some((key) => key.startsWith('python/'))).toBe(true);
       const ios = await fileRouting('ios/AppDelegate.swift');
       expect(ios.some((key) => key.startsWith('ios/'))).toBe(true);
-      expect((await fileRoutingText('api/app.py'))).not.toContain(
+      expect(await fileRoutingText('api/app.py')).not.toContain(
         '## Package context',
       );
     });
@@ -2871,9 +2874,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       );
       const plain = await fileRouting('packages/plain-ts/src/config.ts');
       expect(plain).toContain(NESTJS.key);
-      expect((await fileRoutingText('packages/plain-ts/src/config.ts'))).toContain(
-        '(configured)',
-      );
+      expect(
+        await fileRoutingText('packages/plain-ts/src/config.ts'),
+      ).toContain('(configured)');
     });
 
     it('keeps the legacy result when package-aware routing is opted out', async (context) => {
@@ -3085,6 +3088,81 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         writtenIndexPaths: [] as string[],
       };
     };
+
+    it('binds routing policy and refuses a configuration changed after selection', async () => {
+      const indexRelative = '.claude/skills/typescript/_INDEX.md';
+      const indexBody = '# typescript\n';
+      await fs.outputFile(path.join(tempDir, indexRelative), indexBody);
+      const base = await directArgs();
+      const args = {
+        ...base,
+        entries: {
+          ...base.entries,
+          [indexRelative]: {
+            owner: 'index' as const,
+            source: 'index:typescript',
+            agent: 'claude',
+            sha256: sha256(indexBody),
+          },
+        },
+        writtenIndexPaths: [indexRelative],
+      };
+      // Absent routing and an explicit `package_aware: true` with no packages
+      // are the same runtime policy.
+      await fs.outputFile(
+        path.join(tempDir, '.skillsrc'),
+        JSON.stringify({
+          ...directConfig(),
+          routing: { package_aware: true, packages: [] },
+        }),
+      );
+      await expect(publishRoutingManifest(args)).resolves.toMatchObject({
+        status: 'published',
+      });
+
+      await fs.outputFile(
+        path.join(tempDir, '.skillsrc'),
+        JSON.stringify({
+          ...directConfig(),
+          routing: { package_aware: false },
+        }),
+      );
+      await expect(publishRoutingManifest(args)).resolves.toEqual({
+        status: 'refused',
+        reason: 'configuration-mismatch',
+      });
+    });
+
+    it('stales on a routing change and republishes on the next sync', async () => {
+      await installFixture(['typescript']);
+      const configPath = path.join(tempDir, '.skillsrc');
+      const editRouting = async (routing: unknown) => {
+        const config = yaml.load(
+          await fs.readFile(configPath, 'utf8'),
+        ) as Record<string, unknown>;
+        await fs.writeFile(configPath, yaml.dump({ ...config, routing }));
+      };
+
+      await editRouting({ package_aware: false });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'configuration-changed',
+      });
+
+      expect((await runCommand()).status).toBe('success');
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+
+      await editRouting({
+        package_aware: true,
+        packages: [{ path: 'apps/web', frameworks: ['react'] }],
+      });
+      expect(await getRoutingStatus(tempDir)).toMatchObject({
+        state: 'stale',
+        reason: 'configuration-changed',
+      });
+      expect((await runCommand()).status).toBe('success');
+      expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
+    });
 
     it('refuses publication without a target agent', async () => {
       const args = await directArgs();
