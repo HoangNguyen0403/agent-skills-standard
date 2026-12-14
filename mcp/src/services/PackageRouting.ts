@@ -218,8 +218,11 @@ export interface DecidePackageRoutingArgs {
   settings: RoutingSettings;
   gated: FrameworkDetection;
   legacyCategories: string[];
-  /** #400 evidence: an angular.json or Angular dependency on the path. */
-  angularPathEvidence: boolean;
+  /**
+   * #400 path evidence: Angular found, none found, or the path could not be
+   * read safely (uncertain keeps everything).
+   */
+  angularPathEvidence: "angular" | "none" | "uncertain";
 }
 
 /**
@@ -326,9 +329,22 @@ export function decidePackageRouting(
   let note: string | null = null;
   // #400 treats angular.json or an Angular dependency anywhere on the path as
   // Angular evidence, stricter and broader than the nearest-manifest check.
-  if (excluded.has("angular") && args.angularPathEvidence) {
+  if (excluded.has("angular") && args.angularPathEvidence === "angular") {
     excluded.delete("angular");
     note = "angular kept: angular workspace evidence on the path";
+  }
+  if (excluded.has("angular") && args.angularPathEvidence === "uncertain") {
+    excluded.delete("angular");
+    note = "angular kept: Angular evidence on the path is uncertain";
+    return {
+      packagePath: evidence.relativePath,
+      frameworks,
+      excludedCategories: excluded,
+      note,
+      configured: false,
+      uncertain: true,
+      excludedSkillIds: new Set(),
+    };
   }
 
   if (

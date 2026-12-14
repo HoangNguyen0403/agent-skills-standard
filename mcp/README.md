@@ -54,10 +54,13 @@ Resolution order per file:
    manifest, a member with no dependency section, or explicit settings naming an unknown or
    non-gated framework. Every legacy category is kept; the response explains why.
 
-Gating never removes the last category a file's extension routes to. Angular follows #400: any
-`angular.json` or `@angular/core`/`@angular/ssr` dependency on the path keeps the category. A
-package with dependencies but no Angular evidence loses the whole Angular category; a manifest
-with no dependency sections is uncertain and keeps everything. File contents are never parsed.
+Gating never removes the last category a file's extension routes to. Angular follows #400: Angular evidence is path-wide, so any `angular.json` or
+`@angular/core`/`@angular/ssr` dependency from the file up to the project root keeps the category. In
+a package-based monorepo that declares Angular only at the root, every nested package keeps Angular
+guidance, so the #377 plain-package correction does not apply to Angular there. A package with
+dependencies but no Angular evidence anywhere on the path loses the whole Angular category; a
+manifest with no dependency sections is uncertain and keeps everything. File contents are never
+parsed.
 
 The 256-file ceiling counts only files whose route contains a gated category. A request above it
 returns the full legacy result.

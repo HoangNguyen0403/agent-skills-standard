@@ -48,7 +48,7 @@ function decide(
   evidence: PackageLookup,
   options: {
     legacy?: string[];
-    angularPathEvidence?: boolean;
+    angularPathEvidence?: "angular" | "none" | "uncertain";
     packages?: { path: string; frameworks: string[] }[];
     gated?: FrameworkDetection;
   } = {},
@@ -63,7 +63,7 @@ function decide(
     },
     gated: options.gated ?? GATED,
     legacyCategories: options.legacy ?? LEGACY,
-    angularPathEvidence: options.angularPathEvidence ?? false,
+    angularPathEvidence: options.angularPathEvidence ?? "none",
   });
 }
 
@@ -120,7 +120,7 @@ describe("narrow Angular exclusion", () => {
       lookup("packages/ssr", ["@angular/ssr"]),
       {
         legacy: ["angular", "typescript"],
-        angularPathEvidence: true,
+        angularPathEvidence: "angular",
       },
     );
     expect(decision.excludedCategories.has("angular")).toBe(false);
@@ -134,7 +134,7 @@ describe("narrow Angular exclusion", () => {
       settings: { packageAware: true, packages: [], warnings: [] },
       gated: GATED,
       legacyCategories: ["typescript", "nestjs"],
-      angularPathEvidence: false,
+      angularPathEvidence: "none",
     });
     expect(missing.uncertain).toBe(true);
 
@@ -240,7 +240,7 @@ describe("evidence gating", () => {
       lookup("", ["typescript"]),
       {
         legacy: ["angular", "nestjs", "typescript"],
-        angularPathEvidence: true,
+        angularPathEvidence: "angular",
       },
     );
     expect(angularWorkspace.excludedCategories.has("angular")).toBe(false);
@@ -249,7 +249,7 @@ describe("evidence gating", () => {
 
     const noEvidence = decide("src/app.server.ts", lookup("", ["typescript"]), {
       legacy: ["angular", "typescript"],
-      angularPathEvidence: false,
+      angularPathEvidence: "none",
     });
     expect(noEvidence.excludedCategories.has("angular")).toBe(true);
   });

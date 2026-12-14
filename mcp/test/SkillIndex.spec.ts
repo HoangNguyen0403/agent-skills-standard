@@ -1846,6 +1846,172 @@ describe("SkillIndex — repository trigger routing", () => {
       );
     }
 
+    it("keeps Angular for nested files when only the root declares it, in any order", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        await fs.outputJson(path.join(root, "package.json"), {
+          private: true,
+          dependencies: { "@angular/core": "^20.0.0" },
+        });
+        await fs.outputJson(path.join(root, "packages/api/package.json"), {
+          dependencies: { "@nestjs/core": "^10.0.0" },
+        });
+        const files = [
+          "packages/api/src/one.server.ts",
+          "packages/api/src/two.server.ts",
+          "packages/api/src/deep/three.server.ts",
+        ];
+        for (const file of files) {
+          await fs.outputFile(path.join(root, file), 'import "node:http";\n');
+        }
+        for (const order of [
+          files,
+          [...files].reverse(),
+          [files[2], files[0], files[1]],
+        ]) {
+          // One request per order: the per-request cache must not make the
+          // answer depend on which file was resolved first.
+          const result = await registryIndex.matchFilesForProjectRouting(
+            order,
+            root,
+          );
+          // Losing Angular for any file in the batch removes it from the
+          // shared result, so presence means every file kept it.
+          expect(ids(result.matches), order.join(",")).toContain(
+            "angular/angular-ssr",
+          );
+        }
+      } finally {
+        await fs.remove(root);
+      }
+    });
+
+    it("keeps everything when Angular evidence on the path is uncertain", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        await fs.outputFile(path.join(root, "package.json"), "{");
+        await fs.outputFile(path.join(root, "src/server.ts"), "export {};\n");
+        const malformed = await registryIndex.matchFilesForProjectRouting(
+          ["src/server.ts"],
+          root,
+        );
+        expect(ids(malformed.matches)).toContain("angular/angular-ssr");
+        expect(malformed.report?.entries[0]?.note).toContain(
+          "kept all legacy categories",
+        );
+      } finally {
+        await fs.remove(root);
+      }
+
+      if (process.platform === "win32") return;
+      const symlinkRoot = await routingRoot();
+      try {
+        await fs.outputJson(path.join(symlinkRoot, "package.json"), {
+          private: true,
+          devDependencies: { typescript: "5.9.0" },
+        });
+        await fs.outputFile(
+          path.join(symlinkRoot, "real-angular.json"),
+          "{}\n",
+        );
+        await fs.symlink(
+          path.join(symlinkRoot, "real-angular.json"),
+          path.join(symlinkRoot, "angular.json"),
+        );
+        await fs.outputFile(
+          path.join(symlinkRoot, "src/server.ts"),
+          "export {};\n",
+        );
+        const symlinked = await registryIndex.matchFilesForProjectRouting(
+          ["src/server.ts"],
+          symlinkRoot,
+        );
+        expect(ids(symlinked.matches)).toContain("angular/angular-ssr");
+        expect(symlinked.report?.entries[0]?.note).toContain("uncertain");
+      } finally {
+        await fs.remove(symlinkRoot);
+      }
+    });
+
+    it("never keeps angular-ssr where #400 removes it", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+
+      const sectionlessRoot = await routingRoot();
+      try {
+        await fs.outputJson(path.join(sectionlessRoot, "package.json"), {
+          name: "sectionless",
+        });
+        await fs.outputFile(
+          path.join(sectionlessRoot, "src/server.ts"),
+          "export {};\n",
+        );
+        const result = await registryIndex.matchFilesForProjectRouting(
+          ["src/server.ts"],
+          sectionlessRoot,
+        );
+        expect(ids(result.matches)).not.toContain("angular/angular-ssr");
+      } finally {
+        await fs.remove(sectionlessRoot);
+      }
+
+      const goRoot = await routingRoot();
+      try {
+        await fs.outputJson(path.join(goRoot, "package.json"), {
+          private: true,
+          devDependencies: { typescript: "5.9.0" },
+        });
+        await fs.outputFile(
+          path.join(goRoot, "packages/api/go.mod"),
+          "module api\n",
+        );
+        await fs.outputFile(
+          path.join(goRoot, "packages/api/server.ts"),
+          "export {};\n",
+        );
+        const result = await registryIndex.matchFilesForProjectRouting(
+          ["packages/api/server.ts"],
+          goRoot,
+        );
+        expect(ids(result.matches)).not.toContain("angular/angular-ssr");
+      } finally {
+        await fs.remove(goRoot);
+      }
+
+      const explicitRoot = await routingRoot();
+      try {
+        await fs.outputJson(path.join(explicitRoot, "package.json"), {
+          private: true,
+          devDependencies: { typescript: "5.9.0" },
+        });
+        await fs.outputFile(
+          path.join(explicitRoot, ".skillsrc"),
+          [
+            "routing:",
+            "  packages:",
+            "    - path: src",
+            "      frameworks: [unknown-framework]",
+          ].join("\n"),
+        );
+        await fs.outputFile(
+          path.join(explicitRoot, "src/server.ts"),
+          "export {};\n",
+        );
+        const result = await registryIndex.matchFilesForProjectRouting(
+          ["src/server.ts"],
+          explicitRoot,
+        );
+        expect(ids(result.matches)).not.toContain("angular/angular-ssr");
+        expect(ids(result.matches)).toContain("typescript/typescript-language");
+      } finally {
+        await fs.remove(explicitRoot);
+      }
+    });
+
     it("routes a mixed workspace by nearest package and explains it", async (context) => {
       const ingress = await loadNativeIngress();
       if (ingress.state !== "available") context.skip();
