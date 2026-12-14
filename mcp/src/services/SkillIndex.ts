@@ -989,6 +989,8 @@ export class SkillIndex {
    *   - Skills with broad globs (e.g. `**\/*.ts`) are demoted: they match only
    *     if they are the registered `base_language_skills` for that category
    *   - `exclude` patterns in a skill suppress matches
+   *   - `excludedByFile` drops whole categories; `excludedSkillsByFile` drops
+   *     individual skills addressed as `category/id` entries
    */
   matchFiles(
     files: string[],

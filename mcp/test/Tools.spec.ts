@@ -808,6 +808,8 @@ describe("tools — project policy integration", () => {
       // skill bodies stay the legacy set.
       expect(actual, file).not.toContain("## Package context");
       expect(skillBodies(actual), file).toEqual(skillBodies(legacy));
+      expect(legacy, file).toContain("## Package context");
+      expect(legacy, file).toContain("no supported package manifest found");
     }
     const legacyApi = text(
       await loadSkillsForFiles(
