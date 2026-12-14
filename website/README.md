@@ -10,7 +10,7 @@ Public static landing page for **Agent Skills Standard**, presenting portable co
 - **Static host target**: Cloudflare Pages. No deployment or hosting account is configured by this package.
 - **Testing**: Vitest + React Testing Library + jsdom; Playwright against the served static export; axe-core browser scan; three-run mobile Lighthouse lab audit.
 
-The website build uses Node 22.x. Keep test fixtures and root-recursive test commands compatible with the existing root CI Node 20.x runtime; the website CI runtime does not replace that root consumer.
+The website build/test tooling requires Node `^22.22.2 || ^24.15.0 || >=26.0.0` (`jsdom` 31.2.0). The workspace root requires `^22.22.3 || ^24.15.0 || >=26.0.0` because of `@nestjs/schematics` 12.0.17. This site is a static export; Node is required to build and test it, not to serve it at deployment. Root CI and root-recursive tests use Node 22.x, so keep test fixtures compatible with that line.
 
 ## Commands
 
@@ -125,7 +125,7 @@ The publication checkout uses Node 20-compatible Vitest 4.1.11 (native workers, 
 
 A final quiet Lighthouse 12.3.0 receipt at 2026-10-09T17:28:57.773Z, on Node 22.14.0 / Chromium 140 with the same mobile/throttling settings, completed all three runs (99/99/98): median score 99, LCP 1,806.5733 ms, CLS 0.0004523810058988496. Real compressed requests through the patched preview server returned gzip/root 200 and gzip/unknown-path 404. Production dependency audit reported no known vulnerabilities; the full development audit still reports 8 findings (2 critical, 3 high, 3 moderate) and is not security clearance. These are local receipts, not hosted verification or launch approval.
 
-The website's local checks are separate from root-recursive Node 20 consumer/CI gates and from public activation. The release owner must still obtain the account, domain, privacy/analytics, DNS, recovery, preview, social-share, field, human UAT, and deployment approvals listed in [docs/deployment.md](./docs/deployment.md). No public origin, Cloudflare deployment, or launch approval is implied by these local results.
+The website's local checks are separate from root-recursive consumer/CI gates and from public activation. The release owner must still obtain the account, domain, privacy/analytics, DNS, recovery, preview, social-share, field, human UAT, and deployment approvals listed in [docs/deployment.md](./docs/deployment.md). No public origin, Cloudflare deployment, or launch approval is implied by these local results.
 
 ## Directory structure
 

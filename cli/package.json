@@ -45,19 +45,22 @@
     "url": "https://github.com/HoangNguyen0403/agent-skills-standard/issues"
   },
   "homepage": "https://github.com/HoangNguyen0403/agent-skills-standard#readme",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "dependencies": {
     "commander": "^15.1.0",
     "cross-fetch": "^4.1.0",
     "dotenv": "^18.0.10",
     "fs-extra": "^11.4.1",
-    "inquirer": "^14.3.1",
-    "js-yaml": "^5.4.3",
+    "inquirer": "^15.0.0",
+    "js-yaml": "^5.6.0",
     "picocolors": "^1.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^5.1.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }
 }

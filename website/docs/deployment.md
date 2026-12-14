@@ -7,7 +7,7 @@
 - Cloudflare Pages build root: repository root, so pnpm uses the root workspace and lockfile.
 - Build command: `pnpm --filter @ags/website build`.
 - Output directory: `website/out`.
-- Required runtime: Node 22.x for the website build. Keep tests and shared root commands compatible with the existing root CI runtime (Node 20.x); do not raise that runtime as part of website setup.
+- Required build runtime: Node 22.x. The website build/test tooling floor is `^22.22.2 || ^24.15.0 || >=26.0.0` (`jsdom` 31.2.0); the workspace root requires `^22.22.3 || ^24.15.0 || >=26.0.0` (`@nestjs/schematics` 12.0.17). The site is a static export, so Node is needed to build and test it, not to serve the deployed output. Shared root commands use Node 22.x; do not lower it as part of website setup.
 
 No Cloudflare account, project, Pages project name, production domain, billing authorization, analytics provider, or deployment approval is assumed by this runbook. All are pending inputs until approved by the repository/release owners.
 
@@ -43,7 +43,7 @@ After activation approval, configure the project with these repository-owned inp
 | Root directory | Repository root (`/`) |
 | Build command | `pnpm --filter @ags/website build` |
 | Build output directory | `website/out` |
-| Node build runtime | Node 22.x |
+| Node build runtime | Node 22.x (22.22.2+ for the website package, 22.22.3+ for the workspace root) |
 | `SITE_URL` | Owner-approved canonical HTTPS origin; required explicit build input |
 | `DEPLOYMENT_ENV` | `preview` for preview builds; `production` only for an approved production build |
 | `APPROVED_SITE_URL` | Omit for local and preview; set to the same owner-approved HTTPS origin as `SITE_URL` only for an approved production build that may be indexed |

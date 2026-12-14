@@ -38,8 +38,8 @@ Instead of injecting thousands of lines into every chat, your AI assistant navig
 
 ### Prerequisites
 
-- **Consumer CLI (`ags`)**: Node 22 LTS `>= 22.13` (declared dependency intersection `^22.13.0 || >= 23.5.0` between `commander` 15 and `inquirer` 14; see [CLI Prerequisites](cli/README.md#prerequisites)).
-- **Repository Tooling**: Root `package.json` declares Node `20+` for root development scripts only. Contributors see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Consumer CLI (`ags`)**: Node `^22.22.2 || ^24.15.0 || >=26.0.0` — the CLI's declared `engines`, equal to `inquirer` 15's range (`commander` 15's `>= 22.12.0` is wider). Node 20, 23 and 25 are excluded; see [CLI Prerequisites](cli/README.md#prerequisites).
+- **Repository Tooling**: Root `package.json` declares Node `^22.22.3 || ^24.15.0 || >=26.0.0` for the workspace; the 22.22.3 patch floor comes from `@nestjs/schematics` 12.0.17. Contributors see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Installation & Usage
 

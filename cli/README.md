@@ -12,9 +12,9 @@ npx agent-skills-standard@latest sync   # install skills
 
 ## Prerequisites
 
-- **Consumer CLI (`ags`)**: Supported Node 22 LTS `>= 22.13` on the 22.x line, or a newer supported LTS. Supported means the exact declared dependency intersection `^22.13.0 || >= 23.5.0` (`commander` 15 declares `>= 22.12.0`, `inquirer` 14 declares `>= 23.5.0 || ^22.13.0 || ^20.17.0`); the CLI `package.json` declares no `engines` field of its own, so intermediate Node versions are not covered by a declared supported range.
-- **Repository Root & Tooling**: The root `package.json` _declares_ `node: ">= 20.0.0"` and `pnpm@10.0.0`. That is a manifest declaration for root scripts only, not evidence that the CLI or website build supports Node 20.
-- **Contributors & Website**: See [CONTRIBUTING.md](../CONTRIBUTING.md) for full developer requirements (supported Node 22 LTS or newer supported LTS, pnpm `10+`).
+- **Consumer CLI (`ags`)**: Supported Node `^22.22.2 || ^24.15.0 || >=26.0.0`. The CLI `package.json` declares `node: "^22.22.2 || ^24.15.0 || >=26.0.0"`, which is `inquirer` 15's exact range (`commander` 15 declares the wider `>= 22.12.0`). Node 20, 23 and 25 are not covered by the declared supported range.
+- **Repository Root & Tooling**: The root `package.json` _declares_ `node: "^22.22.3 || ^24.15.0 || >=26.0.0"` and `pnpm@10.0.0`. The 22.22.3 patch floor comes from `@nestjs/schematics` 12.0.17, so the workspace root is stricter than the published CLI.
+- **Contributors & Website**: See [CONTRIBUTING.md](../CONTRIBUTING.md) for full developer requirements (workspace root Node `^22.22.3 || ^24.15.0 || >=26.0.0`, pnpm `10+`).
 
 ### Release and PATH Notes
 
