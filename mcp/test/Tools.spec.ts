@@ -590,7 +590,7 @@ describe("tools — project policy integration", () => {
       advisory,
     );
   });
-  it("routes Angular SSR from each file's nearest package through the MCP lookup", async () => {
+  it("routes Angular SSR from the full package path through the MCP lookup", async () => {
     const ingress = await loadNativeIngress();
     const skillsDir = path.join(policyFixture.root, "skills");
     const registrySkillsDir = path.resolve(__dirname, "../../skills");
@@ -617,10 +617,7 @@ describe("tools — project policy integration", () => {
     await fs.writeJson(path.join(policyFixture.root, "package.json"), {
       name: "mixed-workspace",
       private: true,
-      dependencies: {
-        "@angular/core": "^20.0.0",
-        "@angular/ssr": "^20.0.0",
-      },
+      devDependencies: { typescript: "5.9.0" },
     });
     await fs.ensureDir(path.join(policyFixture.root, "packages", "api"));
     await fs.writeJson(
@@ -901,31 +898,53 @@ describe("tools — project policy integration", () => {
       webFirst.match(/<!-- skill: [^ ]+/g)?.sort(),
     );
 
-    for (const file of fallbackFiles) {
+    // Safety paths keep the full legacy match set; a well-formed Node path
+    // drops Angular SSR without reading the candidate file's contents.
+    const safetyFiles = [
+      "packages/malformed/server.ts",
+      "packages/ambiguous/server.ts",
+      "packages/manifest-entry/server.server.ts",
+    ];
+    for (const file of safetyFiles) {
       const actual = text(await loadSkillsForFiles({ files: [file] }, ctx));
       const legacy = text(
         await loadSkillsForFiles({ files: [file] }, legacyCtx),
       );
       expect(actual, file).toEqual(legacy);
+      expect(actual, file).toContain("angular/angular-ssr");
+    }
+    for (const file of fallbackFiles.filter(
+      (candidate) => !safetyFiles.includes(candidate),
+    )) {
+      const actual = text(await loadSkillsForFiles({ files: [file] }, ctx));
+      expect(actual, file).not.toContain("angular/angular-ssr");
       expect(actual, file).toContain(
         "<!-- skill: typescript/typescript-language |",
       );
     }
 
-    const noManifestRoot = path.join(policyFixture.root, "no-manifest");
-    await fs.ensureDir(noManifestRoot);
-    await fs.writeFile(
-      path.join(noManifestRoot, "server.ts"),
-      'import "node:http";\n',
+    const noManifestRoot = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "ags-tools-no-manifest-")),
     );
-    const noManifestCtx = await makeCtx(
-      skillsDir,
-      { kind: "ready" },
-      noManifestRoot,
-    );
-    expect(
-      text(await loadSkillsForFiles({ files: ["server.ts"] }, noManifestCtx)),
-    ).toContain("angular/angular-ssr");
+    try {
+      await fs.ensureDir(path.join(noManifestRoot, "src"));
+      await fs.writeFile(
+        path.join(noManifestRoot, "src", "server.ts"),
+        'import { createServer } from "node:http";\nexport { createServer };\n',
+      );
+      const noManifestCtx = await makeCtx(
+        skillsDir,
+        { kind: "ready" },
+        noManifestRoot,
+      );
+      expect(
+        text(
+          await loadSkillsForFiles({ files: ["src/server.ts"] }, noManifestCtx),
+        ),
+      ).toContain("angular/angular-ssr");
+    } finally {
+      await fs.remove(noManifestRoot);
+    }
   });
 });
 
