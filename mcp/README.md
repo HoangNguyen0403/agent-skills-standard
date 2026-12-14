@@ -54,10 +54,10 @@ Resolution order per file:
    manifest, a member with no dependency section, or explicit settings naming an unknown or
    non-gated framework. Every legacy category is kept; the response explains why.
 
-Gating never removes the last category a file's extension routes to. A package that declares
-dependencies but no Angular evidence loses the whole Angular category when the file proves a
-runtime Node import; a manifest with no dependency sections loses only `angular-ssr`; inert or
-unparsable sources keep Angular either way.
+Gating never removes the last category a file's extension routes to. Angular follows #400: any
+`angular.json` or `@angular/core`/`@angular/ssr` dependency on the path keeps the category. A
+package with dependencies but no Angular evidence loses the whole Angular category; a manifest
+with no dependency sections is uncertain and keeps everything. File contents are never parsed.
 
 The 256-file ceiling counts only files whose route contains a gated category. A request above it
 returns the full legacy result.
@@ -70,7 +70,7 @@ A `## Package context` block appears only when a category was actually removed, 
 `routing.packages` settings applied, a configuration warning exists, or a file with a gated route
 was decided as uncertain. It lists the project-relative package path, detected or configured
 frameworks, excluded categories with reasons, and configuration warnings (by entry index).
-Otherwise the response matches #384 exactly. No absolute paths or file bodies appear.
+Otherwise the response matches #400 exactly. No absolute paths or file bodies appear.
 `load_skills_for_keywords` is unchanged.
 
 Opt out with:
@@ -80,8 +80,8 @@ routing:
   package_aware: false
 ```
 
-The opt-out restores #384's output: the full legacy set with #384's Angular SSR correction still
-applied, and no Package context block. Hosts without the packaged native ingress (Windows, musl
+The opt-out restores #400's output: the full legacy set with #400's manifest-based Angular SSR
+correction still applied, and no Package context block. Hosts without the packaged native ingress (Windows, musl
 targets) also get legacy routing, so the plain-package correction does not apply there yet. Static
 `_INDEX.md` files stay repository-wide: editors that read only those files, without calling the
 MCP, do not get package precision.
