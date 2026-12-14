@@ -36,11 +36,15 @@ The server honours the same tier model as `agent-skills-standard`'s index genera
 package's `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`:
 
 `nestjs` (`@nestjs/core`, `@nestjs/common`), `nextjs` (`next`), `react` (`react`, `react-dom`),
-`react-native` (`react-native`), `angular` (`@angular/core`).
+`react-native` (`react-native`), `angular` (`@angular/core`, `@angular/ssr`).
 
 `python`, `golang`, `ios`, `android`, `spring-boot`, `flutter`, `laravel` and every language or
 cross-cutting category are never gated. Dependencies are not inherited from parent packages; a
 workspace root's dependencies apply only when the root is the nearest package.
+
+Other supported manifests (`pubspec.yaml`, Gradle, `pom.xml`, `composer.json`, `pyproject.toml`,
+`go.mod`) mark the package boundary but supply no gated dependency evidence, so they count as
+uncertain rather than excluding anything.
 
 Resolution order per file:
 
@@ -50,17 +54,22 @@ Resolution order per file:
    manifest, a member with no dependency section, or explicit settings naming an unknown or
    non-gated framework. Every legacy category is kept; the response explains why.
 
-Gating never removes the last category a file's extension routes to. A request with more than 256
-candidate files returns the full legacy result.
+Gating never removes the last category a file's extension routes to, and Angular loses only
+`angular-ssr` when a runtime Node import proves the package is not Angular.
+
+The 256-file ceiling counts only files whose route contains a gated category. A request above it
+returns the full legacy result.
 
 Package lookup uses the packaged native ingress (root-confined, no-follow directory handles). When
 that ingress is unavailable, or a path cannot be resolved safely, the full legacy set is returned
 with no context block — there is no pathname fallback.
 
-A `## Package context` block is added when routing changed the result or the decision is uncertain.
-It lists the project-relative package path, detected or configured frameworks, excluded categories
-with reasons, and configuration warnings (by entry index). Unchanged lookups keep the legacy
-response text. No absolute paths or file bodies appear. `load_skills_for_keywords` is unchanged.
+A `## Package context` block appears only when a category was actually removed, explicit
+`routing.packages` settings applied, a configuration warning exists, or a file with a gated route
+was decided as uncertain. It lists the project-relative package path, detected or configured
+frameworks, excluded categories with reasons, and configuration warnings (by entry index).
+Otherwise the response matches #384 exactly. No absolute paths or file bodies appear.
+`load_skills_for_keywords` is unchanged.
 
 Opt out with:
 
@@ -69,9 +78,11 @@ routing:
   package_aware: false
 ```
 
-The opt-out restores the previous repository-wide output byte for byte. Static `_INDEX.md` files
-stay repository-wide: editors that read only those files, without calling the MCP, do not get
-package precision.
+The opt-out restores #384's output: the full legacy set with #384's Angular SSR correction still
+applied, and no Package context block. Hosts without the packaged native ingress (Windows, musl
+targets) also get legacy routing, so the plain-package correction does not apply there yet. Static
+`_INDEX.md` files stay repository-wide: editors that read only those files, without calling the
+MCP, do not get package precision.
 
 ### Shadow routing status
 

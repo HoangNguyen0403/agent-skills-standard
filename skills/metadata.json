@@ -969,7 +969,8 @@
     },
     "angular": {
       "dependencies": [
-        "@angular/core"
+        "@angular/core",
+        "@angular/ssr"
       ]
     }
   }

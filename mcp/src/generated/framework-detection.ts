@@ -23,6 +23,6 @@ export const BUNDLED_FRAMEWORK_DETECTION: Record<
     dependencies: ["react-native"],
   },
   angular: {
-    dependencies: ["@angular/core"],
+    dependencies: ["@angular/core", "@angular/ssr"],
   },
 };
