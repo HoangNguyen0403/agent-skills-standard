@@ -1858,18 +1858,23 @@ describe("SkillIndex — repository trigger routing", () => {
         await fs.outputJson(path.join(root, "packages/api/package.json"), {
           dependencies: { "@nestjs/core": "^10.0.0" },
         });
-        const files = [
-          "packages/api/src/one.server.ts",
-          "packages/api/src/two.server.ts",
-          "packages/api/src/deep/three.server.ts",
-        ];
-        for (const file of files) {
-          await fs.outputFile(path.join(root, file), 'import "node:http";\n');
-        }
+        // Only the second file routes an Angular skill that the first one
+        // cannot supply, so a per-folder cache that short-circuits the walk
+        // drops it whenever the first file occupies the shared key.
+        const first = "packages/api/src/one.server.ts";
+        const component = "packages/api/src/deep/app.component.ts";
+        await fs.outputFile(path.join(root, first), 'import "node:http";\n');
+        await fs.outputFile(
+          path.join(root, component),
+          "export class App {}\n",
+        );
+        const firstOnly = registryIndex
+          .matchFiles([first])
+          .map((match) => `${match.skill.category}/${match.skill.id}`);
+        expect(firstOnly).not.toContain("angular/angular-components");
         for (const order of [
-          files,
-          [...files].reverse(),
-          [files[2], files[0], files[1]],
+          [first, component],
+          [component, first],
         ]) {
           // One request per order: the per-request cache must not make the
           // answer depend on which file was resolved first.
@@ -1877,10 +1882,8 @@ describe("SkillIndex — repository trigger routing", () => {
             order,
             root,
           );
-          // Losing Angular for any file in the batch removes it from the
-          // shared result, so presence means every file kept it.
           expect(ids(result.matches), order.join(",")).toContain(
-            "angular/angular-ssr",
+            "angular/angular-components",
           );
         }
       } finally {
