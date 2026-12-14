@@ -32,7 +32,7 @@ export interface RoutingManifestIndex {
 }
 
 export interface RoutingManifest {
-  schemaVersion: 2;
+  schemaVersion: 3;
   projectId: string;
   generation: string;
   configuration: { path: '.skillsrc'; sha256: string };
@@ -323,6 +323,79 @@ function parseLegacyList(value: string): string[] {
 }
 
 /**
+ * Canonical `routing` binding. Mirrors the MCP runtime's effective settings:
+ * `package_aware` defaults to true, packages drop non-project-relative paths,
+ * and semantically unordered lists are sorted so key order, entry order, and
+ * whitespace never change the digest. Keep in step with the MCP mirror in
+ * mcp/src/services/RoutingManifest.ts.
+ */
+function canonicalRoutingPolicy(
+  raw: unknown,
+): {
+  package_aware: boolean;
+  packages: { path: string; frameworks: string[] }[];
+} | null {
+  if (raw === undefined || raw === null) {
+    return { package_aware: true, packages: [] };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const routing = raw as Record<string, unknown>;
+  if (
+    routing.package_aware !== undefined &&
+    typeof routing.package_aware !== 'boolean'
+  ) {
+    return null;
+  }
+  const rawPackages = routing.packages ?? [];
+  if (!Array.isArray(rawPackages)) return null;
+  const packages: { path: string; frameworks: string[] }[] = [];
+  for (const rawPackage of rawPackages) {
+    if (
+      rawPackage === null ||
+      typeof rawPackage !== 'object' ||
+      Array.isArray(rawPackage)
+    ) {
+      return null;
+    }
+    const { path: rawPath, frameworks } = rawPackage as Record<string, unknown>;
+    if (typeof rawPath !== 'string') return null;
+    if (
+      frameworks !== undefined &&
+      (!Array.isArray(frameworks) ||
+        !frameworks.every((item) => typeof item === 'string'))
+    ) {
+      return null;
+    }
+    // The runtime ignores entries it cannot normalize, so binding them would
+    // create staleness no routing change can resolve.
+    const normalizedPath = rawPath
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '')
+      .replace(/\/+$/, '');
+    if (
+      normalizedPath.startsWith('/') ||
+      normalizedPath.split('/').includes('..') ||
+      /^[A-Za-z]:/.test(normalizedPath) ||
+      normalizedPath.startsWith('//')
+    ) {
+      continue;
+    }
+    packages.push({
+      path: normalizedPath,
+      frameworks: [...((frameworks as string[] | undefined) ?? [])].sort(
+        compareText,
+      ),
+    });
+  }
+  packages.sort(
+    (left, right) =>
+      compareText(left.path, right.path) ||
+      compareText(left.frameworks.join(','), right.frameworks.join(',')),
+  );
+  return { package_aware: routing.package_aware !== false, packages };
+}
+
+/**
  * Normalizes raw `.skillsrc` bytes to the routing-relevant shape bound in the
  * manifest. It mirrors `normalizedRoutingConfig` in
  * mcp/src/services/RoutingManifest.ts plus the CLI's legacy migrations; keep
@@ -396,6 +469,8 @@ function normalizeRoutingConfigSnapshot(
   ) {
     return null;
   }
+  const routing = canonicalRoutingPolicy(config.routing);
+  if (!routing) return null;
   return {
     registry: stripAngleBrackets(config.registry),
     agents: agents
@@ -407,6 +482,7 @@ function normalizeRoutingConfigSnapshot(
       typeof config.skills_mode === 'string' ? config.skills_mode : null,
     skills,
     custom_overrides: [...customOverrides].sort(),
+    routing,
   };
 }
 
@@ -589,6 +665,10 @@ export async function publishRoutingManifest(args: {
   if (targetAgents.some((agent) => !AGENT_SKILLS_LAYOUT[agent])) {
     return { status: 'refused', reason: 'binding-path-invalid' };
   }
+  const routingPolicy = canonicalRoutingPolicy(args.config.routing);
+  if (!routingPolicy) {
+    return { status: 'refused', reason: 'configuration-unreadable' };
+  }
   const effectiveConfig = {
     registry: args.config.registry,
     agents: [...(args.config.agents ?? [])]
@@ -614,6 +694,7 @@ export async function publishRoutingManifest(args: {
         ]),
     ),
     custom_overrides: [...(args.config.custom_overrides ?? [])].sort(),
+    routing: routingPolicy,
   };
   // Publication binds the selection-time configuration to the exact bytes a
   // reader will validate. A configuration edited while this install ran must
@@ -781,7 +862,7 @@ export async function publishRoutingManifest(args: {
       args.routing?.foundational_composite_rules ?? {},
   };
   const manifestContent = {
-    schemaVersion: 2 as const,
+    schemaVersion: 3 as const,
     projectId: sha256(root),
     configuration: {
       path: '.skillsrc' as const,

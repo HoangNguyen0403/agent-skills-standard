@@ -794,6 +794,25 @@ async function runSyncedConsumer(
   process.chdir(root);
   try {
     await fs.writeFile(path.join(root, ".skillsrc"), JSON.stringify(config));
+    await syncIntoRoot(root, registry, config, category);
+    return { root, registry };
+  } catch (error) {
+    await fs.remove(root);
+    throw error;
+  } finally {
+    process.chdir(originalCwd);
+  }
+}
+
+async function syncIntoRoot(
+  root: string,
+  registry: LocalRegistry,
+  config: SkillConfig,
+  category: string,
+): Promise<void> {
+  const originalCwd = process.cwd();
+  process.chdir(root);
+  try {
     const sync = new SyncService(registry.github);
     const collected = await sync.assembleSkills(
       [category],
@@ -816,10 +835,6 @@ async function runSyncedConsumer(
       refreshIndices: true,
       completedSkillCategories: [category],
     });
-    return { root, registry };
-  } catch (error) {
-    await fs.remove(root);
-    throw error;
   } finally {
     process.chdir(originalCwd);
   }
@@ -1280,6 +1295,103 @@ describe("routing manifest MCP status", () => {
         observedSchema: 99,
       });
       await fs.writeFile(manifestPath, validManifest);
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+  it("binds routing settings and stales when they change", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root, registry } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      const readStatus = async () =>
+        JSON.parse(
+          textOf(
+            await session!.client.callTool({
+              name: "get_routing_status",
+              arguments: {},
+            }),
+          ),
+        ) as { state: string; reason?: string };
+      expect(await readStatus()).toMatchObject({ state: "valid" });
+
+      const configPath = path.join(root, ".skillsrc");
+      // Equivalent to absent: the runtime defaults package_aware to true.
+      await fs.writeJson(configPath, {
+        ...config,
+        routing: { package_aware: true, packages: [] },
+      });
+      expect(await readStatus()).toMatchObject({ state: "valid" });
+
+      await fs.writeJson(configPath, {
+        ...config,
+        routing: { package_aware: false },
+      });
+      expect(await readStatus()).toMatchObject({
+        state: "stale",
+        reason: "configuration-changed",
+      });
+
+      const packageRoute = {
+        ...config,
+        routing: {
+          package_aware: true,
+          packages: [{ path: "src", frameworks: ["angular"] }],
+        },
+      };
+      await fs.writeJson(configPath, packageRoute);
+      await syncIntoRoot(root, registry, packageRoute, "csharp");
+      expect(await readStatus()).toMatchObject({ state: "valid" });
+
+      await fs.writeJson(configPath, {
+        ...packageRoute,
+        routing: {
+          package_aware: true,
+          packages: [{ path: "src", frameworks: ["react"] }],
+        },
+      });
+      expect(await readStatus()).toMatchObject({
+        state: "stale",
+        reason: "configuration-changed",
+      });
+    } finally {
+      await session?.close();
+      await fs.remove(root);
+    }
+  });
+  it("refuses a pre-binding schema as unsupported", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    let session: SyncedSession | undefined;
+    try {
+      session = await connectSyncedConsumer(root);
+      const manifestPath = path.join(root, ".ags/routing-manifest.json");
+      const manifest = await fs.readJson(manifestPath);
+      await fs.writeJson(manifestPath, { ...manifest, schemaVersion: 2 });
+      expect(
+        JSON.parse(
+          textOf(
+            await session.client.callTool({
+              name: "get_routing_status",
+              arguments: {},
+            }),
+          ),
+        ),
+      ).toMatchObject({ state: "unsupported", observedSchema: 2 });
     } finally {
       await session?.close();
       await fs.remove(root);
