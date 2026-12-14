@@ -2013,21 +2013,109 @@ describe("SkillIndex — repository trigger routing", () => {
       }
     });
 
-    it("falls back with a reason when the project root cannot be resolved", async () => {
+    it("falls back with a path-free reason when the project root cannot be resolved", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
       const root = await routingRoot();
+      const missing = path.join(root, "does-not-exist");
       try {
         const result = await registryIndex.matchFilesForProjectRouting(
           ["src/config.ts"],
-          path.join(root, "does-not-exist"),
+          missing,
         );
-        expect(result.report).not.toBeNull();
+        expect(result.report?.entries).toHaveLength(1);
         expect(result.report?.entries[0]).toMatchObject({
-          outside: true,
+          outside: false,
           note: expect.stringContaining("could not be resolved"),
         });
+        expect(JSON.stringify(result.report)).not.toContain(root);
+        expect(JSON.stringify(result.report)).not.toContain("does-not-exist");
         expect(result.matches).toEqual(
           await registryIndex.matchFilesForProject(["src/config.ts"], root),
         );
+      } finally {
+        await fs.remove(root);
+      }
+    });
+
+    it("does not report an unresolvable root for non-gated routes", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      const missing = path.join(root, "does-not-exist");
+      try {
+        const result = await registryIndex.matchFilesForProjectRouting(
+          ["README.md"],
+          missing,
+        );
+        expect(result.report).toBeNull();
+      } finally {
+        await fs.remove(root);
+      }
+    });
+
+    it("does not report an unopenable root for an opted-out project", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        await fs.outputFile(
+          path.join(root, ".skillsrc"),
+          "routing:\n  package_aware: false\n",
+        );
+        const failing = new SkillIndex(
+          repositorySkillsDir,
+          path.join(repositorySkillsDir, "metadata.json"),
+          async () => ({
+            state: "available",
+            api: {
+              ...ingress.api,
+              openRoot: async () => {
+                throw new Error("openRoot refused");
+              },
+            },
+          }),
+        );
+        await failing.load();
+        const result = await failing.matchFilesForProjectRouting(
+          ["src/config.ts"],
+          root,
+        );
+        expect(result.report).toBeNull();
+        expect(result.matches.length).toBeGreaterThan(0);
+      } finally {
+        await fs.remove(root);
+      }
+    });
+
+    it("reports an unopenable root after canonicalization for gated routes", async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== "available") context.skip();
+      const root = await routingRoot();
+      try {
+        const failing = new SkillIndex(
+          repositorySkillsDir,
+          path.join(repositorySkillsDir, "metadata.json"),
+          async () => ({
+            state: "available",
+            api: {
+              ...ingress.api,
+              openRoot: async () => {
+                throw new Error("openRoot refused");
+              },
+            },
+          }),
+        );
+        await failing.load();
+        const result = await failing.matchFilesForProjectRouting(
+          ["src/config.ts"],
+          root,
+        );
+        expect(result.report?.entries[0]).toMatchObject({
+          outside: false,
+          note: expect.stringContaining("could not be opened"),
+        });
+        expect(JSON.stringify(result.report)).not.toContain(root);
       } finally {
         await fs.remove(root);
       }

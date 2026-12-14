@@ -771,7 +771,6 @@ export class SkillIndex {
   async matchFilesForProjectRouting(
     files: string[],
     projectRoot: string,
-    realProjectRoot: string = projectRoot,
   ): Promise<ProjectRoutingResult> {
     const legacy = this.matchFiles(files);
     if (files.length === 0) return { matches: legacy, report: null };
@@ -792,33 +791,34 @@ export class SkillIndex {
     try {
       canonicalRoot = await fs.realpath(projectRoot);
     } catch {
-      // A host may pass its canonical root separately; honor it before
-      // reporting the root as unresolvable.
-      canonicalRoot = await fs.realpath(realProjectRoot).catch(() => "");
-      if (canonicalRoot.length === 0) {
-        return {
-          matches: legacy,
-          report: {
-            entries: files.map((file) => ({
-              file,
-              packagePath: null,
-              frameworks: [],
-              excludedCategories: [],
-              note: "project root could not be resolved; kept all legacy categories",
-              configured: false,
-              outside: true,
-            })),
-            warnings: [],
-          },
-        };
-      }
+      // Without a canonical root the settings cannot be read through the
+      // ingress, so read the opt-out from disk before deciding to report.
+      const settings = await this.readRoutingSettingsFromDisk(projectRoot);
+      return {
+        matches: legacy,
+        report: settings.packageAware
+          ? this.gatedRootFailureReport(
+              files,
+              "project root could not be resolved; kept all legacy categories",
+            )
+          : null,
+      };
     }
 
     let rootDirectory: NativeDirectory;
     try {
       rootDirectory = await ingress.api.openRoot(canonicalRoot);
     } catch {
-      return { matches: legacy, report: null };
+      const settings = await this.readRoutingSettingsFromDisk(canonicalRoot);
+      return {
+        matches: legacy,
+        report: settings.packageAware
+          ? this.gatedRootFailureReport(
+              files,
+              "project root could not be opened; kept all legacy categories",
+            )
+          : null,
+      };
     }
 
     try {
@@ -1063,6 +1063,65 @@ export class SkillIndex {
     } finally {
       await ingress.api.closeDirectory(rootDirectory).catch(() => undefined);
     }
+  }
+
+  /**
+   * Fallback settings read when the ingress cannot open the root. Only the two
+   * config names at the root are considered, a final symlink is refused, and
+   * any failure means "no opt-out" so the caller reports only gated routes.
+   */
+  private async readRoutingSettingsFromDisk(
+    root: string,
+  ): Promise<RoutingSettings> {
+    for (const name of [".skillsrc", ".skillsrc.yaml"]) {
+      const target = path.join(root, name);
+      try {
+        const stat = await fs.lstat(target);
+        if (!stat.isFile()) return parseRoutingSettings(null);
+        return parseRoutingSettings(await fs.readFile(target, "utf8"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        return parseRoutingSettings(null);
+      }
+    }
+    return parseRoutingSettings(null);
+  }
+
+  /**
+   * One path-free entry when a gated route exists but the root is unusable.
+   * The entry deliberately names no file or directory, and is returned only
+   * when at least one file routes to a category that package evidence gates.
+   */
+  private gatedRootFailureReport(
+    files: string[],
+    note: string,
+  ): PackageRoutingReport | null {
+    const gated = this.getFrameworkDetection();
+    const gatedCategories = new Set(
+      Object.entries(gated)
+        .filter(([, entry]) => (entry.dependencies?.length ?? 0) > 0)
+        .map(([category]) => category),
+    );
+    const anyGated = files.some((file) =>
+      this.routeCategories(file).some((category) =>
+        gatedCategories.has(category),
+      ),
+    );
+    if (!anyGated) return null;
+    return {
+      entries: [
+        {
+          file: "project root",
+          packagePath: null,
+          frameworks: [],
+          excludedCategories: [],
+          note,
+          configured: false,
+          outside: false,
+        },
+      ],
+      warnings: [],
+    };
   }
 
   private async readRoutingSettings(
