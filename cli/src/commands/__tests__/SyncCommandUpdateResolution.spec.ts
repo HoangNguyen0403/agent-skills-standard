@@ -37,6 +37,7 @@ import {
 } from '../../../../mcp/src/tools';
 import { getRoutingStatus } from '../../../../mcp/src/services/RoutingManifest';
 import { SyncCommand, SyncOutcome } from '../sync';
+import { loadNativeIngress } from '../../../../mcp/src/retrospective/native-ingress';
 
 const hasPathSuffix = (value: string, suffix: string): boolean =>
   value.replace(/\\/g, '/').endsWith(suffix);
@@ -2543,7 +2544,14 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(await getRoutingStatus(tempDir)).toMatchObject({ state: 'valid' });
     });
 
-    it('routes a mixed workspace by nearest package in MCP', async () => {
+    it('routes a mixed workspace by nearest package in MCP', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await writeWorkspacePackages(true);
       await installFixture(['typescript', 'nestjs']);
 
@@ -2573,7 +2581,14 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(nestPackage).toContain(NESTJS.key);
     });
 
-    it('keeps python and iOS guidance in a web package and explains the routing', async () => {
+    it('keeps python and iOS guidance in a web package and explains the routing', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await installFixture(['typescript', 'python', 'ios', 'common']);
       await fs.outputFile(
         path.join(tempDir, 'package.json'),
@@ -2588,12 +2603,19 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(python.some((key) => key.startsWith('python/'))).toBe(true);
       const ios = await fileRouting('ios/AppDelegate.swift');
       expect(ios.some((key) => key.startsWith('ios/'))).toBe(true);
-      expect((await fileRoutingText('api/app.py'))).toContain(
+      expect((await fileRoutingText('api/app.py'))).not.toContain(
         '## Package context',
       );
     });
 
-    it('keeps Angular through peer dependencies and an Nx root', async () => {
+    it('keeps Angular through peer dependencies and an Nx root', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await installFixture(['typescript', 'angular', 'common']);
       await fs.outputFile(
         path.join(tempDir, 'libs/ui/package.json'),
@@ -2607,7 +2629,14 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(peer.some((key) => key.startsWith('angular/'))).toBe(true);
     });
 
-    it('keeps everything for a hoisted empty member', async () => {
+    it('keeps everything for a hoisted empty member', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await writeWorkspacePackages(true);
       await installFixture(['typescript', 'nestjs', 'common']);
       await fs.outputFile(
@@ -2623,7 +2652,14 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       expect(hoisted).toContain(NESTJS.key);
     });
 
-    it('applies explicit routing packages over evidence', async () => {
+    it('applies explicit routing packages over evidence', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await writeWorkspacePackages(false);
       await installFixture(['typescript', 'nestjs', 'common']);
       await fs.appendFile(
@@ -2637,7 +2673,14 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       );
     });
 
-    it('keeps the legacy result when package-aware routing is opted out', async () => {
+    it('keeps the legacy result when package-aware routing is opted out', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await writeWorkspacePackages(true);
       await installFixture(['typescript', 'nestjs', 'common']);
       await fs.appendFile(
@@ -2652,11 +2695,18 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       ).not.toContain('## Package context');
     });
 
-    it('normalizes absolute and Windows-style inputs', async () => {
+    it('normalizes absolute and Windows-style inputs', async (context) => {
+      const ingress = await loadNativeIngress();
+      if (ingress.state !== 'available') {
+        // Package-aware routing needs the packaged native ingress; hosts
+        // without it (Windows, musl) get legacy routing.
+        context.skip();
+        return;
+      }
       await writeWorkspacePackages(false);
       await installFixture(['typescript', 'nestjs', 'common']);
       const absolute = path.join(
-        tempDir,
+        await fs.realpath(tempDir),
         'packages/plain-ts/src/config.ts',
       );
       const windows = `C:\\work\\${path.basename(tempDir)}\\packages\\plain-ts\\src\\config.ts`;

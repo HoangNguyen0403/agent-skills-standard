@@ -19,5 +19,7 @@ export const PACKAGE_GATED_FRAMEWORKS: PackageGatedFramework[] = [
   { category: "nextjs", dependencies: ["next"] },
   { category: "react", dependencies: ["react", "react-dom"] },
   { category: "react-native", dependencies: ["react-native"] },
-  { category: "angular", dependencies: ["@angular/core"] },
+  // `@angular/ssr` is Angular evidence too: #384 already treated an SSR-only
+  // package as Angular rather than removing angular-ssr guidance.
+  { category: "angular", dependencies: ["@angular/core", "@angular/ssr"] },
 ];

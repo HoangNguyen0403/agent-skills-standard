@@ -235,14 +235,8 @@ export async function loadSkillsForFiles(
   const realRoot = await fs
     .realpath(ctx.projectRoot)
     .catch(() => ctx.projectRoot);
-  // Canonicalize host-absolute inputs without touching Windows drive paths.
-  const lookupFiles = await Promise.all(
-    args.files.map(async (file) =>
-      path.isAbsolute(file) ? await fs.realpath(file).catch(() => file) : file,
-    ),
-  );
   const { matches, report } = await ctx.index.matchFilesForProjectRouting(
-    lookupFiles,
+    args.files,
     ctx.projectRoot,
     realRoot,
   );

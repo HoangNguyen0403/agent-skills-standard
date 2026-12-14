@@ -12,7 +12,7 @@ const GATED: FrameworkDetection = {
   nextjs: { dependencies: ["next"] },
   react: { dependencies: ["react", "react-dom"] },
   "react-native": { dependencies: ["react-native"] },
-  angular: { dependencies: ["@angular/core"] },
+  angular: { dependencies: ["@angular/core", "@angular/ssr"] },
 };
 
 const LEGACY = [
@@ -99,6 +99,55 @@ describe("routing settings", () => {
       packages: [],
       warnings: [],
     });
+  });
+});
+
+describe("narrow Angular exclusion", () => {
+  it("drops only angular-ssr for a manifest with no sections and a Node import", () => {
+    const decision = decide(
+      "packages/plain/src/server.ts",
+      lookup("packages/plain", [], false),
+      {
+        legacy: ["angular", "typescript"],
+        nodeSideEffectImport: true,
+      },
+    );
+    expect(decision.excludedCategories.size).toBe(0);
+    expect([...decision.excludedSkillIds]).toEqual(["angular/angular-ssr"]);
+    expect(decision.uncertain).toBe(false);
+  });
+
+  it("counts @angular/ssr as Angular evidence", () => {
+    const decision = decide(
+      "packages/ssr/src/server.ts",
+      lookup("packages/ssr", ["@angular/ssr"]),
+      {
+        legacy: ["angular", "typescript"],
+        nodeSideEffectImport: true,
+      },
+    );
+    expect(decision.excludedCategories.has("angular")).toBe(false);
+    expect(decision.excludedSkillIds.size).toBe(0);
+  });
+
+  it("marks missing evidence as uncertain and a successful gate as certain", () => {
+    const missing = decidePackageRouting({
+      file: "lonely.ts",
+      lookup: { evidence: null, reason: "no supported package manifest found" },
+      settings: { packageAware: true, packages: [], warnings: [] },
+      gated: GATED,
+      legacyCategories: ["typescript", "nestjs"],
+      nodeSideEffectImport: false,
+    });
+    expect(missing.uncertain).toBe(true);
+
+    const certain = decide(
+      "packages/nest/src/config.ts",
+      lookup("packages/nest", ["@nestjs/core"]),
+      { legacy: ["typescript", "nestjs"] },
+    );
+    expect(certain.uncertain).toBe(false);
+    expect(certain.excludedCategories.size).toBe(0);
   });
 });
 
