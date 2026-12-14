@@ -154,8 +154,9 @@ export async function acquireRoutingSyncLock(
 ): Promise<() => Promise<void>> {
   const root = await resolveProjectRoot(projectRoot);
   await assertNoDirectorySymlink(root);
-  await ensureAgsGitignore(root);
-  await assertNoDirectorySymlink(root);
+  // The lock file needs its parent; the ignore-state write is deferred until
+  // after acquisition so concurrent writers cannot race that temp+rename.
+  await fs.ensureDir(path.join(root, '.ags'));
   const lockPath = path.join(root, ROUTING_SYNC_LOCK_RELATIVE_PATH);
   const handle = await open(lockPath, 'wx', 0o600).catch(
     async (error: unknown) => {
@@ -174,6 +175,9 @@ export async function acquireRoutingSyncLock(
       `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`,
     );
     await handle.sync();
+    // Manage ignore state only after the lock exists so a concurrent writer
+    // cannot race the temp+rename write. A failure releases the lock below.
+    await ensureAgsGitignore(root);
     await bumpInstallEpoch(root);
   } catch (error) {
     await handle.close();
