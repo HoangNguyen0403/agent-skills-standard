@@ -1183,7 +1183,9 @@ describe('UninstallService', () => {
       const remove = vi.spyOn(fs, 'remove').mockImplementation(((
         target: string,
       ) => {
-        if (target.endsWith('.ags/routing-manifest.json')) {
+        if (
+          target.replace(/\\/g, '/').endsWith('/.ags/routing-manifest.json')
+        ) {
           return Promise.reject(new Error('withdraw failed'));
         }
         return originalRemove(target);

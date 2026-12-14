@@ -38,6 +38,9 @@ import {
 import { getRoutingStatus } from '../../../../mcp/src/services/RoutingManifest';
 import { SyncCommand, SyncOutcome } from '../sync';
 
+const hasPathSuffix = (value: string, suffix: string): boolean =>
+  value.replace(/\\/g, '/').endsWith(suffix);
+
 vi.mock('inquirer', () => ({
   default: {
     prompt: vi.fn(),
@@ -1272,7 +1275,12 @@ describe('SyncCommand category selection — Unity and C#', () => {
         rel.replace(/^skills\//, ''),
       );
       expect(await fs.pathExists(installed), rel).toBe(true);
-      expect(await fs.readFile(installed, 'utf8'), rel).toBe(content);
+      // A Windows checkout may rewrite text fixtures to CRLF while generated
+      // output is always LF; compare content independent of that.
+      const normalizeEol = (text: string) => text.replace(/\r\n/g, '\n');
+      expect(normalizeEol(await fs.readFile(installed, 'utf8')), rel).toBe(
+        normalizeEol(content),
+      );
     }
   };
 
@@ -2805,7 +2813,7 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
         const remove = vi.spyOn(fs, 'remove').mockImplementation(((
           target: string,
         ) => {
-          if (target.endsWith('.ags/routing-manifest.json'))
+          if (hasPathSuffix(target, '/.ags/routing-manifest.json'))
             events.push('withdraw');
           return originalRemove(target);
         }) as never);
@@ -2813,7 +2821,9 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
           target: string,
           ...rest: unknown[]
         ) => {
-          if (target.endsWith('.ags/routing-sync.lock')) events.push('release');
+          if (hasPathSuffix(target, '/.ags/routing-sync.lock')) {
+            events.push('release');
+          }
           return (
             originalUnlink as unknown as (...args: unknown[]) => Promise<void>
           )(target, ...rest);
@@ -3011,13 +3021,18 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     });
 
     it('retries transient rename failures for the managed ignore file', async () => {
+      // Force an actual rewrite: an up-to-date file would skip the rename.
+      await fs.outputFile(
+        path.join(tempDir, '.ags/.gitignore'),
+        'backups/\npolicy-candidates.json\n',
+      );
       const originalRename = fs.rename.bind(fs);
       let calls = 0;
       const retrying = vi.spyOn(fs, 'rename').mockImplementation(((
         from: string,
         to: string,
       ) => {
-        if (to.endsWith('.ags/.gitignore') && calls < 3) {
+        if (hasPathSuffix(to, '/.ags/.gitignore') && calls < 3) {
           calls += 1;
           return Promise.reject(
             Object.assign(new Error('busy'), { code: 'EBUSY' }),
@@ -3038,12 +3053,16 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
     });
 
     it('releases the lock when writing the managed ignore file fails', async () => {
+      await fs.outputFile(
+        path.join(tempDir, '.ags/.gitignore'),
+        'backups/\npolicy-candidates.json\n',
+      );
       const originalRename = fs.rename.bind(fs);
       const rename = vi.spyOn(fs, 'rename').mockImplementation(((
         from: string,
         to: string,
       ) => {
-        if (to.endsWith('.ags/.gitignore')) {
+        if (hasPathSuffix(to, '/.ags/.gitignore')) {
           return Promise.reject(
             Object.assign(new Error('ignore write failed'), { code: 'EIO' }),
           );
@@ -3788,20 +3807,14 @@ describe('SyncCommand installed keyword routing — MongoDB and object storage',
       permanent.mockRestore();
     });
 
-    it('reports an acquisition error when the lock directory is unwritable', async () => {
-      await fs.ensureDir(path.join(tempDir, '.ags'));
-      await fs.writeFile(
-        path.join(tempDir, '.ags/.gitignore'),
-        `${AGS_GITIGNORE_LINES.join('\n')}\n`,
+    it('reports an acquisition error when .ags cannot be used as a directory', async () => {
+      // Deterministic on every OS: a regular file where the directory belongs
+      // makes ensureDir/open fail without relying on POSIX permission bits.
+      await fs.outputFile(path.join(tempDir, '.ags'), 'not a directory\n');
+
+      await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
+        /EEXIST|ENOTDIR|not a (real |regular )?(project )?directory/i,
       );
-      await fs.chmod(path.join(tempDir, '.ags'), 0o500);
-      try {
-        await expect(acquireRoutingSyncLock(tempDir)).rejects.toThrow(
-          /permission denied|EACCES/i,
-        );
-      } finally {
-        await fs.chmod(path.join(tempDir, '.ags'), 0o700);
-      }
     });
 
     it('refuses an index bound to a non-target agent', async () => {
