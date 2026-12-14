@@ -41,6 +41,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [mcp-v0.10.0] - 2026-12-14
+
+**Category**: MCP Server
+
+### Added
+- feat(mcp): serve workflows as native MCP skills (#386)
+- feat(mcp): route skills by package framework (#384)
+- feat(skills): route backend fundamentals (#374)
+
+### Fixed
+- fix(skills): route backend request diagnosis (#372)
+
+### Maintenance
+- chore(deps): bump the minor-and-patch group with 13 updates (#368)
+- docs(product): add a one-page product-owner PRD view (#364)
+
+### Other Changes
+- Teach Go resource lifetime and metric cardinality (#376)
+
 ## [cli-v2.8.1] - 2026-12-04
 
 **Category**: CLI Tool
