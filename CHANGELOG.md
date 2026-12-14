@@ -41,6 +41,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.9.0] - 2026-12-14
+
+**Category**: CLI Tool
+
+### Added
+- feat: publish shadow routing manifest and status (#385)
+- feat(skills): improve Go backend guidance (#375)
+
+### Fixed
+- fix(cli): honor .skillsrc exclusions on sync (#370)
+
+### Changed
+- MCP configs written by `ags sync` now pin `agent-skills-standard-mcp@0.10.1` (native MCP skills, project-aware routing, draft-07 tool schemas)
+
+### Maintenance
+- test: check sync install layout for every editor (#390)
+- test: capture installed skill routing baseline (#377)
+- chore(deps): bump the minor-and-patch group with 13 updates (#368)
+
+## [mcp-v0.10.1] - 2026-12-14
+
+**Category**: MCP Server
+
+### Added
+- feat: publish shadow routing manifest and status (#385)
+
+### Fixed
+- fix(mcp): advertise draft-07 tool input schemas (#397)
+
+## [mcp-v0.10.0] - 2026-12-14
+
+**Category**: MCP Server
+
+### Added
+- feat(mcp): serve workflows as native MCP skills (#386)
+- feat(mcp): route skills by package framework (#384)
+- feat(skills): route backend fundamentals (#374)
+
+### Fixed
+- fix(skills): route backend request diagnosis (#372)
+
+### Maintenance
+- chore(deps): bump the minor-and-patch group with 13 updates (#368)
+- docs(product): add a one-page product-owner PRD view (#364)
+
+### Other Changes
+- Teach Go resource lifetime and metric cardinality (#376)
+
+## [cli-v2.8.1] - 2026-12-04
+
+**Category**: CLI Tool
+
+### Added
+- feat(skills): add opt-in Unity guidance
+- feat(skills): add opt-in C# and .NET guidance
+
+### Maintenance
+- chore(release): mcp-v0.9.0
+- chore(deps): consolidate dependency bumps (#358)
+
 ## [mcp-v0.9.0] - 2026-12-04
 
 **Category**: MCP Server
@@ -345,9 +405,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Stream**: Unreleased
 
+### Skill and workflow pack candidates
+
+- **Common (`2.10.2`)**: Bound request metric labels with route templates and finite method and status values. Keep per-request identifiers out of metric and Loki stream labels while preserving approved log and trace correlation (#376).
+- **Go (`1.3.14`)**: Scope resource cleanup to each item in a batch so files close on success and parse failure without accumulating open descriptors (#376).
+- **Common (`2.10.1`)**: Route backend request diagnosis to the debugging skill and distinguish timeout, cancellation, and retry evidence (#372). Update local retrospective guidance for whole-session capture and consent v6 (#363).
+- **Python (`1.0.5`)**: Route Python-specific async runtime diagnosis without pulling the Python skill into generic backend requests (#372).
+- **Go (`1.3.13`)**: Keep simple changes on existing boundaries, separate request cancellation from accepted background work in Gin, and match test evidence to the behavior being verified (#375).
+- **Database (`1.4.4`)**: Route MongoDB requests to the MongoDB skill; choose ESR or ERS from execution statistics and comparable measurements rather than a fixed index rule (#375).
+- **System design (`1.2.9`)**: Route backend fundamentals (#374), clarify read-after-write behavior for cached data (#373), and require recovery evidence before recommending S3 expiration (#375).
+- **Workflows (`2.2.1`)**: Record the invariant, enforcing owner, dependency direction, and verification evidence in the existing design handoff when a material boundary changes. Small changes keep their existing brief and verification path (#375).
+
 ### Changed
 
 - **Dependency consolidation and build fixes (pending release)**: Merged requested Dependabot patch bumps (#346, including the #345 subset) in one reviewed lockfile and pinned `setup-uv` to v10.4.0. The server TypeScript build config change for TS 6 and the website's post-tag Next.js 16.4.5→16.4.6 update remain pending; the website change contains tests but no application-source edits, and no deployment is claimed.
+- **Product requirements:** When a product owner asks for a shorter PRD, use a standalone plain-language page and link to the engineering appendix. Keep requirements, evidence, and approval boundaries in one place.
 
 ### Added
 

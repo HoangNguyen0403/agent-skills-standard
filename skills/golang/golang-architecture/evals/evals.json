@@ -3,54 +3,137 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "I want to structure a new Go microservice following Clean Architecture. What are the top-level directories and what goes in each?",
-      "expected_output": "cmd/ for entry points, internal/domain for interfaces and entities, internal/adapter for HTTP handlers and DB repos, pkg/ for shared libraries. Dependencies flow inward only — adapters depend on domain, not vice versa.",
+      "prompt": "This Go service already injects a UserStore into its user service and has a working HTTP handler. I need to add a read that returns one user by ID. Should I create a new repository interface and an application layer? What do you change?",
+      "expected_output": "No new interface or layer. Reuse the existing injected dependency and the current package layout: add a read method in the owning service that calls the store and returns the existing error behavior. Introduce an interface only for a named need, such as a second implementation or a test substitute at a real seam.",
       "assertions": [
         {
-          "type": "contains",
-          "value": "cmd"
+          "id": "a1",
+          "description": "Reuses the existing injected dependency",
+          "type": "contains_any",
+          "value": ["existing", "current", "already"]
         },
         {
-          "type": "contains",
-          "value": "internal"
+          "id": "a2",
+          "description": "Keeps the current package layout",
+          "type": "contains_any",
+          "value": ["reuse", "keep", "preserve"]
         },
         {
-          "type": "contains",
-          "value": "domain"
+          "id": "a3",
+          "description": "Discusses a new seam only when needed",
+          "type": "contains_any",
+          "value": ["interface", "layer", "port"]
         }
       ]
     },
     {
       "id": 2,
       "prompt": "My domain entity needs to call a database query. Should I import the DB package directly in the domain layer?",
-      "expected_output": "No. Domain must have zero external dependencies. Define a repository interface in the domain layer; the adapter (infrastructure) layer implements it. Inject via constructor.",
+      "expected_output": "No. Keep the rule independent of the database. Declare a small interface in the consumer package, implement it in the storage adapter, and wire the concrete implementation in startup code. Inject it through a constructor.",
       "assertions": [
         {
+          "id": "a1",
+          "description": "Places a small interface at the consumer",
           "type": "contains",
           "value": "interface"
         },
         {
-          "type": "contains",
-          "value": "domain"
+          "id": "a2",
+          "description": "Keeps the interface with the consumer or adapter",
+          "type": "contains_any",
+          "value": ["consumer", "storage adapter"]
         },
         {
-          "type": "contains",
-          "value": "inject"
+          "id": "a3",
+          "description": "Wires the concrete implementation at startup",
+          "type": "contains_any",
+          "value": ["constructor", "wire", "inject"]
         }
       ]
     },
     {
       "id": 3,
       "prompt": "I have a Go service that handles orders, inventory, and notifications. Should this all be in one service struct?",
-      "expected_output": "No god services. Split into single-responsibility components: OrderService, InventoryService, NotificationService. Wire them together in main.go via DI.",
+      "expected_output": "No. Split by capability into separate order, inventory, and notification services or packages with small consumer-side interfaces, then compose them in main via constructors. One struct is justified only when the responsibilities are one tightly coupled capability; otherwise it becomes a god service.",
       "assertions": [
         {
-          "type": "contains",
-          "value": "single"
+          "id": "a1",
+          "description": "Splits responsibilities by capability",
+          "type": "contains_any",
+          "value": ["split", "separate", "god service"]
         },
         {
+          "id": "a2",
+          "description": "Names the unit of ownership",
+          "type": "contains_any",
+          "value": ["capability", "package"]
+        },
+        {
+          "id": "a3",
+          "description": "Composes the parts at the application boundary",
+          "type": "contains_any",
+          "value": ["main", "constructor"]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "The same pending-order transition must run when an HTTP request submits an order and when a worker retries a queued submission. Where should the rule live, and which types may cross into it?",
+      "expected_output": "Use one concrete order application owner; HTTP and worker adapters map their payloads and call it, and a narrow interface may sit beside any single consumer that needs it. For an existing pending order, implement the owner through one atomic conditional update: UPDATE orders SET status = 'submitted' WHERE id = ? AND status = 'pending'. Map zero affected rows to ErrNotPending and then to an HTTP conflict; the worker retry receives the same ErrNotPending result. Under concurrent submissions or retries, at most one update matches the pending row and later attempts match zero rows. Reject read-then-write or an answer omitting this condition and concurrency/retry proof. Keep ORM, HTTP, and queue types out of the owner API.",
+      "assertions": [
+        {
+          "id": "a1",
+          "description": "Names one enforcing owner for the rule",
+          "type": "contains_any",
+          "value": ["owner", "submission", "transition"]
+        },
+        {
+          "id": "a2",
+          "description": "Keeps both entrypoints as adapters",
+          "type": "contains_any",
+          "value": ["handler", "worker", "adapter"]
+        },
+        {
+          "id": "a3",
+          "description": "Keeps infrastructure types out of the rule",
+          "type": "contains_any",
+          "value": ["orm", "http request", "queue message", "domain"]
+        },
+        {
+          "id": "a4",
+          "description": "Allows a narrow interface for one consumer, not only shared use",
+          "type": "contains_any",
+          "value": ["concrete", "single consumer", "consumer that needs"]
+        },
+        {
+          "id": "a5",
+          "description": "Requires an atomic pending-only update to submitted",
           "type": "contains",
-          "value": "main"
+          "value": "WHERE id = ? AND status = 'pending'"
+        },
+        {
+          "id": "a6",
+          "description": "Maps zero affected rows to ErrNotPending",
+          "type": "contains",
+          "value": "zero affected rows to ErrNotPending"
+        },
+        {
+          "id": "a7",
+          "description": "Maps the storage conflict at the HTTP edge",
+          "type": "contains",
+          "value": "HTTP conflict"
+        },
+        {
+          "id": "a8",
+          "description": "Explains that at most one concurrent update matches",
+          "type": "contains",
+          "value": "at most one update matches"
+        },
+        {
+          "id": "a9",
+          "description": "Explains that later retry attempts match zero rows",
+          "type": "contains",
+          "value": "later attempts match zero rows"
         }
       ]
     }
@@ -61,6 +144,6 @@
     "Write a table-driven test in Go"
   ],
   "should_trigger": [
-    "I want to structure a new Go microservice following Clean Architecture. What are the top-level directories and what goes in each?"
+    "This Go service already injects a UserStore into its user service and has a working HTTP handler. I need to add a read that returns one user by ID. Should I create a new repository interface and an application layer? What do you change?"
   ]
 }

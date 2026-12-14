@@ -10,8 +10,8 @@ metadata:
       - python async
       - python await
       - background task
-      - cancellation
-      - timeout
+      - python cancellation
+      - python timeout
 ---
 
 # Python Async Runtime

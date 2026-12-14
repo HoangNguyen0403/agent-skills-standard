@@ -8,6 +8,10 @@ import { SessionTracker } from "../src/services/SessionTracker";
 import { loadPolicyView } from "../src/services/PolicyIndex";
 import { SkillIndex } from "../src/services/SkillIndex";
 import {
+  loadNativeIngress,
+  type NativeIngressLoadResult,
+} from "../src/retrospective/native-ingress";
+import {
   auditSessionCompliance,
   getCategoryGuide,
   getSessionCost,
@@ -23,7 +27,9 @@ async function fixture(): Promise<{
   root: string;
   cleanup: () => Promise<void>;
 }> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-tools-fixture-"));
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "ags-tools-fixture-")),
+  );
   const skills = path.join(root, "skills");
   await fs.ensureDir(skills);
   await fs.writeJson(path.join(skills, "metadata.json"), {
@@ -74,10 +80,12 @@ async function makeCtx(
   skillsDir: string | null,
   setup: SetupHint = { kind: "ready" },
   projectRoot = "/tmp/x",
+  routingIngressLoader?: () => Promise<NativeIngressLoadResult>,
 ) {
   const index = new SkillIndex(
     skillsDir,
     skillsDir ? path.join(skillsDir, "metadata.json") : undefined,
+    routingIngressLoader,
   );
   await index.load();
   return {
@@ -581,6 +589,343 @@ describe("tools — project policy integration", () => {
     expect(registeredTools["audit_session_compliance"].description).toContain(
       advisory,
     );
+  });
+  it("routes Angular SSR from each file's nearest package through the MCP lookup", async () => {
+    const ingress = await loadNativeIngress();
+    const skillsDir = path.join(policyFixture.root, "skills");
+    const registrySkillsDir = path.resolve(__dirname, "../../skills");
+    await fs.copy(
+      path.join(registrySkillsDir, "metadata.json"),
+      path.join(skillsDir, "metadata.json"),
+    );
+    await fs.copy(
+      path.join(registrySkillsDir, "angular"),
+      path.join(skillsDir, "angular"),
+    );
+    await fs.copy(
+      path.join(registrySkillsDir, "common", "common-performance-engineering"),
+      path.join(skillsDir, "common", "common-performance-engineering"),
+    );
+    await fs.copy(
+      path.join(registrySkillsDir, "typescript", "typescript-language"),
+      path.join(skillsDir, "typescript", "typescript-language"),
+    );
+    await fs.copy(
+      path.join(registrySkillsDir, "common", "common-best-practices"),
+      path.join(skillsDir, "common", "common-best-practices"),
+    );
+    await fs.writeJson(path.join(policyFixture.root, "package.json"), {
+      name: "mixed-workspace",
+      private: true,
+      dependencies: {
+        "@angular/core": "^20.0.0",
+        "@angular/ssr": "^20.0.0",
+      },
+    });
+    await fs.ensureDir(path.join(policyFixture.root, "packages", "api"));
+    await fs.writeJson(
+      path.join(policyFixture.root, "packages", "api", "package.json"),
+      {
+        name: "qa-api",
+        private: true,
+        devDependencies: { typescript: "5.9.0" },
+      },
+    );
+    await fs.writeFile(
+      path.join(policyFixture.root, "packages", "api", "server.ts"),
+      'import "node:http";\n',
+    );
+    await fs.ensureDir(path.join(policyFixture.root, "packages", "web"));
+    await fs.writeJson(
+      path.join(policyFixture.root, "packages", "web", "package.json"),
+      {
+        name: "web",
+        dependencies: {
+          "@angular/core": "^20.0.0",
+          "@angular/ssr": "^20.0.0",
+        },
+      },
+    );
+    await fs.writeFile(
+      path.join(policyFixture.root, "packages", "web", "server.ts"),
+      'import "node:http";\n',
+    );
+    await fs.writeFile(
+      path.join(policyFixture.root, "packages", "web", "app.component.ts"),
+      "export class AppComponent {}\n",
+    );
+    await fs.ensureDir(path.join(policyFixture.root, "packages", "ambiguous"));
+    await fs.writeJson(
+      path.join(policyFixture.root, "packages", "ambiguous", "package.json"),
+      {
+        dependencies: {
+          "@angular/core": "^20.0.0",
+          "@nestjs/core": "^10.0.0",
+        },
+      },
+    );
+    await fs.ensureDir(path.join(policyFixture.root, "packages", "malformed"));
+    await fs.writeFile(
+      path.join(policyFixture.root, "packages", "malformed", "package.json"),
+      "{",
+    );
+    await fs.ensureDir(path.join(policyFixture.root, "packages", "unknown"));
+    await fs.writeJson(
+      path.join(policyFixture.root, "packages", "unknown", "package.json"),
+      {
+        name: "unknown",
+        private: true,
+        devDependencies: { typescript: "5.9.0" },
+      },
+    );
+    await fs.writeFile(
+      path.join(policyFixture.root, "packages", "unknown", "server.ts"),
+      "export {};\n",
+    );
+    await fs.ensureDir(path.join(policyFixture.root, ".ags"));
+    await fs.writeJson(path.join(policyFixture.root, ".ags", "policy.json"), {
+      schema_version: 1,
+      rules: [
+        {
+          id: "api-server-check",
+          kind: "required_check",
+          when_changed: ["packages/api/**"],
+          checks: ["pnpm test:api"],
+          action: "warn",
+          reason: "API changes require tests",
+          source: { origin: "declared" },
+        },
+        {
+          id: "docs-no-match-check",
+          kind: "required_check",
+          when_changed: ["docs/**"],
+          checks: ["pnpm test:docs"],
+          action: "warn",
+          reason: "No-match paths need review",
+          source: { origin: "declared" },
+        },
+      ],
+    });
+    const fallbackRoot = path.join(policyFixture.root, "legacy");
+    await fs.ensureDir(path.join(fallbackRoot, ".ags"));
+    await fs.copy(
+      path.join(policyFixture.root, ".ags", "policy.json"),
+      path.join(fallbackRoot, ".ags", "policy.json"),
+    );
+    const legacyCtx = await makeCtx(skillsDir, { kind: "ready" }, fallbackRoot);
+    const evidenceSources: Record<string, string> = {
+      "packages/unknown/server.ts": "export {};\n",
+      "packages/malformed/server.ts": 'import "node:http";\n',
+      "packages/ambiguous/server.ts": 'import "node:http";\n',
+      "packages/api/type-declaration.server.ts":
+        'import type { IncomingMessage } from "node:http";\n',
+      "packages/api/type-specifier.server.ts":
+        'import { type IncomingMessage } from "node:http";\n',
+      "packages/api/binding.server.ts":
+        'import { createServer } from "node:http";\n',
+      "packages/api/empty-clause.server.ts": 'import {} from "node:fs";\n',
+      "packages/api/dynamic.server.ts":
+        'const pending = import("node:http");\nexport { pending };\n',
+      "packages/api/unknown-builtin.server.ts":
+        'import "node:not-a-builtin";\n',
+      "packages/api/parse-error.server.ts":
+        'import "node:http";\nconst broken = ;\n',
+      "packages/api/comment.server.ts":
+        '// import "node:http";\n/*\nimport "node:fs";\n*/\nexport {};\n',
+      "packages/api/string.server.ts":
+        'const source = `\nimport "node:http";\n`;\nexport { source };\n',
+      "packages/api/attributed.server.ts":
+        'import "node:fs" with { type: "json" };\n',
+      "packages/api/attributed-empty.server.ts": 'import "node:fs" with {};\n',
+      "packages/api/empty-clause-cr.server.ts":
+        'import // comment\r{} from "node:fs";\n',
+      "packages/api/empty-clause-u2028.server.ts":
+        'import // comment\u2028{} from "node:fs";\n',
+      "packages/manifest-entry/server.server.ts": 'import "node:http";\n',
+    };
+    for (const [file, source] of Object.entries(evidenceSources)) {
+      await fs.outputFile(path.join(policyFixture.root, file), source);
+      await fs.outputFile(path.join(fallbackRoot, file), source);
+    }
+    await fs.outputFile(
+      path.join(
+        policyFixture.root,
+        "packages",
+        "manifest-entry",
+        "package.json",
+      ),
+      '{"dependencies": {"@angular/core": 5}}',
+    );
+    await fs.writeFile(
+      path.join(policyFixture.root, "packages", "api", "multi.server.ts"),
+      [
+        'import "node:http";',
+        'import "node:fs";',
+        "const port = Number(process.env.PORT ?? 3000);",
+        "console.log(port);",
+        "",
+      ].join("\n"),
+    );
+    const bestPracticesBodyLine =
+      "- **SOLID**: Follow SRP (One reason to change), OCP (Open to extension), LSP, ISP, DIP.";
+    const fallbackFiles = Object.keys(evidenceSources);
+    const plainNodeRoot = path.join(policyFixture.root, "qa-node");
+    await fs.ensureDir(path.join(plainNodeRoot, "src"));
+    await fs.writeJson(path.join(plainNodeRoot, "package.json"), {
+      name: "qa-node",
+      private: true,
+      devDependencies: { typescript: "5.9.0" },
+    });
+    await fs.writeFile(
+      path.join(plainNodeRoot, "src", "server.ts"),
+      'import "node:http";\n',
+    );
+    const plainNodeCtx = await makeCtx(
+      skillsDir,
+      { kind: "ready" },
+      plainNodeRoot,
+    );
+
+    const ctx = await makeCtx(skillsDir, { kind: "ready" }, policyFixture.root);
+    const unavailableCtx = await makeCtx(
+      skillsDir,
+      { kind: "ready" },
+      policyFixture.root,
+      async () => ({
+        state: "artifact-missing",
+        code: "NATIVE_ARTIFACT_MISSING",
+        message: "native ingress asset is absent",
+      }),
+    );
+
+    for (const file of fallbackFiles) {
+      const actual = text(
+        await loadSkillsForFiles({ files: [file] }, unavailableCtx),
+      );
+      const legacy = text(
+        await loadSkillsForFiles({ files: [file] }, legacyCtx),
+      );
+      expect(actual, file).toEqual(legacy);
+    }
+    const legacyApi = text(
+      await loadSkillsForFiles(
+        { files: ["packages/api/server.ts"] },
+        unavailableCtx,
+      ),
+    );
+    expect(legacyApi).toContain("<!-- skill: typescript/typescript-language |");
+    expect(legacyApi).toContain(
+      "api-server-check (warn) — API changes require tests: pnpm test:api",
+    );
+
+    if (ingress.state !== "available") return;
+
+    const plainNode = text(
+      await loadSkillsForFiles({ files: ["src/server.ts"] }, plainNodeCtx),
+    );
+    expect(plainNode).not.toContain("angular/angular-ssr");
+    expect(plainNode).not.toContain("common/common-performance-engineering");
+    expect(plainNode).toContain("<!-- skill: typescript/typescript-language |");
+    expect(plainNode).toContain("<!-- skill: common/common-best-practices |");
+    expect(plainNode).toContain(bestPracticesBodyLine);
+
+    const apiOnly = text(
+      await loadSkillsForFiles({ files: ["packages/api/server.ts"] }, ctx),
+    );
+    expect(apiOnly).not.toContain("angular/angular-ssr");
+    expect(apiOnly).not.toContain("common/common-performance-engineering");
+    expect(apiOnly).toContain("<!-- skill: typescript/typescript-language |");
+    expect(apiOnly).toContain("<!-- skill: common/common-best-practices |");
+    expect(apiOnly).toContain(bestPracticesBodyLine);
+    const apiMulti = text(
+      await loadSkillsForFiles(
+        { files: ["packages/api/multi.server.ts"] },
+        ctx,
+      ),
+    );
+    expect(apiMulti).not.toContain("angular/angular-ssr");
+    expect(apiMulti).not.toContain("common/common-performance-engineering");
+    expect(apiMulti).toContain("<!-- skill: typescript/typescript-language |");
+    expect(apiMulti).toContain(
+      "api-server-check (warn) — API changes require tests: pnpm test:api",
+    );
+    const noMatch = text(
+      await loadSkillsForFiles({ files: ["docs/no-match.txt"] }, ctx),
+    );
+    expect(noMatch).toContain("did not match any tier-eligible skill");
+    expect(noMatch).toContain(
+      "docs-no-match-check (warn) — No-match paths need review: pnpm test:docs",
+    );
+
+    const angular = text(
+      await loadSkillsForFiles(
+        {
+          files: ["packages/web/server.ts", "packages/web/app.component.ts"],
+        },
+        ctx,
+      ),
+    );
+    expect(angular).toContain("angular/angular-components");
+    expect(angular).toContain("<!-- skill: common/common-best-practices |");
+
+    expect(angular).toContain("angular/angular-ssr");
+    const apiFirst = text(
+      await loadSkillsForFiles(
+        {
+          files: [
+            "packages/api/server.ts",
+            "packages/web/server.ts",
+            "packages/web/app.component.ts",
+          ],
+        },
+        ctx,
+      ),
+    );
+    const webFirst = text(
+      await loadSkillsForFiles(
+        {
+          files: [
+            "packages/web/app.component.ts",
+            "packages/web/server.ts",
+            "packages/api/server.ts",
+          ],
+        },
+        ctx,
+      ),
+    );
+    expect(apiFirst.split("<!-- skill: angular/angular-ssr |")).toHaveLength(2);
+    expect(webFirst.split("<!-- skill: angular/angular-ssr |")).toHaveLength(2);
+    expect(apiFirst).toContain("API changes require tests: pnpm test:api");
+    expect(webFirst).toContain("API changes require tests: pnpm test:api");
+    expect(apiFirst.match(/<!-- skill: [^ ]+/g)?.sort()).toEqual(
+      webFirst.match(/<!-- skill: [^ ]+/g)?.sort(),
+    );
+
+    for (const file of fallbackFiles) {
+      const actual = text(await loadSkillsForFiles({ files: [file] }, ctx));
+      const legacy = text(
+        await loadSkillsForFiles({ files: [file] }, legacyCtx),
+      );
+      expect(actual, file).toEqual(legacy);
+      expect(actual, file).toContain(
+        "<!-- skill: typescript/typescript-language |",
+      );
+    }
+
+    const noManifestRoot = path.join(policyFixture.root, "no-manifest");
+    await fs.ensureDir(noManifestRoot);
+    await fs.writeFile(
+      path.join(noManifestRoot, "server.ts"),
+      'import "node:http";\n',
+    );
+    const noManifestCtx = await makeCtx(
+      skillsDir,
+      { kind: "ready" },
+      noManifestRoot,
+    );
+    expect(
+      text(await loadSkillsForFiles({ files: ["server.ts"] }, noManifestCtx)),
+    ).toContain("angular/angular-ssr");
   });
 });
 

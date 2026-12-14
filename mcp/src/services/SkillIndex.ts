@@ -1,7 +1,316 @@
+import { parse } from "@babel/parser";
 import fs from "fs-extra";
+import { close as closeDescriptor, read as readDescriptor } from "node:fs";
+import { isBuiltin } from "node:module";
+import { promisify } from "node:util";
 import { minimatch } from "minimatch";
 import path from "path";
+import {
+  loadNativeIngress,
+  type NativeDirectory,
+  type NativeIngressApi,
+  type NativeIngressLoadResult,
+} from "../retrospective/native-ingress";
 import { parseSkill, SkillMetadata } from "./SkillParser";
+
+const MAX_ROUTING_FILE_BYTES = 64 * 1024;
+/**
+ * Total candidate files one lookup may inspect. Work stays bounded per
+ * request; above this ceiling the untouched legacy result is returned.
+ */
+const MAX_ROUTING_TOTAL_CANDIDATE_FILES = 256;
+/** Cap no-follow directory traversal so one lookup stays bounded. */
+const MAX_ROUTING_COMPONENTS = 64;
+const readFd = promisify(readDescriptor);
+const closeFd = promisify(closeDescriptor);
+const ROUTING_DEPENDENCIES = ["@angular/core", "@angular/ssr", "@nestjs/core"];
+const ROUTING_DEPENDENCY_SECTIONS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+];
+
+type PackageRoutingIdentity = "angular" | "node" | "ambiguous" | "unknown";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function packageRoutingIdentity(
+  value: unknown,
+  hasNodeBuiltinImport: boolean,
+): PackageRoutingIdentity {
+  if (!isRecord(value)) return "unknown";
+
+  const dependencies: Record<string, unknown>[] = [];
+  for (const sectionName of ROUTING_DEPENDENCY_SECTIONS) {
+    const section = value[sectionName];
+    if (section === undefined) continue;
+    if (!isRecord(section)) return "unknown";
+    dependencies.push(section);
+  }
+
+  for (const section of dependencies) {
+    for (const name of ROUTING_DEPENDENCIES) {
+      const entry = section[name];
+      if (entry !== undefined && typeof entry !== "string") return "unknown";
+    }
+  }
+
+  const isAngular =
+    dependencies.some(
+      (section) => typeof section["@angular/core"] === "string",
+    ) ||
+    dependencies.some((section) => typeof section["@angular/ssr"] === "string");
+  const isNest = dependencies.some(
+    (section) => typeof section["@nestjs/core"] === "string",
+  );
+
+  if (isAngular && isNest) return "ambiguous";
+  if (isAngular) return "angular";
+  return hasNodeBuiltinImport ? "node" : "unknown";
+}
+
+/**
+ * True only for a top-level bare side-effect import of a Node built-in. That
+ * form always executes at runtime, while type-only imports, empty clauses and
+ * binding imports may be erased by the compiler. The whole bounded source is
+ * parsed as a TypeScript module without error recovery; any parse failure
+ * keeps the legacy routing decision.
+ */
+function hasNodeBuiltinSideEffectImport(source: string): boolean {
+  let parsed;
+  try {
+    parsed = parse(source, {
+      sourceType: "module",
+      plugins: ["typescript"],
+      errorRecovery: false,
+      tokens: true,
+    });
+  } catch {
+    return false;
+  }
+
+  const tokens = parsed.tokens ?? [];
+  // Statements and tokens are both in source order, so one forward cursor
+  // classifies every declaration in O(tokens + statements) total.
+  let cursor = 0;
+  const hasTokenValue = (
+    from: number,
+    to: number,
+    values: string[],
+  ): boolean => {
+    while (cursor < tokens.length && tokens[cursor].start < from) cursor++;
+    for (let i = cursor; i < tokens.length && tokens[i].end <= to; i++) {
+      const token = tokens[i];
+      // Comment tokens have a string `type` and no label; skip them so their
+      // text cannot masquerade as a `from`/`with` keyword.
+      if (
+        typeof token.type.label === "string" &&
+        values.includes(token.value)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return parsed.program.body.some((statement) => {
+    if (statement.type !== "ImportDeclaration") return false;
+    if (statement.importKind === "type" || statement.importKind === "typeof") {
+      return false;
+    }
+    if (statement.specifiers.length > 0) return false;
+    if (statement.attributes && statement.attributes.length > 0) return false;
+
+    const moduleSource = statement.source.value;
+    if (!moduleSource.startsWith("node:") || !isBuiltin(moduleSource)) {
+      return false;
+    }
+
+    const statementStart = statement.start;
+    const statementEnd = statement.end;
+    const sourceStart = statement.source.start;
+    const sourceEnd = statement.source.end;
+    if (
+      typeof statementStart !== "number" ||
+      typeof statementEnd !== "number" ||
+      typeof sourceStart !== "number" ||
+      typeof sourceEnd !== "number"
+    ) {
+      return false;
+    }
+
+    if (hasTokenValue(statementStart, sourceStart, ["from"])) return false;
+    // An attribute clause is not plain runtime evidence, even when empty.
+    return !hasTokenValue(sourceEnd, statementEnd, ["with", "assert"]);
+  });
+}
+
+type FileReadResult =
+  | { readonly state: "read"; readonly source: string }
+  | { readonly state: "missing" }
+  | { readonly state: "unsafe" };
+
+function nativeErrorCode(error: unknown): string | null {
+  return isRecord(error) && typeof error.code === "string" ? error.code : null;
+}
+
+/** Relative request paths only: no absolute roots, drive letters, dot segments or NUL. */
+function routeComponents(file: string): string[] | null {
+  const normalized = file.replace(/\\/g, "/");
+  if (normalized.length === 0 || normalized.startsWith("/")) return null;
+  if (/^[A-Za-z]:/.test(normalized)) return null;
+  const components = normalized.split("/");
+  if (components.length === 0 || components.length > MAX_ROUTING_COMPONENTS) {
+    return null;
+  }
+  for (const component of components) {
+    if (
+      component === "" ||
+      component === "." ||
+      component === ".." ||
+      component.includes("\0")
+    ) {
+      return null;
+    }
+  }
+  return components;
+}
+
+async function readAndCloseDescriptor(fd: number): Promise<string | null> {
+  const buffer = Buffer.allocUnsafe(MAX_ROUTING_FILE_BYTES + 1);
+  let total = 0;
+  try {
+    while (total < buffer.length) {
+      const { bytesRead } = await readFd(
+        fd,
+        buffer,
+        total,
+        buffer.length - total,
+        total,
+      );
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+  } catch {
+    return null;
+  } finally {
+    await closeFd(fd).catch(() => undefined);
+  }
+  if (total > MAX_ROUTING_FILE_BYTES) return null;
+  return buffer.toString("utf8", 0, total);
+}
+
+/**
+ * Open one child through the native no-follow capability and read at most the
+ * routing byte cap from the regular descriptor it returns. The descriptor is
+ * always closed here. Absence is distinguished from every unsafe outcome.
+ */
+async function readChildFile(
+  api: NativeIngressApi,
+  directory: NativeDirectory,
+  component: string,
+): Promise<FileReadResult> {
+  let fd: number;
+  try {
+    fd = await api.openRegularFile(directory, component);
+  } catch (error) {
+    return nativeErrorCode(error) === "NATIVE_NOT_FOUND"
+      ? { state: "missing" }
+      : { state: "unsafe" };
+  }
+  const source = await readAndCloseDescriptor(fd);
+  return source === null ? { state: "unsafe" } : { state: "read", source };
+}
+
+function directoryKey(components: string[], depth: number): string {
+  return components.slice(0, depth).join("/");
+}
+
+/**
+ * Nearest manifest identity using the already-open directory chain. Only a
+ * confirmed NATIVE_NOT_FOUND from the native ingress allows ascending; any
+ * other outcome stops as unknown so the caller keeps legacy routing.
+ */
+async function resolvePackageIdentity(
+  api: NativeIngressApi,
+  directories: NativeDirectory[],
+  components: string[],
+  cache: Map<string, PackageRoutingIdentity>,
+): Promise<PackageRoutingIdentity> {
+  const checked: string[] = [];
+  let identity: PackageRoutingIdentity = "unknown";
+  for (let depth = directories.length - 1; depth >= 0; depth--) {
+    const key = directoryKey(components, depth);
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      identity = cached;
+      break;
+    }
+    checked.push(key);
+    const manifest = await readChildFile(
+      api,
+      directories[depth],
+      "package.json",
+    );
+    if (manifest.state === "missing") continue;
+    if (manifest.state === "read") {
+      try {
+        identity = packageRoutingIdentity(
+          JSON.parse(manifest.source) as unknown,
+          true,
+        );
+      } catch {
+        identity = "unknown";
+      }
+    }
+    break;
+  }
+  for (const key of checked) cache.set(key, identity);
+  return identity;
+}
+
+async function readRoutingIdentity(
+  api: NativeIngressApi,
+  root: NativeDirectory,
+  file: string,
+  cache: Map<string, PackageRoutingIdentity>,
+): Promise<PackageRoutingIdentity> {
+  const components = routeComponents(file);
+  if (components === null) return "unknown";
+  const fileName = components[components.length - 1];
+  if (fileName === undefined) return "unknown";
+  const directoryComponents = components.slice(0, -1);
+  const directories: NativeDirectory[] = [root];
+  try {
+    let current = root;
+    for (const component of directoryComponents) {
+      current = await api.openChildDirectory(current, component);
+      directories.push(current);
+    }
+    const source = await readChildFile(api, current, fileName);
+    if (
+      source.state !== "read" ||
+      !hasNodeBuiltinSideEffectImport(source.source)
+    ) {
+      return "unknown";
+    }
+    return await resolvePackageIdentity(
+      api,
+      directories,
+      directoryComponents,
+      cache,
+    );
+  } catch {
+    return "unknown";
+  } finally {
+    for (let index = directories.length - 1; index >= 1; index--) {
+      await api.closeDirectory(directories[index]).catch(() => undefined);
+    }
+  }
+}
 
 export interface RegistryMetadata {
   file_routing: Record<string, string[]>;
@@ -40,6 +349,8 @@ export interface MatchResult {
 export class SkillIndex {
   private skillsDir: string | null;
   private metadataPath?: string;
+  private readonly routingIngressLoader: () => Promise<NativeIngressLoadResult>;
+  private routingIngress: Promise<NativeIngressLoadResult> | null = null;
   private skills: SkillMetadata[] = [];
   private metadata: RegistryMetadata = {
     file_routing: {},
@@ -49,9 +360,14 @@ export class SkillIndex {
   };
   private loaded = false;
 
-  constructor(skillsDir: string | null, metadataPath?: string) {
+  constructor(
+    skillsDir: string | null,
+    metadataPath?: string,
+    routingIngressLoader?: () => Promise<NativeIngressLoadResult>,
+  ) {
     this.skillsDir = skillsDir;
     this.metadataPath = metadataPath;
+    this.routingIngressLoader = routingIngressLoader ?? loadNativeIngress;
   }
 
   async load(): Promise<void> {
@@ -138,6 +454,98 @@ export class SkillIndex {
     return this.skills.find(
       (s) => s.category === category && s.id === prefixed,
     );
+  }
+
+  /**
+   * Apply only the confirmed Angular SSR correction when the native ingress
+   * proves the file and its nearest package manifest are Node-only. Every
+   * unavailable or unsafe condition returns the untouched legacy matches.
+   */
+  async matchFilesForProject(
+    files: string[],
+    projectRoot: string,
+  ): Promise<MatchResult[]> {
+    const matches = this.matchFiles(files);
+    const angularSsr = matches.find(
+      (match) =>
+        match.skill.category === "angular" &&
+        match.skill.id === "angular-ssr" &&
+        match.matchedBy === "file",
+    );
+    if (!angularSsr) return matches;
+
+    const candidateFiles = Array.from(
+      new Set(
+        files.filter((file) => {
+          const normalized = file.replace(/\\/g, "/");
+          return (
+            !this.isExcluded(angularSsr.skill, normalized) &&
+            angularSsr.skill.triggers.files.some((glob) =>
+              minimatch(normalized, glob, { matchBase: true }),
+            )
+          );
+        }),
+      ),
+    );
+    if (candidateFiles.length === 0) return matches;
+    if (candidateFiles.length > MAX_ROUTING_TOTAL_CANDIDATE_FILES) {
+      return matches;
+    }
+
+    let ingress: NativeIngressLoadResult;
+    try {
+      ingress = await this.loadRoutingIngressOnce();
+    } catch {
+      return matches;
+    }
+    if (ingress.state !== "available") return matches;
+
+    let rootDirectory: NativeDirectory;
+    try {
+      rootDirectory = await ingress.api.openRoot(projectRoot);
+    } catch {
+      return matches;
+    }
+
+    try {
+      // Per-request only: files sharing a directory reuse its resolved
+      // manifest identity instead of re-reading and re-parsing it.
+      const packageCache = new Map<string, PackageRoutingIdentity>();
+      for (const file of candidateFiles) {
+        const identity = await readRoutingIdentity(
+          ingress.api,
+          rootDirectory,
+          file,
+          packageCache,
+        );
+        if (identity !== "node") return matches;
+      }
+
+      const directMatches = matches.filter(
+        (match) =>
+          match.matchedBy !== "composite" &&
+          !(
+            match.skill.category === "angular" &&
+            match.skill.id === "angular-ssr"
+          ),
+      );
+      return [...directMatches, ...this.expandComposites(directMatches)];
+    } finally {
+      await ingress.api.closeDirectory(rootDirectory).catch(() => undefined);
+    }
+  }
+
+  private loadRoutingIngressOnce(): Promise<NativeIngressLoadResult> {
+    if (this.routingIngress === null) {
+      const pending = this.routingIngressLoader();
+      this.routingIngress = pending;
+      // A rejected load is not cached, so a later lookup can retry.
+      pending.catch(() => {
+        if (this.routingIngress === pending) this.routingIngress = null;
+      });
+      return pending;
+    }
+    return this.routingIngress;
   }
 
   /**

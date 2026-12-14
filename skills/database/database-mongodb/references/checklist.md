@@ -11,8 +11,9 @@
 
 ## Performance
 
-- [ ] **Explain Plan**: Is `totalDocsExamined` close to `nReturned`? (Constraint: Ratio < 1.1).
-- [ ] **ESR Rule**: Do compound indexes follow Equality -> Sort -> Range?
+- [ ] **Explain Plan**: Are `nReturned`, `totalKeysExamined`, `totalDocsExamined`, SORT stage/spill, and `executionTimeMillis` reviewed for this distribution? (No universal examined-to-returned ratio.)
+- [ ] **Index Order**: Is ESR or ERS chosen from this query's executionStats, including index write/storage cost, instead of applying ESR unconditionally?
+- [ ] **Latency**: Is comparable latency measured on representative data rather than inferred from the plan?
 - [ ] **Projections**: do queries return only needed fields (`{ field: 1 }`)?
 - [ ] **Aggregation**: Is logic performed in DB (`$group`) rather than app code?
 - [ ] **Pagination**: Using `_id` range instead of `skip()` for large lists?

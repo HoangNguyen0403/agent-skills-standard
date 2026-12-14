@@ -1,6 +1,6 @@
 {
   "name": "agent-skills-standard",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "description": "A CLI to manage and sync AI agent skills standard for Cursor, Claude, Copilot, Windsurf, and more.",
   "main": "dist/index.js",
   "bin": {
@@ -57,7 +57,7 @@
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^5.1.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }
 }

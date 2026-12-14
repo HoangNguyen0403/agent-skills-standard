@@ -8,6 +8,7 @@ import { CollectedSkill, GitHubTreeItem } from '../../models/types';
 import { ConfigService, ConfigSnapshot } from '../ConfigService';
 import { GithubService, ReleaseManifest } from '../GithubService';
 import { LOCKFILE_NAME, sha256 } from '../LockfileService';
+import { acquireRoutingSyncLock } from '../RoutingManifestService';
 import { SkillAssemblyError } from '../SkillSyncService';
 import { IntegrityError } from '../GithubService';
 import {
@@ -239,7 +240,11 @@ describe('SkillSelectionApplyService', () => {
     skills: CollectedSkill[],
   ): Promise<void> {
     const sync = new SyncService(asGithub(transport));
-    await sync.beginInstall(config, { dryRun: false, force: [] });
+    await sync.beginInstall(config, {
+      dryRun: false,
+      force: [],
+      projectRoot: tempDir,
+    });
     await sync.writeSkills(skills, config);
     await sync.completeInstall(config, {
       skills,
@@ -334,6 +339,38 @@ describe('SkillSelectionApplyService', () => {
   afterEach(async () => {
     process.chdir(originalCwd);
     await fs.remove(tempDir);
+  });
+
+  it('refuses to apply while another writer holds the routing lock', async () => {
+    await writeProjectConfig({
+      ...rawConfig(),
+      skills: { common: { ref: COMMON_V1 } },
+    });
+    const initial = await snapshot();
+    await seedInstall(initial.config, [collected('common', 'alpha')]);
+    const prepared = await applyService.prepare(initial, {
+      ...initial.config,
+      skills: { common: { ref: COMMON_V1, include: ['alpha', 'beta'] } },
+    });
+
+    const release = await acquireRoutingSyncLock(tempDir);
+    try {
+      const result = await applyService.apply(prepared);
+      expect(result).toMatchObject({
+        status: 'incomplete',
+        stage: 'locking',
+        saved: false,
+      });
+      if (result.status !== 'incomplete') return;
+      expect(result.message).toMatch(/already in progress/i);
+    } finally {
+      await release();
+    }
+
+    const saved = yaml.load(await readConfigBytes()) as {
+      skills: Record<string, { include?: string[] }>;
+    };
+    expect(saved.skills.common.include).toBeUndefined();
   });
 
   it('applies an addition and a removal across both agents, indexes and lock', async () => {

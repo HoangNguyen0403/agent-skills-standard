@@ -28,7 +28,7 @@ Add a component only to remove a named constraint. Every component adds failure 
 | Constraint observed | Component | Cost accepted |
 | --- | --- | --- |
 | One instance saturates CPU or connections | Horizontal scaling behind a load balancer | Statelessness required; session moves to a store |
-| Read QPS exceeds store ceiling; data tolerates staleness | Read-through cache | Stale reads up to TTL; invalidation complexity |
+| Read QPS exceeds store ceiling; data tolerates staleness | Read-through cache | Stale reads bounded by fill-source freshness plus TTL and invalidation coverage; invalidation complexity |
 | Write spikes exceed sustainable store throughput | Queue plus async worker | Eventual completion; needs idempotent consumers |
 | Slow non-critical work blocks the request path | Background job or event | Extra delivery guarantees to reason about |
 | Static or media bytes dominate egress | CDN | Cache purge lag; origin still needed for misses |
@@ -38,8 +38,9 @@ Add a component only to remove a named constraint. Every component adds failure 
 
 ## Caching Rules
 
-- Default to **cache-aside** for read-heavy paths; use write-through only when read-after-write must be exact.
-- Set TTL from tolerable staleness, not from convenience. Every cached key needs a stated TTL and an invalidation trigger.
+- Default to **cache-aside** for cacheable reads that tolerate staleness.
+- Write-through writes cache and store synchronously; it is not a read-after-write guarantee. Another instance's local cache, an async replica, or a missed invalidation can still return an older version. For required freshness, read authoritative committed state or check a version/consistency fence at caller/session scope, and fail explicitly when that freshness is unavailable.
+- Set TTL from tolerable entry age, not convenience. TTL caps entry lifetime and invalidation removes existing copies; neither bounds data staleness unless the refill source is freshness-bounded or version-fenced, and layered caches compose those bounds end to end. Every cached key needs a stated TTL and invalidation trigger. See [Read-After-Write Visibility](references/building-blocks.md#read-after-write-visibility).
 - Guard the miss path by scope: in-process single-flight or coalescing is one fill per instance; use bounded cross-instance protection only when sizing shows origin headroom requires it. See [Miss-Path Protection](references/building-blocks.md#miss-path-protection).
 - Never cache what you cannot invalidate. Never cache per-user data under a shared key.
 
