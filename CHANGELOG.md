@@ -41,6 +41,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.9.0] - 2026-12-14
+
+**Category**: CLI Tool
+
+### Added
+- feat: publish shadow routing manifest and status (#385)
+- feat(skills): improve Go backend guidance (#375)
+
+### Fixed
+- fix(cli): honor .skillsrc exclusions on sync (#370)
+
+### Changed
+- MCP configs written by `ags sync` now pin `agent-skills-standard-mcp@0.10.1` (native MCP skills, project-aware routing, draft-07 tool schemas)
+
+### Maintenance
+- test: check sync install layout for every editor (#390)
+- test: capture installed skill routing baseline (#377)
+- chore(deps): bump the minor-and-patch group with 13 updates (#368)
+
 ## [mcp-v0.10.1] - 2026-12-14
 
 **Category**: MCP Server
