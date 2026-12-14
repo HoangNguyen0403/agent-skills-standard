@@ -541,7 +541,7 @@ describe("native workflow discovery through the MCP Skills extension", () => {
     }
   });
 
-  it("negotiates 2024-11-05 from a raw initialize and serves the 11-tool surface", async () => {
+  it("negotiates 2024-11-05 from a raw initialize and serves the 12-tool surface", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-native-"));
     await writeWorkflow(root, "brainstorm", "Explore an idea");
     const { httpServer, endpoint } = await startHttp(root);
@@ -568,7 +568,10 @@ describe("native workflow discovery through the MCP Skills extension", () => {
       );
       const tools = listed.find((message) => message.id === 101)?.result as
         { tools?: Array<{ name: string }> } | undefined;
-      expect(tools?.tools).toHaveLength(11);
+      expect(tools?.tools).toHaveLength(12);
+      expect(tools?.tools?.map((tool) => tool.name)).toContain(
+        "get_routing_status",
+      );
       expect(tools?.tools?.map((tool) => tool.name)).toContain("get_workflow");
     } finally {
       await closeServer(httpServer);
