@@ -41,6 +41,12 @@ npx agent-skills-standard sync
 
 The result: your AI agent reads `AGENTS.md`, follows the router to the right category, and loads only the skills that match what you're editing.
 
+## Editor installation checks
+
+`cli/src/commands/__tests__/SyncCommandEditorLayout.spec.ts` runs a real `ags sync` in an isolated temporary project for every provider in `cli/src/capabilities/agentCapabilities.ts`: Cursor, Trae, Claude Code, GitHub Copilot, Antigravity, Codex, OpenCode, Gemini, Roo Code, Windsurf, and Kiro. It checks installed skill bodies (including Kiro's flattened layout), category indexes for nested layouts, workflow/specialist outputs, and the MCP `load_skills_for_files` result. It does not cover rule/bridge files, hook files, or live editor discovery.
+
+These are **installation checks only**. They prove what `ags sync` writes and what the MCP scanner reads; they do not launch an editor or verify live editor discovery. Kiro's flattened skill-body checks pass. The expected-failing checks are Kiro MCP lookup (flattened packaging plus dropped `metadata.triggers`), the Copilot/OpenCode MCP discovery gaps, and copying nested category indexes between mixed-layout agents.
+
 ---
 
 ## Commands
