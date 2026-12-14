@@ -1002,7 +1002,8 @@ export class SkillIndex {
 
     for (const fileRaw of files) {
       const file = fileRaw.replace(/\\/g, "/");
-      const excluded = excludedByFile?.get(fileRaw) ?? excludedByFile?.get(file);
+      const excluded =
+        excludedByFile?.get(fileRaw) ?? excludedByFile?.get(file);
       const categories = this.routeCategories(file).filter(
         (category) => !excluded?.has(category),
       );

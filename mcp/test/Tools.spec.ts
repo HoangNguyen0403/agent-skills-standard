@@ -795,8 +795,7 @@ describe("tools — project policy integration", () => {
       }),
     );
 
-    const skillBodies = (value: string): string =>
-      value.split("\n\n## ")[0];
+    const skillBodies = (value: string): string => value.split("\n\n## ")[0];
     for (const file of fallbackFiles) {
       const actual = text(
         await loadSkillsForFiles({ files: [file] }, unavailableCtx),

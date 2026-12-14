@@ -223,14 +223,14 @@ routing:
       frameworks: [nestjs]
 ```
 
-`routing.package_aware: false` restores #384's `load_skills_for_files` output, including its Angular
-SSR correction and no Package context block. `routing.packages` overrides package evidence for files
+`routing.package_aware: false` restores #400's merged `load_skills_for_files` output, including its
+manifest-based Angular SSR correction and no Package context block. `routing.packages` overrides package evidence for files
 under the given project-relative path; without it the MCP reads `dependencies`, `devDependencies`,
 `peerDependencies` and `optionalDependencies` of the nearest `package.json`. Only `nestjs`, `nextjs`,
 `react`, `react-native` and `angular` are gated; uncertain packages keep every legacy category.
-A package with dependencies but no Angular evidence loses the whole Angular category only when the
-file proves a runtime Node import; a manifest with no dependency sections loses only `angular-ssr`;
-inert sources keep Angular. Package lookup requires the packaged native ingress; hosts without it
+A package with dependencies but no Angular evidence loses the whole Angular category unless an
+`angular.json` or Angular dependency appears on the path; a manifest with no dependency sections is
+uncertain and keeps everything. Package lookup requires the packaged native ingress; hosts without it
 (Windows, musl) return the full legacy set, so the plain-package correction does not apply there
 yet. Generated `_INDEX.md` files stay repository-wide regardless of this setting.
 

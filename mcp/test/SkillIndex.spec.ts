@@ -2076,9 +2076,7 @@ describe("SkillIndex — repository trigger routing", () => {
             [file],
             root,
           );
-          expect(ids(opted.matches), file).not.toContain(
-            "angular/angular-ssr",
-          );
+          expect(ids(opted.matches), file).not.toContain("angular/angular-ssr");
         }
         await fs.outputFile(path.join(root, "angular.json"), "{}\n");
         const angular = await registryIndex.matchFilesForProjectRouting(
@@ -2293,7 +2291,6 @@ describe("SkillIndex — repository trigger routing", () => {
         await fs.remove(root);
       }
     });
-
   });
 });
 

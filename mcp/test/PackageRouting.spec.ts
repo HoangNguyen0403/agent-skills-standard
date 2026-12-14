@@ -103,18 +103,15 @@ describe("routing settings", () => {
 });
 
 describe("narrow Angular exclusion", () => {
-  it("drops only angular-ssr for a manifest with no sections and a Node import", () => {
+  it("keeps everything for a manifest with no dependency sections", () => {
     const decision = decide(
       "packages/plain/src/server.ts",
       lookup("packages/plain", [], false),
-      {
-        legacy: ["angular", "typescript"],
-        nodeSideEffectImport: true,
-      },
+      { legacy: ["angular", "typescript"] },
     );
     expect(decision.excludedCategories.size).toBe(0);
-    expect([...decision.excludedSkillIds]).toEqual(["angular/angular-ssr"]);
-    expect(decision.uncertain).toBe(false);
+    expect(decision.excludedSkillIds.size).toBe(0);
+    expect(decision.uncertain).toBe(true);
   });
 
   it("counts @angular/ssr as Angular evidence", () => {
@@ -123,7 +120,7 @@ describe("narrow Angular exclusion", () => {
       lookup("packages/ssr", ["@angular/ssr"]),
       {
         legacy: ["angular", "typescript"],
-        nodeSideEffectImport: true,
+        angularPathEvidence: true,
       },
     );
     expect(decision.excludedCategories.has("angular")).toBe(false);
@@ -137,7 +134,7 @@ describe("narrow Angular exclusion", () => {
       settings: { packageAware: true, packages: [], warnings: [] },
       gated: GATED,
       legacyCategories: ["typescript", "nestjs"],
-      nodeSideEffectImport: false,
+      angularPathEvidence: false,
     });
     expect(missing.uncertain).toBe(true);
 
