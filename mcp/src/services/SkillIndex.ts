@@ -725,7 +725,6 @@ export class SkillIndex {
   async matchFilesForProjectRouting(
     files: string[],
     projectRoot: string,
-    realProjectRoot: string = projectRoot,
   ): Promise<ProjectRoutingResult> {
     const legacy = this.matchFiles(files);
     if (files.length === 0) return { matches: legacy, report: null };
@@ -738,11 +737,36 @@ export class SkillIndex {
     }
     if (ingress.state !== "available") return { matches: legacy, report: null };
 
+    // Canonicalize the root once. Hosts may launch the server with a cwd that
+    // walks through a symlink (macOS `/tmp` → `/private/tmp`), which the
+    // component-only ingress correctly refuses; scoping to the real path keeps
+    // the same confinement without silently degrading to legacy routing.
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await fs.realpath(projectRoot);
+    } catch {
+      // The settings are unreadable without a root, so the opt-out is unknown
+      // and only the gated-route check can suppress this entry.
+      return {
+        matches: legacy,
+        report: this.gatedRootFailureReport(
+          files,
+          "project root could not be resolved; kept all legacy categories",
+        ),
+      };
+    }
+
     let rootDirectory: NativeDirectory;
     try {
-      rootDirectory = await ingress.api.openRoot(projectRoot);
+      rootDirectory = await ingress.api.openRoot(canonicalRoot);
     } catch {
-      return { matches: legacy, report: null };
+      return {
+        matches: legacy,
+        report: this.gatedRootFailureReport(
+          files,
+          "project root could not be opened; kept all legacy categories",
+        ),
+      };
     }
 
     try {
@@ -752,7 +776,7 @@ export class SkillIndex {
       );
       if (!settings.packageAware) {
         return {
-          matches: await this.matchFilesForProject(files, projectRoot),
+          matches: await this.matchFilesForProject(files, canonicalRoot),
           report: null,
         };
       }
@@ -766,7 +790,7 @@ export class SkillIndex {
       );
       const resolved = files.map((file) => ({
         file,
-        ...projectRelative(projectRoot, realProjectRoot, file),
+        ...projectRelative(projectRoot, canonicalRoot, file),
       }));
       const routable = resolved.filter(({ rel, outside }) => {
         if (outside) return false;
@@ -781,7 +805,7 @@ export class SkillIndex {
       const packageCache = new Map<string, PackageLookup>();
       const angularEvidenceCache = new Map<string, AngularPathEvidence>();
       const excludedSkillsByFile = new Map<string, Set<string>>();
-      const baseline = await this.matchFilesForProject(files, projectRoot);
+      const baseline = await this.matchFilesForProject(files, canonicalRoot);
       const excludedByFile = new Map<string, Set<string>>();
       const entries: PackageRoutingEntry[] = [];
       let configuredApplied = false;
@@ -947,9 +971,16 @@ export class SkillIndex {
     }
     if (ingress.state !== "available") return matches;
 
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await fs.realpath(projectRoot);
+    } catch {
+      return matches;
+    }
+
     let rootDirectory: NativeDirectory;
     try {
-      rootDirectory = await ingress.api.openRoot(projectRoot);
+      rootDirectory = await ingress.api.openRoot(canonicalRoot);
     } catch {
       return matches;
     }
@@ -980,6 +1011,43 @@ export class SkillIndex {
     } finally {
       await ingress.api.closeDirectory(rootDirectory).catch(() => undefined);
     }
+  }
+
+  /**
+   * One path-free entry when a gated route exists but the root is unusable.
+   * The entry deliberately names no file or directory, and is returned only
+   * when at least one file routes to a category that package evidence gates.
+   */
+  private gatedRootFailureReport(
+    files: string[],
+    note: string,
+  ): PackageRoutingReport | null {
+    const gated = this.getFrameworkDetection();
+    const gatedCategories = new Set(
+      Object.entries(gated)
+        .filter(([, entry]) => (entry.dependencies?.length ?? 0) > 0)
+        .map(([category]) => category),
+    );
+    const anyGated = files.some((file) =>
+      this.routeCategories(file).some((category) =>
+        gatedCategories.has(category),
+      ),
+    );
+    if (!anyGated) return null;
+    return {
+      entries: [
+        {
+          file: "project root",
+          packagePath: null,
+          frameworks: [],
+          excludedCategories: [],
+          note,
+          configured: false,
+          outside: false,
+        },
+      ],
+      warnings: [],
+    };
   }
 
   private async readRoutingSettings(

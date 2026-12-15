@@ -249,13 +249,9 @@ export async function loadSkillsForFiles(
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
 
-  const realRoot = await fs
-    .realpath(ctx.projectRoot)
-    .catch(() => ctx.projectRoot);
   const { matches, report } = await ctx.index.matchFilesForProjectRouting(
     args.files,
     ctx.projectRoot,
-    realRoot,
   );
   const result = await finalize(
     "load_skills_for_files",
