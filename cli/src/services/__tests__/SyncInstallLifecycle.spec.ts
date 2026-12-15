@@ -2,6 +2,7 @@ import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { Agent } from '../../constants';
 import { SkillConfig } from '../../models/config';
 import { CollectedSkill, RegistryMetadata } from '../../models/types';
@@ -929,9 +930,10 @@ describe('SyncInstallLifecycle', () => {
       if (String(target).endsWith('_INDEX.md')) {
         return Promise.reject(new Error('read-back failed'));
       }
-      return (
-        readFile as unknown as (...args: unknown[]) => Promise<unknown>
-      )(target, ...rest);
+      return (readFile as unknown as (...args: unknown[]) => Promise<unknown>)(
+        target,
+        ...rest,
+      );
     }) as never);
 
     await expect(
@@ -953,9 +955,9 @@ describe('SyncInstallLifecycle', () => {
         'utf8',
       ),
     ).toContain('ts-core');
-    expect(await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8')).toContain(
-      '<SKILLS>/typescript/_INDEX.md',
-    );
+    expect(
+      await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8'),
+    ).toContain('<SKILLS>/typescript/_INDEX.md');
     expect(
       logged.some((line) => line.match(/routing manifest not written/i)),
     ).toBe(true);
@@ -992,7 +994,9 @@ describe('SyncInstallLifecycle', () => {
 
     expect(
       log.mock.calls.some((args) =>
-        String(args[0]).match(/routing manifest not written.*publication failed/i),
+        String(args[0]).match(
+          /routing manifest not written.*publication failed/i,
+        ),
       ),
     ).toBe(true);
     expect(
@@ -1025,7 +1029,9 @@ describe('SyncInstallLifecycle', () => {
 
     expect(
       log.mock.calls.some((args) =>
-        String(args[0]).match(/routing manifest not written: the project has no \.skillsrc/i),
+        String(args[0]).match(
+          /routing manifest not written: the project has no \.skillsrc/i,
+        ),
       ),
     ).toBe(true);
   });
@@ -1056,8 +1062,399 @@ describe('SyncInstallLifecycle', () => {
 
     expect(
       log.mock.calls.some((args) =>
-        String(args[0]).match(/routing manifest not written.*\.skillsrc\.yaml/i),
+        String(args[0]).match(
+          /routing manifest not written.*\.skillsrc\.yaml/i,
+        ),
       ),
     ).toBe(true);
+  });
+
+  describe('native context reuse mirrors', () => {
+    const nativeMcp = (): NonNullable<SkillConfig['mcp']> => ({
+      enabled: true,
+      scope: 'project',
+      prompted: true,
+      context_reuse: 'native',
+    });
+    const mirrorRel = '.claude/skills/typescript-ts-core';
+    const nestedRel = '.claude/skills/typescript/ts-core';
+
+    it('writes an owned, byte-identical flat copy for Claude', async () => {
+      const config = makeConfig({ mcp: nativeMcp() });
+      const plan = await runSync(config, [skillFixture]);
+
+      for (const rel of ['SKILL.md', 'references/guide.md']) {
+        const nestedPath = path.join(tempDir, nestedRel, rel);
+        const mirrorPath = path.join(tempDir, mirrorRel, rel);
+        expect(await fs.pathExists(mirrorPath)).toBe(true);
+        expect(await fs.readFile(mirrorPath)).toEqual(
+          await fs.readFile(nestedPath),
+        );
+        expect(plan.added).toContain(`${mirrorRel}/${rel}`);
+      }
+
+      const lock = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
+      const mirrorRecord = lock.nativeMirrors[`${mirrorRel}/SKILL.md`];
+      expect(mirrorRecord).toMatchObject({
+        source: 'skill:typescript/ts-core@v1',
+        agent: 'claude',
+      });
+      expect(mirrorRecord.sha256).toBe(
+        sha256(await fs.readFile(path.join(tempDir, mirrorRel, 'SKILL.md'))),
+      );
+      // Mirrors are not lock `entries`, and the nested install stays the
+      // routing/provenance owner.
+      expect(lock.entries[`${mirrorRel}/SKILL.md`]).toBeUndefined();
+      expect(lock.entries[`${nestedRel}/SKILL.md`].owner).toBe('skill');
+    });
+
+    it('prunes mirrors when the setting goes off and never touches user skills', async () => {
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+      const userSkill = path.join(tempDir, '.claude/skills/my-skill/SKILL.md');
+      await fs.outputFile(userSkill, 'user-owned');
+
+      const plan = await runSync(makeConfig(), [skillFixture]);
+
+      expect(plan.pruned).toContain(`${mirrorRel}/SKILL.md`);
+      expect(plan.pruned).toContain(`${mirrorRel}/references/guide.md`);
+      expect(await fs.pathExists(path.join(tempDir, mirrorRel))).toBe(false);
+      expect(
+        await fs.pathExists(path.join(tempDir, nestedRel, 'SKILL.md')),
+      ).toBe(true);
+      expect(await fs.readFile(userSkill, 'utf8')).toBe('user-owned');
+      const lock = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
+      expect(lock.nativeMirrors).toBeUndefined();
+    });
+
+    it('writes no mirror when Claude is not a target agent', async () => {
+      await runSync(makeConfig({ agents: [Agent.Cursor], mcp: nativeMcp() }), [
+        skillFixture,
+      ]);
+
+      expect(await fs.pathExists(path.join(tempDir, mirrorRel))).toBe(false);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.cursor/skills/typescript/ts-core/SKILL.md'),
+        ),
+      ).toBe(true);
+    });
+
+    it('prunes mirrors when Claude leaves the target agents', async () => {
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+      expect(await fs.pathExists(path.join(tempDir, mirrorRel))).toBe(true);
+
+      const plan = await runSync(
+        makeConfig({ agents: [Agent.Cursor], mcp: nativeMcp() }),
+        [skillFixture],
+      );
+
+      expect(plan.pruned).toContain(`${mirrorRel}/SKILL.md`);
+      expect(await fs.pathExists(path.join(tempDir, mirrorRel))).toBe(false);
+      const lock = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
+      expect(lock.nativeMirrors).toBeUndefined();
+    });
+
+    it('skips both mirrors when two skills share a flat name', async () => {
+      const config = makeConfig({
+        skills: { a: { ref: 'v1' }, 'a-b': { ref: 'v1' } },
+        mcp: nativeMcp(),
+      });
+      const skills: CollectedSkill[] = [
+        {
+          category: 'a',
+          skill: 'b-c',
+          files: [{ name: 'SKILL.md', content: 'first' }],
+        },
+        {
+          category: 'a-b',
+          skill: 'c',
+          files: [{ name: 'SKILL.md', content: 'second' }],
+        },
+      ];
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await syncService.beginInstall(config, {
+        dryRun: false,
+        force: [],
+        projectRoot: tempDir,
+      });
+      await syncService.writeSkills(skills, config);
+
+      expect(
+        await fs.pathExists(path.join(tempDir, '.claude/skills/a-b-c')),
+      ).toBe(false);
+      // The nested packages still install.
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/a/b-c/SKILL.md'),
+        ),
+      ).toBe(true);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/a-b/c/SKILL.md'),
+        ),
+      ).toBe(true);
+      const warnings = log.mock.calls.filter((args) =>
+        String(args[0]).includes('collides between installed skills'),
+      );
+      expect(warnings).toHaveLength(1);
+    });
+
+    it('never re-owns a flat mirror dir owned by a different skill', async () => {
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+      const mirrorSkill = path.join(tempDir, mirrorRel, 'SKILL.md');
+      const original = await fs.readFile(mirrorSkill);
+
+      // A different skill that flattens to the same `<category>-<skill>`.
+      const config = makeConfig({
+        skills: { typescript: { ref: 'v1' }, 'typescript-ts': { ref: 'v1' } },
+        mcp: nativeMcp(),
+      });
+      const intruder: CollectedSkill = {
+        category: 'typescript-ts',
+        skill: 'core',
+        files: [{ name: 'SKILL.md', content: 'intruder' }],
+      };
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      const plan = await runSync(config, [intruder]);
+
+      expect(await fs.readFile(mirrorSkill)).toEqual(original);
+      expect(plan.updated).not.toContain(`${mirrorRel}/SKILL.md`);
+      expect(
+        await fs.pathExists(
+          path.join(tempDir, '.claude/skills/typescript-ts/core/SKILL.md'),
+        ),
+      ).toBe(true);
+      const lock = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
+      expect(lock.nativeMirrors[`${mirrorRel}/SKILL.md`].source).toBe(
+        'skill:typescript/ts-core@v1',
+      );
+      expect(
+        log.mock.calls.some((args) =>
+          String(args[0]).includes('already owned by typescript/ts-core'),
+        ),
+      ).toBe(true);
+    });
+
+    it('writes a lock that the released v2 schema still parses', async () => {
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+      const raw = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
+
+      // Copied verbatim from origin/develop (CLI 2.10.1) LockfileService:
+      // released CLIs parse this schema, so a lock they cannot read bricks
+      // `ags sync` for them.
+      const releasedLockV2 = z
+        .object({
+          version: z.literal(2),
+          registry: z.string(),
+          generatedAt: z.string(),
+          sources: z.record(
+            z.string(),
+            z.object({ ref: z.string(), commit: z.string().nullable() }),
+          ),
+          entries: z.record(
+            z.string(),
+            z.object({
+              owner: z.enum([
+                'skill',
+                'workflow',
+                'specialist',
+                'bridge',
+                'index',
+              ]),
+              source: z.string(),
+              agent: z.string(),
+              sha256: z.string(),
+            }),
+          ),
+          disclosed: z.record(z.string(), z.array(z.string())).optional(),
+          workflowCatalog: z.unknown().optional(),
+          attributionCatalog: z.unknown().optional(),
+        })
+        .passthrough();
+
+      expect(releasedLockV2.safeParse(raw).success).toBe(true);
+      expect(raw.nativeMirrors[`${mirrorRel}/SKILL.md`]).toBeDefined();
+      expect(raw.entries[`${mirrorRel}/SKILL.md`]).toBeUndefined();
+    });
+
+    it('re-adopts byte-identical mirrors when the ownership record is missing', async () => {
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+      const lockPath = path.join(tempDir, LOCKFILE_NAME);
+      const stripped = await fs.readJson(lockPath);
+      delete stripped.nativeMirrors;
+      await fs.writeJson(lockPath, stripped);
+
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const plan = await runSync(makeConfig({ mcp: nativeMcp() }), [
+        skillFixture,
+      ]);
+
+      expect(plan.unchanged).toContain(`${mirrorRel}/SKILL.md`);
+      const lock = await fs.readJson(lockPath);
+      expect(lock.nativeMirrors[`${mirrorRel}/SKILL.md`]).toBeDefined();
+      expect(lock.entries[`${mirrorRel}/SKILL.md`]).toBeUndefined();
+      expect(
+        log.mock.calls.some((args) =>
+          String(args[0]).includes('Not adopting non-matching native mirror'),
+        ),
+      ).toBe(false);
+    });
+
+    it('leaves a non-matching unowned mirror alone and warns', async () => {
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+      const lockPath = path.join(tempDir, LOCKFILE_NAME);
+      const stripped = await fs.readJson(lockPath);
+      delete stripped.nativeMirrors;
+      await fs.writeJson(lockPath, stripped);
+      const mirrorSkill = path.join(tempDir, mirrorRel, 'SKILL.md');
+      await fs.outputFile(mirrorSkill, 'tampered');
+
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const plan = await runSync(makeConfig({ mcp: nativeMcp() }), [
+        skillFixture,
+      ]);
+
+      expect(await fs.readFile(mirrorSkill, 'utf8')).toBe('tampered');
+      expect(plan.unknown).toContain(`${mirrorRel}/SKILL.md`);
+      const lock = await fs.readJson(lockPath);
+      expect(lock.nativeMirrors?.[`${mirrorRel}/SKILL.md`]).toBeUndefined();
+      // The matching sibling is still adopted.
+      expect(
+        lock.nativeMirrors?.[`${mirrorRel}/references/guide.md`],
+      ).toBeDefined();
+      expect(
+        log.mock.calls.some((args) =>
+          String(args[0]).includes('Not adopting non-matching native mirror'),
+        ),
+      ).toBe(true);
+    });
+
+    it('never adopts a user folder whose name collides with a mirror', async () => {
+      // A v1 lock makes the writer adopt unknown files. Mirrors must still
+      // leave a user's own same-named skill folder untouched.
+      await fs.outputJson(path.join(tempDir, LOCKFILE_NAME), {
+        version: 1,
+        registry: 'https://github.com/example/repo',
+        generatedAt: '2025-01-01T00:00:00.000Z',
+        skills: {},
+      });
+      const userSkill = path.join(tempDir, mirrorRel, 'SKILL.md');
+      await fs.outputFile(userSkill, 'user-owned');
+
+      await runSync(makeConfig({ mcp: nativeMcp() }), [skillFixture]);
+
+      expect(await fs.readFile(userSkill, 'utf8')).toBe('user-owned');
+      expect(
+        await fs.readFile(path.join(tempDir, nestedRel, 'SKILL.md'), 'utf8'),
+      ).toBe('original-skill');
+      const lock = await fs.readJson(path.join(tempDir, LOCKFILE_NAME));
+      // The colliding file stays the user's; the non-colliding sibling is
+      // byte-identical and is adopted.
+      expect(lock.nativeMirrors?.[`${mirrorRel}/SKILL.md`]).toBeUndefined();
+    });
+
+    it('honours custom_overrides for the mirror and its nested source', async () => {
+      await runSync(
+        makeConfig({
+          mcp: nativeMcp(),
+          custom_overrides: [`${nestedRel}/SKILL.md`, mirrorRel],
+        }),
+        [skillFixture],
+      );
+
+      expect(
+        await fs.pathExists(path.join(tempDir, mirrorRel, 'SKILL.md')),
+      ).toBe(false);
+      expect(
+        await fs.pathExists(path.join(tempDir, nestedRel, 'SKILL.md')),
+      ).toBe(false);
+    });
+
+    it('keeps every routing output byte-identical with and without mirrors', async () => {
+      const localMetadata = (await fs.readJson(
+        path.resolve(originalCwd, '..', 'skills', 'metadata.json'),
+      )) as RegistryMetadata;
+      const repoInfoLookup = vi
+        .spyOn(GithubService.prototype, 'getRepoInfo')
+        .mockResolvedValue(null);
+      const rawMetadataLookup = vi
+        .spyOn(GithubService.prototype, 'getRawFile')
+        .mockResolvedValue(null);
+
+      const runIn = async (config: SkillConfig): Promise<void> => {
+        await fs.outputJson(path.join(tempDir, '.skillsrc'), {
+          registry: config.registry,
+          agents: config.agents,
+          skills: config.skills,
+          custom_overrides: [],
+          ...(config.mcp ? { mcp: config.mcp } : {}),
+        });
+        const service = new SyncService();
+        const skill = indexableSkill();
+        await service.beginInstall(config, {
+          dryRun: false,
+          force: [],
+          projectRoot: tempDir,
+        });
+        await service.writeSkills([skill], config);
+        await service.completeInstall(config, {
+          skills: [skill],
+          workflows: [],
+          specialistsOk: true,
+          refreshIndices: true,
+          localMetadata,
+          completedSkillCategories: ['typescript'],
+        });
+      };
+
+      const readTree = async () => {
+        const out: Record<string, string> = {};
+        const walk = async (dir: string): Promise<void> => {
+          for (const name of (await fs.readdir(dir)).sort()) {
+            const abs = path.join(dir, name);
+            const rel = path.relative(tempDir, abs).split(path.sep).join('/');
+            // The lock and .skillsrc legitimately differ: one records the
+            // mirrors, the other carries the opt-in key. The epoch is a
+            // monotonic generation counter, not generated content. Mirrors are
+            // the only added output.
+            if (
+              rel === LOCKFILE_NAME ||
+              rel === '.skillsrc' ||
+              rel === '.ags/routing-epoch' ||
+              rel.startsWith(`${mirrorRel}/`)
+            ) {
+              continue;
+            }
+            const stat = await fs.stat(abs);
+            if (stat.isDirectory()) await walk(abs);
+            else out[rel] = (await fs.readFile(abs)).toString('base64');
+          }
+        };
+        await walk(tempDir);
+        return out;
+      };
+
+      // Same MCP block, only the opt-in value differs, so nothing but the
+      // mirrors and their lock entries may change.
+      await runIn(
+        makeConfig({ mcp: { ...nativeMcp(), context_reuse: 'off' } }),
+      );
+      const offTree = await readTree();
+      await runIn(makeConfig({ mcp: nativeMcp() }));
+      const nativeTree = await readTree();
+
+      expect(Object.keys(nativeTree)).toContain('.ags/routing-manifest.json');
+      expect(Object.keys(nativeTree)).toContain(
+        '.claude/skills/typescript/_INDEX.md',
+      );
+      expect(nativeTree).toEqual(offTree);
+      expect(
+        await fs.pathExists(path.join(tempDir, mirrorRel, 'SKILL.md')),
+      ).toBe(true);
+      expect(repoInfoLookup).not.toHaveBeenCalled();
+      expect(rawMetadataLookup).not.toHaveBeenCalled();
+    });
   });
 });

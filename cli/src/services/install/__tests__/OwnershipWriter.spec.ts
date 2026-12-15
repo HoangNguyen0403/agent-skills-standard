@@ -166,6 +166,98 @@ describe('OwnershipWriter', () => {
     expect(finalized.entries[testRel]?.sha256).toBe(sha256('new content'));
   });
 
+  it('7b. adoptUnknown: true but meta.adoptUnknown: false -> untouched, no record', async () => {
+    const absPath = path.join(root, testRel);
+    await fs.outputFile(absPath, 'unknown existing');
+
+    const conflicts: string[] = [];
+    const writer = new OwnershipWriter({
+      rootDir: root,
+      previous: {},
+      previousMirrors: {},
+      dryRun: false,
+      force: new Set(),
+      adoptUnknown: true,
+      overrides: [],
+      backups,
+      onMirrorConflict: (rel) => conflicts.push(rel),
+    });
+    await writer.write(absPath, 'mirror content', {
+      ...meta,
+      mirror: true,
+      adoptUnknown: false,
+    });
+
+    expect(writer.plan.unknown).toEqual([testRel]);
+    expect(await fs.readFile(absPath, 'utf8')).toBe('unknown existing');
+
+    const finalized = await writer.finalize(() => false);
+    expect(finalized.entries[testRel]).toBeUndefined();
+    expect(finalized.nativeMirrors).toEqual({});
+    expect(conflicts).toEqual([testRel]);
+  });
+
+  it('7c. mirror writes record nativeMirrors, never entries', async () => {
+    const absPath = path.join(root, testRel);
+    const writer = makeWriter({ previousMirrors: {} });
+    await writer.write(absPath, 'mirror content', {
+      ...meta,
+      mirror: true,
+      adoptUnknown: false,
+    });
+
+    const finalized = await writer.finalize(() => false);
+    expect(finalized.entries).toEqual({});
+    expect(finalized.nativeMirrors[testRel]).toEqual({
+      source: meta.source,
+      agent: meta.agent,
+      sha256: sha256('mirror content'),
+    });
+  });
+
+  it('7d. byte-identical mirror without a record is adopted, not overwritten', async () => {
+    const absPath = path.join(root, testRel);
+    await fs.outputFile(absPath, 'mirror content');
+
+    const writer = makeWriter({ previousMirrors: {}, adoptUnknown: false });
+    await writer.write(absPath, 'mirror content', {
+      ...meta,
+      mirror: true,
+      adoptUnknown: false,
+    });
+
+    const finalized = await writer.finalize(() => false);
+    expect(writer.plan.unchanged).toEqual([testRel]);
+    expect(finalized.nativeMirrors[testRel]?.sha256).toBe(
+      sha256('mirror content'),
+    );
+  });
+
+  it('7e. mirrors are kept when no mirror predicate is supplied and pruned only when it returns true', async () => {
+    const absPath = path.join(root, testRel);
+    await fs.outputFile(absPath, 'mirror content');
+    const record = {
+      source: meta.source,
+      agent: meta.agent,
+      sha256: sha256('mirror content'),
+    };
+    const writer = makeWriter({ previousMirrors: { [testRel]: record } });
+
+    const kept = await writer.finalize(() => false);
+    expect(kept.nativeMirrors[testRel]).toEqual(record);
+    expect(await fs.pathExists(absPath)).toBe(true);
+
+    const pruner = makeWriter({ previousMirrors: { [testRel]: record } });
+    const pruned = await pruner.finalize(
+      () => false,
+      undefined,
+      () => true,
+    );
+    expect(pruned.nativeMirrors).toEqual({});
+    expect(pruned.plan.pruned).toEqual([testRel]);
+    expect(await fs.pathExists(absPath)).toBe(false);
+  });
+
   it('8. finalize: previous entry not written this run, unchanged on disk, shouldPrune true -> pruned, empty parents removed up to depth 3', async () => {
     const absPath = path.join(root, testRel);
     await fs.outputFile(absPath, 'file content');

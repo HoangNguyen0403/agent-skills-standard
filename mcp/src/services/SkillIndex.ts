@@ -1,5 +1,5 @@
 import fs from "fs-extra";
-import { close as closeDescriptor, read as readDescriptor } from "node:fs";
+import { close as closeDescriptor } from "node:fs";
 import { promisify } from "node:util";
 import { minimatch } from "minimatch";
 import path from "path";
@@ -11,6 +11,11 @@ import {
 } from "../retrospective/native-ingress";
 import { parseSkill, SkillMetadata } from "./SkillParser";
 import { BUNDLED_FRAMEWORK_DETECTION } from "../generated/framework-detection";
+import {
+  readNativeContextReuse,
+  type ContextReuseEvidence,
+} from "./NativeContextReuse";
+import { nativeErrorCode, readNativeChildFile } from "./NativeFileRead";
 import {
   decidePackageRouting,
   parseRoutingSettings,
@@ -38,7 +43,6 @@ const PACKAGE_MANIFEST_NAMES = [
   "pyproject.toml",
   "go.mod",
 ];
-const readFd = promisify(readDescriptor);
 const closeFd = promisify(closeDescriptor);
 const ROUTING_DEPENDENCIES = ["@angular/core", "@angular/ssr", "@nestjs/core"];
 const ROUTING_DEPENDENCY_SECTIONS = [
@@ -86,15 +90,6 @@ function packageRoutingIdentity(value: unknown): PackageRoutingIdentity {
   return "node";
 }
 
-type FileReadResult =
-  | { readonly state: "read"; readonly source: string }
-  | { readonly state: "missing" }
-  | { readonly state: "unsafe" };
-
-function nativeErrorCode(error: unknown): string | null {
-  return isRecord(error) && typeof error.code === "string" ? error.code : null;
-}
-
 /** Relative request paths only: no absolute roots, drive letters, dot segments or NUL. */
 function routeComponents(file: string): string[] | null {
   const normalized = file.replace(/\\/g, "/");
@@ -115,52 +110,6 @@ function routeComponents(file: string): string[] | null {
     }
   }
   return components;
-}
-
-async function readAndCloseDescriptor(fd: number): Promise<string | null> {
-  const buffer = Buffer.allocUnsafe(MAX_ROUTING_FILE_BYTES + 1);
-  let total = 0;
-  try {
-    while (total < buffer.length) {
-      const { bytesRead } = await readFd(
-        fd,
-        buffer,
-        total,
-        buffer.length - total,
-        total,
-      );
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-  } catch {
-    return null;
-  } finally {
-    await closeFd(fd).catch(() => undefined);
-  }
-  if (total > MAX_ROUTING_FILE_BYTES) return null;
-  return buffer.toString("utf8", 0, total);
-}
-
-/**
- * Open one child through the native no-follow capability and read at most the
- * routing byte cap from the regular descriptor it returns. The descriptor is
- * always closed here. Absence is distinguished from every unsafe outcome.
- */
-async function readChildFile(
-  api: NativeIngressApi,
-  directory: NativeDirectory,
-  component: string,
-): Promise<FileReadResult> {
-  let fd: number;
-  try {
-    fd = await api.openRegularFile(directory, component);
-  } catch (error) {
-    return nativeErrorCode(error) === "NATIVE_NOT_FOUND"
-      ? { state: "missing" }
-      : { state: "unsafe" };
-  }
-  const source = await readAndCloseDescriptor(fd);
-  return source === null ? { state: "unsafe" } : { state: "read", source };
 }
 
 function directoryKey(components: string[], depth: number): string {
@@ -215,10 +164,11 @@ async function resolvePathIdentity(
       continue;
     }
 
-    const workspace = await readChildFile(
+    const workspace = await readNativeChildFile(
       api,
       directories[depth],
       "angular.json",
+      MAX_ROUTING_FILE_BYTES,
     );
     let local: PackageRoutingIdentity | null = null;
     if (workspace.state === "unsafe") {
@@ -226,17 +176,18 @@ async function resolvePathIdentity(
     } else if (workspace.state === "read") {
       local = "angular";
     } else {
-      const manifest = await readChildFile(
+      const manifest = await readNativeChildFile(
         api,
         directories[depth],
         "package.json",
+        MAX_ROUTING_FILE_BYTES,
       );
       if (manifest.state === "unsafe") {
         local = "unknown";
       } else if (manifest.state === "read") {
         try {
           local = packageRoutingIdentity(
-            JSON.parse(manifest.source) as unknown,
+            JSON.parse(manifest.bytes.toString("utf8")) as unknown,
           );
         } catch {
           local = "unknown";
@@ -365,10 +316,11 @@ async function resolvePackageEvidence(
       };
       break;
     }
-    const manifest = await readChildFile(
+    const manifest = await readNativeChildFile(
       api,
       directories[depth],
       "package.json",
+      MAX_ROUTING_FILE_BYTES,
     );
     if (manifest.state !== "read") {
       lookup = { evidence: null, reason: "package.json is unreadable" };
@@ -380,7 +332,7 @@ async function resolvePackageEvidence(
     } | null;
     try {
       parsed = packageEvidenceFromManifest(
-        JSON.parse(manifest.source) as unknown,
+        JSON.parse(manifest.bytes.toString("utf8")) as unknown,
       );
     } catch {
       parsed = null;
@@ -473,26 +425,28 @@ async function resolveAngularPathEvidence(
     }
 
     let local: AngularPathEvidence = "none";
-    const workspace = await readChildFile(
+    const workspace = await readNativeChildFile(
       api,
       directories[depth],
       "angular.json",
+      MAX_ROUTING_FILE_BYTES,
     );
     if (workspace.state === "unsafe") {
       local = "uncertain";
     } else if (workspace.state === "read") {
       local = "angular";
     } else {
-      const manifest = await readChildFile(
+      const manifest = await readNativeChildFile(
         api,
         directories[depth],
         "package.json",
+        MAX_ROUTING_FILE_BYTES,
       );
       if (manifest.state === "unsafe") {
         local = "uncertain";
       } else if (manifest.state === "read") {
         try {
-          const parsed = JSON.parse(manifest.source) as unknown;
+          const parsed = JSON.parse(manifest.bytes.toString("utf8")) as unknown;
           if (!isRecord(parsed)) {
             local = "uncertain";
           } else {
@@ -1033,13 +987,35 @@ export class SkillIndex {
     root: NativeDirectory,
   ): Promise<RoutingSettings> {
     for (const name of [".skillsrc", ".skillsrc.yaml"]) {
-      const config = await readChildFile(api, root, name);
+      const config = await readNativeChildFile(
+        api,
+        root,
+        name,
+        MAX_ROUTING_FILE_BYTES,
+      );
       if (config.state === "missing") continue;
       return parseRoutingSettings(
-        config.state === "read" ? config.source : null,
+        config.state === "read" ? config.bytes.toString("utf8") : null,
       );
     }
     return parseRoutingSettings(null);
+  }
+
+  /**
+   * `mcp.context_reuse` plus the verified native mirror digest per skill for
+   * this request. Configuration is re-read on every request, so an edit takes
+   * effect on the next lookup. The ingress is loaded once and retried after a
+   * failed load, exactly like package routing.
+   */
+  async nativeContextReuse(
+    projectRoot: string,
+    skills: ReadonlyArray<{ category: string; id: string }>,
+  ): Promise<ContextReuseEvidence> {
+    return readNativeContextReuse(
+      () => this.loadRoutingIngressOnce(),
+      projectRoot,
+      skills,
+    );
   }
 
   private loadRoutingIngressOnce(): Promise<NativeIngressLoadResult> {

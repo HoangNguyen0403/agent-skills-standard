@@ -151,6 +151,50 @@ describe('UninstallService', () => {
     ]);
   });
 
+  it('1b. removes native mirrors with their category and drops their records', async () => {
+    const config: SkillConfig = {
+      registry: 'https://github.com/owner/repo',
+      agents: [Agent.Claude],
+      skills: { typescript: { ref: 'v1' } },
+    };
+    const nestedRel = '.claude/skills/typescript/core/SKILL.md';
+    const mirrorRel = '.claude/skills/typescript-core/SKILL.md';
+    await fs.outputFile(path.join(tempDir, nestedRel), 'nested');
+    await fs.outputFile(path.join(tempDir, mirrorRel), 'mirror');
+    await lockfileService.write(tempDir, {
+      version: 2,
+      registry: config.registry,
+      generatedAt: new Date().toISOString(),
+      sources: {},
+      entries: {
+        [nestedRel]: {
+          owner: 'skill',
+          source: 'skill:typescript/core@v1',
+          agent: Agent.Claude,
+          sha256: sha256('nested'),
+        },
+      },
+      nativeMirrors: {
+        [mirrorRel]: {
+          source: 'skill:typescript/core@v1',
+          agent: Agent.Claude,
+          sha256: sha256('mirror'),
+        },
+      },
+    });
+
+    const svc = new UninstallService(mockDeps, lockfileService, backupService);
+    const plan = await svc.plan(tempDir, config, {
+      categories: ['typescript'],
+    });
+
+    expect(plan.remove.sort()).toEqual([mirrorRel, nestedRel].sort());
+    await svc.apply(tempDir, config, plan);
+    expect(await fs.pathExists(path.join(tempDir, mirrorRel))).toBe(false);
+    const loaded = await lockfileService.load(tempDir, config.agents);
+    expect(loaded.lock?.nativeMirrors).toBeUndefined();
+  });
+
   it('2. --agent claude removes only claude entries; codex untouched; calls integrations', async () => {
     const config: SkillConfig = {
       registry: 'https://github.com/owner/repo',

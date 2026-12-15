@@ -89,11 +89,19 @@ export function defaultDoctorDeps(): DoctorDeps {
           result: { ok: false, mismatches: [], missing: [] },
         };
       }
-      const result = await lock.verifyEntries(rootDir, l.entries);
+      const verified = await lock.verifyInstallation(
+        rootDir,
+        l.entries,
+        l.nativeMirrors,
+      );
       return {
         found: true,
-        checked: Object.keys(l.entries).length,
-        result,
+        checked: verified.checked,
+        result: {
+          ok: verified.ok,
+          mismatches: verified.mismatches,
+          missing: verified.missing,
+        },
       };
     },
     fetchLatestVersion: async () => {
