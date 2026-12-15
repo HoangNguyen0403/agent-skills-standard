@@ -9,7 +9,13 @@ import * as yaml from "js-yaml";
 const MANIFEST_PATH = ".ags/routing-manifest.json";
 const INSTALL_LOCK_PATH = ".ags/routing-sync.lock";
 const INSTALL_EPOCH_PATH = ".ags/routing-epoch";
-const SUPPORTED_SCHEMAS = [2];
+/**
+ * The one schema this server parses and advertises. `z.literal`, the
+ * unsupported check, and `supportedSchemas` all derive from it so they cannot
+ * drift; the CLI publisher has a matching constant (parity-tested).
+ */
+export const ROUTING_MANIFEST_SCHEMA = 3 as const;
+export const SUPPORTED_SCHEMAS = [ROUTING_MANIFEST_SCHEMA];
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 
 /**
@@ -141,7 +147,7 @@ const manifestBodySchema = z
 
 const manifestSchema = z
   .object({
-    schemaVersion: z.literal(3),
+    schemaVersion: z.literal(ROUTING_MANIFEST_SCHEMA),
     projectId: z.string().regex(DIGEST_PATTERN),
     generation: z.string().regex(DIGEST_PATTERN),
     configuration: z
@@ -579,7 +585,10 @@ export async function getRoutingStatus(
     return response("invalid", { reason: "manifest-schema-invalid" });
   }
   const raw = candidate as Record<string, unknown>;
-  if (typeof raw.schemaVersion === "number" && raw.schemaVersion !== 3) {
+  if (
+    typeof raw.schemaVersion === "number" &&
+    raw.schemaVersion !== ROUTING_MANIFEST_SCHEMA
+  ) {
     return response("unsupported", {
       observedSchema: raw.schemaVersion,
       reason: "schema-unsupported",
