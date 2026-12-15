@@ -9,6 +9,15 @@
   "attempts": 1,
   "finalPass": true,
   "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 346242,
+      "cached": 308277,
+      "output": 1945
+    }
+  ],
   "wallMs": 51795,
   "usage": {
     "input": 346242,
@@ -21,6 +30,7 @@
     "mcpFailures": 0,
     "mcpFailureMessages": [],
     "skillFilesRead": 0,
+    "indexReads": 0,
     "skillsOffered": [
       "common/common-accessibility",
       "common/common-best-practices",

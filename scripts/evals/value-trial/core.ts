@@ -30,6 +30,7 @@ export interface AgsUsage {
   mcpFailures: number;
   mcpFailureMessages: string[];
   skillFilesRead: number;
+  indexReads: number;
   skillsOffered: string[];
   skillsLoaded: string[];
   expectedOffered: string[];
@@ -52,6 +53,7 @@ export function normalizeAgsUsage(raw: LegacyAgsUsage): AgsUsage {
     mcpFailures: raw.mcpFailures ?? 0,
     mcpFailureMessages: raw.mcpFailureMessages ?? [],
     skillFilesRead: raw.skillFilesRead ?? 0,
+    indexReads: raw.indexReads ?? 0,
     skillsOffered: offered,
     skillsLoaded: loaded,
     expectedOffered: raw.expectedOffered ?? raw.expectedHits ?? [],
@@ -72,6 +74,9 @@ export interface RunRecord {
   attempts: number;
   finalPass: boolean;
   visibleRegression: boolean;
+  passAt1Failure?: string | null;
+  finalFailure?: string | null;
+  attemptUsages?: Array<RecordUsage | null>;
   wallMs: number;
   usage: RecordUsage | null;
   estimatedUsd: number | null;
@@ -276,8 +281,84 @@ function stringsIn(value: unknown, out: string[]): void {
 }
 
 const SKILL_PATH_RE =
-  /(?:^|[/\\])(?:skills|\.codex[/\\]skills|\.claude[/\\]skills|\.cursor[/\\]skills|\.agents[/\\]skills|\.opencode[/\\]skills|\.gemini[/\\]skills|\.kiro[/\\]skills|\.github[/\\]skills)[/\\](.+?)[/\\]SKILL\.md$/i;
+  /(?:^|[/\\])(?:skills|\.codex[/\\]skills|\.claude[/\\]skills|\.cursor[/\\]skills|\.agents[/\\]skills|\.opencode[/\\]skills|\.gemini[/\\]skills|\.kiro[/\\]skills|\.github[/\\]skills)[/\\]([a-z0-9._-]+(?:[/\\][a-z0-9._-]+)*)[/\\]SKILL\.md/gi;
+const INDEX_PATH_RE =
+  /(?:^|[/\\])(?:skills|\.codex[/\\]skills|\.claude[/\\]skills|\.cursor[/\\]skills|\.agents[/\\]skills|\.opencode[/\\]skills|\.gemini[/\\]skills|\.kiro[/\\]skills|\.github[/\\]skills)[/\\]([a-z0-9._-]+(?:\.md)?)(?:[/\\])?_INDEX\.md/gi;
 const SKILL_COMMENT_RE = /<!--\s*skill:\s*([a-z0-9-]+\/[a-z0-9-]+)/gi;
+
+const READER_COMMANDS = new Set([
+  "cat",
+  "sed",
+  "head",
+  "tail",
+  "less",
+  "nl",
+  "bat",
+  "awk",
+  "rg",
+  "grep",
+  "get-content",
+]);
+
+function commandSegments(command: string): string[] {
+  return command.split(/\||&&|;|\n/);
+}
+
+function shellWords(segment: string): string[] {
+  const words: string[] = [];
+  const re = /'([^']*)'|"([^"]*)"|([^\s]+)/g;
+  for (const match of segment.matchAll(re)) {
+    words.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return words;
+}
+
+/** Paths named as reader arguments in a command string, never its output. */
+export function extractSkillReadPaths(command: string): {
+  skills: string[];
+  indexes: string[];
+} {
+  const skills = new Set<string>();
+  const indexes = new Set<string>();
+  for (const segment of commandSegments(command)) {
+    const words = shellWords(segment);
+    const reader = words.findIndex((word) =>
+      READER_COMMANDS.has(path.basename(word).toLowerCase()),
+    );
+    if (reader < 0) {
+      for (const word of words) {
+        if (
+          /\s/.test(word) &&
+          /\b(?:cat|sed|head|tail|less|nl|bat|awk|rg|grep|get-content)\b/i.test(
+            word,
+          )
+        ) {
+          const nested = extractSkillReadPaths(word);
+          for (const skill of nested.skills) skills.add(skill);
+          for (const index of nested.indexes) indexes.add(index);
+        }
+      }
+      continue;
+    }
+    for (const word of words.slice(reader + 1)) {
+      if (/\s/.test(word)) {
+        const nested = extractSkillReadPaths(word);
+        for (const skill of nested.skills) skills.add(skill);
+        for (const index of nested.indexes) indexes.add(index);
+        continue;
+      }
+      if (!(word.includes("SKILL.md") || word.includes("_INDEX.md"))) continue;
+      const normalized = word.replace(/\\/g, "/");
+      for (const match of normalized.matchAll(SKILL_PATH_RE)) {
+        skills.add(match[1].replace(/^\/+/, ""));
+      }
+      for (const match of normalized.matchAll(INDEX_PATH_RE)) {
+        indexes.add(match[0]);
+      }
+    }
+  }
+  return { skills: [...skills], indexes: [...indexes] };
+}
 
 const SKILL_TOOL_NAMES = new Set([
   "load_skills_for_files",
@@ -319,6 +400,7 @@ export function extractAgsUsage(
   const offered = new Set<string>();
   const loaded = new Set<string>();
   const skillPaths = new Set<string>();
+  const indexPaths = new Set<string>();
 
   for (const line of jsonl.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -368,16 +450,17 @@ export function extractAgsUsage(
           }
         }
       }
-      if (itemType === "mcp_tool_call") continue;
-      const strings: string[] = [];
-      stringsIn(item, strings);
-      for (const text of strings) {
-        const normalized = text.replace(/\\/g, "/");
-        const match = normalized.match(SKILL_PATH_RE);
-        if (match) {
-          const skill = match[1].replace(/^\/+/, "");
+      if (
+        itemType === "command_execution" &&
+        typeof item.command === "string"
+      ) {
+        const pathsRead = extractSkillReadPaths(item.command);
+        for (const skill of pathsRead.skills) {
           loaded.add(skill);
-          skillPaths.add(text);
+          skillPaths.add(skill);
+        }
+        for (const indexPath of pathsRead.indexes) {
+          indexPaths.add(indexPath);
         }
       }
     }
@@ -396,6 +479,7 @@ export function extractAgsUsage(
     mcpFailures: failedIds.size,
     mcpFailureMessages: failureMessages,
     skillFilesRead: skillPaths.size,
+    indexReads: indexPaths.size,
     skillsOffered: [...offered].sort(),
     skillsLoaded: [...loaded].sort(),
     expectedOffered: expected(offered),
@@ -438,6 +522,9 @@ export interface CohortStats {
   regressions: number;
   offeredIrrelevantRate: number;
   loadedIrrelevantRate: number;
+  mcpOfferedSkills: number;
+  directSkillReads: number;
+  indexReads: number;
   expectedRecallOffered: number;
   expectedRecallLoaded: number;
   inputTokens: number;
@@ -500,6 +587,18 @@ export function cohortStats(
     (sum, record) => sum + (record.estimatedUsd ?? 0),
     0,
   );
+  const mcpOfferedSkills = runs.reduce(
+    (sum, record) => sum + record.ags.skillsOffered.length,
+    0,
+  );
+  const directSkillReads = runs.reduce(
+    (sum, record) => sum + record.ags.skillFilesRead,
+    0,
+  );
+  const indexReads = runs.reduce(
+    (sum, record) => sum + record.ags.indexReads,
+    0,
+  );
   const verifiedTasks = runs.filter((record) => record.finalPass).length;
   return {
     cohort,
@@ -512,6 +611,9 @@ export function cohortStats(
       delivered.length === 0 ? 0 : offeredIrrelevant / delivered.length,
     loadedIrrelevantRate:
       delivered.length === 0 ? 0 : loadedIrrelevant / delivered.length,
+    mcpOfferedSkills,
+    directSkillReads,
+    indexReads,
     expectedRecallOffered:
       runs.length === 0
         ? 0
@@ -565,6 +667,21 @@ export function hasTurnCompleted(jsonl: string): boolean {
   });
 }
 
+export interface TestLogOutcome {
+  exitCode: number | null;
+  timedOut: boolean;
+  text: string;
+}
+
+export function parseTestLog(log: string): TestLogOutcome {
+  const match = log.match(/^exit: (\d+|signal)( \(timeout\))?$/m);
+  return {
+    exitCode: match && match[1] !== "signal" ? Number(match[1]) : null,
+    timedOut: Boolean(match?.[2]),
+    text: log,
+  };
+}
+
 const ANSI_RE = /\u001b\[[0-9;]*m/g;
 const VISIBLE_FAILURE_RE = /^(?:FAIL|\u00d7|\u2717|not ok)\b/;
 
@@ -603,11 +720,28 @@ export function classifyFailure(
   records: RunRecord[],
   cohort: Cohort,
   expectedSkills: readonly string[],
+  stage: "passAt1" | "final" = "final",
 ): string {
   const failing = records.filter(
-    (record) => record.cohort === cohort && !record.finalPass,
+    (record) =>
+      record.cohort === cohort &&
+      !(stage === "passAt1" ? record.passAt1 : record.finalPass),
   );
   if (failing.length === 0) return "pass";
+  const field = stage === "passAt1" ? "passAt1Failure" : "finalFailure";
+  const explicit = failing
+    .map((record) => record[field])
+    .filter(
+      (value): value is string => typeof value === "string" && value.length > 0,
+    );
+  if (explicit.length > 0) {
+    const counts = new Map<string, number>();
+    for (const value of explicit)
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    return [...counts.entries()]
+      .map(([value, count]) => `${value} (${count})`)
+      .join("; ");
+  }
   if (
     expectedSkills.length > 0 &&
     failing.every(
@@ -629,6 +763,53 @@ export function classifyFailure(
   }
   if (failing.every((record) => record.attempts >= 3)) return "model error";
   return "unclear guidance or task defect";
+}
+
+export interface PairedTaskSummary {
+  taskId: string;
+  c1Only: number;
+  c2Only: number;
+  both: number;
+  neither: number;
+  sign: "C1 > C2" | "C2 > C1" | "tie";
+}
+
+export function pairedTaskSummary(
+  records: RunRecord[],
+  taskIds: readonly string[],
+): PairedTaskSummary[] {
+  return taskIds.map((taskId) => {
+    const byRep = new Map<number, { c1?: boolean; c2?: boolean }>();
+    for (const record of records.filter((r) => r.taskId === taskId)) {
+      if (
+        record.cohort !== "C1-repo-wide" &&
+        record.cohort !== "C2-package-aware"
+      )
+        continue;
+      const entry = byRep.get(record.rep) ?? {};
+      if (record.cohort === "C1-repo-wide") entry.c1 = record.passAt1;
+      else entry.c2 = record.passAt1;
+      byRep.set(record.rep, entry);
+    }
+    let c1Only = 0;
+    let c2Only = 0;
+    let both = 0;
+    let neither = 0;
+    for (const entry of byRep.values()) {
+      if (entry.c1 && entry.c2) both += 1;
+      else if (entry.c1) c1Only += 1;
+      else if (entry.c2) c2Only += 1;
+      else neither += 1;
+    }
+    return {
+      taskId,
+      c1Only,
+      c2Only,
+      both,
+      neither,
+      sign: c1Only > c2Only ? "C1 > C2" : c2Only > c1Only ? "C2 > C1" : "tie",
+    };
+  });
 }
 
 export function renderReport(
@@ -654,45 +835,118 @@ export function renderReport(
   );
   const totalUsd = cohorts.reduce((sum, stats) => sum + stats.estimatedUsd, 0);
   const taskIds = [...new Set(records.map((record) => record.taskId))].sort();
+  const taskById = new Map(meta.tasks.map((task) => [task.id, task]));
   const lines: string[] = [
     `# Routing value trial report — ${meta.runId}`,
     "",
-    `Model: \`${meta.model}\`, tier: \`${meta.tier}\`, cap: $${meta.capUsd.toFixed(2)}. Wilson intervals use z = 1.96.`,
+    `Model: \`${meta.model}\`, reasoning effort: \`${TRIAL_REASONING}\`, service tier: \`priority\` (${meta.tier}), cap: $${meta.capUsd.toFixed(2)}. Wilson intervals use z = 1.96.`,
+    "",
+    "Runs are clustered by task: treat each task × repetition as the sampling unit, not each run independently.",
     "",
     "## Cohort summary",
     "",
-    "| Cohort | Runs | pass@1 (95% CI) | Mean attempts | Final pass (95% CI) | Regressions | Irrelevant (offered) | Irrelevant (loaded) | Recall (offered) | Recall (loaded) | Input tokens | Cached input | Output tokens | Est. USD | Unknown usage runs | USD / verified task |",
-    "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    "| Cohort | Runs (tasks × reps) | pass@1 (95% CI) | Mean attempts | Final pass (95% CI) | Regressions | Other-framework skills (MCP-offered) | MCP-offered skills | Direct SKILL.md reads | _INDEX.md reads | Input tokens | Cached input | Output tokens | Est. USD | Unknown usage runs | USD / verified task |",
+    "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   ];
   for (const stats of cohorts) {
     lines.push(
-      `| ${stats.cohort} | ${stats.runs} | ${formatInterval(stats.passAt1, stats.runs)} | ${stats.meanAttempts.toFixed(2)} | ${formatInterval(stats.finalPass, stats.runs)} | ${stats.regressions} | ${formatPercent(stats.offeredIrrelevantRate)} | ${formatPercent(stats.loadedIrrelevantRate)} | ${stats.runs === 0 ? "n/a" : formatPercent(stats.expectedRecallOffered)} | ${stats.runs === 0 ? "n/a" : formatPercent(stats.expectedRecallLoaded)} | ${stats.inputTokens} | ${stats.cachedTokens} | ${stats.outputTokens} | $${stats.estimatedUsd.toFixed(4)} | ${stats.unknownUsageRuns} | ${stats.usdPerVerifiedTask === null ? "n/a" : `$${stats.usdPerVerifiedTask.toFixed(4)}`} |`,
+      `| ${stats.cohort} | ${stats.runs} | ${formatInterval(stats.passAt1, stats.runs)} | ${stats.meanAttempts.toFixed(2)} | ${formatInterval(stats.finalPass, stats.runs)} | ${stats.regressions} | ${formatPercent(stats.offeredIrrelevantRate)} | ${stats.mcpOfferedSkills} | ${stats.directSkillReads} | ${stats.indexReads} | ${stats.inputTokens} | ${stats.cachedTokens} | ${stats.outputTokens} | $${stats.estimatedUsd.toFixed(4)} | ${stats.unknownUsageRuns} | ${stats.usdPerVerifiedTask === null ? "n/a" : `$${stats.usdPerVerifiedTask.toFixed(4)}`} |`,
     );
   }
   lines.push(
     "",
     `Total estimated spend: **$${totalUsd.toFixed(4)}** of $${meta.capUsd.toFixed(2)}.`,
     "",
-    "## Per task",
+    "## pass@1 failure classifications",
     "",
-    "| Task | Cohort | Runs | pass@1 | Final pass | Mean attempts | Regressions | Irrelevant (offered) | Irrelevant (loaded) | Recall (offered) | Recall (loaded) | Tokens (in/cached/out) | Est. USD | USD / verified task | Failure classification |",
-    "|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|",
+    "| Task | Cohort | pass@1 failures | Classification |",
+    "|---|---|---:|---|",
   );
   for (const taskId of taskIds) {
     const taskRecords = records.filter((record) => record.taskId === taskId);
-    const task = meta.tasks.find((candidate) => candidate.id === taskId);
-    const expected = expectedPerTask.get(taskId) ?? 0;
-    for (const stats of taskStats(records, taskId, expected)) {
+    const task = taskById.get(taskId);
+    for (const cohort of COHORTS) {
+      const stats = cohortStats(
+        taskRecords,
+        cohort,
+        expectedPerTask.get(taskId) ?? 0,
+      );
+      const failures = stats.runs - stats.passAt1;
+      if (failures === 0) continue;
       lines.push(
-        `| ${taskId} | ${stats.cohort} | ${stats.runs} | ${formatInterval(stats.passAt1, stats.runs)} | ${formatInterval(stats.finalPass, stats.runs)} | ${stats.meanAttempts.toFixed(2)} | ${stats.regressions} | ${formatPercent(stats.offeredIrrelevantRate)} | ${formatPercent(stats.loadedIrrelevantRate)} | ${formatPercent(stats.expectedRecallOffered)} | ${formatPercent(stats.expectedRecallLoaded)} | ${stats.inputTokens}/${stats.cachedTokens}/${stats.outputTokens} | $${stats.estimatedUsd.toFixed(4)} | ${stats.usdPerVerifiedTask === null ? "n/a" : `$${stats.usdPerVerifiedTask.toFixed(4)}`} | ${classifyFailure(taskRecords, stats.cohort, task?.expectedSkills ?? [])} |`,
+        `| ${taskId} | ${cohort} | ${failures}/${stats.runs} | ${classifyFailure(taskRecords, cohort, task?.expectedSkills ?? [], "passAt1")} |`,
       );
     }
   }
   lines.push(
     "",
-    "Irrelevant (offered) = runs with at least one irrelevant skill in a completed MCP result / runs with any AGS delivery. Irrelevant (loaded) = runs that actually read an irrelevant skill file / runs with any AGS delivery. Recall = delivered expected skill hits / expected skill slots, computed separately for offered and loaded skills. Unknown usage is excluded from spend and counted separately.",
+    "## Per task",
     "",
-    "Small-sample caveat: intervals overlap easily at these run counts; do not claim significance the data cannot support. Cost figures are equivalent list-price estimates, not subscription charges.",
+    "| Task | Fixture | Cohort | Runs | pass@1 | Final pass | Mean attempts | Regressions | Other-framework skills (MCP-offered) | MCP-offered skills | SKILL.md reads | _INDEX.md reads | Tokens (in/cached/out) | Est. USD | USD / verified task | pass@1 failures | Final failure classification |",
+    "|---|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|---|",
+  );
+  for (const taskId of taskIds) {
+    const taskRecords = records.filter((record) => record.taskId === taskId);
+    const task = taskById.get(taskId);
+    const expected = expectedPerTask.get(taskId) ?? 0;
+    for (const stats of taskStats(records, taskId, expected)) {
+      lines.push(
+        `| ${taskId} | ${task?.fixture ?? "unknown"} | ${stats.cohort} | ${stats.runs} | ${formatInterval(stats.passAt1, stats.runs)} | ${formatInterval(stats.finalPass, stats.runs)} | ${stats.meanAttempts.toFixed(2)} | ${stats.regressions} | ${formatPercent(stats.offeredIrrelevantRate)} | ${stats.mcpOfferedSkills} | ${stats.directSkillReads} | ${stats.indexReads} | ${stats.inputTokens}/${stats.cachedTokens}/${stats.outputTokens} | $${stats.estimatedUsd.toFixed(4)} | ${stats.usdPerVerifiedTask === null ? "n/a" : `$${stats.usdPerVerifiedTask.toFixed(4)}`} | ${classifyFailure(taskRecords, stats.cohort, task?.expectedSkills ?? [], "passAt1")} | ${classifyFailure(taskRecords, stats.cohort, task?.expectedSkills ?? [])} |`,
+      );
+    }
+  }
+  const fixtureIds = [
+    ...new Set(meta.tasks.map((task) => task.fixture)),
+  ].sort();
+  lines.push(
+    "",
+    "## Per-fixture C1 vs C2",
+    "",
+    "| Fixture | Tasks | Reps per cohort | C1 pass@1 | C2 pass@1 | C1 final | C2 final | C1 USD | C2 USD |",
+    "|---|---:|---:|---|---|---|---|---:|---:|",
+  );
+  for (const fixture of fixtureIds) {
+    const fixtureTaskIds = meta.tasks
+      .filter((task) => task.fixture === fixture)
+      .map((task) => task.id);
+    const fixtureRecords = records.filter((record) =>
+      fixtureTaskIds.includes(record.taskId),
+    );
+    const c1 = cohortStats(fixtureRecords, "C1-repo-wide", expectedPerRun);
+    const c2 = cohortStats(fixtureRecords, "C2-package-aware", expectedPerRun);
+    lines.push(
+      `| ${fixture} | ${fixtureTaskIds.length} | ${c1.runs / Math.max(1, fixtureTaskIds.length)} | ${formatInterval(c1.passAt1, c1.runs)} | ${formatInterval(c2.passAt1, c2.runs)} | ${formatInterval(c1.finalPass, c1.runs)} | ${formatInterval(c2.finalPass, c2.runs)} | $${c1.estimatedUsd.toFixed(4)} | $${c2.estimatedUsd.toFixed(4)} |`,
+    );
+  }
+  const paired = pairedTaskSummary(records, taskIds);
+  const c1Tasks = paired.filter((task) => task.sign === "C1 > C2").length;
+  const c2Tasks = paired.filter((task) => task.sign === "C2 > C1").length;
+  const tiedTasks = paired.filter((task) => task.sign === "tie").length;
+  lines.push(
+    "",
+    "## Task-clustered paired summary (pass@1, C1 vs C2)",
+    "",
+    `Task-level sign: C1 > C2 in ${c1Tasks} tasks, C2 > C1 in ${c2Tasks} tasks, tie in ${tiedTasks}. These are paired within task; do not treat the run count as independent samples.`,
+    "",
+    "| Task | C1 only | C2 only | Both pass | Neither pass | Sign |",
+    "|---|---:|---:|---:|---:|---|",
+  );
+  for (const task of paired) {
+    lines.push(
+      `| ${task.taskId} | ${task.c1Only} | ${task.c2Only} | ${task.both} | ${task.neither} | ${task.sign} |`,
+    );
+  }
+  lines.push(
+    "",
+    "Other-framework skills (MCP-offered) = runs with at least one skill matching the task's irrelevant patterns in a completed MCP result / runs with any AGS delivery. Channel counts are sums over runs: MCP-offered skill ids, direct `SKILL.md` reads, and `_INDEX.md` reads. Unknown usage is excluded from spend and counted separately.",
+    "",
+    "## Known limitations",
+    "",
+    "- C0 is not fully isolated: `--ignore-user-config` does not change `CODEX_HOME`, so the operator's personal Codex skills and plugins remain visible.",
+    "- In C1/C2 the native skill catalog lists every installed AGS skill; package-aware routing changes the MCP channel, not the catalog.",
+    "- The harness now has an isolated `CODEX_HOME` option (default on) that copies only `auth.json`; the 2026-12-15 run predates that option and was not rerun.",
+    "- Small-sample caveat: intervals overlap easily at these run counts; do not claim significance the data cannot support. Cost figures are equivalent list-price estimates, not subscription charges.",
+    "- Recorded failures are classified from visible/hidden logs and JSONL; a run with no `turn.completed` is a harness error, not a model outcome.",
     "",
   );
   return lines.join("\n");

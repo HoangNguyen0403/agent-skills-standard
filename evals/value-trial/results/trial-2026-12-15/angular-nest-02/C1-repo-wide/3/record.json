@@ -9,6 +9,15 @@
   "attempts": 1,
   "finalPass": true,
   "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 184347,
+      "cached": 159024,
+      "output": 1942
+    }
+  ],
   "wallMs": 46640,
   "usage": {
     "input": 184347,
@@ -21,6 +30,7 @@
     "mcpFailures": 0,
     "mcpFailureMessages": [],
     "skillFilesRead": 0,
+    "indexReads": 0,
     "skillsOffered": [
       "angular/angular-components",
       "common/common-best-practices",

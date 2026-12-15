@@ -9,18 +9,33 @@
   "attempts": 2,
   "finalPass": true,
   "visibleRegression": false,
+  "passAt1Failure": "visible regression: FAIL  app/api/orders/route.test.ts > orders route > lists known orders",
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 426730,
+      "cached": 390234,
+      "output": 2260
+    },
+    {
+      "input": 1425277,
+      "cached": 1371348,
+      "output": 5360
+    }
+  ],
   "wallMs": 217272,
   "usage": {
-    "input": 1852007,
-    "cached": 1761582,
-    "output": 7620
+    "input": 1425277,
+    "cached": 1371348,
+    "output": 5360
   },
-  "estimatedUsd": 0.06093664,
+  "estimatedUsd": 0.04357276,
   "ags": {
     "mcpCalls": 9,
     "mcpFailures": 0,
     "mcpFailureMessages": [],
     "skillFilesRead": 0,
+    "indexReads": 0,
     "skillsOffered": [
       "common/common-api-design",
       "common/common-best-practices",

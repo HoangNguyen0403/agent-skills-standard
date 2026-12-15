@@ -42,24 +42,15 @@ function readUsage(raw: unknown): RawUsage | undefined {
   };
 }
 
-function addUsage(a: RawUsage, b: RawUsage): RawUsage {
-  return {
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
-    reasoningOutputTokens: a.reasoningOutputTokens + b.reasoningOutputTokens,
-  };
-}
-
 /**
  * Parse token usage out of a `codex exec --json` JSONL event stream.
  *
  * Supports two Codex transcript shapes:
  * - legacy `{"msg":{"type":"token_count","info":{"total_token_usage":…}}}`,
  *   where the last cumulative event wins; and
- * - Codex 0.167+ `{"type":"turn.completed","usage":…}`, whose usage is one
- *   cumulative snapshot per exec. Every `turn.completed` event is summed so
- *   newer per-turn streams remain supported.
+ * - Codex 0.167+ `{"type":"turn.completed","usage":…}`, whose usage is a
+ *   cumulative snapshot for the thread. When a stream contains several
+ *   snapshots, the last one wins; adding them double-counts resumed turns.
  *
  * Tolerant by design: unparseable lines, missing fields, and streams with no
  * usage event all return `null` rather than throwing or guessing a value.
@@ -88,7 +79,7 @@ export function parseUsageFromJsonl(
     };
     if (event.type === "turn.completed") {
       const usage = readUsage(event.usage);
-      if (usage) perTurn = perTurn ? addUsage(perTurn, usage) : usage;
+      if (usage) perTurn = usage;
       continue;
     }
     const msg = event.msg as { type?: unknown; info?: unknown } | undefined;

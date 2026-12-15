@@ -9,6 +9,15 @@
   "attempts": 1,
   "finalPass": true,
   "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 359258,
+      "cached": 323399,
+      "output": 1811
+    }
+  ],
   "wallMs": 50573,
   "usage": {
     "input": 359258,
@@ -21,6 +30,7 @@
     "mcpFailures": 0,
     "mcpFailureMessages": [],
     "skillFilesRead": 0,
+    "indexReads": 0,
     "skillsOffered": [
       "angular/angular-dependency-injection",
       "angular/angular-http-client",

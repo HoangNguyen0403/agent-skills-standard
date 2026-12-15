@@ -11,21 +11,26 @@ import {
   estimateCostUsd,
   extractAgsUsage,
   extractSessionId,
+  extractSkillReadPaths,
   hasTurnCompleted,
+  classifyFailure,
   mcpAbortReason,
   newVisibleFailures,
+  pairedTaskSummary,
+  parseTestLog,
   parseVisibleFailures,
   renderReport,
   wilsonInterval,
   type RunRecord,
 } from "./core";
 import { cacheDirs, canonicalProjectRoot } from "./data";
-import { codexResumeArgs, mcpConfigArgs } from "./run";
+import { codexResumeArgs, isolatedCodexHome, mcpConfigArgs } from "./run";
 import {
   assertNoAgsFiles,
   buildSkillsrc,
   extractSkillIds,
   mcpEnvForProject,
+  normalizeVisibleBaselines,
   prepareCohort,
   printMcpDiff,
   probeFilesForFixture,
@@ -161,11 +166,57 @@ test("JSONL extraction finds MCP calls, skill files, expected and irrelevant ski
     "typescript/typescript-language",
   ]);
   assert.deepEqual(usage.skillsLoaded, ["nestjs/nestjs-controllers"]);
+  assert.equal(usage.indexReads, 0);
   assert.deepEqual(usage.expectedOffered, ["typescript/typescript-language"]);
   assert.deepEqual(usage.irrelevantOffered, ["react/react-hooks"]);
   assert.deepEqual(usage.expectedLoaded, ["nestjs/nestjs-controllers"]);
   assert.deepEqual(usage.irrelevantLoaded, []);
   assert.equal(extractSessionId(cannedJsonl), "thread-1");
+});
+
+test("skill paths match inside shell commands and _INDEX reads are separate", () => {
+  const jsonl = [
+    JSON.stringify({
+      type: "item.completed",
+      item: {
+        id: "cmd-1",
+        type: "command_execution",
+        command: "cat .codex/skills/nestjs/nestjs-controllers/SKILL.md'",
+      },
+    }),
+    JSON.stringify({
+      type: "item.completed",
+      item: {
+        id: "cmd-2",
+        type: "command_execution",
+        command: "sed -n 1,80p .codex/skills/common/_INDEX.md",
+      },
+    }),
+    JSON.stringify({
+      type: "item.completed",
+      item: {
+        id: "cmd-3",
+        type: "command_execution",
+        command: "rg --files .codex/skills/angular | head -100",
+        output:
+          ".codex/skills/angular/angular-components/SKILL.md\n.codex/skills/angular/_INDEX.md",
+      },
+    }),
+  ].join("\n");
+  const usage = extractAgsUsage(jsonl, ["nestjs/nestjs-controllers"]);
+  assert.deepEqual(usage.skillsLoaded, ["nestjs/nestjs-controllers"]);
+  assert.equal(usage.skillFilesRead, 1);
+  assert.equal(usage.indexReads, 1);
+  assert.deepEqual(
+    extractSkillReadPaths("rg --files .codex/skills/angular | head -100"),
+    { skills: [], indexes: [] },
+  );
+  assert.deepEqual(
+    extractSkillReadPaths(
+      "/bin/zsh -lc 'cat .codex/skills/common/common-debugging/SKILL.md'",
+    ),
+    { skills: ["common/common-debugging"], indexes: [] },
+  );
 });
 
 test("MCP failure aborts C1/C2 but not C0", () => {
@@ -223,6 +274,7 @@ test("cohort stats and report include Wilson intervals, recall, and spend", () =
         mcpFailures: 0,
         mcpFailureMessages: [],
         skillFilesRead: 0,
+        indexReads: 0,
         skillsOffered: [],
         skillsLoaded: [],
         expectedOffered: [],
@@ -252,6 +304,7 @@ test("cohort stats and report include Wilson intervals, recall, and spend", () =
         mcpFailures: 0,
         mcpFailureMessages: [],
         skillFilesRead: 0,
+        indexReads: 0,
         skillsOffered: ["typescript/typescript-language", "react/react-hooks"],
         skillsLoaded: ["typescript/typescript-language"],
         expectedOffered: ["typescript/typescript-language"],
@@ -294,6 +347,11 @@ test("cohort stats and report include Wilson intervals, recall, and spend", () =
   assert.match(markdown, /C1-repo-wide/);
   assert.match(markdown, /95% CI/);
   assert.match(markdown, /Total estimated spend/);
+  assert.match(markdown, /Runs \(tasks × reps\)/);
+  assert.match(markdown, /Other-framework skills \(MCP-offered\)/);
+  assert.match(markdown, /reasoning effort: `high`/);
+  assert.match(markdown, /Known limitations/);
+  assert.doesNotMatch(markdown, /Recall \(loaded\)/);
 });
 
 test("skill markers and fixture probes are parsed deterministically", () => {
@@ -360,6 +418,24 @@ test("cache and project roots canonicalize a symlinked base", async () => {
   }
 });
 
+test("isolated CODEX_HOME copies only auth.json", async () => {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "ags-value-trial-codex-home-"),
+  );
+  const auth = path.join(root, "auth.json");
+  try {
+    await fs.outputFile(auth, '{"token":"test"}');
+    const home = await isolatedCodexHome(path.join(root, "work"), auth);
+    assert.deepEqual(await fs.readdir(home), ["auth.json"]);
+    assert.equal(
+      await fs.readFile(path.join(home, "auth.json"), "utf8"),
+      '{"token":"test"}',
+    );
+  } finally {
+    await fs.remove(root);
+  }
+});
+
 test("resume args use only flags that codex exec resume accepts", () => {
   const args = codexResumeArgs({
     sessionId: "session-123",
@@ -395,6 +471,105 @@ test("visible failures only count when they are new", () => {
   ]);
   assert.deepEqual(newVisibleFailures(baseline, baseline), []);
   assert.deepEqual(parseVisibleFailures("all good"), []);
+});
+
+test("test-log parsing and failure classification separate pass@1 stages", () => {
+  assert.deepEqual(parseTestLog("exit: 1\n--- stdout ---\n"), {
+    exitCode: 1,
+    timedOut: false,
+    text: "exit: 1\n--- stdout ---\n",
+  });
+  assert.equal(parseTestLog("exit: 0 (timeout)").timedOut, true);
+  const base = {
+    runId: "r",
+    taskId: "t",
+    cohort: "C1-repo-wide" as const,
+    rep: 1,
+    model: "gpt-6-luna",
+    tier: "fast" as const,
+    attempts: 2,
+    visibleRegression: false,
+    wallMs: 0,
+    usage: null,
+    estimatedUsd: null,
+    startedAt: "",
+    finishedAt: "",
+    ags: {
+      mcpCalls: 0,
+      mcpFailures: 0,
+      mcpFailureMessages: [],
+      skillFilesRead: 0,
+      indexReads: 0,
+      skillsOffered: [],
+      skillsLoaded: [],
+      expectedOffered: [],
+      irrelevantOffered: [],
+      expectedLoaded: [],
+      irrelevantLoaded: [],
+    },
+  };
+  const records: RunRecord[] = [
+    {
+      ...base,
+      passAt1: false,
+      finalPass: true,
+      passAt1Failure: "hidden-test failure",
+      finalFailure: null,
+    },
+    {
+      ...base,
+      rep: 2,
+      passAt1: false,
+      finalPass: false,
+      passAt1Failure: "visible regression: FAIL src/b.test.ts > B",
+      finalFailure: "timeout",
+    },
+    {
+      ...base,
+      cohort: "C2-package-aware",
+      passAt1: true,
+      finalPass: true,
+      passAt1Failure: null,
+      finalFailure: null,
+    },
+    {
+      ...base,
+      cohort: "C2-package-aware",
+      rep: 2,
+      passAt1: false,
+      finalPass: false,
+      passAt1Failure: "hidden-test failure",
+      finalFailure: "hidden-test failure",
+    },
+  ];
+  assert.match(
+    classifyFailure(records, "C1-repo-wide", [], "passAt1"),
+    /hidden-test failure \(1\); visible regression: FAIL src\/b\.test\.ts > B \(1\)/,
+  );
+  assert.match(
+    classifyFailure(records, "C1-repo-wide", [], "final"),
+    /timeout \(1\)/,
+  );
+  const paired = pairedTaskSummary(records, ["t"]);
+  assert.deepEqual(paired[0], {
+    taskId: "t",
+    c1Only: 0,
+    c2Only: 1,
+    both: 0,
+    neither: 1,
+    sign: "C2 > C1",
+  });
+});
+
+test("visible baselines keep one entry per distinct command", () => {
+  const map = normalizeVisibleBaselines({
+    visible: { command: "pnpm test", pass: true, failures: [] },
+    visibleCommands: {
+      "pnpm test:api": { pass: false, failures: ["FAIL api"] },
+    },
+  });
+  assert.equal(map["pnpm test"].pass, true);
+  assert.deepEqual(map["pnpm test:api"].failures, ["FAIL api"]);
 });
 
 test("prepare fails when a fixture declares an expected routing difference but gets none", () => {

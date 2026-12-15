@@ -9,18 +9,33 @@
   "attempts": 2,
   "finalPass": true,
   "visibleRegression": false,
+  "passAt1Failure": "visible regression: FAIL  app/api/orders/route.test.ts > orders route > lists known orders",
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 347891,
+      "cached": 315396,
+      "output": 2285
+    },
+    {
+      "input": 1214297,
+      "cached": 1160401,
+      "output": 4866
+    }
+  ],
   "wallMs": 243685,
   "usage": {
-    "input": 1562188,
-    "cached": 1475797,
-    "output": 7151
+    "input": 1214297,
+    "cached": 1160401,
+    "output": 4866
   },
-  "estimatedUsd": 0.05394514,
+  "estimatedUsd": 0.03885322,
   "ags": {
     "mcpCalls": 9,
     "mcpFailures": 0,
     "mcpFailureMessages": [],
-    "skillFilesRead": 0,
+    "skillFilesRead": 1,
+    "indexReads": 0,
     "skillsOffered": [
       "common/common-best-practices",
       "common/common-feedback-reporter",
@@ -34,7 +49,9 @@
       "typescript/typescript-language",
       "typescript/typescript-security"
     ],
-    "skillsLoaded": [],
+    "skillsLoaded": [
+      "common/common-debugging"
+    ],
     "expectedOffered": [
       "nextjs/nextjs-app-router"
     ],

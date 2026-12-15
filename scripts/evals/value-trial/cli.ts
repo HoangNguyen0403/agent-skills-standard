@@ -4,6 +4,7 @@ import { COHORTS, type Cohort, type TaskDefinition, type Tier } from "./core";
 import { loadTask, loadTasksByIds, resolveTaskIds, templateDir } from "./data";
 import { ensureMcpPackage, prepareAll } from "./prepare";
 import { writeRunReport } from "./report";
+import { rescoreRun } from "./rescore";
 import {
   CapUnenforceableError,
   HarnessError,
@@ -107,6 +108,7 @@ async function commandSmoke(flags: Flags): Promise<void> {
     tier,
     mcpEntry,
     forceCorrection: flags["force-correction"] === true,
+    isolateCodexHome: flags["no-isolate-codex-home"] !== true,
   });
   console.log(JSON.stringify(record, null, 2));
 }
@@ -135,6 +137,7 @@ async function commandRun(flags: Flags): Promise<void> {
       seed,
       tier,
       mcpEntry,
+      isolateCodexHome: flags["no-isolate-codex-home"] !== true,
     });
   } catch (caught) {
     if (caught instanceof HarnessError) {
@@ -162,7 +165,10 @@ async function commandRun(flags: Flags): Promise<void> {
 async function commandReport(flags: Flags): Promise<void> {
   const runId = stringFlag(flags, "run");
   if (!runId) throw new Error("--run is required.");
-  const output = await writeRunReport(runId);
+  const output =
+    flags.rescore === true
+      ? await rescoreRun(runId)
+      : await writeRunReport(runId);
   console.log(`wrote ${output}`);
 }
 
@@ -172,7 +178,7 @@ function usage(): string {
     "  tsx scripts/evals/value-trial/cli.ts prepare --fixture <name> | --all [--force]",
     "  tsx scripts/evals/value-trial/cli.ts smoke --task <id> --cohort <C0-none|C1-repo-wide|C2-package-aware> [--tier fast|standard]",
     "  tsx scripts/evals/value-trial/cli.ts run --plan <file> | --tasks all [--reps 3] [--cap-usd 20] [--seed <seed>] [--run-id <id>] [--tier fast|standard]",
-    "  tsx scripts/evals/value-trial/cli.ts report --run <runId>",
+    "  tsx scripts/evals/value-trial/cli.ts report --run <runId> [--rescore]",
   ].join("\n");
 }
 

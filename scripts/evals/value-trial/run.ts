@@ -1,4 +1,5 @@
 import fs from "fs-extra";
+import os from "node:os";
 import path from "node:path";
 import { parseUsageFromJsonl } from "../usage";
 import type { UsageSample } from "../types";
@@ -20,6 +21,7 @@ import {
   parseUsageRecord,
   spentUsd,
   type Cohort,
+  type RecordUsage,
   type RunRecord,
   type TaskDefinition,
   type Tier,
@@ -42,6 +44,7 @@ import {
   runShell,
   tail,
 } from "./process";
+import { readVisibleBaselines, type VisibleBaseline } from "./prepare";
 
 const MAX_ATTEMPTS = 3;
 const MAX_CONCURRENCY = 2;
@@ -154,29 +157,17 @@ export function codexResumeArgs(options: {
   ];
 }
 
-function addUsage(
-  total: UsageSample | null,
-  attempt: UsageSample | null,
-): UsageSample | null {
-  if (!attempt) return null;
-  if (!total) {
-    return {
-      promptTokens: attempt.promptTokens,
-      completionTokens: attempt.completionTokens,
-      cachedPromptTokens: attempt.cachedPromptTokens ?? 0,
-      reasoningTokens: attempt.reasoningTokens ?? 0,
-      wallMs: attempt.wallMs,
-    };
+export async function isolatedCodexHome(
+  workDir: string,
+  authSource = path.join(os.homedir(), ".codex", "auth.json"),
+): Promise<string> {
+  const home = path.join(workDir, ".codex-home");
+  await fs.ensureDir(home);
+  const auth = authSource;
+  if (await fs.pathExists(auth)) {
+    await fs.copy(auth, path.join(home, "auth.json"), { overwrite: true });
   }
-  return {
-    promptTokens: total.promptTokens + attempt.promptTokens,
-    completionTokens: total.completionTokens + attempt.completionTokens,
-    cachedPromptTokens:
-      (total.cachedPromptTokens ?? 0) + (attempt.cachedPromptTokens ?? 0),
-    reasoningTokens:
-      (total.reasoningTokens ?? 0) + (attempt.reasoningTokens ?? 0),
-    wallMs: total.wallMs + attempt.wallMs,
-  };
+  return home;
 }
 
 async function initGitBaseline(dir: string): Promise<void> {
@@ -190,6 +181,7 @@ async function initGitBaseline(dir: string): Promise<void> {
       ".next/",
       "coverage/",
       ".ags-mcp/",
+      ".codex-home/",
       "",
     ].join("\n"),
   );
@@ -264,23 +256,6 @@ export class HarnessError extends Error {
   }
 }
 
-export interface VisibleBaseline {
-  command: string;
-  pass: boolean;
-  failures: string[];
-}
-
-export async function readVisibleBaseline(
-  template: string,
-): Promise<VisibleBaseline | undefined> {
-  const marker = path.join(template, ".ags-value-trial-prepared.json");
-  if (!(await fs.pathExists(marker))) return undefined;
-  const raw = (await fs.readJson(marker).catch(() => ({}))) as {
-    visible?: VisibleBaseline;
-  };
-  return raw.visible;
-}
-
 async function runTests(
   task: TaskDefinition,
   dir: string,
@@ -292,6 +267,8 @@ async function runTests(
   hiddenPass: boolean;
   visiblePass: boolean;
   visibleRegression: string[];
+  visibleTimedOut: boolean;
+  hiddenTimedOut: boolean;
   output: string;
 }> {
   const hidden = await runShell(task.testCommand, {
@@ -304,6 +281,7 @@ async function runTests(
     !hidden.timedOut &&
     !(forceCorrection && attempt === 1);
   let visiblePass = true;
+  let visibleTimedOut = false;
   let visibleOutput = "";
   if (task.visibleTestCommand.trim().length > 0) {
     const visible = await runShell(task.visibleTestCommand, {
@@ -312,9 +290,20 @@ async function runTests(
       logPath: path.join(outDir, `visible-attempt-${attempt}.log`),
     });
     visiblePass = visible.code === 0 && !visible.timedOut;
+    visibleTimedOut = visible.timedOut;
     visibleOutput = `${visible.stdout}\n${visible.stderr}`;
   }
   const currentFailures = parseVisibleFailures(visibleOutput);
+  if (
+    currentFailures.length === 0 &&
+    (!visiblePass || (baseline?.failures.length ?? 0) > 0)
+  ) {
+    currentFailures.push(
+      visibleOutput.trim().length === 0
+        ? "visible suite failed (no output)"
+        : "visible suite failed (no parseable output)",
+    );
+  }
   const visibleRegression = newVisibleFailures(
     currentFailures,
     baseline?.failures ?? [],
@@ -323,6 +312,8 @@ async function runTests(
     hiddenPass,
     visiblePass,
     visibleRegression,
+    visibleTimedOut,
+    hiddenTimedOut: hidden.timedOut,
     output: [hidden.stdout, hidden.stderr, visibleOutput].join("\n"),
   };
 }
@@ -342,6 +333,7 @@ export interface RunOneOptions {
   maxCorrections?: number;
   force?: boolean;
   forceCorrection?: boolean;
+  isolateCodexHome?: boolean;
 }
 
 export async function runOne(options: RunOneOptions): Promise<RunRecord> {
@@ -377,11 +369,14 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
   const startedAt = new Date().toISOString();
   const started = Date.now();
   let usage: UsageSample | null = null;
+  let attemptUsages: Array<RecordUsage | null> = [];
   let usageKnown = true;
   let attempts = 0;
   let passAt1 = false;
   let finalPass = false;
   let visibleRegression = false;
+  let passAt1Failure: string | null = null;
+  let finalFailure: string | null = null;
   let sessionId: string | null = null;
   let error: string | undefined;
   let harnessError: string | undefined;
@@ -404,8 +399,13 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
       options.mcpEntry && (await fs.pathExists(localMcpEntry))
         ? localMcpEntry
         : options.mcpEntry;
+    const codexHome =
+      options.isolateCodexHome === false
+        ? undefined
+        : await isolatedCodexHome(workDir);
     await initGitBaseline(workDir);
-    const baseline = await readVisibleBaseline(template);
+    const baselines = await readVisibleBaselines(template);
+    const baseline = baselines[options.task.visibleTestCommand];
     await fs.outputFile(path.join(outDir, "prompt.txt"), options.task.prompt);
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -450,6 +450,7 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
         cwd: workDir,
         timeoutSec: options.task.timeoutSec,
         input: prompt,
+        env: codexHome ? { CODEX_HOME: codexHome } : undefined,
         logPath: path.join(outDir, `attempt-${attempt}.codex.log`),
       });
       const jsonlPath = path.join(outDir, `attempt-${attempt}.jsonl`);
@@ -462,11 +463,16 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
       if (!hasTurnCompleted(codex.stdout)) {
         harnessError = `attempt ${attempt} produced no turn.completed event (exit ${codex.code ?? "signal"}): ${tail(codex.stderr || codex.stdout, 1000)}`;
         error = harnessError;
+        finalFailure = "harness error";
+        if (attempt === 1) passAt1Failure = "harness error";
         break;
       }
       sessionId ??= extractSessionId(codex.stdout);
       const attemptUsage = parseUsageFromJsonl(codex.stdout, codex.wallMs);
-      usage = usageKnown ? addUsage(usage, attemptUsage) : null;
+      attemptUsages.push(parseUsageRecord(attemptUsage));
+      // Codex reports cumulative thread usage on each turn.completed, so the
+      // last attempt already includes earlier turns. Summing would double-count.
+      usage = attemptUsage;
       if (!attemptUsage) usageKnown = false;
       if (codex.code !== 0 || codex.timedOut) {
         const detail = `${codex.stderr}\n${codex.stdout}`;
@@ -492,7 +498,19 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
       finalPass = tests.hiddenPass && tests.visibleRegression.length === 0;
       visibleRegression = tests.visibleRegression.length > 0;
       previousVisibleRegression = visibleRegression;
-      if (attempt === 1) passAt1 = finalPass;
+      finalFailure = finalPass
+        ? null
+        : tests.hiddenTimedOut || tests.visibleTimedOut
+          ? "timeout"
+          : !tests.hiddenPass
+            ? "hidden-test failure"
+            : visibleRegression
+              ? `visible regression: ${tests.visibleRegression.join(", ")}`
+              : "model error";
+      if (attempt === 1) {
+        passAt1 = finalPass;
+        passAt1Failure = finalPass ? null : finalFailure;
+      }
       if (finalPass) {
         error = undefined;
         break;
@@ -536,6 +554,9 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
     attempts,
     finalPass,
     visibleRegression,
+    passAt1Failure,
+    finalFailure,
+    attemptUsages,
     wallMs: Date.now() - started,
     usage: usageKnown ? parseUsageRecord(usage) : null,
     estimatedUsd: usageKnown ? estimateCostUsd(usage, options.tier) : null,
@@ -598,6 +619,7 @@ export interface RunOptions {
   seed: string;
   tier: Tier;
   mcpEntry: string | null;
+  isolateCodexHome?: boolean;
 }
 
 export async function executeRun(options: RunOptions): Promise<{
@@ -685,6 +707,7 @@ export async function executeRun(options: RunOptions): Promise<{
         rep: block.rep,
         tier: options.tier,
         mcpEntry: options.mcpEntry,
+        isolateCodexHome: options.isolateCodexHome,
       }),
     );
     for (const record of produced) {
@@ -714,6 +737,7 @@ export interface SmokeOptions {
   tier: Tier;
   mcpEntry: string | null;
   forceCorrection?: boolean;
+  isolateCodexHome?: boolean;
 }
 
 export async function smoke(options: SmokeOptions): Promise<RunRecord> {
@@ -729,6 +753,7 @@ export async function smoke(options: SmokeOptions): Promise<RunRecord> {
     mcpEntry: options.mcpEntry,
     maxCorrections: options.forceCorrection ? 1 : 0,
     forceCorrection: options.forceCorrection,
+    isolateCodexHome: options.isolateCodexHome,
   });
   if (record.ags.mcpFailures > 0) {
     throw new Error(

@@ -709,45 +709,87 @@ export function printMcpDiff(
   }
 }
 
-export async function visibleCommandForFixture(
+export interface VisibleBaseline {
+  command: string;
+  pass: boolean;
+  failures: string[];
+}
+
+export async function visibleCommandsForFixture(
   fixture: string,
-): Promise<string | undefined> {
+): Promise<string[]> {
+  const commands = new Set<string>();
   for (const taskId of await listTaskIds()) {
     const task = await loadTask(taskId);
     if (task.fixture === fixture && task.visibleTestCommand.trim().length > 0) {
-      return task.visibleTestCommand;
+      commands.add(task.visibleTestCommand);
     }
   }
-  return undefined;
+  return [...commands];
+}
+
+export function normalizeVisibleBaselines(raw: {
+  visible?: VisibleBaseline;
+  visibleCommands?: Record<string, { pass: boolean; failures: string[] }>;
+}): Record<string, VisibleBaseline> {
+  const out: Record<string, VisibleBaseline> = {};
+  if (raw.visible?.command) out[raw.visible.command] = raw.visible;
+  for (const [command, baseline] of Object.entries(raw.visibleCommands ?? {})) {
+    out[command] = { command, ...baseline };
+  }
+  return out;
+}
+
+export async function readVisibleBaselines(
+  template: string,
+): Promise<Record<string, VisibleBaseline>> {
+  const marker = path.join(template, ".ags-value-trial-prepared.json");
+  if (!(await fs.pathExists(marker))) return {};
+  return normalizeVisibleBaselines(
+    (await fs.readJson(marker).catch(() => ({}))) as {
+      visible?: VisibleBaseline;
+      visibleCommands?: Record<string, { pass: boolean; failures: string[] }>;
+    },
+  );
 }
 
 export async function recordVisibleBaselines(
   fixture: string,
-  command: string,
+  commands: readonly string[],
 ): Promise<void> {
   for (const cohort of COHORTS) {
     const dir = templateDir(fixture, cohort);
-    const result = await runShell(command, {
-      cwd: dir,
-      timeoutSec: 900,
-      env: { CI: "1", NO_COLOR: "1" },
-      logPath: path.join(dir, ".ags-value-trial-visible.log"),
-    });
-    const failures = parseVisibleFailures(`${result.stdout}\n${result.stderr}`);
-    const markerFile = path.join(dir, ".ags-value-trial-prepared.json");
-    const marker = (await fs.pathExists(markerFile))
-      ? await fs.readJson(markerFile).catch(() => ({}))
-      : {};
-    marker.visible = {
-      command,
-      pass: result.code === 0 && !result.timedOut,
-      failures,
-    };
-    await fs.writeJson(markerFile, marker, { spaces: 2 });
-    if (result.code !== 0 || result.timedOut) {
-      throw new Error(
-        `${fixture}/${cohort}: base visible suite failed (${command}). See ${path.join(dir, ".ags-value-trial-visible.log")}`,
+    for (const [index, command] of commands.entries()) {
+      const logPath = path.join(dir, `.ags-value-trial-visible-${index}.log`);
+      const result = await runShell(command, {
+        cwd: dir,
+        timeoutSec: 900,
+        env: { CI: "1", NO_COLOR: "1" },
+        logPath,
+      });
+      const failures = parseVisibleFailures(
+        `${result.stdout}\n${result.stderr}`,
       );
+      const markerFile = path.join(dir, ".ags-value-trial-prepared.json");
+      const marker = (await fs.pathExists(markerFile))
+        ? await fs.readJson(markerFile).catch(() => ({}))
+        : {};
+      marker.visibleCommands ??= {};
+      marker.visibleCommands[command] = {
+        pass: result.code === 0 && !result.timedOut,
+        failures,
+      };
+      marker.visible = {
+        command,
+        pass: result.code === 0 && !result.timedOut,
+        failures,
+      };
+      await fs.writeJson(markerFile, marker, { spaces: 2 });
+      if (result.code !== 0 || result.timedOut) {
+        throw new Error(
+          `${fixture}/${cohort}: base visible suite failed (${command}). See ${logPath}`,
+        );
+      }
     }
   }
 }
@@ -778,9 +820,9 @@ export async function prepareAll(options: {
         }),
       );
     }
-    const visibleCommand = await visibleCommandForFixture(fixture);
-    if (visibleCommand) {
-      await recordVisibleBaselines(fixture, visibleCommand);
+    const visibleCommands = await visibleCommandsForFixture(fixture);
+    if (visibleCommands.length > 0) {
+      await recordVisibleBaselines(fixture, visibleCommands);
     } else {
       console.warn(
         `WARNING: ${fixture}: no task declares visibleTestCommand; base visible suite not checked.`,
