@@ -1,5 +1,8 @@
 import { execSync } from 'child_process';
 import { existsSync, readFileSync, unlinkSync } from 'fs';
+import type * as NodeFs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import inquirer from 'inquirer';
 
@@ -19,6 +22,13 @@ vi.mock('inquirer', () => ({
   },
 }));
 
+const runMcp = vi.hoisted(() => vi.fn());
+vi.mock('../mcp', () => ({
+  McpCommand: class {
+    run = runMcp;
+  },
+}));
+
 // Mock package.json version
 vi.mock('../../package.json', () => ({
   version: '1.0.0',
@@ -28,8 +38,11 @@ describe('UpgradeCommand', () => {
   let UpgradeCommand: any;
   let upgradeCommand: any;
   let consoleLogMock: any;
+  let savedExitCode: typeof process.exitCode;
 
   beforeEach(async () => {
+    savedExitCode = process.exitCode;
+    process.exitCode = undefined;
     vi.resetModules();
     // Dynamic: the module must be re-imported after resetModules() so the fs
     // and child_process mocks above apply; a static import would bind earlier.
@@ -42,9 +55,16 @@ describe('UpgradeCommand', () => {
 
     consoleLogMock = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.clearAllMocks();
+    runMcp.mockReset();
+    vi.mocked(readFileSync).mockImplementation((file) =>
+      String(file).endsWith('package.json')
+        ? '{"version":"2.0.0"}'
+        : 'stale content',
+    );
   });
 
   afterEach(() => {
+    process.exitCode = savedExitCode;
     consoleLogMock.mockRestore();
   });
 
@@ -56,6 +76,8 @@ describe('UpgradeCommand', () => {
     expect(consoleLogMock).toHaveBeenCalledWith(
       expect.stringContaining('You are already using the latest version!'),
     );
+    expect(runMcp).toHaveBeenCalledWith('upgrade', { compatible: 'true' });
+    expect(execSync).toHaveBeenCalledTimes(1);
   });
 
   it('should notify when a new version is available in dry-run mode', async () => {
@@ -66,54 +88,122 @@ describe('UpgradeCommand', () => {
     expect(consoleLogMock).toHaveBeenCalledWith(
       expect.stringContaining('A new version (2.0.0) is available!'),
     );
+    expect(execSync).toHaveBeenCalledTimes(1);
+    expect(runMcp).not.toHaveBeenCalled();
   });
 
-  it('tells the user that upgrade does not rewrite MCP configs when MCP is enabled', async () => {
-    const command = new UpgradeCommand({
-      loadMcpEnabled: async () => true,
-    });
-    command.currentVersion = '1.0.0';
-    vi.spyOn(command, 'detectPackageManager').mockReturnValue('npm');
-    vi.mocked(execSync).mockImplementation((input: unknown) => {
-      const text = String(input);
-      if (text.includes('npm view agent-skills-standard version')) {
-        return '2.0.0\n';
+  it.each([{ dryRun: true }, { cliOnly: true }])(
+    'leaves MCP untouched when the CLI is current and options are %j',
+    async (options) => {
+      vi.mocked(execSync).mockReturnValue('1.0.0\n');
+      await upgradeCommand.run(options);
+      expect(execSync).toHaveBeenCalledTimes(1);
+      expect(runMcp).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { cliOnly: false, shellVersion: '2.0.0', mcpFails: false },
+    { cliOnly: true, shellVersion: '2.0.0', mcpFails: false },
+    { cliOnly: false, shellVersion: '12.0.0', mcpFails: false },
+    { cliOnly: false, shellVersion: '2.0.0', mcpFails: true },
+  ])(
+    'isolates the upgraded CLI and MCP results (%j)',
+    async ({ cliOnly, shellVersion, mcpFails }) => {
+      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('npm');
+      const steps: string[] = [];
+      vi.mocked(execSync).mockImplementation((input) => {
+        steps.push(input);
+        if (input === 'npm view agent-skills-standard version')
+          return '2.0.0\n';
+        if (input === 'ags -V') return `${shellVersion}\n`;
+        if (input === 'ags mcp upgrade --compatible' && mcpFails)
+          throw new Error('MCP child failed');
+        return '';
+      });
+
+      await upgradeCommand.run({ cliOnly });
+
+      const verified = shellVersion === '2.0.0';
+      const mcpStep = 'ags mcp upgrade --compatible';
+      if (verified && !cliOnly) {
+        expect(steps.slice(-3)).toEqual([
+          'npm install -g agent-skills-standard@2.0.0',
+          'ags -V',
+          mcpStep,
+        ]);
+      } else {
+        expect(steps).not.toContain(mcpStep);
       }
-      if (text === 'ags -V') return '2.0.0\n';
-      return '';
-    });
-
-    await command.run({});
-
-    expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining('MCP configs are not rewritten by upgrade'),
-    );
-    expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining('`ags sync` (or `ags mcp install`)'),
-    );
-  });
-
-  it('stays silent about MCP configs when MCP is disabled', async () => {
-    const command = new UpgradeCommand({
-      loadMcpEnabled: async () => false,
-    });
-    command.currentVersion = '1.0.0';
-    vi.spyOn(command, 'detectPackageManager').mockReturnValue('npm');
-    vi.mocked(execSync).mockImplementation((input: unknown) => {
-      const text = String(input);
-      if (text.includes('npm view agent-skills-standard version')) {
-        return '2.0.0\n';
+      expect(runMcp).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(!verified || mcpFails ? 1 : undefined);
+      if (mcpFails) {
+        expect(consoleLogMock).toHaveBeenCalledWith(
+          expect.stringContaining('MCP upgrade did not complete'),
+        );
+        expect(consoleLogMock).not.toHaveBeenCalledWith(
+          expect.stringContaining('Automatic upgrade failed'),
+        );
       }
-      if (text === 'ags -V') return '2.0.0\n';
-      return '';
-    });
+    },
+  );
 
-    await command.run({});
+  it.skipIf(process.platform === 'win32')(
+    'reads the pnpm global link when the store is relocated and has a peer suffix',
+    async () => {
+      const {
+        mkdtempSync,
+        mkdirSync,
+        rmSync,
+        symlinkSync,
+        writeFileSync,
+        readFileSync: readActualFile,
+      } = await vi.importActual<typeof NodeFs>('node:fs');
+      const root = mkdtempSync(path.join(tmpdir(), 'ags-pnpm-'));
+      try {
+        const globalRoot = path.join(root, 'node_modules');
+        const storePackage = path.join(
+          root,
+          '.pnpm',
+          'agent-skills-standard@2.0.0_encoding@0.1.13',
+          'node_modules',
+          'agent-skills-standard',
+        );
+        mkdirSync(globalRoot);
+        mkdirSync(storePackage, { recursive: true });
+        writeFileSync(
+          path.join(storePackage, 'package.json'),
+          '{"version":"2.0.0"}',
+        );
+        symlinkSync(
+          storePackage,
+          path.join(globalRoot, 'agent-skills-standard'),
+        );
+        vi.mocked(readFileSync).mockImplementation(readActualFile);
+        vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue(
+          'pnpm',
+        );
+        vi.mocked(execSync).mockImplementation((input) => {
+          if (input === 'pnpm root -g') return `${globalRoot}\n`;
+          if (
+            input === 'ags -V' ||
+            input === 'npm view agent-skills-standard version'
+          )
+            return '2.0.0\n';
+          return '';
+        });
 
-    expect(consoleLogMock).not.toHaveBeenCalledWith(
-      expect.stringContaining('MCP configs are not rewritten by upgrade'),
-    );
-  });
+        await upgradeCommand.run({});
+
+        expect(execSync).toHaveBeenCalledWith('ags mcp upgrade --compatible', {
+          stdio: 'inherit',
+        });
+        expect(process.exitCode).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('should perform upgrade using detected package manager (pnpm)', async () => {
     vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
@@ -128,9 +218,6 @@ describe('UpgradeCommand', () => {
       }
       if (text === 'pnpm root -g') {
         return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-      }
-      if (text.startsWith('node -p')) {
-        return '2.0.0\n' as any;
       }
       if (text === 'ags -V') {
         return '2.0.0\n' as any;
@@ -164,7 +251,6 @@ describe('UpgradeCommand', () => {
         return '' as any;
       if (text === 'pnpm root -g')
         return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-      if (text.startsWith('node -p')) return '2.0.0\n' as any;
       if (text === 'ags -V') return '1.0.0\n' as any;
       if (text === 'type -a ags')
         return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -198,7 +284,6 @@ describe('UpgradeCommand', () => {
         return '' as any;
       if (text === 'pnpm root -g')
         return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-      if (text.startsWith('node -p')) return '2.0.0\n' as any;
       if (text === 'ags -V') return '1.0.0\n' as any;
       if (text === 'type -a ags')
         return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -211,11 +296,7 @@ describe('UpgradeCommand', () => {
       const s = String(p);
       return s.endsWith('/bin/ags') || s.endsWith('/pnpm/ags');
     });
-    // Shim content does NOT contain the new version tag → stale
-    vi.mocked(readFileSync).mockReturnValue(
-      'exec node "$basedir/../global/v11/abc123/node_modules/agent-skills-standard/dist/index.js"',
-    );
-    // User confirms removal
+    // User confirms removal.
     vi.mocked(inquirer.prompt).mockResolvedValue({ remove: true });
 
     await upgradeCommand.run({});
@@ -445,7 +526,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return '2.0.0\n' as any;
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -460,7 +540,6 @@ describe('UpgradeCommand', () => {
         if (s.endsWith('/pnpm/ags')) return false;
         return false;
       });
-      vi.mocked(readFileSync).mockReturnValue('stale content');
 
       await upgradeCommand.run({});
 
@@ -483,7 +562,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return '2.0.0\n' as any;
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -495,7 +573,6 @@ describe('UpgradeCommand', () => {
         const s = String(p);
         return s.endsWith('/bin/ags') || s.endsWith('/pnpm/ags');
       });
-      vi.mocked(readFileSync).mockReturnValue('stale content');
       vi.mocked(inquirer.prompt).mockResolvedValue({ remove: false });
 
       await upgradeCommand.run({});
@@ -517,7 +594,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return '2.0.0\n' as any;
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -556,7 +632,10 @@ describe('UpgradeCommand', () => {
       );
     });
 
-    it('should return null if getInstalledVersionFromPnpm command returns empty output', async () => {
+    it('reports an unreadable pnpm package manifest without running MCP', async () => {
+      vi.mocked(readFileSync).mockImplementation(() => {
+        throw new Error('missing manifest');
+      });
       vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
 
       vi.mocked(execSync).mockImplementation((command: unknown) => {
@@ -567,7 +646,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return ' \n' as any;
         return '' as any;
       });
 
@@ -576,6 +654,11 @@ describe('UpgradeCommand', () => {
       expect(consoleLogMock).toHaveBeenCalledWith(
         expect.stringContaining('installed package still reports vunknown'),
       );
+      expect(execSync).not.toHaveBeenCalledWith(
+        'ags mcp upgrade --compatible',
+        expect.anything(),
+      );
+      expect(process.exitCode).toBe(1);
     });
 
     it('should handle type -a ags failure gracefully', async () => {
@@ -589,7 +672,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return '2.0.0\n' as any;
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags') throw new Error('type -a failed');
         if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
@@ -619,7 +701,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return '2.0.0\n' as any;
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -629,7 +710,11 @@ describe('UpgradeCommand', () => {
 
       vi.mocked(existsSync).mockReturnValue(true);
       // Shim content has the correct version
-      vi.mocked(readFileSync).mockReturnValue('agent-skills-standard@2.0.0');
+      vi.mocked(readFileSync).mockImplementation((file) =>
+        String(file).endsWith('package.json')
+          ? '{"version":"2.0.0"}'
+          : 'agent-skills-standard@2.0.0',
+      );
 
       await upgradeCommand.run({});
 
@@ -713,7 +798,6 @@ describe('UpgradeCommand', () => {
           return '' as any;
         if (text === 'pnpm root -g')
           return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-        if (text.startsWith('node -p')) return '2.0.0\n' as any;
         if (text === 'ags -V') throw new Error('Command failed');
         return '' as any;
       });
