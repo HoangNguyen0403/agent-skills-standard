@@ -21,6 +21,7 @@ const VALID_SCOPES: McpScope[] = [
 ];
 
 const VALID_VIAS: McpVia[] = ['auto', 'npx', 'global'];
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$/;
 
 function parseVia(value: unknown): McpVia | null {
   return typeof value === 'string' && VALID_VIAS.includes(value as McpVia)
@@ -68,8 +69,7 @@ function defaultNpmVersionResolver(pkgName: string): string | null {
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'ignore'],
     }).trim();
-    const semverRegex = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$/;
-    if (semverRegex.test(version)) {
+    if (VERSION_PATTERN.test(version)) {
       return version;
     }
   } catch {
@@ -180,6 +180,32 @@ export class McpCommand {
       );
       process.exitCode = 1;
       return;
+    }
+
+    if (options.compatible) {
+      if (
+        action !== 'upgrade' ||
+        options.target ||
+        options.version ||
+        options.to
+      ) {
+        console.log(
+          pc.red(
+            '`--compatible` is only supported by `ags mcp upgrade` without a target version.',
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
+      // A compatibility refresh must not migrate or persist .skillsrc, including
+      // when it is run without a project to refresh an existing global binary.
+      const { config } = (await this.configService.readSnapshot()) ?? {};
+      return this.actionUpgrade(
+        config,
+        config?.agents ?? [],
+        process.cwd(),
+        options,
+      );
     }
 
     const config = await this.configService.loadConfig();
@@ -625,21 +651,37 @@ export class McpCommand {
    * `--via` is a per-run override only.
    */
   private async actionUpgrade(
-    config: SkillConfig,
+    config: SkillConfig | undefined,
     agents: Agent[],
     cwd: string,
     options: Record<string, string>,
   ): Promise<void> {
-    const mcp = config.mcp ?? defaultMcpConfig();
+    const mcp = config?.mcp ?? defaultMcpConfig();
     const dryRun = Boolean(options.dryRun);
 
     const explicitTarget = options.target ?? options.version ?? options.to;
     let target: string;
     let targetSource:
-      'explicit' | 'npm' | 'project-pin' | 'fallback-compatibility';
-    if (explicitTarget) {
-      const semverRegex = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$/;
-      if (!semverRegex.test(explicitTarget)) {
+      | 'explicit'
+      | 'npm'
+      | 'project-pin'
+      | 'cli-compatibility'
+      | 'fallback-compatibility';
+    if (options.compatible) {
+      target = mcp.version ?? MCP_COMPATIBLE_VERSION;
+      targetSource =
+        mcp.version !== undefined ? 'project-pin' : 'cli-compatibility';
+      if (!VERSION_PATTERN.test(target)) {
+        console.log(
+          pc.red(
+            '❌ Invalid .skillsrc mcp.version; expected an exact version.',
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
+    } else if (explicitTarget) {
+      if (!VERSION_PATTERN.test(explicitTarget)) {
         console.log(pc.red(`❌ Invalid version: ${explicitTarget}`));
         process.exitCode = 1;
         return;
@@ -654,8 +696,7 @@ export class McpCommand {
         npmVersion = null;
       }
 
-      const semverRegex = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$/;
-      if (npmVersion && semverRegex.test(npmVersion)) {
+      if (npmVersion && VERSION_PATTERN.test(npmVersion)) {
         if (mcp.version && compareSemver(mcp.version, npmVersion) > 0) {
           target = mcp.version;
           targetSource = 'project-pin';
@@ -706,6 +747,8 @@ export class McpCommand {
           `  note    : project pin ${mcp.version} wins; this CLI was built against ${MCP_COMPATIBLE_VERSION}`,
         ),
       );
+    } else if (targetSource === 'cli-compatibility') {
+      console.log(pc.gray(`  target  : ${target} (CLI compatibility pin)`));
     } else {
       console.log(
         pc.gray(
@@ -781,7 +824,11 @@ export class McpCommand {
         ),
       );
       if (globalStale) this.printHostRestartHint();
-      if (globalStale && config.mcp?.version && config.mcp.version !== target) {
+      if (
+        globalStale &&
+        config?.mcp?.version &&
+        config.mcp.version !== target
+      ) {
         config.mcp = { ...config.mcp, version: target };
         await this.configService.saveConfig(config);
         console.log(pc.green(`✅ Updated .skillsrc mcp.version to ${target}.`));
@@ -813,7 +860,7 @@ export class McpCommand {
       },
       userScopePrompt: (agent, file) => this.promptUserScopeWrite(agent, file),
     });
-    if (config.mcp?.version && config.mcp.version !== target) {
+    if (config?.mcp?.version && config.mcp.version !== target) {
       config.mcp = { ...config.mcp, version: target };
       await this.configService.saveConfig(config);
       console.log(pc.green(`✅ Updated .skillsrc mcp.version to ${target}.`));

@@ -223,8 +223,9 @@ program
 
 program
   .command('upgrade')
-  .description('Upgrade the CLI to the latest version')
-  .option('--dry-run', 'Check for updates without installing')
+  .description('Upgrade the CLI and refresh the compatible MCP integration')
+  .option('--dry-run', 'Check for a CLI update without making changes')
+  .option('--cli-only', 'Upgrade the CLI without changing MCP')
   .action(async (options) => {
     const cmd = new UpgradeCommand();
     await cmd.run(options);
@@ -251,6 +252,10 @@ program
   .option(
     '--from <from>',
     'For uninstall: project | user | all (default: project)',
+  )
+  .option(
+    '--compatible',
+    'For upgrade only: use the project MCP pin or the CLI compatibility pin',
   )
   .option('--to <version>', 'For upgrade only: target version to upgrade to')
   .option(

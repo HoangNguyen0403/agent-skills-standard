@@ -59,6 +59,7 @@ describe('McpCommand — actionStatus mismatch detection', () => {
 
     mockConfigService = {
       loadConfig: vi.fn(),
+      readSnapshot: vi.fn(),
       saveConfig: vi.fn(),
     } as unknown as Mocked<ConfigService>;
 
@@ -1236,6 +1237,120 @@ describe('McpCommand — actionStatus mismatch detection', () => {
     beforeEach(() => {
       npmResolver = vi.fn().mockResolvedValue(null);
       command.setNpmVersionResolverForTesting(npmResolver);
+    });
+
+    it.each([undefined, '0.8.5'])(
+      'refreshes enabled entries at the compatible pin without moving a project pin (%s)',
+      async (version) => {
+        const config = makeConfig({
+          mcp: {
+            enabled: true,
+            scope: 'project',
+            via: 'auto',
+            prompted: true,
+            version,
+          },
+        });
+        mockConfigService.readSnapshot.mockResolvedValue({
+          config,
+          raw: {},
+          sourcePath: '.skillsrc',
+          fingerprint: 'fixture',
+        });
+        const pin = version ?? MCP_COMPATIBLE_VERSION;
+        const installer = vi.fn();
+        command.setGlobalInstallerForTesting(installer);
+        npmResolver.mockResolvedValue('9.0.0');
+        mockMcpService.detectGlobalVersion
+          .mockReturnValueOnce('0.7.0')
+          .mockReturnValue(pin);
+        mockMcpService.install.mockResolvedValue(emptyReport);
+
+        await command.run('upgrade', { compatible: 'true' });
+
+        expect(installer).toHaveBeenCalledWith(
+          `agent-skills-standard-mcp@${pin}`,
+        );
+        expect(mockMcpService.install).toHaveBeenCalledWith(
+          expect.objectContaining({
+            mcp: expect.objectContaining({
+              version: pin,
+              scope: 'project',
+              via: 'auto',
+            }),
+          }),
+        );
+        expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+        expect(mockConfigService.loadConfig).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([null, '0.8.5'])(
+      'does not create an absent global install or runtime configs outside a project (%s)',
+      async (detected) => {
+        const installer = vi.fn();
+        command.setGlobalInstallerForTesting(installer);
+        mockConfigService.readSnapshot.mockResolvedValue(null);
+        mockMcpService.detectGlobalVersion
+          .mockReturnValueOnce(detected)
+          .mockReturnValue(MCP_COMPATIBLE_VERSION);
+
+        await command.run('upgrade', { compatible: 'true' });
+
+        if (detected) {
+          expect(installer).toHaveBeenCalledWith(
+            `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+          );
+        } else {
+          expect(installer).not.toHaveBeenCalled();
+        }
+        expect(mockMcpService.install).not.toHaveBeenCalled();
+        expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+        expect(process.exitCode).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['install', { compatible: 'true' }],
+      ['upgrade', { compatible: 'true', target: '0.8.5' }],
+    ] as const)(
+      'refuses incompatible usage on %s before making changes',
+      async (action, flags) => {
+        const installer = vi.fn();
+        command.setGlobalInstallerForTesting(installer);
+
+        await command.run(action, { ...flags });
+
+        expect(process.exitCode).toBe(1);
+        expect(installer).not.toHaveBeenCalled();
+        expect(mockMcpService.install).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses a non-version project pin before attempting an install', async () => {
+      const config = makeConfig({
+        mcp: {
+          enabled: true,
+          scope: 'project',
+          prompted: true,
+          version: 'latest',
+        },
+      });
+      mockConfigService.readSnapshot.mockResolvedValue({
+        config,
+        raw: {},
+        sourcePath: '.skillsrc',
+        fingerprint: 'fixture',
+      });
+      const installer = vi.fn();
+      command.setGlobalInstallerForTesting(installer);
+      mockMcpService.detectGlobalVersion.mockReturnValue('0.8.5');
+
+      await command.run('upgrade', { compatible: 'true' });
+
+      expect(process.exitCode).toBe(1);
+      expect(installer).not.toHaveBeenCalled();
+      expect(mockMcpService.install).not.toHaveBeenCalled();
     });
 
     it('U1 installs and verifies the pin when the global install is stale', async () => {
