@@ -1,0 +1,14 @@
+{
+  "id": "nest-react-02",
+  "fixture": "nest-react-monorepo",
+  "title": "Filter and paginate the orders list",
+  "prompt": "In apps/api, change OrdersService.list to accept an optional query of { status?, limit?, offset? } and return { orders, total, limit, offset }. Default limit is 10 and offset is 0. A limit outside 1..50 must throw BadRequestException. When status is given, only orders with that status are returned and total is the filtered count. Existing callers that pass no query must still work.",
+  "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+  "visibleTestCommand": "pnpm --filter @trial/api test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nestjs/nestjs-controllers-services",
+    "nestjs/nestjs-api-standards"
+  ],
+  "irrelevantSkillPatterns": ["^react/", "^angular/", "^nextjs/"]
+}

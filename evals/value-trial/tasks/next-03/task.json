@@ -1,0 +1,14 @@
+{
+  "id": "next-03",
+  "fixture": "next-app",
+  "title": "Order status summary",
+  "prompt": "In lib/orders.ts, export summarizeOrders(orders) returning { pending, paid, cancelled, revenueCents }. Counts cover each status and revenueCents is the sum of line totals for paid orders only. Keep the existing helpers unchanged.",
+  "testCommand": "pnpm exec vitest run lib/acceptance.test.ts",
+  "visibleTestCommand": "pnpm test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nextjs/nextjs-app-router",
+    "nextjs/nextjs-testing"
+  ],
+  "irrelevantSkillPatterns": ["^angular/", "^nestjs/", "^react-native/"]
+}

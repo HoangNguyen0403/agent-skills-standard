@@ -1,0 +1,55 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "nest-react-02",
+  "cohort": "C2-package-aware",
+  "rep": 3,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "wallMs": 143374,
+  "usage": {
+    "input": 522165,
+    "cached": 485181,
+    "output": 3560
+  },
+  "estimatedUsd": 0.020660420000000002,
+  "ags": {
+    "mcpCalls": 3,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "skillsOffered": [
+      "common/common-api-design",
+      "common/common-best-practices",
+      "common/common-error-handling",
+      "common/common-feedback-reporter",
+      "common/common-observability",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "nestjs/nestjs-api-standards",
+      "nestjs/nestjs-caching",
+      "nestjs/nestjs-controllers-services",
+      "nestjs/nestjs-file-uploads",
+      "nestjs/nestjs-real-time",
+      "nestjs/nestjs-scheduling",
+      "nestjs/nestjs-search",
+      "nestjs/nestjs-transport",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "nestjs/nestjs-controllers-services",
+      "nestjs/nestjs-api-standards"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:59:45.429Z",
+  "finishedAt": "2026-12-15T02:02:08.803Z"
+}

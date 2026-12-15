@@ -1,0 +1,14 @@
+{
+  "id": "next-01",
+  "fixture": "next-app",
+  "title": "Paginate the orders route",
+  "prompt": "In app/api/orders/route.ts, make GET read limit and offset query parameters from the request URL. Defaults are limit 10 and offset 0. A limit outside 1..50 or a negative offset returns 400 with an error message. The response body becomes { orders, total, limit, offset }, where total counts all orders and orders is the requested slice.",
+  "testCommand": "pnpm exec vitest run app/api/orders/acceptance.test.ts",
+  "visibleTestCommand": "pnpm test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nextjs/nextjs-app-router",
+    "nextjs/nextjs-data-fetching"
+  ],
+  "irrelevantSkillPatterns": ["^angular/", "^nestjs/", "^react-native/"]
+}

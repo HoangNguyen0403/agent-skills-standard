@@ -1,0 +1,44 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "angular-nest-02",
+  "cohort": "C2-package-aware",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "wallMs": 53546,
+  "usage": {
+    "input": 289753,
+    "cached": 257028,
+    "output": 2382
+  },
+  "estimatedUsd": 0.014067560000000002,
+  "ags": {
+    "mcpCalls": 4,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "skillsOffered": [
+      "angular/angular-components",
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "angular/angular-components"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T02:39:21.688Z",
+  "finishedAt": "2026-12-15T02:40:15.234Z"
+}

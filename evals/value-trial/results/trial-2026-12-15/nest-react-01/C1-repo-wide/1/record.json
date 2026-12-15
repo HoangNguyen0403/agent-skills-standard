@@ -1,0 +1,49 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "nest-react-01",
+  "cohort": "C1-repo-wide",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "wallMs": 48706,
+  "usage": {
+    "input": 286103,
+    "cached": 252511,
+    "output": 1376
+  },
+  "estimatedUsd": 0.013144620000000001,
+  "ags": {
+    "mcpCalls": 5,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "skillsOffered": [
+      "common/common-best-practices",
+      "common/common-error-handling",
+      "common/common-feedback-reporter",
+      "common/common-observability",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "nestjs/nestjs-caching",
+      "nestjs/nestjs-controllers-services",
+      "nestjs/nestjs-scheduling",
+      "nestjs/nestjs-search",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "nestjs/nestjs-controllers-services"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T02:36:48.679Z",
+  "finishedAt": "2026-12-15T02:37:37.385Z"
+}

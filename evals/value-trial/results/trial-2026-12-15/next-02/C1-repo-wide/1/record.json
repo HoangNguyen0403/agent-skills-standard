@@ -1,0 +1,46 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "next-02",
+  "cohort": "C1-repo-wide",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": false,
+  "attempts": 2,
+  "finalPass": true,
+  "visibleRegression": false,
+  "wallMs": 218515,
+  "usage": {
+    "input": 2066316,
+    "cached": 1966991,
+    "output": 7966
+  },
+  "estimatedUsd": 0.06717082,
+  "ags": {
+    "mcpCalls": 10,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "skillsOffered": [
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "common/common-session-retrospective",
+      "common/common-tdd",
+      "nextjs/nextjs-testing",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "nextjs/nextjs-testing"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:23:51.803Z",
+  "finishedAt": "2026-12-15T01:27:30.318Z"
+}

@@ -1,0 +1,87 @@
+diff --git a/apps/api/src/orders/orders.controller.ts b/apps/api/src/orders/orders.controller.ts
+index 3972c5f..373738c 100644
+--- a/apps/api/src/orders/orders.controller.ts
++++ b/apps/api/src/orders/orders.controller.ts
+@@ -1,6 +1,7 @@
+-import { Body, Controller, Get, Param, Post } from "@nestjs/common";
++import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
+ import type { Order } from "@trial/shared";
+ import { CreateOrderDto } from "./dto/create-order.dto";
++import type { OrderPage } from "./orders.service";
+ import { OrdersService } from "./orders.service";
+ 
+ @Controller("orders")
+@@ -13,8 +14,14 @@ export class OrdersController {
+   }
+ 
+   @Get()
+-  list(): readonly Order[] {
+-    return this.orders.list();
++  list(
++    @Query() query: { status?: Order["status"]; limit?: string; offset?: string },
++  ): OrderPage {
++    return this.orders.list({
++      status: query.status,
++      limit: query.limit === undefined ? undefined : Number(query.limit),
++      offset: query.offset === undefined ? undefined : Number(query.offset),
++    });
+   }
+ 
+   @Post(":id/paid")
+diff --git a/apps/api/src/orders/orders.service.ts b/apps/api/src/orders/orders.service.ts
+index b58444d..936bdde 100644
+--- a/apps/api/src/orders/orders.service.ts
++++ b/apps/api/src/orders/orders.service.ts
+@@ -1,4 +1,4 @@
+-import { Injectable, NotFoundException } from "@nestjs/common";
++import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+ import type { Order } from "@trial/shared";
+ import { CreateOrderDto } from "./dto/create-order.dto";
+ 
+@@ -7,6 +7,19 @@ const PRICE_BY_SKU: Record<string, number> = {
+   "sku-pen": 250,
+ };
+ 
++export interface OrderQuery {
++  status?: Order["status"];
++  limit?: number;
++  offset?: number;
++}
++
++export interface OrderPage {
++  orders: Order[];
++  total: number;
++  limit: number;
++  offset: number;
++}
++
+ @Injectable()
+ export class OrdersService {
+   private readonly orders: Order[] = [];
+@@ -28,8 +41,24 @@ export class OrdersService {
+     return order;
+   }
+ 
+-  list(): readonly Order[] {
+-    return this.orders;
++  list(query: OrderQuery = {}): OrderPage {
++    const limit = query.limit ?? 10;
++    const offset = query.offset ?? 0;
++    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
++      throw new BadRequestException("limit must be between 1 and 50");
++    }
++    if (!Number.isInteger(offset) || offset < 0) {
++      throw new BadRequestException("offset must be zero or greater");
++    }
++    const filtered = query.status
++      ? this.orders.filter((order) => order.status === query.status)
++      : this.orders;
++    return {
++      orders: filtered.slice(offset, offset + limit),
++      total: filtered.length,
++      limit,
++      offset,
++    };
+   }
+ 
+   markPaid(id: string): Order {

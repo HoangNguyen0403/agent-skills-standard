@@ -1,0 +1,53 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "next-04",
+  "cohort": "C2-package-aware",
+  "rep": 2,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "wallMs": 51778,
+  "usage": {
+    "input": 401267,
+    "cached": 364414,
+    "output": 2057
+  },
+  "estimatedUsd": 0.016715880000000002,
+  "ags": {
+    "mcpCalls": 2,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "skillsOffered": [
+      "common/common-accessibility",
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "nextjs/nextjs-data-fetching",
+      "nextjs/nextjs-server-actions",
+      "nextjs/nextjs-server-components",
+      "react/react-component-patterns",
+      "react/react-hooks",
+      "react/react-performance",
+      "react/react-security",
+      "react/react-state-management",
+      "react/react-typescript",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "react/react-hooks"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:58:10.618Z",
+  "finishedAt": "2026-12-15T01:59:02.396Z"
+}

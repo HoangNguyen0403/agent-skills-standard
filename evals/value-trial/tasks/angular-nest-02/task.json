@@ -1,0 +1,14 @@
+{
+  "id": "angular-nest-02",
+  "fixture": "angular-nest-monorepo",
+  "title": "Filter and total the order list",
+  "prompt": "In apps/web, extend OrderListComponent with a status filter and totals. Add setFilter(status: 'pending' | 'paid' | 'cancelled' | null), visibleOrders() returning the orders that match the current filter (all orders when the filter is null), and totalCents() summing quantity * unitPriceCents over visibleOrders(). Keep setOrders and the existing behaviour.",
+  "testCommand": "pnpm --filter @trial/angular-web exec vitest run src/app/orders/acceptance.test.ts",
+  "visibleTestCommand": "pnpm --filter @trial/angular-web test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "angular/angular-components",
+    "angular/angular-testing"
+  ],
+  "irrelevantSkillPatterns": ["^nestjs/", "^react/", "^nextjs/"]
+}

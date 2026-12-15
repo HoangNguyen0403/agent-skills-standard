@@ -1,0 +1,42 @@
+diff --git a/app/api/orders/route.ts b/app/api/orders/route.ts
+index dae7681..55f6665 100644
+--- a/app/api/orders/route.ts
++++ b/app/api/orders/route.ts
+@@ -1,17 +1,33 @@
+-import type { Order } from "../../../lib/orders";
+-import { ORDERS, findBySku } from "../../../lib/orders";
++import type { Order, OrderStatus } from "../../../lib/orders";
++import { ORDERS, findBySku, lineTotalCents } from "../../../lib/orders";
+ import { slugify } from "../../../lib/slug";
+ 
+ let created: Order[] = [];
+ let sequence = 0;
+ 
++const STATUSES: readonly OrderStatus[] = ["pending", "paid", "cancelled"];
++
+ export function resetOrdersForTests(): void {
+   created = [];
+   sequence = 0;
+ }
+ 
+-export async function GET(): Promise<Response> {
+-  return Response.json({ orders: [...ORDERS, ...created] });
++export async function GET(
++  request: Request = new Request("http://localhost/api/orders"),
++): Promise<Response> {
++  const status = new URL(request.url).searchParams.get("status");
++  if (status !== null && !STATUSES.includes(status as OrderStatus)) {
++    return Response.json({ error: "unknown status" }, { status: 400 });
++  }
++  const all = [...ORDERS, ...created];
++  const orders =
++    status === null
++      ? all
++      : all.filter((order) => order.status === status);
++  return Response.json({
++    orders,
++    totalCents: orders.reduce((sum, order) => sum + lineTotalCents(order), 0),
++  });
+ }
+ 
+ export async function POST(request: Request): Promise<Response> {

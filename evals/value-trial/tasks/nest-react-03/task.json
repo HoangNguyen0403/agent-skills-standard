@@ -1,0 +1,14 @@
+{
+  "id": "nest-react-03",
+  "fixture": "nest-react-monorepo",
+  "title": "Sortable line-total column",
+  "prompt": "In apps/web, make the OrderTable 'Line total' column header a button. The first click sorts rows by line total descending; a second click sorts them ascending. Keep the empty state and the rest of the table as-is.",
+  "testCommand": "pnpm --filter @trial/web exec vitest run src/components/acceptance.test.tsx",
+  "visibleTestCommand": "pnpm --filter @trial/web test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "react/react-component-patterns",
+    "react/react-typescript"
+  ],
+  "irrelevantSkillPatterns": ["^nestjs/", "^angular/", "^nextjs/"]
+}

@@ -1,0 +1,53 @@
+diff --git a/app/orders/OrderForm.tsx b/app/orders/OrderForm.tsx
+index 7218a5f..c3f496d 100644
+--- a/app/orders/OrderForm.tsx
++++ b/app/orders/OrderForm.tsx
+@@ -2,19 +2,29 @@
+ 
+ import { useState } from "react";
+ import type { Order } from "../../lib/orders";
+-import { lineTotalCents } from "../../lib/orders";
++import { findBySku, lineTotalCents } from "../../lib/orders";
+ 
+ export interface OrderFormProps {
+   orders: readonly Order[];
+ }
+ 
++interface DraftLine {
++  sku: string;
++  quantity: number;
++}
++
+ export function OrderForm({ orders }: OrderFormProps): React.ReactElement {
+   const [sku, setSku] = useState("sku-book");
+   const [quantity, setQuantity] = useState(1);
+-  const total = orders.reduce(
+-    (sum, order) => sum + lineTotalCents(order),
+-    0,
+-  );
++  const [lines, setLines] = useState<DraftLine[]>([]);
++
++  const linesCents = lines.reduce((sum, line) => {
++    const known = findBySku(line.sku);
++    return sum + (known ? known.unitPriceCents * line.quantity : 0);
++  }, 0);
++  const total =
++    orders.reduce((sum, order) => sum + lineTotalCents(order), 0) +
++    linesCents;
+ 
+   return (
+     <form
+@@ -34,6 +44,13 @@ export function OrderForm({ orders }: OrderFormProps): React.ReactElement {
+           onChange={(event) => setQuantity(Number(event.target.value))}
+         />
+       </label>
++      <button
++        type="button"
++        onClick={() => setLines([...lines, { sku, quantity }])}
++      >
++        Add line
++      </button>
++      <p aria-label="draft-lines">{lines.length}</p>
+       <p aria-label="draft-total">{total}</p>
+     </form>
+   );

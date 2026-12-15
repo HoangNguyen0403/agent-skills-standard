@@ -1,0 +1,14 @@
+{
+  "id": "nest-react-04",
+  "fixture": "nest-react-monorepo",
+  "title": "Clamp the counter",
+  "prompt": "In apps/web, useCounter must accept an optional max and never let value go below 0 or above max; each increment and decrement is clamped. Counter must pass max 3 and disable the Increment button once the value reaches max. Reset still returns to the initial value.",
+  "testCommand": "pnpm --filter @trial/web exec vitest run src/components/acceptance.test.tsx",
+  "visibleTestCommand": "pnpm --filter @trial/web test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "react/react-hooks",
+    "react/react-testing"
+  ],
+  "irrelevantSkillPatterns": ["^nestjs/", "^angular/", "^nextjs/"]
+}
