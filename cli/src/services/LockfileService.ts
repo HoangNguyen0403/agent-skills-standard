@@ -20,8 +20,25 @@ const KNOWN_LOCK_KEYS: Record<string, true> = {
   disclosed: true,
   workflowCatalog: true,
   attributionCatalog: true,
+  nativeMirrors: true,
 };
 export type Owner = 'skill' | 'workflow' | 'specialist' | 'bridge' | 'index';
+
+/**
+ * Ownership record for a host-native flat mirror
+ * (`.claude/skills/<category>-<skill>/`) written only for
+ * `mcp.context_reuse: native`.
+ *
+ * Mirrors deliberately live in their own top-level namespace instead of
+ * `entries.*.owner`: a CLI released before this feature validates that enum
+ * and would reject the whole lock. The v2 object is `.passthrough()`, so an
+ * older CLI preserves this field on rewrite and never looks at it.
+ */
+export interface NativeMirrorRecord {
+  source: string;
+  agent: string;
+  sha256: string;
+}
 
 /**
  * Reserved ownership agent for the shared canonical workflow body installed at
@@ -123,6 +140,12 @@ export interface SkillsLockFile {
    * invented origin.
    */
   attributionCatalog?: AttributionCatalog;
+  /**
+   * Additive native-mirror ownership. Missing is valid legacy state (the
+   * feature is off or an older CLI wrote the lock); the install degrades to
+   * adopt-if-identical and never claims an unknown folder.
+   */
+  nativeMirrors?: Record<string, NativeMirrorRecord>;
 }
 
 export interface LoadedLock {
@@ -269,6 +292,7 @@ const lockV2Schema = z
     disclosed: z.record(z.string(), z.array(z.string())).optional(),
     workflowCatalog: z.unknown().optional(),
     attributionCatalog: z.unknown().optional(),
+    nativeMirrors: z.unknown().optional(),
   })
   .passthrough();
 
@@ -290,6 +314,7 @@ function parseLockV2(raw: unknown): SkillsLockFile {
   const {
     workflowCatalog: rawCatalog,
     attributionCatalog: rawAttribution,
+    nativeMirrors: rawMirrors,
     ...rest
   } = parsed.data;
   const generation = parseGenerationLedger(
@@ -304,11 +329,64 @@ function parseLockV2(raw: unknown): SkillsLockFile {
     ...(rawAttribution === undefined
       ? {}
       : { attributionCatalog: validateAttributionCatalog(rawAttribution) }),
+    ...(rawMirrors === undefined
+      ? {}
+      : { nativeMirrors: validateNativeMirrors(rawMirrors) }),
   };
 }
 
 const DIGEST_RE = /^[a-f0-9]{64}$/;
 const WORKFLOW_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Strict validation for the additive native-mirror namespace. A malformed
+ * record is rejected rather than ignored: silently dropping ownership would
+ * make the next install treat installed mirrors as user files.
+ */
+export function validateNativeMirrors(
+  raw: unknown,
+): Record<string, NativeMirrorRecord> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(
+      'Invalid .skills-lock.json nativeMirrors: expected an object',
+    );
+  }
+  const mirrors: Record<string, NativeMirrorRecord> = {};
+  for (const [rel, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isBoundedRelativePath(rel)) {
+      throw new Error(
+        `Invalid .skills-lock.json nativeMirrors: invalid path '${rel}'`,
+      );
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(
+        `Invalid .skills-lock.json nativeMirrors: '${rel}' must be an object`,
+      );
+    }
+    const record = value as Record<string, unknown>;
+    if (
+      Object.keys(record).some(
+        (key) => key !== 'source' && key !== 'agent' && key !== 'sha256',
+      ) ||
+      typeof record.source !== 'string' ||
+      record.source.length === 0 ||
+      typeof record.agent !== 'string' ||
+      record.agent.length === 0 ||
+      typeof record.sha256 !== 'string' ||
+      !DIGEST_RE.test(record.sha256)
+    ) {
+      throw new Error(
+        `Invalid .skills-lock.json nativeMirrors: '${rel}' is malformed`,
+      );
+    }
+    mirrors[rel] = {
+      source: record.source,
+      agent: record.agent,
+      sha256: record.sha256,
+    };
+  }
+  return mirrors;
+}
 
 function isBoundedRelativePath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0) return false;
@@ -603,6 +681,9 @@ export class LockfileService {
     if (lock.attributionCatalog !== undefined) {
       validateAttributionCatalog(lock.attributionCatalog);
     }
+    if (lock.nativeMirrors !== undefined) {
+      validateNativeMirrors(lock.nativeMirrors);
+    }
     let existingRaw: Record<string, unknown> | undefined;
     let existingDisclosed: Record<string, string[]> | undefined;
     let existingGeneration: GenerationLedger | undefined;
@@ -657,6 +738,10 @@ export class LockfileService {
     for (const k of Object.keys(generation?.entries ?? {}).sort()) {
       sortedGenerationEntries[k] = generation!.entries[k];
     }
+    const sortedMirrors: Record<string, NativeMirrorRecord> = {};
+    for (const k of Object.keys(lock.nativeMirrors ?? {}).sort()) {
+      sortedMirrors[k] = lock.nativeMirrors![k];
+    }
     const out: Record<string, unknown> = {
       ...lock,
       entries: sortedEntries,
@@ -665,8 +750,12 @@ export class LockfileService {
         : {}),
       ...(disclosed ? { disclosed } : {}),
       ...(attribution ? { attributionCatalog: attribution } : {}),
+      ...(lock.nativeMirrors && Object.keys(sortedMirrors).length > 0
+        ? { nativeMirrors: sortedMirrors }
+        : {}),
     };
     if (!generation) delete out.generation;
+    if (!out.nativeMirrors) delete out.nativeMirrors;
     if (!disclosed) {
       delete out.disclosed;
     }
@@ -758,6 +847,39 @@ export class LockfileService {
       ok: mismatches.length === 0 && missing.length === 0,
       mismatches,
       missing,
+    };
+  }
+
+  /**
+   * Verifies every installed path the lock owns, including the additive
+   * native-mirror namespace. `checked` is the number of compared files so
+   * callers keep reporting one total.
+   */
+  async verifyInstallation(
+    rootDir: string,
+    entries: Record<string, ManifestEntry>,
+    nativeMirrors: Record<string, NativeMirrorRecord> | undefined,
+    agent?: Agent,
+  ): Promise<VerifyResult & { checked: number }> {
+    const mirrorEntries: Record<string, ManifestEntry> = {};
+    for (const [rel, record] of Object.entries(nativeMirrors ?? {})) {
+      mirrorEntries[rel] = { ...record, owner: 'skill' };
+    }
+    const verified = await Promise.all([
+      this.verifyEntries(rootDir, entries, agent),
+      this.verifyEntries(rootDir, mirrorEntries, agent),
+    ]);
+    const checked =
+      Object.values(entries).filter((entry) => !agent || entry.agent === agent)
+        .length +
+      Object.values(nativeMirrors ?? {}).filter(
+        (record) => !agent || record.agent === agent,
+      ).length;
+    return {
+      ok: verified.every((result) => result.ok),
+      mismatches: verified.flatMap((result) => result.mismatches),
+      missing: verified.flatMap((result) => result.missing),
+      checked,
     };
   }
 }

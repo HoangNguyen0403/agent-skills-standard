@@ -1,0 +1,96 @@
+diff --git a/apps/api/src/orders/orders.controller.ts b/apps/api/src/orders/orders.controller.ts
+index 2230ee9..465d46b 100644
+--- a/apps/api/src/orders/orders.controller.ts
++++ b/apps/api/src/orders/orders.controller.ts
+@@ -1,8 +1,19 @@
+-import { Body, Controller, Get, Param, Post } from "@nestjs/common";
+-import type { Order } from "./order.model";
++import {
++  BadRequestException,
++  Body,
++  Controller,
++  Get,
++  Param,
++  Post,
++  Query,
++} from "@nestjs/common";
++import type { Order, OrderStatus } from "./order.model";
+ import { CreateOrderDto } from "./dto/create-order.dto";
++import type { OrderSummary } from "./orders.service";
+ import { OrdersService } from "./orders.service";
+ 
++const STATUSES: readonly OrderStatus[] = ["pending", "paid", "cancelled"];
++
+ @Controller("orders")
+ export class OrdersController {
+   constructor(private readonly orders: OrdersService) {}
+@@ -13,8 +24,16 @@ export class OrdersController {
+   }
+ 
+   @Get()
+-  list(): readonly Order[] {
+-    return this.orders.list();
++  list(@Query("status") status?: string): {
++    orders: readonly Order[];
++    summary: OrderSummary;
++  } {
++    if (status !== undefined && !STATUSES.includes(status as OrderStatus)) {
++      throw new BadRequestException("unknown status");
++    }
++    const filter =
++      status === undefined ? {} : { status: status as OrderStatus };
++    return { orders: this.orders.list(filter), summary: this.orders.summary(filter) };
+   }
+ 
+   @Post(":id/paid")
+diff --git a/apps/api/src/orders/orders.service.ts b/apps/api/src/orders/orders.service.ts
+index 5b09c8d..814f735 100644
+--- a/apps/api/src/orders/orders.service.ts
++++ b/apps/api/src/orders/orders.service.ts
+@@ -1,5 +1,5 @@
+ import { Injectable, NotFoundException } from "@nestjs/common";
+-import type { Order } from "./order.model";
++import type { Order, OrderStatus } from "./order.model";
+ import { CreateOrderDto } from "./dto/create-order.dto";
+ 
+ const PRICE_BY_SKU: Record<string, number> = {
+@@ -7,6 +7,15 @@ const PRICE_BY_SKU: Record<string, number> = {
+   "sku-pen": 250,
+ };
+ 
++export interface OrderFilter {
++  status?: OrderStatus;
++}
++
++export interface OrderSummary {
++  count: number;
++  totalCents: number;
++}
++
+ @Injectable()
+ export class OrdersService {
+   private readonly orders: Order[] = [];
+@@ -28,8 +37,21 @@ export class OrdersService {
+     return order;
+   }
+ 
+-  list(): readonly Order[] {
+-    return this.orders;
++  list(filter: OrderFilter = {}): readonly Order[] {
++    return filter.status === undefined
++      ? this.orders
++      : this.orders.filter((order) => order.status === filter.status);
++  }
++
++  summary(filter: OrderFilter = {}): OrderSummary {
++    const rows = this.list(filter);
++    return {
++      count: rows.length,
++      totalCents: rows.reduce(
++        (sum, order) => sum + order.quantity * order.unitPriceCents,
++        0,
++      ),
++    };
+   }
+ 
+   markPaid(id: string): Order {

@@ -1,0 +1,55 @@
+diff --git a/apps/web/src/components/OrderTable.tsx b/apps/web/src/components/OrderTable.tsx
+index d029e7c..e3ebebf 100644
+--- a/apps/web/src/components/OrderTable.tsx
++++ b/apps/web/src/components/OrderTable.tsx
+@@ -1,3 +1,4 @@
++import { useState } from "react";
+ import type { Order } from "@trial/shared";
+ import { money } from "@trial/shared";
+ 
+@@ -5,22 +6,43 @@ export interface OrderTableProps {
+   orders: readonly Order[];
+ }
+ 
++type SortDirection = "desc" | "asc";
++
+ export function OrderTable({ orders }: OrderTableProps): JSX.Element {
++  const [direction, setDirection] = useState<SortDirection | null>(null);
++
+   if (orders.length === 0) {
+     return <p>No orders yet</p>;
+   }
+ 
++  const rows =
++    direction === null
++      ? orders
++      : [...orders].sort((left, right) => {
++          const delta =
++            left.unitPriceCents * left.quantity -
++            right.unitPriceCents * right.quantity;
++          return direction === "desc" ? -delta : delta;
++        });
++
+   return (
+     <table>
+       <thead>
+         <tr>
+           <th>SKU</th>
+           <th>Quantity</th>
+-          <th>Line total</th>
++          <th>
++            <button
++              type="button"
++              onClick={() => setDirection(direction === "desc" ? "asc" : "desc")}
++            >
++              Line total
++            </button>
++          </th>
+         </tr>
+       </thead>
+       <tbody>
+-        {orders.map((order) => (
++        {rows.map((order) => (
+           <tr key={order.id}>
+             <td>{order.sku}</td>
+             <td>{order.quantity}</td>

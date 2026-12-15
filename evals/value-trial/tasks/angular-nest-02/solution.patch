@@ -1,0 +1,49 @@
+diff --git a/apps/web/src/app/orders/order-list.component.ts b/apps/web/src/app/orders/order-list.component.ts
+index ecce437..d27c8b0 100644
+--- a/apps/web/src/app/orders/order-list.component.ts
++++ b/apps/web/src/app/orders/order-list.component.ts
+@@ -1,4 +1,4 @@
+-import { Component, signal } from "@angular/core";
++import { Component, computed, signal } from "@angular/core";
+ import type { Order } from "./order.model";
+ 
+ @Component({
+@@ -6,18 +6,36 @@ import type { Order } from "./order.model";
+   standalone: true,
+   template: `
+     <ul>
+-      @for (order of orders(); track order.id) {
++      @for (order of visibleOrders(); track order.id) {
+         <li>{{ order.sku }} × {{ order.quantity }}</li>
+       }
+     </ul>
++    <p>Total cents: {{ totalCents() }}</p>
+   `,
+ })
+ export class OrderListComponent {
+   readonly orders = signal<readonly Order[]>([]);
++  readonly statusFilter = signal<Order["status"] | null>(null);
+ 
+-  constructor() {}
++  readonly visibleOrders = computed(() => {
++    const filter = this.statusFilter();
++    return filter === null
++      ? this.orders()
++      : this.orders().filter((order) => order.status === filter);
++  });
++
++  readonly totalCents = computed(() =>
++    this.visibleOrders().reduce(
++      (sum, order) => sum + order.quantity * order.unitPriceCents,
++      0,
++    ),
++  );
+ 
+   setOrders(orders: readonly Order[]): void {
+     this.orders.set(orders);
+   }
++
++  setFilter(status: Order["status"] | null): void {
++    this.statusFilter.set(status);
++  }
+ }

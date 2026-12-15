@@ -15,6 +15,10 @@ import { z } from "zod";
 import { SetupHint } from "../config";
 import { SessionTracker, type LoadEvent } from "../services/SessionTracker";
 import {
+  isNativeReuseClient,
+  nativeSkillName,
+} from "../services/NativeContextReuse";
+import {
   MatchResult,
   SkillIndex,
   type PackageRoutingReport,
@@ -49,6 +53,12 @@ export interface ToolContext {
   consentPath?: string;
   /** Trusted host environment; tests may inject it. Defaults to process.env. */
   hostEnv?: NodeJS.ProcessEnv;
+  /**
+   * Connected MCP client's self-reported name for this request. Per
+   * connection, never shared across HTTP clients; absent means unknown, which
+   * keeps full delivery.
+   */
+  clientNameOf?: (requestContext?: unknown) => string | null;
 }
 
 export interface ToolResult {
@@ -65,8 +75,14 @@ function formatConsultationEvent(event: LoadEvent): string {
   if (event.loaded.length) {
     observations.push(`body returned ${event.loaded.join(", ")}`);
   }
+  if (event.delegated?.length) {
+    observations.push(
+      `native pointer returned ${event.delegated.join(", ")} (body read by the host)`,
+    );
+  }
   const unreturned = (event.selected ?? []).filter(
-    (skill) => !event.loaded.includes(skill),
+    (skill) =>
+      !event.loaded.includes(skill) && !(event.delegated ?? []).includes(skill),
   );
   if (unreturned.length) {
     observations.push(
@@ -228,23 +244,21 @@ function renderPackageContext(report: PackageRoutingReport): string {
 export async function loadSkillsForFiles(
   args: { files: string[] },
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
 
-  const realRoot = await fs
-    .realpath(ctx.projectRoot)
-    .catch(() => ctx.projectRoot);
   const { matches, report } = await ctx.index.matchFilesForProjectRouting(
     args.files,
     ctx.projectRoot,
-    realRoot,
   );
   const result = await finalize(
     "load_skills_for_files",
     args.files,
     matches,
     ctx,
+    requestContext,
   );
 
   const extraText = [
@@ -278,6 +292,7 @@ export const loadSkillsForKeywordsSchema = z.object({
 export async function loadSkillsForKeywords(
   args: { keywords: string[] },
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
@@ -288,6 +303,7 @@ export async function loadSkillsForKeywords(
     args.keywords,
     matches,
     ctx,
+    requestContext,
   );
 }
 
@@ -513,6 +529,7 @@ export async function auditSessionCompliance(
   ctx: ToolContext,
 ): Promise<ToolResult> {
   const loaded = ctx.tracker.loadedSkills();
+  const delegated = ctx.tracker.delegatedSkills();
   const selected = ctx.tracker.selectedSkills();
   const bodyReturns = ctx.tracker.skillContextCost().bodyReturnCount;
   const digests = Object.entries(ctx.tracker.bodyDigests()).sort(([a], [b]) =>
@@ -526,8 +543,9 @@ export async function auditSessionCompliance(
     "# Session compliance",
     "",
     `Session started: ${ctx.tracker.startedAt_()}`,
-    "AGS consultation/body-return observations are limited to this MCP session. They do not establish fresh-worker delivery or observed edits, checks, or enforcement.",
+    "AGS consultation/body-return observations are limited to this MCP session. Delegated native skills are pointers: this server did not send those bodies. Observations do not establish fresh-worker delivery or observed edits, checks, or enforcement.",
     `Skills loaded: ${loaded.length}`,
+    `Skills delegated to a native mirror: ${delegated.length}`,
     `Skill matches selected: ${selected.length} unique`,
     `Skill bodies returned: ${bodyReturns} total, ${loaded.length} unique`,
     `Workflow bodies returned: ${workflows.length}`,
@@ -535,6 +553,10 @@ export async function auditSessionCompliance(
     "",
     "## Loaded skills",
     ...(loaded.length ? loaded.map((s) => `- ${s}`) : ["_(none yet)_"]),
+    "",
+    "## Delegated native skills",
+    "The server returned a pointer for these; the connected host supplies the body from its native mirror.",
+    ...(delegated.length ? delegated.map((s) => `- ${s}`) : ["_(none)_"]),
     "",
     "## Body content digests (SHA-256)",
     ...(digests.length
@@ -586,7 +608,9 @@ export async function auditSessionCompliance(
 function complianceGaps(ctx: ToolContext): string[] {
   const routing = ctx.index.getRouting();
   const loadedCategories = new Set(
-    ctx.tracker.loadedSkills().map((skill) => skill.split("/")[0]),
+    [...ctx.tracker.loadedSkills(), ...ctx.tracker.delegatedSkills()].map(
+      (skill) => skill.split("/")[0],
+    ),
   );
   const probedCategories = new Map<string, Set<string>>();
 
@@ -1051,20 +1075,58 @@ export async function getEvalReport(
 
 // ---------- helpers ----------
 
+const NO_NATIVE_REUSE = {
+  enabled: false,
+  mirrors: new Map<string, string>(),
+} as const;
+
+/**
+ * Decide whether this lookup may return pointers. Both conditions — the
+ * project-level opt-in and a host on the allowlist — are read per request. Any
+ * failure reading the setting, the ingress or a mirror yields no pointers, so
+ * the caller serves full bodies.
+ */
+async function resolveNativeReuse(
+  matches: MatchResult[],
+  ctx: ToolContext,
+  requestContext?: unknown,
+): Promise<{ enabled: boolean; mirrors: ReadonlyMap<string, string> }> {
+  if (!isNativeReuseClient(ctx.clientNameOf?.(requestContext))) {
+    return NO_NATIVE_REUSE;
+  }
+  const skills = matches.map((match) => ({
+    category: match.skill.category,
+    id: match.skill.id,
+  }));
+  try {
+    const evidence = await ctx.index.nativeContextReuse(
+      ctx.projectRoot,
+      skills,
+    );
+    if (evidence.mode !== "native") return NO_NATIVE_REUSE;
+    return { enabled: true, mirrors: evidence.mirrors };
+  } catch {
+    return NO_NATIVE_REUSE;
+  }
+}
+
 async function finalize(
   via: "load_skills_for_files" | "load_skills_for_keywords",
   input: string[],
   matches: MatchResult[],
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   if (matches.length === 0) {
     ctx.tracker.record({ via, input, selected: [], loaded: [] });
     return noMatchGuidance(via, input, ctx);
   }
 
+  const reuse = await resolveNativeReuse(matches, ctx, requestContext);
   const blocks: string[] = [];
   const selected: string[] = [];
   const loaded: string[] = [];
+  const delegated: string[] = [];
   const bodyDigests: Record<string, string> = {};
   let estimatedTokens = 0;
 
@@ -1074,10 +1136,27 @@ async function finalize(
     selected.push(key);
     try {
       const body = await fs.readFile(match.skill.path, "utf8");
-      blocks.push(renderSkill(match.skill.category, match.skill.id, body, why));
-      loaded.push(key);
-      bodyDigests[key] = createHash("sha256").update(body).digest("hex");
-      estimatedTokens += estimateTokens(body);
+      const digest = createHash("sha256").update(body).digest("hex");
+      // A pointer is only safe when the mirror is byte-identical to the body
+      // that would be served: same text, same digest.
+      if (reuse.enabled && reuse.mirrors.get(key) === digest) {
+        blocks.push(
+          renderNativePointer(
+            match.skill.category,
+            match.skill.id,
+            why,
+            digest,
+          ),
+        );
+        delegated.push(key);
+      } else {
+        blocks.push(
+          renderSkill(match.skill.category, match.skill.id, body, why),
+        );
+        loaded.push(key);
+        estimatedTokens += estimateTokens(body);
+      }
+      bodyDigests[key] = digest;
     } catch {
       // Don't leak filesystem paths on error.
       blocks.push(`### ERROR: Could not read skill content for ${key}`);
@@ -1088,6 +1167,7 @@ async function finalize(
     input,
     selected,
     loaded,
+    delegated,
     bodyDigests,
     estimatedTokens,
   });
@@ -1223,6 +1303,24 @@ function renderSkill(
   why: string,
 ): string {
   return `<!-- skill: ${category}/${id} | matched: ${why} -->\n${body}`;
+}
+
+/**
+ * Pointer for a skill the host already holds as a native skill. The marker,
+ * the tag and the body text are a delivery contract with the host and the
+ * retrospective parser; change them only with the format.
+ */
+function renderNativePointer(
+  category: string,
+  id: string,
+  why: string,
+  digest: string,
+): string {
+  const name = nativeSkillName(category, id);
+  return [
+    `<!-- skill: ${category}/${id} | matched: ${why}; delivery: native-skill ${name} -->`,
+    `Native skill: invoke the Skill tool with \`${name}\` now, before editing files it covers (SHA-256 ${digest.slice(0, 12)}). Re-invoke it whenever you need these rules again: Claude Code re-sends the full text if it is no longer in your context and returns a short "already loaded" note if it is.`,
+  ].join("\n");
 }
 
 export {

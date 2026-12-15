@@ -1,0 +1,58 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "angular-nest-01",
+  "cohort": "C2-package-aware",
+  "rep": 2,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 285140,
+      "cached": 237917,
+      "output": 2090
+    }
+  ],
+  "wallMs": 48726,
+  "usage": {
+    "input": 285140,
+    "cached": 237917,
+    "output": 2090
+  },
+  "estimatedUsd": 0.01629294,
+  "ags": {
+    "mcpCalls": 7,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "indexReads": 0,
+    "skillsOffered": [
+      "angular/angular-dependency-injection",
+      "angular/angular-http-client",
+      "common/common-best-practices",
+      "common/common-decision-discipline",
+      "common/common-error-handling",
+      "common/common-feedback-reporter",
+      "common/common-observability",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "angular/angular-dependency-injection"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:57:21.888Z",
+  "finishedAt": "2026-12-15T01:58:10.614Z"
+}

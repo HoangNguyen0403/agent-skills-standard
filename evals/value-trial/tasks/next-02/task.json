@@ -1,0 +1,14 @@
+{
+  "id": "next-02",
+  "fixture": "next-app",
+  "title": "Filter orders and report revenue",
+  "prompt": "In app/api/orders/route.ts, make GET accept an optional status query parameter (pending, paid or cancelled). An unknown status returns 400. The response body gains totalCents, the sum of line totals for the returned orders, alongside orders. No status returns every order.",
+  "testCommand": "pnpm exec vitest run app/api/orders/acceptance.test.ts",
+  "visibleTestCommand": "pnpm test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nextjs/nextjs-app-router",
+    "nextjs/nextjs-testing"
+  ],
+  "irrelevantSkillPatterns": ["^angular/", "^nestjs/", "^react-native/"]
+}

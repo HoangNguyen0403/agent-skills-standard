@@ -99,9 +99,9 @@ test("parses turn.completed usage from a real Codex 0.167 transcript", () => {
   });
 });
 
-// Codex 0.167 emits one cumulative snapshot per exec; summing also tolerates
-// newer per-turn streams.
-test("tolerates multi-event turn.completed streams and ignores malformed usage", () => {
+// Codex 0.167 emits a cumulative thread snapshot per turn. The last event
+// wins; summing double-counts resumed threads.
+test("uses the last cumulative turn.completed snapshot and ignores malformed usage", () => {
   const jsonl = [
     JSON.stringify({
       type: "turn.completed",
@@ -122,10 +122,38 @@ test("tolerates multi-event turn.completed streams and ignores malformed usage",
     }),
   ].join("\n");
   assert.deepEqual(parseUsageFromJsonl(jsonl, 10), {
-    promptTokens: 15,
-    completionTokens: 5,
-    cachedPromptTokens: 4,
-    reasoningTokens: 1,
+    promptTokens: 5,
+    completionTokens: 3,
+    cachedPromptTokens: 0,
+    reasoningTokens: 0,
+    wallMs: 10,
+  });
+});
+
+test("resumed sessions keep only the last cumulative usage snapshot", () => {
+  const jsonl = [
+    JSON.stringify({
+      type: "turn.completed",
+      usage: {
+        input_tokens: 69811,
+        cached_input_tokens: 63241,
+        output_tokens: 814,
+      },
+    }),
+    JSON.stringify({
+      type: "turn.completed",
+      usage: {
+        input_tokens: 323181,
+        cached_input_tokens: 312330,
+        output_tokens: 2082,
+      },
+    }),
+  ].join("\n");
+  assert.deepEqual(parseUsageFromJsonl(jsonl, 10), {
+    promptTokens: 323181,
+    completionTokens: 2082,
+    cachedPromptTokens: 312330,
+    reasoningTokens: 0,
     wallMs: 10,
   });
 });
@@ -233,7 +261,11 @@ test("keeps failed, retried and cancelled attempts in task-cohort usage totals",
       },
     ],
     "GPT-5",
-    { expectedActors: [{ role: "worker", taskId: "task-a", parentTaskId: null }] },
+    {
+      expectedActors: [
+        { role: "worker", taskId: "task-a", parentTaskId: null },
+      ],
+    },
   );
 
   assert.equal(summary.totals.promptTokens, 160);
@@ -254,18 +286,20 @@ test("keeps failed, retried and cancelled attempts in task-cohort usage totals",
 });
 
 test("withholds monetary savings when an attempt lane is unmetered or the model price is unresolved", () => {
-  const complete = [claimedAttempt("attempt-1", { promptTokens: 100, completionTokens: 50 })];
+  const complete = [
+    claimedAttempt("attempt-1", { promptTokens: 100, completionTokens: 50 }),
+  ];
   const expectedActors = [
     { role: "worker" as const, taskId: "task-a", parentTaskId: null },
   ];
   const gap = compareTaskUsage(
     complete,
-    [
-      complete[0],
-      { outcome: "retried" as const, usage: null },
-    ],
+    [complete[0], { outcome: "retried" as const, usage: null }],
     "GPT-5",
-    { baselineExpectedActors: expectedActors, currentExpectedActors: expectedActors },
+    {
+      baselineExpectedActors: expectedActors,
+      currentExpectedActors: expectedActors,
+    },
   );
   assert.equal(gap.savingsUsd, null);
   assert.match(gap.withheldReason ?? "", /unmetered/);
@@ -278,15 +312,22 @@ test("withholds monetary savings when an attempt lane is unmetered or the model 
     complete,
     [claimedAttempt("attempt-2", { promptTokens: 80, completionTokens: 40 })],
     "GPT-5",
-    { baselineExpectedActors: expectedActors, currentExpectedActors: expectedActors },
+    {
+      baselineExpectedActors: expectedActors,
+      currentExpectedActors: expectedActors,
+    },
   );
   assert.ok(priced.savingsUsd !== null && priced.savingsUsd > 0);
   assert.equal(priced.withheldReason, null);
 });
 
 test("withholds monetary savings until every expected actor is covered", () => {
-  const baseline = [claimedAttempt("attempt-1", { promptTokens: 100, completionTokens: 50 })];
-  const current = [claimedAttempt("attempt-2", { promptTokens: 80, completionTokens: 40 })];
+  const baseline = [
+    claimedAttempt("attempt-1", { promptTokens: 100, completionTokens: 50 }),
+  ];
+  const current = [
+    claimedAttempt("attempt-2", { promptTokens: 80, completionTokens: 40 }),
+  ];
   const expectedActors = [
     { role: "worker" as const, taskId: "task-a", parentTaskId: null },
     { role: "review" as const, taskId: "task-a", parentTaskId: null },
@@ -326,11 +367,21 @@ test("resolves a known model price case-insensitively and returns null for an un
 
 test("merges cumulative usage across a resumed execution batch instead of overwriting it", () => {
   const first = aggregateUsage(
-    [{ arm: "baseline", usage: { promptTokens: 100, completionTokens: 10, wallMs: 100 } }],
+    [
+      {
+        arm: "baseline",
+        usage: { promptTokens: 100, completionTokens: 10, wallMs: 100 },
+      },
+    ],
     "GPT-5",
   );
   const second = aggregateUsage(
-    [{ arm: "baseline", usage: { promptTokens: 50, completionTokens: 5, wallMs: 50 } }],
+    [
+      {
+        arm: "baseline",
+        usage: { promptTokens: 50, completionTokens: 5, wallMs: 50 },
+      },
+    ],
     "GPT-5",
   );
   const merged = mergeRunUsage(undefined, first, "GPT-5");
@@ -427,7 +478,10 @@ test("gate compares against the previous history record and reports trend direct
   assert.equal(outcome.trend.direction, "regressed");
 
   const improved = gateResults(
-    runResults({ runId: "current-run-2", skills: [skillResult({ withSkillPassRate: 1 })] }),
+    runResults({
+      runId: "current-run-2",
+      skills: [skillResult({ withSkillPassRate: 1 })],
+    }),
     {
       lastUpdated: "",
       records: [{ ...history.records[0]!, avgWithSkillPassRate: 0.1 }],
@@ -470,7 +524,10 @@ test("gate reports no scored run available when nothing is pending or the run is
   try {
     const runsDir = path.join(root, "runs");
     await fs.ensureDir(path.join(runsDir, "all-v1.0.0"));
-    await fs.writeJson(path.join(runsDir, "all-v1.0.0", "results.json"), runResults({ runId: "all-v1.0.0" }));
+    await fs.writeJson(
+      path.join(runsDir, "all-v1.0.0", "results.json"),
+      runResults({ runId: "all-v1.0.0" }),
+    );
     const history: EvalsHistory = {
       lastUpdated: "",
       records: [
@@ -529,9 +586,14 @@ test("gate --all gates a pending run not yet recorded in history", async () => {
   }
 });
 
-async function fixtureRepo(): Promise<{ root: string; cleanup: () => Promise<void> }> {
+async function fixtureRepo(): Promise<{
+  root: string;
+  cleanup: () => Promise<void>;
+}> {
   const root = await mkdtemp(path.join(os.tmpdir(), "ags-estimate-"));
-  await fs.ensureDir(path.join(root, "skills", "dart", "dart-tooling", "evals"));
+  await fs.ensureDir(
+    path.join(root, "skills", "dart", "dart-tooling", "evals"),
+  );
   await fs.writeJson(path.join(root, "skills", "metadata.json"), {
     categories: { dart: { version: "1.0.0", tag_prefix: "dart-v" } },
   });

@@ -4,6 +4,7 @@ import pkg from "../package.json";
 import { ResolvedConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
 import { createNativeSkillsExtension } from "./skills/native-skills";
+import { createClientNameResolver } from "./services/ClientIdentity";
 import { loadPolicyView } from "./services/PolicyIndex";
 import { SkillIndex } from "./services/SkillIndex";
 import {
@@ -52,7 +53,10 @@ interface ToolDef {
   title: string;
   description: string;
   inputSchema: z.ZodObject<any>;
-  handler: (args: Record<string, unknown>) => Promise<ToolResult>;
+  handler: (
+    args: Record<string, unknown>,
+    requestContext?: unknown,
+  ) => Promise<ToolResult>;
 }
 
 /**
@@ -253,17 +257,6 @@ export async function buildServer(
   const retrospectiveMark = options.retrospectiveMark ?? {
     preparedAtProgress: 0,
   };
-  const ctx: ToolContext = {
-    projectRoot: config.projectRoot,
-    index,
-    tracker,
-    setup: config.setup,
-    policy,
-    transport,
-    retrospectiveMark,
-    hostEnv: options.hostEnv ?? process.env,
-    ...(options.consentPath ? { consentPath: options.consentPath } : {}),
-  };
   const server = new McpServer(
     {
       name: "agent-skills-standard-mcp",
@@ -273,6 +266,20 @@ export async function buildServer(
       instructions: SERVER_INSTRUCTIONS,
     },
   );
+  const ctx: ToolContext = {
+    projectRoot: config.projectRoot,
+    index,
+    tracker,
+    setup: config.setup,
+    policy,
+    transport,
+    retrospectiveMark,
+    hostEnv: options.hostEnv ?? process.env,
+    clientNameOf: createClientNameResolver(() =>
+      server.server.getClientVersion(),
+    ),
+    ...(options.consentPath ? { consentPath: options.consentPath } : {}),
+  };
 
   register(server, {
     name: "load_skills_for_files",
@@ -290,7 +297,8 @@ export async function buildServer(
 - Sub-agents should call this independently — do NOT assume the orchestrator already loaded skills for you.
 </important_notes>`,
     inputSchema: loadSkillsForFilesSchema,
-    handler: (args) => loadSkillsForFiles(args as { files: string[] }, ctx),
+    handler: (args, requestContext) =>
+      loadSkillsForFiles(args as { files: string[] }, ctx, requestContext),
   });
 
   register(server, {
@@ -309,8 +317,12 @@ export async function buildServer(
 - If no match, the response lists available categories — pick one and call list_categories or load_skills_for_files next.
 </important_notes>`,
     inputSchema: loadSkillsForKeywordsSchema,
-    handler: (args) =>
-      loadSkillsForKeywords(args as { keywords: string[] }, ctx),
+    handler: (args, requestContext) =>
+      loadSkillsForKeywords(
+        args as { keywords: string[] },
+        ctx,
+        requestContext,
+      ),
   });
 
   register(server, {

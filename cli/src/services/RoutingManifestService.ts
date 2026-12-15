@@ -31,8 +31,14 @@ export interface RoutingManifestIndex {
   sha256: string;
 }
 
+/**
+ * Schema version the publisher writes. The MCP reader advertises the versions
+ * it accepts, and a parity test asserts this value is in that list.
+ */
+export const ROUTING_MANIFEST_SCHEMA = 3 as const;
+
 export interface RoutingManifest {
-  schemaVersion: 3;
+  schemaVersion: typeof ROUTING_MANIFEST_SCHEMA;
   projectId: string;
   generation: string;
   configuration: { path: '.skillsrc'; sha256: string };
@@ -863,7 +869,7 @@ export async function publishRoutingManifest(args: {
       args.routing?.foundational_composite_rules ?? {},
   };
   const manifestContent = {
-    schemaVersion: 3 as const,
+    schemaVersion: ROUTING_MANIFEST_SCHEMA,
     projectId: sha256(root),
     configuration: {
       path: '.skillsrc' as const,

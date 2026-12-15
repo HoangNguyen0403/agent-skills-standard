@@ -1,0 +1,14 @@
+{
+  "id": "angular-nest-04",
+  "fixture": "angular-nest-monorepo",
+  "title": "Delete an order",
+  "prompt": "In apps/api, add remove(id) to OrdersService returning true when an order existed and false otherwise. Add DELETE /orders/:id to OrdersController: it returns nothing (204) when removed and throws NotFoundException with an error message when the id is unknown.",
+  "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+  "visibleTestCommand": "pnpm --filter @trial/api test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nestjs/nestjs-controllers-services",
+    "common/common-error-handling"
+  ],
+  "irrelevantSkillPatterns": ["^angular/", "^react/", "^nextjs/"]
+}

@@ -1,0 +1,227 @@
+{
+  "runId": "trial-2026-12-15",
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "reps": 3,
+  "capUsd": 20,
+  "seed": "ags-routing-2026-12-15",
+  "tasks": [
+    {
+      "id": "angular-nest-01",
+      "fixture": "angular-nest-monorepo",
+      "title": "Retry a failed order load",
+      "prompt": "In apps/web, add refresh() to OrdersService. It calls the gateway again after a failed load and retries exactly once if that call also fails. On a successful retry the orders are stored and the error signal is cleared; if both calls fail the last error is exposed. loading must end false either way.",
+      "testCommand": "pnpm --filter @trial/angular-web exec vitest run src/app/orders/acceptance.test.ts",
+      "visibleTestCommand": "pnpm --filter @trial/angular-web test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "angular/angular-dependency-injection",
+        "angular/angular-testing"
+      ],
+      "irrelevantSkillPatterns": [
+        "^nestjs/",
+        "^react/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "angular-nest-02",
+      "fixture": "angular-nest-monorepo",
+      "title": "Filter and total the order list",
+      "prompt": "In apps/web, extend OrderListComponent with a status filter and totals. Add setFilter(status: 'pending' | 'paid' | 'cancelled' | null), visibleOrders() returning the orders that match the current filter (all orders when the filter is null), and totalCents() summing quantity * unitPriceCents over visibleOrders(). Keep setOrders and the existing behaviour.",
+      "testCommand": "pnpm --filter @trial/angular-web exec vitest run src/app/orders/acceptance.test.ts",
+      "visibleTestCommand": "pnpm --filter @trial/angular-web test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "angular/angular-components",
+        "angular/angular-testing"
+      ],
+      "irrelevantSkillPatterns": [
+        "^nestjs/",
+        "^react/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "angular-nest-03",
+      "fixture": "angular-nest-monorepo",
+      "title": "Status filter and summary endpoint",
+      "prompt": "In apps/api, extend OrdersService with list(filter?: { status?: OrderStatus }) and summary(filter?: { status?: OrderStatus }) returning { count, totalCents }. OrdersController GET /orders accepts an optional status query and returns { orders, summary }; an unknown status throws BadRequestException. Existing requests without a status keep working.",
+      "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+      "visibleTestCommand": "pnpm --filter @trial/api test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nestjs/nestjs-controllers-services",
+        "common/common-api-design"
+      ],
+      "irrelevantSkillPatterns": [
+        "^angular/",
+        "^react/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "angular-nest-04",
+      "fixture": "angular-nest-monorepo",
+      "title": "Delete an order",
+      "prompt": "In apps/api, add remove(id) to OrdersService returning true when an order existed and false otherwise. Add DELETE /orders/:id to OrdersController: it returns nothing (204) when removed and throws NotFoundException with an error message when the id is unknown.",
+      "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+      "visibleTestCommand": "pnpm --filter @trial/api test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nestjs/nestjs-controllers-services",
+        "common/common-error-handling"
+      ],
+      "irrelevantSkillPatterns": [
+        "^angular/",
+        "^react/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "nest-react-01",
+      "fixture": "nest-react-monorepo",
+      "title": "Order line totals and summary",
+      "prompt": "In apps/api, extend OrdersService. Add lineTotalCents(order) that returns quantity * unitPriceCents, less a 10% discount when quantity is 5 or more, rounded to the nearest whole cent. Add summary() that returns { count, totalCents } across every stored order. Keep the existing create/list/markPaid behaviour unchanged.",
+      "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+      "visibleTestCommand": "pnpm --filter @trial/api test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nestjs/nestjs-controllers-services",
+        "common/common-api-design"
+      ],
+      "irrelevantSkillPatterns": [
+        "^react/",
+        "^angular/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "nest-react-02",
+      "fixture": "nest-react-monorepo",
+      "title": "Filter and paginate the orders list",
+      "prompt": "In apps/api, change OrdersService.list to accept an optional query of { status?, limit?, offset? } and return { orders, total, limit, offset }. Default limit is 10 and offset is 0. A limit outside 1..50 must throw BadRequestException. When status is given, only orders with that status are returned and total is the filtered count. Existing callers that pass no query must still work.",
+      "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+      "visibleTestCommand": "pnpm --filter @trial/api test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nestjs/nestjs-controllers-services",
+        "nestjs/nestjs-api-standards"
+      ],
+      "irrelevantSkillPatterns": [
+        "^react/",
+        "^angular/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "nest-react-03",
+      "fixture": "nest-react-monorepo",
+      "title": "Sortable line-total column",
+      "prompt": "In apps/web, make the OrderTable 'Line total' column header a button. The first click sorts rows by line total descending; a second click sorts them ascending. Keep the empty state and the rest of the table as-is.",
+      "testCommand": "pnpm --filter @trial/web exec vitest run src/components/acceptance.test.tsx",
+      "visibleTestCommand": "pnpm --filter @trial/web test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "react/react-component-patterns",
+        "react/react-typescript"
+      ],
+      "irrelevantSkillPatterns": [
+        "^nestjs/",
+        "^angular/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "nest-react-04",
+      "fixture": "nest-react-monorepo",
+      "title": "Clamp the counter",
+      "prompt": "In apps/web, useCounter must accept an optional max and never let value go below 0 or above max; each increment and decrement is clamped. Counter must pass max 3 and disable the Increment button once the value reaches max. Reset still returns to the initial value.",
+      "testCommand": "pnpm --filter @trial/web exec vitest run src/components/acceptance.test.tsx",
+      "visibleTestCommand": "pnpm --filter @trial/web test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "react/react-hooks",
+        "react/react-testing"
+      ],
+      "irrelevantSkillPatterns": [
+        "^nestjs/",
+        "^angular/",
+        "^nextjs/"
+      ]
+    },
+    {
+      "id": "next-01",
+      "fixture": "next-app",
+      "title": "Paginate the orders route",
+      "prompt": "In app/api/orders/route.ts, make GET read limit and offset query parameters from the request URL. Defaults are limit 10 and offset 0. A limit outside 1..50 or a negative offset returns 400 with an error message. The response body becomes { orders, total, limit, offset }, where total counts all orders and orders is the requested slice.",
+      "testCommand": "pnpm exec vitest run app/api/orders/acceptance.test.ts",
+      "visibleTestCommand": "pnpm test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nextjs/nextjs-app-router",
+        "nextjs/nextjs-data-fetching"
+      ],
+      "irrelevantSkillPatterns": [
+        "^angular/",
+        "^nestjs/",
+        "^react-native/"
+      ]
+    },
+    {
+      "id": "next-02",
+      "fixture": "next-app",
+      "title": "Filter orders and report revenue",
+      "prompt": "In app/api/orders/route.ts, make GET accept an optional status query parameter (pending, paid or cancelled). An unknown status returns 400. The response body gains totalCents, the sum of line totals for the returned orders, alongside orders. No status returns every order.",
+      "testCommand": "pnpm exec vitest run app/api/orders/acceptance.test.ts",
+      "visibleTestCommand": "pnpm test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nextjs/nextjs-app-router",
+        "nextjs/nextjs-testing"
+      ],
+      "irrelevantSkillPatterns": [
+        "^angular/",
+        "^nestjs/",
+        "^react-native/"
+      ]
+    },
+    {
+      "id": "next-03",
+      "fixture": "next-app",
+      "title": "Order status summary",
+      "prompt": "In lib/orders.ts, export summarizeOrders(orders) returning { pending, paid, cancelled, revenueCents }. Counts cover each status and revenueCents is the sum of line totals for paid orders only. Keep the existing helpers unchanged.",
+      "testCommand": "pnpm exec vitest run lib/acceptance.test.ts",
+      "visibleTestCommand": "pnpm test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nextjs/nextjs-app-router",
+        "nextjs/nextjs-testing"
+      ],
+      "irrelevantSkillPatterns": [
+        "^angular/",
+        "^nestjs/",
+        "^react-native/"
+      ]
+    },
+    {
+      "id": "next-04",
+      "fixture": "next-app",
+      "title": "Add draft lines to the order form",
+      "prompt": "In app/orders/OrderForm.tsx, add an 'Add line' button that appends the current sku and quantity to a local list of draft lines. Render the number of draft lines in an element labelled 'draft-lines' and include draft line totals in the existing 'draft-total' value. Duplicate sku/quantity entries are allowed.",
+      "testCommand": "pnpm exec vitest run app/orders/acceptance.test.tsx",
+      "visibleTestCommand": "pnpm test",
+      "timeoutSec": 900,
+      "expectedSkills": [
+        "nextjs/nextjs-app-router",
+        "react/react-hooks"
+      ],
+      "irrelevantSkillPatterns": [
+        "^angular/",
+        "^nestjs/",
+        "^react-native/"
+      ]
+    }
+  ],
+  "createdAt": "2026-12-15T01:55:45.541Z"
+}

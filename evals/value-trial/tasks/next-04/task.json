@@ -1,0 +1,14 @@
+{
+  "id": "next-04",
+  "fixture": "next-app",
+  "title": "Add draft lines to the order form",
+  "prompt": "In app/orders/OrderForm.tsx, add an 'Add line' button that appends the current sku and quantity to a local list of draft lines. Render the number of draft lines in an element labelled 'draft-lines' and include draft line totals in the existing 'draft-total' value. Duplicate sku/quantity entries are allowed.",
+  "testCommand": "pnpm exec vitest run app/orders/acceptance.test.tsx",
+  "visibleTestCommand": "pnpm test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nextjs/nextjs-app-router",
+    "react/react-hooks"
+  ],
+  "irrelevantSkillPatterns": ["^angular/", "^nestjs/", "^react-native/"]
+}

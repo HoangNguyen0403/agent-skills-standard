@@ -1,0 +1,45 @@
+diff --git a/apps/api/src/orders/orders.service.ts b/apps/api/src/orders/orders.service.ts
+index b58444d..0e28f81 100644
+--- a/apps/api/src/orders/orders.service.ts
++++ b/apps/api/src/orders/orders.service.ts
+@@ -1,5 +1,5 @@
+ import { Injectable, NotFoundException } from "@nestjs/common";
+-import type { Order } from "@trial/shared";
++import type { Order, OrderSummary } from "@trial/shared";
+ import { CreateOrderDto } from "./dto/create-order.dto";
+ 
+ const PRICE_BY_SKU: Record<string, number> = {
+@@ -7,6 +7,9 @@ const PRICE_BY_SKU: Record<string, number> = {
+   "sku-pen": 250,
+ };
+ 
++const BULK_THRESHOLD = 5;
++const BULK_RATE = 0.9;
++
+ @Injectable()
+ export class OrdersService {
+   private readonly orders: Order[] = [];
+@@ -32,6 +35,23 @@ export class OrdersService {
+     return this.orders;
+   }
+ 
++  lineTotalCents(order: Order): number {
++    const gross = order.unitPriceCents * order.quantity;
++    return order.quantity >= BULK_THRESHOLD
++      ? Math.round(gross * BULK_RATE)
++      : gross;
++  }
++
++  summary(): OrderSummary {
++    return {
++      count: this.orders.length,
++      totalCents: this.orders.reduce(
++        (sum, order) => sum + this.lineTotalCents(order),
++        0,
++      ),
++    };
++  }
++
+   markPaid(id: string): Order {
+     const order = this.orders.find((candidate) => candidate.id === id);
+     if (!order) {

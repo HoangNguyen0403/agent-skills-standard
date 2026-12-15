@@ -214,6 +214,7 @@ mcp:
   enabled: true
   scope: project # project | user | snippets-only | disabled
   prompted: true # set to false to be re-asked next sync
+  # context_reuse: off # off (default) | native — Claude Code only, see below
 
 # MCP package-aware routing (on by default; MCP-only, no effect on sync output)
 routing:
@@ -227,6 +228,45 @@ The shadow routing candidate binds this policy: changing `routing.package_aware`
 makes `get_routing_status` report `stale` until the next `ags sync` republishes. Absent `routing` and
 an explicit `package_aware: true` with no packages are equivalent; key and list order do not matter.
 Candidates published before schema v3 read as `unsupported`, never `valid`. The same applies across versions: an older MCP server that predates schema v3 reports a current candidate as `unsupported`.
+
+### Native context reuse (Claude Code only)
+
+By default the MCP returns every matched skill body as a tool result, and Claude Code clears tool
+results as the session fills. Set `mcp.context_reuse: native` to let the host own that context
+instead:
+
+- `load_skills_for_files` / `load_skills_for_keywords` return a short pointer
+  (`delivery: native-skill <category>-<skill>`) instead of the body. `get_skill` and the other tools
+  are unchanged.
+- `ags sync` also writes a flat, byte-identical copy of each installed package to
+  `.claude/skills/<category>-<skill>/` (the same flat name Kiro uses). Claude Code only discovers
+  project skills at that depth, so `Skill(<category>-<skill>)` loads the same bytes as a
+  host-managed skill and re-sends them only when they are no longer in context. The nested
+  `.claude/skills/<category>/<skill>/` tree, indexes, and routing outputs are unchanged.
+- The copies are ownership-tracked like any installed file: edited copies are kept,
+  `custom_overrides` applies to both copies, and they are pruned when the setting returns to `off`,
+  when `claude` leaves `agents`, or when the skill is removed. Nothing else under `.claude/skills/`
+  is touched.
+
+Cost: listing each native skill costs about 12 tokens per skill per session (measured 1,240 tokens
+for 100 skills), and the body returns as a host skill message when invoked. Set
+`context_reuse: off` (or delete the key) and run `ags sync` to remove the copies; invalid values are
+treated as `off`.
+
+Caveats before you turn it on:
+
+- **Edit the nested copy, not the flat one.** The flat copy is a duplicate written by `ags sync`; a
+  user edit to the nested `SKILL.md` or `references/*` is kept (ownership records it), but it is not
+  propagated to the flat copy until the next sync installs it. Until then, the pointer check sees a
+  digest mismatch and serves the full body for that `SKILL.md`, so the rules are never wrong; edited
+  `references/` files are simply not reflected in what `Skill(...)` returns.
+- **A sync mid-session can leave the session on older bytes.** `ags sync` rewrites the flat copy;
+  Claude Code has already loaded the previous body, so `Skill(...)` may reply "already loaded"
+  (or re-send the new body if it was evicted). Re-invoke the skill after syncing, or restart the
+  session, when you changed a skill the session already holds.
+- **Colliding flat names are skipped.** `<category>-<skill>` is not unique (`a`+`b-c` vs `a-b`+`c`).
+  When two selected skills produce the same flat name, `ags sync` writes neither flat copy, warns
+  once, and leaves the nested installs intact; those skills stay on the full-body delivery path.
 
 `routing.package_aware: false` restores #400's merged `load_skills_for_files` output, including its
 manifest-based Angular SSR correction and no Package context block. `routing.packages` overrides package evidence for files

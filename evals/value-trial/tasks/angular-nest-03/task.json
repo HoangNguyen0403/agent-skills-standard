@@ -1,0 +1,14 @@
+{
+  "id": "angular-nest-03",
+  "fixture": "angular-nest-monorepo",
+  "title": "Status filter and summary endpoint",
+  "prompt": "In apps/api, extend OrdersService with list(filter?: { status?: OrderStatus }) and summary(filter?: { status?: OrderStatus }) returning { count, totalCents }. OrdersController GET /orders accepts an optional status query and returns { orders, summary }; an unknown status throws BadRequestException. Existing requests without a status keep working.",
+  "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+  "visibleTestCommand": "pnpm --filter @trial/api test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nestjs/nestjs-controllers-services",
+    "common/common-api-design"
+  ],
+  "irrelevantSkillPatterns": ["^angular/", "^react/", "^nextjs/"]
+}

@@ -39,6 +39,28 @@ export function skillPackagePath(
     : path.join(basePath, category, skill);
 }
 
+/** Flat native host copy of a skill package, `<category>-<skill>/`. */
+export function nativeMirrorSkillPath(
+  basePath: string,
+  category: string,
+  skill: string,
+): string {
+  return path.join(basePath, `${category}-${skill}`);
+}
+
+/**
+ * Native mirrors exist only when the opt-in is `native` and Claude is one of
+ * the target agents. The MCP pointer path checks the same two conditions.
+ */
+export function nativeMirrorsEnabled(
+  config: SkillConfig,
+  agents: readonly Agent[],
+): boolean {
+  return (
+    config.mcp?.context_reuse === 'native' && agents.includes(Agent.Claude)
+  );
+}
+
 const GIT_BLOB_SHA1_RE = /^[0-9a-f]{40}$/;
 const ATTRIBUTION_FAMILY_RE = /^(LICENSE|NOTICE)(?:\.(?:md|txt))?$/i;
 
@@ -221,9 +243,58 @@ export class SkillSyncService {
     agents: Agent[],
     writer: InstallWriter = new PassthroughWriter(process.cwd()),
     rootDir: string = process.cwd(),
+    previousMirrors: Record<string, { source: string }> = {},
   ): Promise<Record<string, AttributionPackageRecord>> {
     const overrides = config.custom_overrides || [];
     const written = new Map<string, AttributionDestinationBinding[]>();
+    const mirrorBasePath = SUPPORTED_AGENTS.find(
+      (agent) => agent.id === Agent.Claude,
+    )?.path;
+    const mirror =
+      Boolean(mirrorBasePath) && nativeMirrorsEnabled(config, agents);
+    // `<category>-<skill>` is not injective (`a`+`b-c` vs `a-b`+`c`). A
+    // colliding flat name cannot be served unambiguously, so neither copy is
+    // written; the nested packages are unaffected. A flat dir already owned by
+    // a *different* skill in the previous lock collides too, so an alternating
+    // selection cannot flip the owned record back and forth.
+    const flatOwners = new Map<string, string>();
+    if (mirror && mirrorBasePath) {
+      const prefix = `${mirrorBasePath}/`;
+      for (const [rel, record] of Object.entries(previousMirrors)) {
+        if (!rel.startsWith(prefix)) continue;
+        const rest = rel.slice(prefix.length);
+        const flatName = rest.slice(0, rest.indexOf('/'));
+        if (!flatName) continue;
+        const owned = /^skill:([^@]+)@/.exec(record.source);
+        if (owned) flatOwners.set(flatName, owned[1]);
+      }
+    }
+    const currentKeysByFlat = new Map<string, string[]>();
+    const collidingNames = new Set<string>();
+    if (mirror) {
+      for (const skill of skills) {
+        const flatName = `${skill.category}-${skill.skill}`;
+        const keys = currentKeysByFlat.get(flatName) ?? [];
+        keys.push(`${skill.category}/${skill.skill}`);
+        currentKeysByFlat.set(flatName, keys);
+      }
+      for (const [flatName, keys] of currentKeysByFlat) {
+        const foreign = flatOwners.get(flatName);
+        const foreignCollision =
+          foreign !== undefined && !keys.includes(foreign);
+        if (keys.length < 2 && !foreignCollision) continue;
+        collidingNames.add(flatName);
+        console.log(
+          pc.yellow(
+            foreignCollision
+              ? `    ⚠️  Skipping native mirror: flat name "${flatName}" is already owned by ${foreign}.`
+              : `    ⚠️  Skipping native mirror: flat name "${flatName}" collides between installed skills.`,
+          ),
+        );
+      }
+    }
+    const mirrorNameCollides = (skill: CollectedSkill) =>
+      collidingNames.has(`${skill.category}-${skill.skill}`);
 
     // Inspect every selected destination before writing the first agent's copy.
     for (const agentId of agents) {
@@ -242,6 +313,19 @@ export class SkillSyncService {
           true,
           rootDir,
         );
+        if (mirror && agentId === Agent.Claude && !mirrorNameCollides(skill)) {
+          await this.writeSkillForAgent(
+            agentId,
+            skill,
+            overrides,
+            basePath,
+            writer,
+            config,
+            true,
+            rootDir,
+            true,
+          );
+        }
       }
     }
 
@@ -275,6 +359,22 @@ export class SkillSyncService {
             existing.push(binding);
           }
           written.set(key, existing);
+        }
+        if (mirror && agentId === Agent.Claude && !mirrorNameCollides(skill)) {
+          // Mirrors are verified and owned like any other installed file, but
+          // they are not a provenance/attribution destination: the nested
+          // copy stays the single source for catalogs and routing.
+          await this.writeSkillForAgent(
+            agentId,
+            skill,
+            overrides,
+            basePath,
+            writer,
+            config,
+            false,
+            rootDir,
+            true,
+          );
         }
       }
       console.log(pc.gray(`  - Updated ${basePath}/ (${agentDef.name})`));
@@ -321,14 +421,18 @@ export class SkillSyncService {
     config: SkillConfig,
     preflightOnly = false,
     rootDir: string = basePath,
+    mirror = false,
   ): Promise<WrittenAttributionBinding[]> {
     const isKiro = agentId === Agent.Kiro;
-    const skillPath = skillPackagePath(
+    const nestedPath = skillPackagePath(
       basePath,
       skill.category,
       skill.skill,
       agentId,
     );
+    const skillPath = mirror
+      ? nativeMirrorSkillPath(basePath, skill.category, skill.skill)
+      : nestedPath;
     if (!this.isPathSafe(skillPath, basePath)) {
       console.log(
         pc.red(
@@ -359,7 +463,15 @@ export class SkillSyncService {
         );
         throw new Error(`Invalid path ${fileItem.name}`);
       }
-      if (this.isOverridden(targetFilePath, overrides)) {
+      // An override on either copy suppresses both: a mirror is only a
+      // byte-identical duplicate, never an escape from a nested override.
+      const nestedFilePath = mirror
+        ? path.join(nestedPath, fileItem.name)
+        : targetFilePath;
+      if (
+        this.isOverridden(targetFilePath, overrides) ||
+        this.isOverridden(nestedFilePath, overrides)
+      ) {
         console.log(
           pc.yellow(
             `    ⚠️  Skipping overridden: ${this.normalizePath(targetFilePath)}`,
@@ -386,11 +498,17 @@ export class SkillSyncService {
     const bindings: WrittenAttributionBinding[] = [];
     for (const { target, content, name, attributed } of pending) {
       await writer.write(target, content, {
+        // Mirrors record their ownership in the additive `nativeMirrors`
+        // namespace, not `entries`; `owner` is unused for them.
         owner: 'skill',
         source,
         agent: agentId,
+        // A flat name can collide with a user's own skill; a mirror never
+        // claims such a folder, not even during a v1 adoption pass.
+        ...(mirror ? { mirror: true, adoptUnknown: false } : {}),
       });
-      if (!attributed) continue;
+      // Mirrors are owned install files, never attribution destinations.
+      if (!attributed || mirror) continue;
       // The writer may have refused the write (user-edited owned file,
       // unknown file, or an ownership conflict). Provenance is only recorded
       // for bytes that are actually installed now; consent never overrides

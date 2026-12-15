@@ -89,6 +89,65 @@ targets) also get legacy routing, so the plain-package correction does not apply
 `_INDEX.md` files stay repository-wide: editors that read only those files, without calling the
 MCP, do not get package precision.
 
+### Host-native context reuse (opt-in)
+
+`load_skills_for_files` and `load_skills_for_keywords` can return a pointer instead of a body when
+the connected host already holds a byte-identical native copy. It is off by default and limited to
+Claude Code.
+
+```yaml
+mcp:
+  context_reuse: native
+```
+
+Only the exact literal `native` enables it; anything else — including an unknown literal or
+malformed YAML — reads as `off`, and the setting is re-read on every lookup, so an edit takes effect
+on the next request without restarting the server.
+
+The mirror is written by the CLI, never by this server: with `mcp.context_reuse: native` and Claude
+as a target agent, `ags sync` writes a byte-identical copy of each installed Claude skill package at
+`<projectRoot>/.claude/skills/<category>-<skill>/` (the flat layout Claude Code discovers) and
+removes it again when the setting returns to `off`, Claude is removed, or the skill is uninstalled.
+The nested `.claude/skills/<category>/<skill>/` tree is unchanged. Run `ags sync` after changing the
+setting; without the mirror every lookup returns full bodies.
+
+A pointer replaces the body with:
+
+```text
+<!-- skill: <category>/<id> | matched: <why>; delivery: native-skill <category>-<id> -->
+Native skill: invoke the Skill tool with `<category>-<id>` now, before editing files it covers (SHA-256 <first 12 hex>). Re-invoke it whenever you need these rules again: Claude Code re-sends the full text if it is no longer in your context and returns a short "already loaded" note if it is.
+```
+
+Pointer conditions, all required:
+
+1. `mcp.context_reuse: native` in `.skillsrc` or `.skillsrc.yaml`. A file larger than 64 KiB
+   (the same cap routing uses) or one the reader cannot open counts as unset, so full bodies are
+   returned.
+2. The MCP client's `clientInfo.name` is exactly `claude-code`. Identity is read per request from the
+   protocol envelope and otherwise from the server instance serving that connection; it is never
+   carried across connections, so an HTTP client cannot inherit another client's identity. A
+   2025-era stateless HTTP connection carries no per-request client identity, so it receives full
+   bodies; the 2026-07-28 envelope path does carry identity per request.
+3. `<projectRoot>/.claude/skills/<category>-<id>/SKILL.md` exists and its SHA-256 equals the SHA-256
+   of the body this server would otherwise return. The mirror is read only through the
+   root-confined native ingress: no pathname fallback, no symlinks, no reads outside the project.
+
+Any failing or uncertain condition — ingress unavailable, mirror missing or a symlink, a body that
+differs by one byte, an oversized or unreadable mirror, an unknown client — returns the full body
+exactly as before. `get_skill`, `get_category_guide`, `get_workflow`, the native Skills extension and
+clients other than Claude Code are unchanged.
+
+`audit_session_compliance` lists delegated skills under `## Delegated native skills` and counts them
+separately from returned bodies, and the retrospective parser counts a pointer as reused. The server
+never claims the host retained or re-sent the text: the pointer is an observation that this server
+did not send the body.
+
+Two limits matter before enabling it. Only `SKILL.md` is digested, so a `references/` file edited in
+the installed package after `ags sync` is not covered: the pointer can accompany a host copy whose
+references are older until the next sync. And a mid-session `ags sync` can rewrite the mirror while
+the session still holds the previous body; re-invocation picks up the new text only if the host
+re-sends it.
+
 ### Shadow routing status
 
 Successful CLI syncs may write `.ags/routing-manifest.json` as a deterministic schema-v3 shadow candidate. It records selected rule identities and refs, resolved target agents, and project-relative digests for selected installed `SKILL.md` bodies and generated category indexes. Publication is refused if any selected body is an explicit override, differs from its current ownership digest, lacks a complete per-agent binding, if the legacy generated index advertises more than the selected skill set (including an empty selection whose retained `common` index still lists skills), or if `.skillsrc` changed after the selection was resolved. Body and index paths must equal the exact managed destination for the named agent, including Kiro's flattened `<category>-<id>/SKILL.md` layout. Kiro never receives category indexes (its flat layout has no per-category folder), so none is required for Kiro; other agents' category indexes remain required. `include`/`exclude` list order is not significant, and a category index is certified only when this install regenerated or emptied it. Legacy sync/index behavior remains unchanged; refusal is not an install failure. The manifest does not change routing, MCP lookups, editor settings, or activation state. The CLI releases its routing lock on `SIGINT`/`SIGTERM` after withdrawing the candidate; SIGTERM is POSIX only (Windows cannot catch it), so a forced Windows termination needs the manual stale-lock recovery described in the CLI README.

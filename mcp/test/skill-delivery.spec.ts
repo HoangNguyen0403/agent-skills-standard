@@ -28,7 +28,12 @@ import {
   acquireRoutingSyncLock,
   ROUTING_EPOCH_RELATIVE_PATH,
 } from "../../cli/src/services/RoutingManifestService";
-import { getRoutingStatus } from "../src/services/RoutingManifest";
+import {
+  ROUTING_MANIFEST_SCHEMA,
+  SUPPORTED_SCHEMAS,
+  getRoutingStatus,
+} from "../src/services/RoutingManifest";
+import { ROUTING_MANIFEST_SCHEMA as CLI_ROUTING_MANIFEST_SCHEMA } from "../../cli/src/services/RoutingManifestService";
 
 interface SkillFixture {
   files: string[];
@@ -1175,7 +1180,7 @@ describe("routing manifest MCP status", () => {
       });
       expect(JSON.parse(textOf(statusResult))).toMatchObject({
         state: "absent",
-        supportedSchemas: [2],
+        supportedSchemas: [3],
         activation: "inactive",
       });
       const after = await client.callTool({
@@ -1465,6 +1470,37 @@ describe("routing manifest MCP status", () => {
       }
     } finally {
       await session?.close();
+      await fs.remove(root);
+    }
+  });
+  it("advertises exactly the schema it accepts", async () => {
+    const config: SkillConfig = {
+      registry: LOCAL_REGISTRY,
+      agents: [Agent.Codex],
+      skills: { csharp: { ref: LOCAL_PIN } },
+      workflows: [],
+      custom_overrides: [],
+    };
+    const { root } = await runSyncedConsumer(config, "csharp");
+    try {
+      expect(await getRoutingStatus(root)).toMatchObject({
+        state: "valid",
+        supportedSchemas: [ROUTING_MANIFEST_SCHEMA],
+      });
+      const manifestPath = path.join(root, ".ags/routing-manifest.json");
+      const manifest = await fs.readJson(manifestPath);
+      await fs.writeJson(manifestPath, {
+        ...manifest,
+        schemaVersion: ROUTING_MANIFEST_SCHEMA - 1,
+      });
+      expect(await getRoutingStatus(root)).toMatchObject({
+        state: "unsupported",
+        supportedSchemas: [ROUTING_MANIFEST_SCHEMA],
+      });
+      // Parity with what the CLI writes: every published version must be in
+      // the advertised list.
+      expect(SUPPORTED_SCHEMAS).toContain(CLI_ROUTING_MANIFEST_SCHEMA);
+    } finally {
       await fs.remove(root);
     }
   });

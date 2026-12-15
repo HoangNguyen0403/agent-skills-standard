@@ -1,7 +1,6 @@
 import { updateCLIVersion } from "../release-utils";
 import {
   type HookSyncResult,
-  loadCanonicalHookTemplate,
   syncGeneratedHooks,
 } from "./sync-generated-hooks";
 
@@ -15,9 +14,10 @@ import {
 export async function prepareCliReleaseVersion(
   rootDir: string,
   version: string,
-  opts: { template?: string } = {},
+  opts: { template?: string; revision?: string } = {},
 ): Promise<HookSyncResult> {
   await updateCLIVersion(rootDir, version);
-  const template = opts.template ?? (await loadCanonicalHookTemplate());
-  return syncGeneratedHooks({ rootDir, version, template });
+  // syncGeneratedHooks loads the canonical template and revision when they
+  // are not injected; loading it here would bypass the revision plumbing.
+  return syncGeneratedHooks({ rootDir, version, ...opts });
 }
