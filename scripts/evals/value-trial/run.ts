@@ -546,7 +546,12 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
     }
   } finally {
     if (codexHome) {
-      await copyCodexSessions(codexHome, outDir).catch(() => null);
+      await copyCodexSessions(codexHome, outDir).catch((error: unknown) => {
+        // Session files back the per-request cost breakdown; keep going, but say so.
+        console.warn(
+          `warning: could not copy Codex sessions to ${outDir}: ${String(error)}`,
+        );
+      });
       await fs.remove(codexHome).catch(() => undefined);
     }
     await fs.remove(workDir).catch(() => undefined);
