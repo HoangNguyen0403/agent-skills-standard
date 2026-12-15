@@ -518,6 +518,7 @@ Pair with cli-v2.10.0: an older CLI writes v2 candidates, which this server repo
 
 ### Changed
 
+- **CLI:** `ags upgrade` now refreshes the compatible MCP server and enabled agent configs even if the CLI is current. Use `--cli-only` to leave MCP alone. pnpm upgrades verify the installed package through its public link, including peer-suffixed installs.
 - **Dependency consolidation and build fixes (pending release)**: Merged requested Dependabot patch bumps (#346, including the #345 subset) in one reviewed lockfile and pinned `setup-uv` to v10.4.0. The server TypeScript build config change for TS 6 and the website's post-tag Next.js 16.4.5→16.4.6 update remain pending; the website change contains tests but no application-source edits, and no deployment is claimed.
 - **Product requirements:** When a product owner asks for a shorter PRD, use a standalone plain-language page and link to the engineering appendix. Keep requirements, evidence, and approval boundaries in one place.
 

@@ -59,28 +59,30 @@ It then lists each configured agent with `project:` / `user:` checkmarks, and wa
 
 ### Moving to the CLI pin: `ags mcp upgrade`
 
-The CLI is the version authority for the integration: the target is the effective pin, `mcp.version ?? MCP_COMPATIBLE_VERSION` — a project `mcp.version` in `.skillsrc` wins, otherwise the version compiled into the CLI you are running. It is never a version discovered on the network or a floating `@latest`. Moving the default pin is therefore a two-step, explicit order — `ags upgrade` first, then:
+`ags upgrade` updates the CLI and refreshes MCP in one run, even if the CLI is already on the latest version. It uses `.skillsrc`'s `mcp.version` if set, otherwise the upgraded CLI's compatibility pin. It does not look up the newest MCP release. Use `ags upgrade --cli-only` to leave MCP untouched. If the CLI succeeds but MCP fails, the CLI stays installed; retry only MCP with:
 
 ```bash
-ags mcp upgrade                 # move a detected global ags-mcp and enabled configs to the effective pin
-ags mcp upgrade --dry-run       # print the planned steps and change nothing
-ags mcp upgrade --via global    # override the launch mode for this run only
+ags mcp upgrade --compatible               # align existing MCP to the effective pin
+ags mcp upgrade --compatible --dry-run     # preview without making changes
+ags mcp upgrade --compatible --via global  # override launch mode for this run only
 ```
 
 | Target | Behavior |
 | --- | --- |
-| Effective pin | `mcp.version` from `.skillsrc` when set, else the CLI's `MCP_COMPATIBLE_VERSION`. When a project pin differs from the compiled one, the command prints a note naming both and uses the project value — the same precedence as `status`, `enable` and `install`. |
+| Effective pin | In compatible mode, `mcp.version` from `.skillsrc` when set, else the CLI's `MCP_COMPATIBLE_VERSION`. When a project pin differs from the compiled one, the command prints a note naming both and uses the project value — the same precedence as `status`, `enable` and `install`. |
 | Global binary | A detected `ags-mcp` whose version differs from the effective pin is installed as `agent-skills-standard-mcp@<pin>` and re-probed. A failed install, or a probe that does not report the pin, prints the manual `npm i -g` line and exits `1`. An absent global install is reported and never created implicitly. |
 | Runtime configs | With `mcp.enabled=true` at `project` or `user` scope, entries are rewritten to the effective pin at that scope, with the same per-file consent prompts as any other user-scope write. Configured launch mode is preserved; `--via` overrides it for this run only, exactly like `install`. `snippets-only` and `disabled` scopes are left alone. |
 | `global` mode without a global install | When the effective mode is `global` and no readable global `ags-mcp` exists, configs are **not** written: a config pointing at a missing binary would only move the failure to the next spawn. It prints the manual `npm i -g` line and exits `1`, leaving existing configs untouched. |
 | Nothing to do | No global install to move and no enabled `project`/`user` configs: it names the command that would create each side and exits `0`. |
 
-`--dry-run` is accepted only by `upgrade`; any other `ags mcp` action rejects it with exit `1` instead of silently ignoring it. On `upgrade` it performs no global install, no config write and no `.skillsrc` write. The command never edits `.skillsrc`, never publishes an npm package, never grants consent and never restarts a host process: each agent picks up the new pin on its next MCP start.
+In compatible mode, the command never edits `.skillsrc` and can align an existing global MCP outside an AGS project. `--dry-run` previews the steps without installing or writing configs. Neither mode grants consent or restarts a host process: each agent picks up the pin on its next MCP start.
+
+Without `--compatible`, standalone `ags mcp upgrade` checks the npm release (keeping a higher project pin), and `ags mcp upgrade <version>` selects an explicit target. These paths can update an existing `.skillsrc` MCP pin; they are not used by `ags upgrade`.
 
 ### Troubleshooting and migration
 
-- **Upgrading the CLI does not rewrite runtime MCP configs** — `ags upgrade` replaces the CLI only. Existing configs keep their previous pin until `ags sync` (with MCP enabled), `ags mcp install`, or `ags mcp upgrade` rewrites the entry; the agent picks up the new pin on its next MCP start. `ags mcp status` and `ags doctor` now compare each configured entry with the expected one and report drift, so an old `@0.6.1` entry is visible instead of looking freshly installed.
-- **Global version mismatch** — `ags mcp status` prints `Global ags-mcp is <x> but the CLI pin is <y>; "auto" will use npx until they match`. Fix with `npm i -g agent-skills-standard-mcp@0.8.2`, run `ags mcp upgrade` to install the pinned version and refresh enabled configs in one step, or let the CLI do it with global mode selected: `ags mcp via global && ags mcp enable` (installs, re-probes, exits `1` on mismatch; `--install-global` remains an explicit trigger for the same install).
+- **Runtime config drift** — `ags mcp status` and `ags doctor` compare configured entries with the expected launch command. Run `ags mcp upgrade --compatible` to retry the MCP refresh after upgrading the CLI. An agent picks up the new entry on its next MCP start.
+- **Global version mismatch** — `ags mcp status` shows the detected version and the expected pin. Run `ags mcp upgrade --compatible` to align a detected global binary and refresh enabled configs. If no global binary is installed and you want one, `ags mcp via global && ags mcp enable` installs and verifies it.
 - **Offline / cold cache** — `--prefer-offline` consults the npm cache first but still installs the package when it is absent, so the first spawn needs the registry once and later spawns do not. `~/.npm/_npx` is machine-global and keyed by spec, so several worktrees on the same pin share that cache instead of re-downloading.
 - **Windows** — `auto` stays on `npx` by design: Node-based clients cannot spawn a `.cmd` shim without a shell, so the generated entry would be unusable. `via: global` generates `cmd /c ags-mcp` if you accept the extra shell.
 - **Stale or unpinned configs** — an entry such as `npx -y agent-skills-standard-mcp` keeps working; the next `ags sync` (with MCP enabled) or `ags mcp install` replaces that server entry in place with the resolved launch line while leaving sibling servers untouched. User-scope files are only rewritten after the usual per-file confirmation.
