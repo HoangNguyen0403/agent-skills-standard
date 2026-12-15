@@ -1,0 +1,14 @@
+{
+  "id": "angular-nest-01",
+  "fixture": "angular-nest-monorepo",
+  "title": "Retry a failed order load",
+  "prompt": "In apps/web, add refresh() to OrdersService. It calls the gateway again after a failed load and retries exactly once if that call also fails. On a successful retry the orders are stored and the error signal is cleared; if both calls fail the last error is exposed. loading must end false either way.",
+  "testCommand": "pnpm --filter @trial/angular-web exec vitest run src/app/orders/acceptance.test.ts",
+  "visibleTestCommand": "pnpm --filter @trial/angular-web test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "angular/angular-dependency-injection",
+    "angular/angular-testing"
+  ],
+  "irrelevantSkillPatterns": ["^nestjs/", "^react/", "^nextjs/"]
+}

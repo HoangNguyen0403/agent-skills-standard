@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process';
 import fs from 'fs-extra';
+import { createRequire } from 'node:module';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +36,8 @@ describe('HookService', () => {
           return dir;
         }
         const parent = path.dirname(dir);
-        if (parent === dir) throw new Error(`repo root not found from ${start}`);
+        if (parent === dir)
+          throw new Error(`repo root not found from ${start}`);
         dir = parent;
       }
     }
@@ -1061,11 +1063,14 @@ describe('HookService', () => {
         await fs.remove(projDir);
       });
 
+      /** Strings are written verbatim so a test can seed a malformed line. */
       function writeTranscript(entries: unknown[]): string {
         const file = path.join(projDir, 'session.jsonl');
         fs.writeFileSync(
           file,
-          entries.map((e) => JSON.stringify(e)).join('\n') + '\n',
+          entries
+            .map((e) => (typeof e === 'string' ? e : JSON.stringify(e)))
+            .join('\n') + '\n',
         );
         return file;
       }
@@ -1075,7 +1080,9 @@ describe('HookService', () => {
           type: 'assistant',
           message: {
             role: 'assistant',
-            content: [{ type: 'tool_use', id: 'toolu_1', name, input: { files } }],
+            content: [
+              { type: 'tool_use', id: 'toolu_1', name, input: { files } },
+            ],
           },
         };
       }
@@ -1313,6 +1320,407 @@ describe('HookService', () => {
         expect(result.stderr).not.toContain('AGS BLOCKED');
         expect(result.stderr).not.toContain('fail-open');
       });
+
+      describe('native-skill pointers', () => {
+        const loadCall = (id: string, files: string[]) => ({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id,
+                name: 'mcp__agent-skills-standard__load_skills_for_files',
+                input: { files },
+              },
+            ],
+          },
+        });
+        const loadResult = (id: string, text: string) => ({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: id,
+                content: [{ type: 'text', text }],
+              },
+            ],
+          },
+        });
+        const pointerText = (skill: string) =>
+          `<!-- skill: typescript/ts-core | matched: file:**/*.ts; delivery: native-skill ${skill} -->`;
+        const pointerTextFor = (why: string, skill: string) =>
+          `<!-- skill: typescript/ts-core | matched: ${why}; delivery: native-skill ${skill} -->`;
+        const skillUse = (skill: string) => ({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'toolu_skill',
+                name: 'Skill',
+                input: { skill },
+              },
+            ],
+          },
+        });
+        const editInput = (target: string, transcript: string) => ({
+          tool_name: 'Edit',
+          tool_input: { file_path: target },
+          transcript_path: transcript,
+        });
+
+        it('allows the edit when the pointed skill is invoked afterwards', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+            skillUse('typescript-ts-core'),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(0);
+          expect(result.stderr).not.toContain('AGS BLOCKED');
+        });
+
+        it('blocks the edit when the pointed skill is never invoked', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('AGS BLOCKED');
+          expect(result.stderr).toContain('typescript-ts-core');
+          expect(result.stderr).toContain('Skill tool');
+        });
+
+        it('blocks when the invocation precedes the pointer', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            skillUse('typescript-ts-core'),
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('typescript-ts-core');
+        });
+
+        it('blocks when a different skill is invoked', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+            skillUse('typescript-language'),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('typescript-ts-core');
+        });
+
+        it('ignores a pointer returned by a call that did not cover this file', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', 'plain rules body'),
+            loadCall('toolu_other', ['src/readme.md']),
+            loadResult('toolu_other', pointerText('typescript-ts-core')),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(0);
+          expect(result.stderr).not.toContain('AGS BLOCKED');
+        });
+
+        it('attributes each pointer by its own file glob in a two-file call', () => {
+          const target = path.join(projDir, 'src/a.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/a.ts', 'src/b.dart']),
+            loadResult(
+              'toolu_load',
+              [
+                pointerText('typescript-ts-core'),
+                '<!-- skill: flutter/ui | matched: file:**/*.dart; delivery: native-skill flutter-ui -->',
+              ].join('\n'),
+            ),
+            skillUse('typescript-ts-core'),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(0);
+          expect(result.stderr).not.toContain('AGS BLOCKED');
+        });
+
+        it('requires only the pointers whose glob covers the edited file', () => {
+          const target = path.join(projDir, 'src/a.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/a.ts', 'src/b.dart']),
+            loadResult(
+              'toolu_load',
+              [
+                pointerText('typescript-ts-core'),
+                '<!-- skill: flutter/ui | matched: file:**/*.dart; delivery: native-skill flutter-ui -->',
+              ].join('\n'),
+            ),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('typescript-ts-core');
+          expect(result.stderr).not.toContain('flutter-ui');
+        });
+
+        it('fails closed on a keyword pointer from a same-extension sibling edit', () => {
+          const target = path.join(projDir, 'src/a.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/b.ts']),
+            loadResult(
+              'toolu_load',
+              '<!-- skill: common/x | matched: keyword:jwt; delivery: native-skill common-x -->',
+            ),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('common-x');
+        });
+
+        it('requires the pointer for a brace glob that covers the edited file', () => {
+          const target = path.join(projDir, 'src/foo.test.ts');
+          for (const why of ['file:**/*.test.{ts,tsx}', 'file:**/*.{ts,tsx}']) {
+            const transcript = writeTranscript([
+              loadCall('toolu_load', ['src/foo.test.ts']),
+              loadResult(
+                'toolu_load',
+                pointerTextFor(why, 'typescript-ts-core'),
+              ),
+            ]);
+
+            const result = runHook(editInput(target, transcript), {
+              AGS_HOOK_ENFORCE: '1',
+              CLAUDE_PROJECT_DIR: projDir,
+            });
+
+            expect(result.code, why).toBe(2);
+            expect(result.stderr).toContain('typescript-ts-core');
+          }
+        });
+
+        it('fails closed on a glob syntax the hook cannot evaluate', () => {
+          const target = path.join(projDir, 'src/foo.test.ts');
+          for (const why of ['file:**/*.[jt]s', 'file:**/*.@(ts|tsx)']) {
+            const transcript = writeTranscript([
+              loadCall('toolu_load', ['src/foo.test.ts']),
+              loadResult(
+                'toolu_load',
+                pointerTextFor(why, 'typescript-ts-core'),
+              ),
+            ]);
+
+            const result = runHook(editInput(target, transcript), {
+              AGS_HOOK_ENFORCE: '1',
+              CLAUDE_PROJECT_DIR: projDir,
+            });
+
+            expect(result.code, why).toBe(2);
+          }
+        });
+
+        it('requires a composite pointer whose trigger covers the edited file', () => {
+          const target = path.join(projDir, 'src/foo.test.ts');
+          for (const files of [['src/foo.test.ts'], ['src/other.ts']]) {
+            const transcript = writeTranscript([
+              loadCall('toolu_load', files),
+              loadResult(
+                'toolu_load',
+                [
+                  '<!-- skill: typescript/typescript-language | matched: file:**/*.ts -->',
+                  '<!-- skill: typescript/compound | matched: composite:via typescript/typescript-language; delivery: native-skill typescript-compound -->',
+                ].join('\n'),
+              ),
+            ]);
+
+            const result = runHook(editInput(target, transcript), {
+              AGS_HOOK_ENFORCE: '1',
+              CLAUDE_PROJECT_DIR: projDir,
+            });
+
+            expect(result.code, files.join(',')).toBe(2);
+            expect(result.stderr).toContain('typescript-compound');
+          }
+        });
+
+        it('requires a composite pointer whose trigger is missing from the result', () => {
+          const target = path.join(projDir, 'src/foo.test.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/other.ts']),
+            loadResult(
+              'toolu_load',
+              '<!-- skill: typescript/compound | matched: composite:via typescript/typescript-language; delivery: native-skill typescript-compound -->',
+            ),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('typescript-compound');
+        });
+
+        it('does not require a composite pointer whose trigger glob misses the file', () => {
+          const target = path.join(projDir, 'src/a.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/a.ts', 'src/b.dart']),
+            loadResult(
+              'toolu_load',
+              [
+                '<!-- skill: dart/base | matched: file:**/*.dart -->',
+                '<!-- skill: flutter/ui | matched: composite:via dart/base; delivery: native-skill flutter-ui -->',
+              ].join('\n'),
+            ),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(0);
+          expect(result.stderr).not.toContain('AGS BLOCKED');
+        });
+
+        it('requires a keyword pointer when the call listed the exact file', () => {
+          const target = path.join(projDir, 'src/a.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/a.ts']),
+            loadResult(
+              'toolu_load',
+              '<!-- skill: common/x | matched: keyword:jwt; delivery: native-skill common-x -->',
+            ),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('common-x');
+        });
+
+        it('fails closed on an unparseable match reason', () => {
+          const target = path.join(projDir, 'src/a.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/b.ts']),
+            loadResult(
+              'toolu_load',
+              '<!-- skill: common/x | matched: voodoo:x; delivery: native-skill common-x -->',
+            ),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('common-x');
+        });
+
+        it('skips a malformed transcript line between the pointer and the invocation', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+            '{"type":"assistant","message":',
+            skillUse('typescript-ts-core'),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(0);
+          expect(result.stderr).not.toContain('AGS BLOCKED');
+        });
+
+        it('does not accept a truncated invocation line as satisfaction', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+            '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"typescript-ts-core"}',
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: '1',
+            CLAUDE_PROJECT_DIR: projDir,
+          });
+
+          expect(result.code).toBe(2);
+          expect(result.stderr).toContain('typescript-ts-core');
+        });
+
+        it('ignores pointers in advisory mode', () => {
+          const target = path.join(projDir, 'src/app.ts');
+          const transcript = writeTranscript([
+            loadCall('toolu_load', ['src/app.ts']),
+            loadResult('toolu_load', pointerText('typescript-ts-core')),
+          ]);
+
+          const result = runHook(editInput(target, transcript), {
+            AGS_HOOK_ENFORCE: undefined,
+            CLAUDE_PROJECT_DIR: projDir,
+            AGS_POLICY_BYPASS: undefined,
+          });
+
+          expect(result.code).toBe(0);
+          expect(result.stderr).not.toContain('AGS BLOCKED');
+        });
+      });
     });
 
     describe('harness path precedence', () => {
@@ -1402,5 +1810,191 @@ describe('HookService', () => {
         );
       });
     });
+  });
+});
+
+describe('native-pointer file-glob parity with the MCP matcher', () => {
+  const repoRoot = (() => {
+    let dir = process.cwd();
+    for (let i = 0; i < 6; i++) {
+      if (
+        fs.existsSync(path.join(dir, 'skills')) &&
+        fs.existsSync(path.join(dir, 'mcp'))
+      ) {
+        return dir;
+      }
+      dir = path.dirname(dir);
+    }
+    throw new Error('repository root not found from the test cwd');
+  })();
+
+  /**
+   * The hook is a dependency-free script, so its helpers are extracted from
+   * the embedded source instead of imported. `matchesPattern` and the pointer
+   * layer are the two slices the pointer coverage decision uses.
+   */
+  interface HookPointerHelpers {
+    fileGlobRequires: (glob: string, target: string) => boolean;
+    markerRequires: (
+      entry: { query: string; why: string; name: string | null },
+      byQuery: Record<
+        string,
+        { query: string; why: string; name: string | null }
+      >,
+      target: string,
+      seen: Record<string, boolean>,
+    ) => boolean;
+  }
+
+  function hookPointerHelpers(): HookPointerHelpers {
+    const matcherSource = UNIVERSAL_SKILL_LOADER_JS.slice(
+      UNIVERSAL_SKILL_LOADER_JS.indexOf('function normalizePath'),
+      UNIVERSAL_SKILL_LOADER_JS.indexOf('let input ='),
+    );
+    const pointerSource = UNIVERSAL_SKILL_LOADER_JS.slice(
+      UNIVERSAL_SKILL_LOADER_JS.indexOf('function skillMarkers'),
+      UNIVERSAL_SKILL_LOADER_JS.indexOf('// null = unusable transcript'),
+    );
+    const factory = new Function(
+      `${matcherSource}\n${pointerSource}\nreturn { fileGlobRequires, markerRequires };`,
+    );
+    return factory() as HookPointerHelpers;
+  }
+
+  /** `triggers.files` globs from every shipped SKILL.md frontmatter. */
+  function shippedFileGlobs(): string[] {
+    const globs = new Set<string>();
+    const skillsRoot = path.join(repoRoot, 'skills');
+    for (const entry of fs.readdirSync(skillsRoot, { recursive: true })) {
+      const name = String(entry);
+      if (!name.endsWith('SKILL.md')) continue;
+      const text = fs.readFileSync(path.join(skillsRoot, name), 'utf8');
+      if (!text.startsWith('---')) continue;
+      const end = text.indexOf('\n---', 3);
+      if (end === -1) continue;
+      const lines = text.slice(3, end).split('\n');
+      let inFiles = false;
+      for (const line of lines) {
+        if (/^\s+files:\s*$/.test(line)) {
+          inFiles = true;
+          continue;
+        }
+        if (!inFiles) continue;
+        const item = /^\s*-\s+(.+?)\s*$/.exec(line);
+        if (!item) {
+          inFiles = false;
+          continue;
+        }
+        globs.add(item[1].replace(/^['"]|['"]$/g, ''));
+      }
+    }
+    return [...globs].sort();
+  }
+
+  const samplePaths = [
+    'src/foo.test.ts',
+    'src/foo.test.tsx',
+    'src/foo.test.jsx',
+    'src/foo.ts',
+    'src/foo.tsx',
+    'src/a/b/c.test.tsx',
+    'steps/checkout.ts',
+    'tests/unit/foo.ts',
+    'cypress/e2e/login.cy.ts',
+    'jest.config.js',
+    'jest.config.ts',
+    'next.config.mjs',
+    'package.json',
+    'README.md',
+    'docs/readme.md',
+    '.eslintrc.json',
+    '.github/workflows/ci.yml',
+    '.claude/skills/x/SKILL.md',
+    'src/.hidden/x.ts',
+    'app/page.tsx',
+    'app/api/route.ts',
+    'public/logo.svg',
+    'src/styles/global.css',
+    'Makefile',
+    'src/data.json',
+    'test/foo.spec.ts',
+    'src/components/Button.test.tsx',
+    'server/index.js',
+    'scripts/tool.mjs',
+    'src/foo.test.go',
+    'internal/gen/x.go',
+    'src/foo.d.ts',
+  ];
+
+  it('reads the shipped globs including brace alternation', () => {
+    const globs = shippedFileGlobs();
+    expect(globs.length).toBeGreaterThan(100);
+    expect(globs).toContain('**/*.test.{ts,tsx}');
+  });
+
+  it('agrees with minimatch(matchBase) and never reports a match as uncovered', () => {
+    const requireFromRepo = createRequire(
+      path.join(repoRoot, 'mcp/package.json'),
+    );
+    const { minimatch } = requireFromRepo('minimatch') as {
+      minimatch: (
+        target: string,
+        glob: string,
+        opts: { matchBase: boolean },
+      ) => boolean;
+    };
+    const { fileGlobRequires: hookRequires } = hookPointerHelpers();
+    const failures: string[] = [];
+
+    for (const glob of shippedFileGlobs()) {
+      for (const target of samplePaths) {
+        if (!minimatch(target, glob, { matchBase: true })) continue;
+        // Fail closed is allowed; "not covering" on a real match is a bypass.
+        if (hookRequires(glob, target) !== true) {
+          failures.push(`${glob} must cover ${target}`);
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('does not require a brace or literal glob that misses the edited file', () => {
+    const { fileGlobRequires } = hookPointerHelpers();
+    // Negative rows: an always-true hook would satisfy the parity test above.
+    expect(fileGlobRequires('**/*.dart', 'src/a.ts')).toBe(false);
+    expect(fileGlobRequires('**/*.test.{ts,tsx}', 'src/a.ts')).toBe(false);
+    expect(fileGlobRequires('**/*.{dart,kt}', 'src/a.ts')).toBe(false);
+    expect(fileGlobRequires('**/*.ts', 'src/a.ts')).toBe(true);
+  });
+
+  it('does not require a composite pointer whose trigger glob misses the file', () => {
+    const { markerRequires } = hookPointerHelpers();
+    const trigger = {
+      query: 'flutter/flutter-core',
+      why: 'file:**/*.dart',
+      name: null,
+    };
+    const composite = {
+      query: 'flutter/flutter-ui',
+      why: 'composite:via flutter/flutter-core',
+      name: 'flutter-flutter-ui',
+    };
+    const byQuery = {
+      'flutter/flutter-core': trigger,
+      'flutter/flutter-ui': composite,
+    };
+
+    expect(
+      markerRequires(composite, byQuery, 'src/a.ts', {
+        'flutter/flutter-ui': true,
+      }),
+    ).toBe(false);
+    // The same composite applies when its trigger does cover the file.
+    expect(
+      markerRequires(composite, byQuery, 'lib/main.dart', {
+        'flutter/flutter-ui': true,
+      }),
+    ).toBe(true);
   });
 });

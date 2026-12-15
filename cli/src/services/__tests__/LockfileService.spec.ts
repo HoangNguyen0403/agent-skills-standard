@@ -157,6 +157,71 @@ describe('LockfileService v2', () => {
     );
   });
 
+  it('round-trips nativeMirrors outside entries and rejects malformed records', async () => {
+    const lock: SkillsLockFile = {
+      version: 2,
+      registry: 'https://github.com/test/repo',
+      generatedAt: '2026-09-27T00:00:00.000Z',
+      sources: {},
+      entries: {},
+      nativeMirrors: {
+        'z/mirror/SKILL.md': {
+          source: 'skill:typescript/z@v1',
+          agent: 'claude',
+          sha256: sha256('z'),
+        },
+        'a/mirror/SKILL.md': {
+          source: 'skill:typescript/a@v1',
+          agent: 'claude',
+          sha256: sha256('a'),
+        },
+      },
+    };
+    await service.write(root, lock);
+    const file = path.join(root, LOCKFILE_NAME);
+    const raw = await fs.readJson(file);
+    expect(Object.keys(raw.entries)).toEqual([]);
+    expect(Object.keys(raw.nativeMirrors)).toEqual([
+      'a/mirror/SKILL.md',
+      'z/mirror/SKILL.md',
+    ]);
+    const loaded = await service.load(root, [Agent.Claude]);
+    expect(loaded.lock?.nativeMirrors).toEqual(lock.nativeMirrors);
+
+    const record = raw.nativeMirrors['a/mirror/SKILL.md'];
+    for (const malformed of [
+      { '../escape/SKILL.md': record },
+      { 'a/mirror/SKILL.md': { ...record, sha256: 'not-a-digest' } },
+      { 'a/mirror/SKILL.md': { ...record, extra: true } },
+    ]) {
+      await fs.writeJson(file, { ...raw, nativeMirrors: malformed });
+      await expect(service.load(root, [Agent.Claude])).rejects.toThrow(
+        'nativeMirrors',
+      );
+    }
+  });
+
+  it('drops stale nativeMirrors when the next lock omits them', async () => {
+    const lock: SkillsLockFile = {
+      version: 2,
+      registry: 'https://github.com/test/repo',
+      generatedAt: '2026-09-27T00:00:00.000Z',
+      sources: {},
+      entries: {},
+      nativeMirrors: {
+        'a/mirror/SKILL.md': {
+          source: 'skill:typescript/a@v1',
+          agent: 'claude',
+          sha256: sha256('a'),
+        },
+      },
+    };
+    await service.write(root, lock);
+    await service.write(root, { ...lock, nativeMirrors: undefined });
+    const raw = await fs.readJson(path.join(root, LOCKFILE_NAME));
+    expect(raw.nativeMirrors).toBeUndefined();
+  });
+
   it('preserves the scoped generation ledger when a normal CLI writer omits it', async () => {
     const generation = {
       version: 1 as const,

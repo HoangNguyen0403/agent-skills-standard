@@ -1,0 +1,56 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "next-02",
+  "cohort": "C2-package-aware",
+  "rep": 3,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": false,
+  "attempts": 2,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": "visible regression: FAIL  app/api/orders/route.test.ts > orders route > lists known orders",
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 449300,
+      "cached": 405027,
+      "output": 2594
+    },
+    {
+      "input": 927428,
+      "cached": 871905,
+      "output": 4280
+    }
+  ],
+  "wallMs": 216648,
+  "usage": {
+    "input": 927428,
+    "cached": 871905,
+    "output": 4280
+  },
+  "estimatedUsd": 0.032822699999999996,
+  "ags": {
+    "mcpCalls": 8,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "indexReads": 0,
+    "skillsOffered": [
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T02:05:10.365Z",
+  "finishedAt": "2026-12-15T02:08:47.013Z"
+}

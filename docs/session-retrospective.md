@@ -397,8 +397,11 @@ external URLs, and full HTML escaping:
     otherwise. Routing breakdown for `load_skills_for_files`, `load_skills_for_keywords`,
     `get_skill`, `get_workflow`, and `get_category_guide`; skills returned parsed from
     `<!-- skill: <category>/<id> | matched: ... -->` markers (validated against registry IDs;
-    "returned" is not "followed"); lookups matching nothing, bodies returned, and bodies reused from
-    context. Tracker numbers are "not measured" for replayed sessions.
+    "returned" is not "followed"); a marker carrying `; delivery: native-skill <name>` means the
+    server delegated the body to the host's native mirror, so it counts as reused and never as a
+    body this server returned — delegated, not confirmed delivered. Lookups matching nothing, bodies
+    returned, and bodies reused from context. Tracker numbers are "not measured" for replayed
+    sessions.
   - *Compared with earlier reports for this folder* (`#sec-trend`; headline: e.g. `compared with X
     earlier reports`) — **collapsed by default**. Trend comparison table against up to three earlier
     generations for the same folder (read-only over the store, same folder only). Earlier-session

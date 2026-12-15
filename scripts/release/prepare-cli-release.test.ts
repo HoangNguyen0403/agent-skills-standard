@@ -3,7 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { UNIVERSAL_SKILL_LOADER_JS } from "../../cli/src/services/HookService";
+import {
+  HOOK_TEMPLATE_REVISION,
+  UNIVERSAL_SKILL_LOADER_JS,
+} from "../../cli/src/services/HookService";
 import { prepareCliReleaseVersion } from "./prepare-cli-release";
 import {
   GENERATED_HOOK_PATHS,
@@ -48,6 +51,7 @@ function seedRepo(root: string): string {
   const installed = renderHookTemplate(
     UNIVERSAL_SKILL_LOADER_JS,
     PRE_BUMP_VERSION,
+    HOOK_TEMPLATE_REVISION,
   );
   for (const relPath of GENERATED_HOOK_PATHS) {
     const absPath = path.join(root, relPath);
@@ -69,18 +73,63 @@ test("preparing a version bump rewrites every generated hook copy from the canon
     const expectedBytes = renderHookTemplate(
       UNIVERSAL_SKILL_LOADER_JS,
       NEXT_VERSION,
+      HOOK_TEMPLATE_REVISION,
     );
     assert.notEqual(expectedBytes, previousBytes);
     for (const relPath of GENERATED_HOOK_PATHS) {
       const installed = fs.readFileSync(path.join(root, relPath), "utf8");
-      assert.equal(installed, expectedBytes, `${relPath} must carry the new version`);
-      assert.match(installed, /^\/\/ ags-hook-version: 9\.9\.9$/m);
+      assert.equal(
+        installed,
+        expectedBytes,
+        `${relPath} must carry the new version`,
+      );
+      assert.match(
+        installed,
+        new RegExp(
+          `^// ags-hook-version: ${NEXT_VERSION}\\+${HOOK_TEMPLATE_REVISION}$`,
+          "m",
+        ),
+      );
     }
 
     const pkg = JSON.parse(
       fs.readFileSync(path.join(root, "cli/package.json"), "utf8"),
     ) as { version: string };
     assert.equal(pkg.version, NEXT_VERSION);
+  });
+});
+
+test("the rendered marker is <version>+<revision>, exactly as HookService renders it", () => {
+  const rendered = renderHookTemplate(
+    UNIVERSAL_SKILL_LOADER_JS,
+    NEXT_VERSION,
+    HOOK_TEMPLATE_REVISION,
+  );
+  const marker = /^\/\/ ags-hook-version: (.+)$/m.exec(rendered)?.[1];
+  assert.equal(marker, `${NEXT_VERSION}+${HOOK_TEMPLATE_REVISION}`);
+  assert.notEqual(marker, NEXT_VERSION, "the revision must survive the bump");
+});
+
+test("a missing template revision is rejected without writing hooks", async () => {
+  await withTempRepo(async (root) => {
+    const previousBytes = seedRepo(root);
+
+    await assert.rejects(
+      syncGeneratedHooks({
+        rootDir: root,
+        version: NEXT_VERSION,
+        template: UNIVERSAL_SKILL_LOADER_JS,
+        revision: "",
+      }),
+      /revision is missing/,
+    );
+
+    for (const relPath of GENERATED_HOOK_PATHS) {
+      assert.equal(
+        fs.readFileSync(path.join(root, relPath), "utf8"),
+        previousBytes,
+      );
+    }
   });
 });
 
@@ -94,7 +143,11 @@ test("preparation replaces drifted hook bodies, not only the version marker", as
 
     assert.equal(
       fs.readFileSync(driftedPath, "utf8"),
-      renderHookTemplate(UNIVERSAL_SKILL_LOADER_JS, NEXT_VERSION),
+      renderHookTemplate(
+        UNIVERSAL_SKILL_LOADER_JS,
+        NEXT_VERSION,
+        HOOK_TEMPLATE_REVISION,
+      ),
     );
   });
 });

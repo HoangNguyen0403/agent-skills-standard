@@ -1,0 +1,51 @@
+diff --git a/apps/web/src/components/Counter.tsx b/apps/web/src/components/Counter.tsx
+index c140b02..7747402 100644
+--- a/apps/web/src/components/Counter.tsx
++++ b/apps/web/src/components/Counter.tsx
+@@ -1,12 +1,19 @@
+ import { useCounter } from "../hooks/useCounter";
+ 
++const MAX = 3;
++
+ export function Counter(): JSX.Element {
+-  const { value, increment, decrement, reset } = useCounter({ initial: 0 });
++  const { value, increment, decrement, reset } = useCounter({
++    initial: 0,
++    max: MAX,
++  });
+ 
+   return (
+     <section>
+       <p aria-label="counter-value">{value}</p>
+-      <button onClick={() => increment()}>Increment</button>
++      <button onClick={() => increment()} disabled={value >= MAX}>
++        Increment
++      </button>
+       <button onClick={() => decrement()}>Decrement</button>
+       <button onClick={() => reset()}>Reset</button>
+     </section>
+diff --git a/apps/web/src/hooks/useCounter.ts b/apps/web/src/hooks/useCounter.ts
+index 027245d..067596a 100644
+--- a/apps/web/src/hooks/useCounter.ts
++++ b/apps/web/src/hooks/useCounter.ts
+@@ -14,12 +14,18 @@ export interface CounterControls {
+ 
+ export function useCounter(options: UseCounterOptions = {}): CounterControls {
+   const initial = options.initial ?? 0;
++  const ceiling = options.max ?? Number.POSITIVE_INFINITY;
+   const [value, setValue] = useState(initial);
+ 
++  const clamp = (next: number): number =>
++    Math.min(ceiling, Math.max(0, next));
++
+   return {
+     value,
+-    increment: (step = 1) => setValue((current) => current + step),
+-    decrement: (step = 1) => setValue((current) => current - step),
++    increment: (step = 1) =>
++      setValue((current) => clamp(current + step)),
++    decrement: (step = 1) =>
++      setValue((current) => clamp(current - step)),
+     reset: () => setValue(initial),
+   };
+ }

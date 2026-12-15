@@ -17,6 +17,11 @@ export interface LoadEvent {
   input: string[];
   /** IDs whose full bodies were returned by this call. */
   loaded: string[];
+  /**
+   * IDs served as native-skill pointers: the host owns the body. Recorded
+   * separately from `loaded`, with the same `bodyDigests` key.
+   */
+  delegated?: string[];
   /** IDs selected by routing/keyword matching, even when the body could not be read. */
   selected?: string[];
   /** SHA-256 of each raw skill body returned, keyed by `category/id`. */
@@ -147,6 +152,13 @@ export class SessionTracker {
     return this.uniqueSkillKeys(this.events.flatMap((event) => event.loaded));
   }
 
+  /** Unique skills served as native-skill pointers, formatted as `category/id`. */
+  delegatedSkills(): string[] {
+    return this.uniqueSkillKeys(
+      this.events.flatMap((event) => event.delegated ?? []),
+    );
+  }
+
   /** Unique skills selected by matching so far, whether or not their body was returned. */
   selectedSkills(): string[] {
     return this.uniqueSkillKeys(
@@ -238,14 +250,19 @@ export class SessionTracker {
       if (LOAD_CALL_VIAS[event.via]) loadCalls += 1;
 
       const loadedSkills = event.loaded.filter((key) => this.isSkillKey(key));
-      const loadedUnique = new Set(loadedSkills);
+      // A pointer is a delegated return: the skill was served, so it is not a
+      // selected-not-loaded gap, but this server never sent its body.
+      const delegatedSkills = (event.delegated ?? []).filter((key) =>
+        this.isSkillKey(key),
+      );
+      const servedUnique = new Set([...loadedSkills, ...delegatedSkills]);
       for (const key of new Set(event.selected ?? [])) {
-        if (this.isSkillKey(key) && !loadedUnique.has(key)) {
+        if (this.isSkillKey(key) && !servedUnique.has(key)) {
           selectedNotLoaded += 1;
         }
       }
 
-      for (const key of loadedSkills) {
+      for (const key of [...loadedSkills, ...delegatedSkills]) {
         const existing = entries.get(key);
         if (existing) {
           existing.returns += 1;
@@ -258,6 +275,9 @@ export class SessionTracker {
             via: new Set([event.via]),
           });
         }
+      }
+
+      for (const key of loadedSkills) {
         if (event.bodyDigests?.[key] === undefined) {
           // No body was read on this call: it was served from context only if
           // the body had already been returned in full earlier this session.

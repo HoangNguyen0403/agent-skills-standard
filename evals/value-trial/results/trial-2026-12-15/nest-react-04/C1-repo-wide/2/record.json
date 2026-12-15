@@ -1,0 +1,60 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "nest-react-04",
+  "cohort": "C1-repo-wide",
+  "rep": 2,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 258231,
+      "cached": 223971,
+      "output": 2839
+    }
+  ],
+  "wallMs": 54487,
+  "usage": {
+    "input": 258231,
+    "cached": 223971,
+    "output": 2839
+  },
+  "estimatedUsd": 0.01417042,
+  "ags": {
+    "mcpCalls": 3,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "indexReads": 0,
+    "skillsOffered": [
+      "common/common-accessibility",
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "react/react-component-patterns",
+      "react/react-hooks",
+      "react/react-performance",
+      "react/react-security",
+      "react/react-state-management",
+      "react/react-typescript",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "react/react-hooks"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T02:04:15.875Z",
+  "finishedAt": "2026-12-15T02:05:10.362Z"
+}

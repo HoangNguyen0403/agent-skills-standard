@@ -15,8 +15,15 @@ import { Agent, getAgentDefinition } from '../constants';
  * body around it will still be treated as ours and overwritten on the next
  * version bump — that residual case can't be told apart from a stale file
  * without a full diff/backup mechanism, which is out of scope here.
+ *
+ * The marker is `<package version>+<template revision>`. A behavioural template
+ * change must also refresh scripts installed by the same package version,
+ * which a bare version marker cannot do until the next release, so the
+ * revision is bumped with every template change that must reach existing
+ * installs. The refresh comparison stays exact string equality.
  */
-const HOOK_SCRIPT_VERSION = pkg.version;
+export const HOOK_TEMPLATE_REVISION = 'native-pointer.3';
+const HOOK_SCRIPT_VERSION = `${pkg.version}+${HOOK_TEMPLATE_REVISION}`;
 const HOOK_VERSION_MARKER_RE = /^\/\/ ags-hook-version: (\S+)$/m;
 
 /**
@@ -32,11 +39,14 @@ export const UNIVERSAL_SKILL_LOADER_JS = `#!/usr/bin/env node
  * PreToolUse hook: require load_skills_for_files() before any code edit.
  * Installed by agent-skills-standard (ags sync). Remove via: ags hooks uninstall
  * Advisory by default (exits 0). With AGS_HOOK_ENFORCE=1 (opt-in via
- * \`ags hooks install --enforce\`) it exits 2 when either:
- *   1. the target file matches the fixed identity/secret deny-list below, or
+ * \`ags hooks install --enforce\`) it exits 2 when any of:
+ *   1. the target file matches the fixed identity/secret deny-list below,
  *   2. the session transcript has no load_skills_for_files() call covering
- *      this file. Enforcement reads Claude Code's \`transcript_path\` from hook
- *      stdin; hosts that do not send it fail open with a warning.
+ *      this file, or
+ *   3. that call returned a "delivery: native-skill <name>" pointer for this
+ *      file and no later-or-equal Skill tool_use invoked <name>.
+ * Enforcement reads Claude Code's \`transcript_path\` from hook stdin; hosts
+ * that do not send it fail open with a warning.
  */
 const fs = require('fs');
 const path = require('path');
@@ -179,8 +189,135 @@ function toolUseBlocks(entry) {
   return blocks;
 }
 
-// true = covering call found, false = readable but absent, null = unusable.
-function transcriptCoversFile(transcriptPath, filePath, projectDir) {
+// \`mcp.context_reuse: native\` lets load_skills_for_files return a pointer
+// instead of the body: "<!-- skill: <cat>/<id> | matched: <why>; delivery:
+// native-skill <category>-<skill> -->". The host only puts those rules into
+// context when the Skill tool is invoked for that name, so an edit is only
+// accepted when a Skill tool_use for the same name appears at or after the
+// pointer. A pointer is only attributed to this edit when its own "matched"
+// reason covers the edited file; a call that listed several files must not
+// demand another language's skill. No pointer => the old behaviour exactly.
+const SKILL_MARKER_RE =
+  /<!-- skill: (\\S+) \\| matched: ([^\\n]*?)(?:; delivery: native-skill ([A-Za-z0-9._-]+))? -->/g;
+
+function blockText(value) {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) return '';
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const part = value[i];
+    if (part && part.type === 'text' && typeof part.text === 'string') {
+      out += part.text + '\\n';
+    }
+  }
+  return out;
+}
+
+// One entry per delivered skill: body markers carry no delivery name.
+function skillMarkers(text) {
+  const found = [];
+  SKILL_MARKER_RE.lastIndex = 0;
+  let match;
+  while ((match = SKILL_MARKER_RE.exec(text)) !== null) {
+    found.push({
+      query: match[1],
+      why: match[2],
+      name: match[3] || null,
+    });
+  }
+  return found;
+}
+
+/**
+ * Expands \`{a,b}\` alternation the way minimatch does (the MCP's matcher).
+ * Returns null when the pattern uses syntax this expansion cannot decide.
+ */
+function expandBraces(pattern) {
+  const open = pattern.indexOf('{');
+  if (open === -1) return [pattern];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i++) {
+    if (pattern[i] === '{') depth++;
+    else if (pattern[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close === -1) return null;
+  const body = pattern.slice(open + 1, close);
+  if (body.indexOf('{') !== -1) return null;
+  const parts = body.split(',');
+  // minimatch leaves a comma-less \`{a}\` literal; the matcher escapes it too.
+  if (parts.length < 2) return [pattern];
+  const head = pattern.slice(0, open);
+  const tail = pattern.slice(close + 1);
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const rest = expandBraces(head + parts[i] + tail);
+    if (rest === null) return null;
+    for (let j = 0; j < rest.length; j++) out.push(rest[j]);
+  }
+  return out;
+}
+
+/**
+ * Whether a \`file:<glob>\` pointer requires a Skill invocation for this edit.
+ *
+ * True means required. The MCP matches with minimatch (braces, classes,
+ * extglobs), so any syntax this hook cannot evaluate exactly is treated as
+ * covering: a false "does not cover" would silently bypass enforcement.
+ */
+function fileGlobRequires(glob, target) {
+  const pattern = glob.trim();
+  if (pattern === '') return true;
+  if (pattern.charAt(0) === '!') return true;
+  if (/[\\[\\]]/.test(pattern)) return true;
+  if (/[@+!?*]\\(/.test(pattern)) return true;
+  const expanded = expandBraces(pattern);
+  if (expanded === null) return true;
+  for (let i = 0; i < expanded.length; i++) {
+    if (/[{}]/.test(expanded[i])) return true;
+    if (matchesPattern(expanded[i], target)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether one delivered skill must be invoked before this edit.
+ *
+ * - \`file:<glob>\`: required only when the glob covers the target.
+ * - \`composite:via <cat>/<id>\`: required when the skill it was triggered by
+ *   is itself required for this edit in the same call result; a missing or
+ *   unresolvable trigger is required (fail closed).
+ * - \`keyword:\` / \`direct:\`: the call already covers this file, so the body is
+ *   required (fail closed).
+ * - anything unparseable: required.
+ */
+function markerRequires(entry, byQuery, target, seen) {
+  const sep = entry.why.indexOf(':');
+  if (sep <= 0) return true;
+  const kind = entry.why.slice(0, sep);
+  const reason = entry.why.slice(sep + 1).trim();
+  if (kind === 'file') return fileGlobRequires(reason, target);
+  if (kind === 'composite') {
+    const via = /^via (\\S+)$/.exec(reason);
+    if (!via) return true;
+    const trigger = byQuery[via[1]];
+    if (!trigger || seen[via[1]]) return true;
+    seen[via[1]] = true;
+    return markerRequires(trigger, byQuery, target, seen);
+  }
+  // Defensive: load_skills_for_files results only carry file/composite
+  // reasons, so any other kind (keyword, direct, unknown) fails closed.
+  return true;
+}
+
+// null = unusable transcript, else { covered, missingNativeSkills }.
+function inspectTranscript(transcriptPath, filePath, projectDir) {
   if (typeof transcriptPath !== 'string' || transcriptPath === '') return null;
   let text;
   try {
@@ -191,6 +328,22 @@ function transcriptCoversFile(transcriptPath, filePath, projectDir) {
   const target = toRelPath(filePath, projectDir);
   const targetExt = fileExtension(target);
   const lines = text.split('\\n');
+  // A call covers the target when it lists it, or a sibling with the same
+  // extension. The latter is why per-pointer reasons must narrow attribution.
+  const callCovers = function (files) {
+    if (!Array.isArray(files)) return false;
+    for (let k = 0; k < files.length; k++) {
+      if (typeof files[k] !== 'string') continue;
+      const candidate = toRelPath(files[k], projectDir);
+      if (candidate === target) return true;
+      if (targetExt !== '' && fileExtension(candidate) === targetExt) return true;
+    }
+    return false;
+  };
+
+  // Pass 1: which load_skills_for_files tool calls covered this file.
+  const coveringCalls = {};
+  let covered = false;
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].indexOf('load_skills_for_files') === -1) continue;
     let entry;
@@ -201,16 +354,78 @@ function transcriptCoversFile(transcriptPath, filePath, projectDir) {
       if (!block || block.type !== 'tool_use') continue;
       const name = typeof block.name === 'string' ? block.name : '';
       if (!name.endsWith('load_skills_for_files')) continue;
-      const files = block.input && Array.isArray(block.input.files) ? block.input.files : [];
-      for (let k = 0; k < files.length; k++) {
-        if (typeof files[k] !== 'string') continue;
-        const candidate = toRelPath(files[k], projectDir);
-        if (candidate === target) return true;
-        if (targetExt !== '' && fileExtension(candidate) === targetExt) return true;
+      if (!callCovers(block.input && block.input.files)) continue;
+      covered = true;
+      if (typeof block.id === 'string') coveringCalls[block.id] = true;
+    }
+  }
+
+  // Pass 2: pointer deliveries and Skill invocations, in transcript order.
+  const pointers = [];
+  const invocations = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.indexOf('native-skill') === -1 && line.indexOf('"Skill"') === -1) {
+      continue;
+    }
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    const blocks = toolUseBlocks(entry);
+    for (let j = 0; j < blocks.length; j++) {
+      const block = blocks[j];
+      if (!block) continue;
+      if (block.type === 'tool_use') {
+        if (
+          block.name === 'Skill' &&
+          block.input &&
+          typeof block.input.skill === 'string'
+        ) {
+          invocations.push({ at: i, name: block.input.skill });
+        }
+        continue;
+      }
+      if (block.type !== 'tool_result') continue;
+      if (
+        typeof block.tool_use_id !== 'string' ||
+        !coveringCalls[block.tool_use_id]
+      ) {
+        continue;
+      }
+      const markers = skillMarkers(blockText(block.content));
+      // Composite reasons name the skill that triggered them, so resolve
+      // against every skill this same call delivered (pointer or body).
+      const byQuery = {};
+      for (let k = 0; k < markers.length; k++) {
+        if (!byQuery[markers[k].query]) byQuery[markers[k].query] = markers[k];
+      }
+      for (let k = 0; k < markers.length; k++) {
+        if (!markers[k].name) continue;
+        const seen = {};
+        seen[markers[k].query] = true;
+        if (!markerRequires(markers[k], byQuery, target, seen)) continue;
+        pointers.push({ at: i, name: markers[k].name });
       }
     }
   }
-  return false;
+
+  const missingNativeSkills = [];
+  for (let i = 0; i < pointers.length; i++) {
+    const pointer = pointers[i];
+    if (missingNativeSkills.indexOf(pointer.name) !== -1) continue;
+    let satisfied = false;
+    for (let j = 0; j < invocations.length; j++) {
+      if (
+        invocations[j].name === pointer.name &&
+        invocations[j].at >= pointer.at
+      ) {
+        satisfied = true;
+        break;
+      }
+    }
+    if (!satisfied) missingNativeSkills.push(pointer.name);
+  }
+
+  return { covered: covered, missingNativeSkills: missingNativeSkills };
 }
 
 process.stdin.on('end', () => {
@@ -321,16 +536,30 @@ process.stdin.on('end', () => {
 
     if (ENFORCE) {
       const relTarget = toRelPath(filePath, projectDir);
-      const covered = transcriptCoversFile(data.transcript_path, filePath, projectDir);
-      if (covered === null) {
+      const inspection = inspectTranscript(
+        data.transcript_path,
+        filePath,
+        projectDir
+      );
+      if (inspection === null) {
         console.error(
           '[AGS HOOK] No readable transcript_path on hook stdin; cannot verify ' +
           'load_skills_for_files(). Allowing this edit (fail-open).'
         );
-      } else if (covered === false) {
+      } else if (inspection.covered === false) {
         console.error(
           '[AGS BLOCKED] No load_skills_for_files() call covering ' + relTarget + ' in this session transcript.\\n' +
           '-> Call load_skills_for_files(files=[ "' + relTarget + '" ]) on the agent-skills-standard MCP, then retry.\\n' +
+          '-> To return to advisory-only mode, re-run \`ags hooks install\` (without --enforce).'
+        );
+        process.exit(2);
+      } else if (inspection.missingNativeSkills.length > 0) {
+        const names = inspection.missingNativeSkills
+          .map(function (name) { return '\`' + name + '\`'; })
+          .join(', ');
+        console.error(
+          '[AGS BLOCKED] ' + relTarget + ' was delivered as a native-skill pointer but the skill was not invoked: ' + names + '.\\n' +
+          '-> load_skills_for_files returned a pointer instead of the rules, so invoke the Skill tool with ' + names + ' now, then retry.\\n' +
           '-> To return to advisory-only mode, re-run \`ags hooks install\` (without --enforce).'
         );
         process.exit(2);

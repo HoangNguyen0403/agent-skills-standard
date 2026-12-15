@@ -121,7 +121,11 @@ export function parseLookupResult(
     const rawId = match[1];
     const matchedWhy = match[2];
     const validId = REGISTRY_SKILL_ID_REGEX.test(rawId) ? rawId : null;
-    const reused = matchedWhy.includes("already loaded");
+    // "already loaded" is a host dedup note; "delivery: native-skill" means the
+    // server delegated the body to the host's native mirror. Both are reuse.
+    const reused =
+      matchedWhy.includes("already loaded") ||
+      matchedWhy.includes("delivery: native-skill");
     bodies.push({
       id: validId,
       reused,

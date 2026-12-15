@@ -1,0 +1,20 @@
+{
+  "name": "nest-react-monorepo",
+  "private": true,
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.4.4",
+    "vitest": "^3.2.6"
+  },
+  "pnpm": {
+    "overrides": {
+      "tinypool": "2.1.2",
+      "body-parser": "1.20.9",
+      "multer": "2.5.0"
+    }
+  }
+}
