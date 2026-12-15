@@ -4,13 +4,7 @@ import path from 'path';
 import pc from 'picocolors';
 import inquirer from 'inquirer';
 import pkg from '../../package.json';
-import { MCP_COMPATIBLE_VERSION } from '../constants/mcp';
-import { ConfigService } from '../services/ConfigService';
-
-export interface UpgradeCommandDeps {
-  /** Test seam: whether `.skillsrc` enables MCP. Defaults to a real config load. */
-  loadMcpEnabled?: () => Promise<boolean>;
-}
+import { McpCommand } from './mcp';
 
 /**
  * Command for upgrading the `agent-skills-standard` CLI to the latest version.
@@ -19,13 +13,11 @@ export interface UpgradeCommandDeps {
 export class UpgradeCommand {
   private currentVersion = pkg.version;
 
-  constructor(private deps: UpgradeCommandDeps = {}) {}
-
   /**
    * Executes the upgrade flow.
-   * @param options Command options, including `dryRun` to check for updates without installing.
+   * `dryRun` checks the CLI version only; `cliOnly` skips the MCP refresh.
    */
-  async run(options: { dryRun?: boolean }) {
+  async run(options: { dryRun?: boolean; cliOnly?: boolean }): Promise<void> {
     console.log(pc.cyan('🔍 Checking for updates...'));
 
     const currentVersion = this.currentVersion;
@@ -59,6 +51,7 @@ export class UpgradeCommand {
 
     if (currentVersion === latestVersion) {
       console.log(pc.green('✨ You are already using the latest version!'));
+      if (!options.cliOnly && !options.dryRun) await this.upgradeMcp(false);
       return;
     }
 
@@ -73,6 +66,7 @@ export class UpgradeCommand {
 
     const pm = this.detectPackageManager();
     const upgradeCmd = this.getUpgradeCommand(pm, latestVersion);
+    let cliVerified = false;
 
     console.log(pc.yellow(`📦 Upgrading to v${latestVersion} using ${pm}...`));
 
@@ -91,11 +85,8 @@ export class UpgradeCommand {
         execSync(fallbackCmd, { stdio: 'inherit' });
       }
 
-      await this.printMcpRefreshHint();
-
       if (pm === 'pnpm') {
-        const installedVersion =
-          this.getInstalledVersionFromPnpm(latestVersion);
+        const installedVersion = this.getInstalledVersionFromPnpm();
 
         if (installedVersion !== latestVersion) {
           console.log(
@@ -110,18 +101,15 @@ export class UpgradeCommand {
             ),
           );
           this.printShellMismatchHint();
+          if (!options.cliOnly) this.reportMcpSkipped();
           return;
         }
 
         try {
-          const output = execSync('ags -V', {
-            encoding: 'utf8',
-            stdio: 'pipe',
-          }).trim();
-          const lines = output.split('\n');
-          const shellVersion = lines[lines.length - 1].trim();
+          const shellVersion = this.getShellVersion();
+          cliVerified = shellVersion === latestVersion;
 
-          if (shellVersion.includes(latestVersion)) {
+          if (cliVerified) {
             console.log(
               pc.green(`✅ Successfully upgraded to v${latestVersion}!`),
             );
@@ -137,7 +125,9 @@ export class UpgradeCommand {
                 '   Your shell is still resolving a stale shim or PATH entry.',
               ),
             );
-            await this.detectAndFixStaleShim(latestVersion);
+            if (await this.detectAndFixStaleShim(latestVersion)) {
+              cliVerified = this.getShellVersion() === latestVersion;
+            }
           }
         } catch {
           console.log(pc.green('\n✅ Upgrade command finished.'));
@@ -150,14 +140,10 @@ export class UpgradeCommand {
       } else {
         // Soft Verification
         try {
-          const output = execSync('ags -V', {
-            encoding: 'utf8',
-            stdio: 'pipe',
-          }).trim();
-          const lines = output.split('\n');
-          const installedVersion = lines[lines.length - 1].trim();
+          const installedVersion = this.getShellVersion();
+          cliVerified = installedVersion === latestVersion;
 
-          if (installedVersion.includes(latestVersion)) {
+          if (cliVerified) {
             console.log(
               pc.green(`✅ Successfully upgraded to v${latestVersion}!`),
             );
@@ -203,23 +189,62 @@ export class UpgradeCommand {
     } catch {
       console.log('\n' + pc.red('❌ Automatic upgrade failed.'));
       this.printManualInstructions(pm, latestVersion);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (!options.cliOnly) {
+      if (cliVerified) await this.upgradeMcp(true);
+      else this.reportMcpSkipped();
     }
   }
 
-  private async printMcpRefreshHint(): Promise<void> {
+  private getShellVersion(): string {
+    return (
+      execSync('ags -V', { encoding: 'utf8', stdio: 'pipe' })
+        .trim()
+        .split('\n')
+        .at(-1)
+        ?.trim() ?? ''
+    );
+  }
+
+  private reportMcpSkipped(): void {
+    process.exitCode = 1;
+    console.log(
+      pc.yellow(
+        '⚠️ MCP upgrade skipped: could not verify that `ags` runs the new CLI.',
+      ),
+    );
+    this.printMcpRetry();
+  }
+
+  private async upgradeMcp(useNewCli: boolean): Promise<void> {
     try {
-      const enabled = this.deps.loadMcpEnabled
-        ? await this.deps.loadMcpEnabled()
-        : ((await new ConfigService().loadConfig())?.mcp?.enabled ?? false);
-      if (!enabled) return;
-      console.log(
-        pc.gray(
-          `MCP configs are not rewritten by upgrade — run \`ags sync\` (or \`ags mcp install\`) to move them to ${MCP_COMPATIBLE_VERSION}.`,
-        ),
-      );
-    } catch {
-      // A broken/unreadable .skillsrc must never fail an otherwise successful upgrade.
+      if (useNewCli) {
+        // The running process still has the old compiled MCP pin.
+        execSync('ags mcp upgrade --compatible', { stdio: 'inherit' });
+      } else {
+        await new McpCommand().run('upgrade', { compatible: 'true' });
+      }
+      if (process.exitCode !== 1) return;
+    } catch (error) {
+      process.exitCode = 1;
+      if (!useNewCli && error instanceof Error)
+        console.log(pc.red(error.message));
     }
+    console.log(
+      pc.red('❌ MCP upgrade did not complete. The CLI was not rolled back.'),
+    );
+    this.printMcpRetry();
+  }
+
+  private printMcpRetry(): void {
+    console.log(
+      pc.gray(
+        '   Retry with `ags mcp upgrade --compatible` once `ags -V` shows the expected CLI version.',
+      ),
+    );
   }
 
   private detectPackageManager(): 'npm' | 'pnpm' | 'yarn' {
@@ -273,28 +298,22 @@ export class UpgradeCommand {
     }
   }
 
-  private getInstalledVersionFromPnpm(version: string): string | null {
+  private getInstalledVersionFromPnpm(): string | null {
     try {
       const globalRoot = execSync('pnpm root -g', {
         encoding: 'utf8',
         stdio: 'pipe',
       }).trim();
-      const packageJsonPath = path.join(
-        globalRoot,
-        '.pnpm',
-        `agent-skills-standard@${version}`,
-        'node_modules',
-        'agent-skills-standard',
-        'package.json',
+      if (!path.isAbsolute(globalRoot)) return null;
+      // The public package link follows pnpm's store layout and peer suffixes.
+      const manifest: { version?: unknown } | null = JSON.parse(
+        readFileSync(
+          path.join(globalRoot, 'agent-skills-standard', 'package.json'),
+          'utf8',
+        ),
       );
-      const output = execSync(
-        `node -p "require(${JSON.stringify(packageJsonPath)}).version"`,
-        {
-          encoding: 'utf8',
-          stdio: 'pipe',
-        },
-      ).trim();
-      return output || null;
+      const version = manifest?.version;
+      return typeof version === 'string' && version ? version : null;
     } catch {
       return null;
     }
@@ -334,7 +353,7 @@ export class UpgradeCommand {
    * shim file at <pnpm-bin>/bin/ags, which is created by older pnpm versions
    * using a content-addressed hash path that is never updated on reinstall.
    */
-  private async detectAndFixStaleShim(latestVersion: string): Promise<void> {
+  private async detectAndFixStaleShim(latestVersion: string): Promise<boolean> {
     // Show resolved binary for diagnostics
     try {
       const resolvedBinary = execSync('type -a ags', {
@@ -357,7 +376,7 @@ export class UpgradeCommand {
 
       if (!existsSync(staleShimPath)) {
         this.printShimPathHint();
-        return;
+        return false;
       }
 
       const shimContent = readFileSync(staleShimPath, 'utf8');
@@ -365,7 +384,7 @@ export class UpgradeCommand {
       // If the shim already embeds the correct version tag it is not stale
       if (shimContent.includes(`agent-skills-standard@${latestVersion}`)) {
         this.printShimPathHint();
-        return;
+        return false;
       }
 
       // Confirm the replacement shim exists before offering to remove the stale one
@@ -377,7 +396,7 @@ export class UpgradeCommand {
           ),
         );
         this.printShimPathHint();
-        return;
+        return false;
       }
 
       console.log('\n' + pc.yellow(`🔍 Stale shim detected: ${staleShimPath}`));
@@ -404,13 +423,13 @@ export class UpgradeCommand {
             `   Run ${pc.bold('hash -r')} then ${pc.bold('ags -V')} to confirm the correct version.`,
           ),
         );
-      } else {
-        this.printShimPathHint();
+        return true;
       }
     } catch {
-      // Non-fatal — fall back to manual guidance
-      this.printShimPathHint();
+      // Non-fatal — fall back to manual guidance.
     }
+    this.printShimPathHint();
+    return false;
   }
 
   private printManualInstructions(

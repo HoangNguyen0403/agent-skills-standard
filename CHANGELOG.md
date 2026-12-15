@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.11.1] - 2026-12-15
+
+**Category**: CLI Tool
+
+### Changed
+- `ags upgrade` now refreshes the compatible MCP server and enabled agent configs, even when the CLI is already current. Existing project pins and user-scope approval prompts still apply. Use `--cli-only` to leave MCP untouched (#412).
+
+### Fixed
+- pnpm upgrades verify the installed package through its public global link, so valid peer-suffixed installs no longer report `vunknown` (#412).
+
 ## [cli-v2.11.0] - 2026-12-15
 
 **Category**: CLI Tool
