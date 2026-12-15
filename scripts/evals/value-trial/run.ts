@@ -157,11 +157,26 @@ export function codexResumeArgs(options: {
   ];
 }
 
+export function isolatedCodexHomePath(workDir: string): string {
+  return `${workDir}.codex-home`;
+}
+
+export async function copyCodexSessions(
+  home: string,
+  outDir: string,
+): Promise<string | null> {
+  const sessions = path.join(home, "sessions");
+  if (!(await fs.pathExists(sessions))) return null;
+  const destination = path.join(outDir, "codex-sessions");
+  await fs.copy(sessions, destination, { overwrite: true });
+  return destination;
+}
+
 export async function isolatedCodexHome(
   workDir: string,
   authSource = path.join(os.homedir(), ".codex", "auth.json"),
 ): Promise<string> {
-  const home = path.join(workDir, ".codex-home");
+  const home = isolatedCodexHomePath(workDir);
   await fs.ensureDir(home);
   const auth = authSource;
   if (await fs.pathExists(auth)) {
@@ -181,7 +196,6 @@ async function initGitBaseline(dir: string): Promise<void> {
       ".next/",
       "coverage/",
       ".ags-mcp/",
-      ".codex-home/",
       "",
     ].join("\n"),
   );
@@ -381,6 +395,7 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
   let error: string | undefined;
   let harnessError: string | undefined;
   let previousVisibleRegression = false;
+  let codexHome: string | undefined;
   const jsonlFiles: string[] = [];
   const maxCorrections = options.maxCorrections ?? MAX_ATTEMPTS - 1;
   const hiddenSource = path.join(tasksDir(), options.task.id, "hidden");
@@ -399,7 +414,7 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
       options.mcpEntry && (await fs.pathExists(localMcpEntry))
         ? localMcpEntry
         : options.mcpEntry;
-    const codexHome =
+    codexHome =
       options.isolateCodexHome === false
         ? undefined
         : await isolatedCodexHome(workDir);
@@ -530,6 +545,10 @@ export async function runOne(options: RunOneOptions): Promise<RunRecord> {
       throw caught;
     }
   } finally {
+    if (codexHome) {
+      await copyCodexSessions(codexHome, outDir).catch(() => null);
+      await fs.remove(codexHome).catch(() => undefined);
+    }
     await fs.remove(workDir).catch(() => undefined);
   }
 

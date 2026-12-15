@@ -24,7 +24,13 @@ import {
   type RunRecord,
 } from "./core";
 import { cacheDirs, canonicalProjectRoot } from "./data";
-import { codexResumeArgs, isolatedCodexHome, mcpConfigArgs } from "./run";
+import {
+  codexResumeArgs,
+  copyCodexSessions,
+  isolatedCodexHome,
+  isolatedCodexHomePath,
+  mcpConfigArgs,
+} from "./run";
 import {
   assertNoAgsFiles,
   buildSkillsrc,
@@ -635,6 +641,39 @@ test("a tiny fixture tree with AGS files fails the C0 guard", async () => {
     await assertNoAgsFiles(root);
     await fs.outputFile(path.join(root, ".skillsrc"), "agents: []\n");
     await assert.rejects(() => assertNoAgsFiles(root), /contains AGS files/);
+  } finally {
+    await fs.remove(root);
+  }
+});
+
+test("isolated CODEX_HOME sits next to, not inside, the run copy", () => {
+  const workDir = path.join("/tmp", "work", "run", "task-C1-1");
+  const home = isolatedCodexHomePath(workDir);
+  assert.equal(home, `${workDir}.codex-home`);
+  assert.ok(!home.startsWith(`${workDir}${path.sep}`));
+});
+
+test("codex sessions are copied without auth.json", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-codex-home-"));
+  const home = path.join(root, "task-C1-1.codex-home");
+  const outDir = path.join(root, "out");
+  try {
+    await fs.outputFile(
+      path.join(home, "sessions", "2026", "rollout.jsonl"),
+      '{"type":"session"}\n',
+    );
+    await fs.outputFile(path.join(home, "auth.json"), '{"token":"secret"}');
+    const copied = await copyCodexSessions(home, outDir);
+    assert.equal(copied, path.join(outDir, "codex-sessions"));
+    assert.ok(
+      await fs.pathExists(
+        path.join(outDir, "codex-sessions", "2026", "rollout.jsonl"),
+      ),
+    );
+    assert.ok(
+      !(await fs.pathExists(path.join(outDir, "codex-sessions", "auth.json"))),
+    );
+    assert.ok(!(await fs.pathExists(path.join(outDir, "auth.json"))));
   } finally {
     await fs.remove(root);
   }

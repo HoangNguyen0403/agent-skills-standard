@@ -41,6 +41,8 @@ Because the released MCP 0.10.2 already shipped package-aware routing, "current 
 
 Fixture: `evals/value-trial/fixtures/<name>/` is a complete small repo (lockfile committed, no `node_modules`) with `fixture.json` `{ "installCommand": "...", "packageManager": "pnpm" }`. Install once into a cache template; each run uses an APFS clone (`cp -c`) of the template.
 
+Lockfile note: `trial-2026-12-15` ran on fixture commit `dc6740899`'s lockfiles, before the dependency bump. Before → after: vitest 2.1.9 → 3.2.7; tinypool 1.1.1 → 2.1.2 (pnpm override); vite 5.4.21 / 6.4.6 → 6.4.6; body-parser 1.20.4 → 1.20.9 (nest-react); multer 2.0.2 → 2.5.0 (nest-react); postcss 8.4.31 → 8.5.35 (next-app); `@angular/core` 19.2.25 → 20.3.36 and the unused `@angular/common` 19.2.25 removed (angular-nest). The bump clears the critical/high advisories that failed `dependency-review`; moderate advisories remain (see PR #409).
+
 ## Run procedure (per task × cohort × repetition)
 1. Clone the prepared template for the cohort (C1/C2 templates have `ags sync` already applied at pinned versions; C0 has none). `git init` + commit so diffs are measurable.
 2. Attempt 1: `codex exec` with the task prompt in `workspace-write` sandbox, model and effort above, JSON events captured. AGS MCP is available only in C1/C2.

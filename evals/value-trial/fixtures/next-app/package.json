@@ -19,6 +19,13 @@
     "@types/react-dom": "^19.0.2",
     "jsdom": "^25.0.1",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vite": "^6.4.4",
+    "vitest": "^3.2.6"
+  },
+  "pnpm": {
+    "overrides": {
+      "tinypool": "2.1.2",
+      "postcss": "8.5.35"
+    }
   }
 }
