@@ -41,6 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [mcp-v0.11.0] - 2026-12-15
+
+**Category**: MCP Server
+
+### Added
+- feat: opt-in host-native skill reuse for Claude Code (#410)
+
+### Fixed
+- fix(mcp): canonicalize the project root before native ingress (#407)
+- fix(mcp): advertise the routing manifest schema it accepts (#405)
+
 ## [cli-v2.10.1] - 2026-12-14
 
 **Category**: CLI Tool
