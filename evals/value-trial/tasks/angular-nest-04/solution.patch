@@ -1,0 +1,46 @@
+diff --git a/apps/api/src/orders/orders.controller.ts b/apps/api/src/orders/orders.controller.ts
+index 2230ee9..40a309f 100644
+--- a/apps/api/src/orders/orders.controller.ts
++++ b/apps/api/src/orders/orders.controller.ts
+@@ -1,4 +1,12 @@
+-import { Body, Controller, Get, Param, Post } from "@nestjs/common";
++import {
++  Body,
++  Controller,
++  Delete,
++  Get,
++  NotFoundException,
++  Param,
++  Post,
++} from "@nestjs/common";
+ import type { Order } from "./order.model";
+ import { CreateOrderDto } from "./dto/create-order.dto";
+ import { OrdersService } from "./orders.service";
+@@ -21,4 +29,11 @@ export class OrdersController {
+   markPaid(@Param("id") id: string): Order {
+     return this.orders.markPaid(id);
+   }
++
++  @Delete(":id")
++  remove(@Param("id") id: string): void {
++    if (!this.orders.remove(id)) {
++      throw new NotFoundException(`Unknown order: ${id}`);
++    }
++  }
+ }
+diff --git a/apps/api/src/orders/orders.service.ts b/apps/api/src/orders/orders.service.ts
+index 5b09c8d..f4a925a 100644
+--- a/apps/api/src/orders/orders.service.ts
++++ b/apps/api/src/orders/orders.service.ts
+@@ -40,4 +40,11 @@ export class OrdersService {
+     order.status = "paid";
+     return order;
+   }
++
++  remove(id: string): boolean {
++    const index = this.orders.findIndex((order) => order.id === id);
++    if (index < 0) return false;
++    this.orders.splice(index, 1);
++    return true;
++  }
+ }

@@ -1,0 +1,14 @@
+{
+  "id": "nest-react-01",
+  "fixture": "nest-react-monorepo",
+  "title": "Order line totals and summary",
+  "prompt": "In apps/api, extend OrdersService. Add lineTotalCents(order) that returns quantity * unitPriceCents, less a 10% discount when quantity is 5 or more, rounded to the nearest whole cent. Add summary() that returns { count, totalCents } across every stored order. Keep the existing create/list/markPaid behaviour unchanged.",
+  "testCommand": "pnpm --filter @trial/api exec vitest run src/orders/acceptance.spec.ts",
+  "visibleTestCommand": "pnpm --filter @trial/api test",
+  "timeoutSec": 900,
+  "expectedSkills": [
+    "nestjs/nestjs-controllers-services",
+    "common/common-api-design"
+  ],
+  "irrelevantSkillPatterns": ["^react/", "^angular/", "^nextjs/"]
+}

@@ -1,0 +1,10 @@
+{
+  "installCommand": "pnpm install --frozen-lockfile",
+  "packageManager": "pnpm",
+  "categories": [
+    "common",
+    "typescript",
+    "nextjs",
+    "react"
+  ]
+}

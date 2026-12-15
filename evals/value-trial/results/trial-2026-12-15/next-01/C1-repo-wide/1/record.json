@@ -1,0 +1,64 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "next-01",
+  "cohort": "C1-repo-wide",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": false,
+  "attempts": 2,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": "visible regression: FAIL  app/api/orders/route.test.ts > orders route > lists known orders",
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 347891,
+      "cached": 315396,
+      "output": 2285
+    },
+    {
+      "input": 1214297,
+      "cached": 1160401,
+      "output": 4866
+    }
+  ],
+  "wallMs": 243685,
+  "usage": {
+    "input": 1214297,
+    "cached": 1160401,
+    "output": 4866
+  },
+  "estimatedUsd": 0.03885322,
+  "ags": {
+    "mcpCalls": 9,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 1,
+    "indexReads": 0,
+    "skillsOffered": [
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "common/common-session-retrospective",
+      "common/common-tdd",
+      "nextjs/nextjs-app-router",
+      "nextjs/nextjs-testing",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [
+      "common/common-debugging"
+    ],
+    "expectedOffered": [
+      "nextjs/nextjs-app-router"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T02:13:10.376Z",
+  "finishedAt": "2026-12-15T02:17:14.061Z"
+}

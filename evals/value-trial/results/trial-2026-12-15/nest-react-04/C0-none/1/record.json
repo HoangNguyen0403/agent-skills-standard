@@ -1,0 +1,43 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "nest-react-04",
+  "cohort": "C0-none",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 87805,
+      "cached": 69051,
+      "output": 1105
+    }
+  ],
+  "wallMs": 40559,
+  "usage": {
+    "input": 87805,
+    "cached": 69051,
+    "output": 1105
+  },
+  "estimatedUsd": 0.00623682,
+  "ags": {
+    "mcpCalls": 0,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "indexReads": 0,
+    "skillsOffered": [],
+    "skillsLoaded": [],
+    "expectedOffered": [],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:15:36.939Z",
+  "finishedAt": "2026-12-15T01:16:17.498Z"
+}

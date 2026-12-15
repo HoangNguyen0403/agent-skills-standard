@@ -1,0 +1,16 @@
+{
+  "installCommand": "pnpm install --frozen-lockfile",
+  "packageManager": "pnpm",
+  "categories": [
+    "common",
+    "typescript",
+    "angular",
+    "nestjs"
+  ],
+  "probeFiles": [
+    "apps/api/src/orders/orders.service.ts",
+    "apps/web/src/app/orders/orders.service.ts",
+    "apps/web/src/app/orders/order-list.component.ts"
+  ],
+  "expectRoutingDifference": true
+}

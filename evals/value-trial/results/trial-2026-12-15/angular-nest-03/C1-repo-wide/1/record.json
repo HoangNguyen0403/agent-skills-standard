@@ -1,0 +1,70 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "angular-nest-03",
+  "cohort": "C1-repo-wide",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 497841,
+      "cached": 439979,
+      "output": 2405
+    }
+  ],
+  "wallMs": 59969,
+  "usage": {
+    "input": 497841,
+    "cached": 439979,
+    "output": 2405
+  },
+  "estimatedUsd": 0.022776980000000002,
+  "ags": {
+    "mcpCalls": 5,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "indexReads": 0,
+    "skillsOffered": [
+      "angular/angular-dependency-injection",
+      "angular/angular-http-client",
+      "common/common-api-design",
+      "common/common-best-practices",
+      "common/common-error-handling",
+      "common/common-feedback-reporter",
+      "common/common-observability",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "nestjs/nestjs-api-standards",
+      "nestjs/nestjs-caching",
+      "nestjs/nestjs-controllers-services",
+      "nestjs/nestjs-file-uploads",
+      "nestjs/nestjs-real-time",
+      "nestjs/nestjs-scheduling",
+      "nestjs/nestjs-search",
+      "nestjs/nestjs-transport",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "nestjs/nestjs-controllers-services",
+      "common/common-api-design"
+    ],
+    "irrelevantOffered": [
+      "angular/angular-dependency-injection",
+      "angular/angular-http-client"
+    ],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:33:07.681Z",
+  "finishedAt": "2026-12-15T01:34:07.650Z"
+}

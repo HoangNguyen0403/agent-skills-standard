@@ -1,0 +1,64 @@
+{
+  "runId": "trial-2026-12-15",
+  "taskId": "nest-react-04",
+  "cohort": "C2-package-aware",
+  "rep": 1,
+  "model": "gpt-6-luna",
+  "tier": "fast",
+  "passAt1": true,
+  "attempts": 1,
+  "finalPass": true,
+  "visibleRegression": false,
+  "passAt1Failure": null,
+  "finalFailure": null,
+  "attemptUsages": [
+    {
+      "input": 257720,
+      "cached": 222999,
+      "output": 2202
+    }
+  ],
+  "wallMs": 83154,
+  "usage": {
+    "input": 257720,
+    "cached": 222999,
+    "output": 2202
+  },
+  "estimatedUsd": 0.01360618,
+  "ags": {
+    "mcpCalls": 5,
+    "mcpFailures": 0,
+    "mcpFailureMessages": [],
+    "skillFilesRead": 0,
+    "indexReads": 0,
+    "skillsOffered": [
+      "common/common-accessibility",
+      "common/common-best-practices",
+      "common/common-feedback-reporter",
+      "common/common-performance-engineering",
+      "common/common-security-standards",
+      "common/common-session-retrospective",
+      "common/common-tdd",
+      "react/react-component-patterns",
+      "react/react-hooks",
+      "react/react-performance",
+      "react/react-security",
+      "react/react-state-management",
+      "react/react-testing",
+      "react/react-typescript",
+      "typescript/typescript-best-practices",
+      "typescript/typescript-language",
+      "typescript/typescript-security"
+    ],
+    "skillsLoaded": [],
+    "expectedOffered": [
+      "react/react-hooks",
+      "react/react-testing"
+    ],
+    "irrelevantOffered": [],
+    "expectedLoaded": [],
+    "irrelevantLoaded": []
+  },
+  "startedAt": "2026-12-15T01:16:17.498Z",
+  "finishedAt": "2026-12-15T01:17:40.652Z"
+}

@@ -1,0 +1,32 @@
+diff --git a/app/api/orders/route.ts b/app/api/orders/route.ts
+index dae7681..4436973 100644
+--- a/app/api/orders/route.ts
++++ b/app/api/orders/route.ts
+@@ -10,8 +10,25 @@ export function resetOrdersForTests(): void {
+   sequence = 0;
+ }
+ 
+-export async function GET(): Promise<Response> {
+-  return Response.json({ orders: [...ORDERS, ...created] });
++export async function GET(
++  request: Request = new Request("http://localhost/api/orders"),
++): Promise<Response> {
++  const url = new URL(request.url);
++  const limit = Number(url.searchParams.get("limit") ?? 10);
++  const offset = Number(url.searchParams.get("offset") ?? 0);
++  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
++    return Response.json({ error: "limit must be between 1 and 50" }, { status: 400 });
++  }
++  if (!Number.isInteger(offset) || offset < 0) {
++    return Response.json({ error: "offset must be zero or greater" }, { status: 400 });
++  }
++  const all = [...ORDERS, ...created];
++  return Response.json({
++    orders: all.slice(offset, offset + limit),
++    total: all.length,
++    limit,
++    offset,
++  });
+ }
+ 
+ export async function POST(request: Request): Promise<Response> {

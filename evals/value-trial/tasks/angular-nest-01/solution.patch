@@ -1,0 +1,15 @@
+diff --git a/apps/web/src/app/orders/orders.service.ts b/apps/web/src/app/orders/orders.service.ts
+index 6a50253..b68e365 100644
+--- a/apps/web/src/app/orders/orders.service.ts
++++ b/apps/web/src/app/orders/orders.service.ts
+@@ -21,4 +21,10 @@ export class OrdersService {
+       this.loading.set(false);
+     }
+   }
++
++  async refresh(): Promise<void> {
++    await this.load();
++    if (this.error() === null) return;
++    await this.load();
++  }
+ }
