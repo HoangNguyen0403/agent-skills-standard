@@ -41,6 +41,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.11.0] - 2026-12-15
+
+**Category**: CLI Tool
+
+### Added
+- feat: opt-in host-native skill reuse for Claude Code (#410). With `.skillsrc` `mcp.context_reuse: native`, `ags sync` also writes byte-identical flat copies of the Claude skills at `.claude/skills/<category>-<skill>/`, so Claude Code can load them natively. Ownership is recorded in a new `nativeMirrors` lock field that older CLIs still read. With `--enforce`, the pre-edit hook blocks an edit until each applicable native-skill pointer has been invoked.
+
+### Fixed
+- fix(mcp): advertise the routing manifest schema it accepts (#405)
+
+### Changed
+- MCP configs written by `ags sync` now pin `agent-skills-standard-mcp@0.11.0`.
+- Release tooling stamps generated hooks with `<version>+<template revision>`.
+
 ## [mcp-v0.11.0] - 2026-12-15
 
 **Category**: MCP Server
