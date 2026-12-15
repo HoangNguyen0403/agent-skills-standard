@@ -37,6 +37,18 @@ describe("parseLookupResult", () => {
     expect(result.noMatch).toBe(false);
   });
 
+  it("counts a native-skill delivery pointer as reused", () => {
+    const text =
+      "<!-- skill: typescript/typescript-language | matched: file:**/*.ts; delivery: native-skill typescript-typescript-language -->\nNative skill: invoke the Skill tool with `typescript-typescript-language` now.";
+    const result = parseLookupResult("load_skills_for_files", text);
+
+    expect(result.bodies).toEqual([
+      { id: "typescript/typescript-language", reused: true },
+    ]);
+    expect(result.workflowBodies).toBe(0);
+    expect(result.noMatch).toBe(false);
+  });
+
   it("identifies reused skill markers when matched text contains 'already loaded'", () => {
     const text =
       "<!-- skill: flutter/flutter-base | matched: already loaded this session -->\n# Flutter";

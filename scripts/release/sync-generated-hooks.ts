@@ -17,37 +17,60 @@ export interface HookSyncResult {
   unchanged: string[];
 }
 
+/** Canonical template plus the revision that must survive a version bump. */
+export interface CanonicalHookTemplate {
+  template: string;
+  revision: string;
+}
+
 const HOOK_VERSION_MARKER_RE = /^\/\/ ags-hook-version: \S+$/m;
 
 /**
- * Loads the embedded hook template from the CLI source.
+ * Loads the embedded hook template and its template revision from the CLI
+ * source.
  *
  * Imported lazily because the template's version marker is bound to
  * cli/package.json at module load, and release preparation bumps that file
- * first.
+ * first. The revision is static, so it survives module caching when the
+ * version does not.
  */
-export async function loadCanonicalHookTemplate(): Promise<string> {
+export async function loadCanonicalHookTemplate(): Promise<CanonicalHookTemplate> {
   const mod = await import("../../cli/src/services/HookService");
-  return mod.UNIVERSAL_SKILL_LOADER_JS;
+  return {
+    template: mod.UNIVERSAL_SKILL_LOADER_JS,
+    revision: mod.HOOK_TEMPLATE_REVISION,
+  };
 }
 
 /**
  * Renders the canonical template for the version being prepared.
  *
  * The script body is taken verbatim from the single embedded template; only
- * the declared version marker is release input. A template without that
- * marker is rejected rather than written, so a stale or partial template
- * cannot silently produce an unversioned hook.
+ * the declared version marker is release input. The marker is
+ * `<version>+<revision>` exactly as HookService renders it, because installed
+ * scripts are refreshed only on an exact marker mismatch — dropping the
+ * revision would make the next `ags sync` see the shipped hook as newer than
+ * the template and never refresh it. A template without that marker, or a
+ * missing revision, is rejected rather than written.
  */
-export function renderHookTemplate(template: string, version: string): string {
+export function renderHookTemplate(
+  template: string,
+  version: string,
+  revision: string,
+): string {
   if (!HOOK_VERSION_MARKER_RE.test(template)) {
     throw new Error(
       "Canonical hook template is missing its ags-hook-version marker; refusing to write a versionless hook.",
     );
   }
+  if (typeof revision !== "string" || revision.length === 0) {
+    throw new Error(
+      "Canonical hook template revision is missing; refusing to write a hook whose marker cannot refresh existing installs.",
+    );
+  }
   return template.replace(
     HOOK_VERSION_MARKER_RE,
-    `// ags-hook-version: ${version}`,
+    `// ags-hook-version: ${version}+${revision}`,
   );
 }
 
@@ -60,9 +83,18 @@ export async function syncGeneratedHooks(opts: {
   rootDir: string;
   version: string;
   template?: string;
+  revision?: string;
 }): Promise<HookSyncResult> {
-  const template = opts.template ?? (await loadCanonicalHookTemplate());
-  const rendered = renderHookTemplate(template, opts.version);
+  let template = opts.template;
+  let revision = opts.revision;
+  if (template === undefined || revision === undefined) {
+    // Importing HookService loads cli/package.json, so only do it when the
+    // caller did not inject the rendered inputs.
+    const canonical = await loadCanonicalHookTemplate();
+    template ??= canonical.template;
+    revision ??= canonical.revision;
+  }
+  const rendered = renderHookTemplate(template, opts.version, revision);
   const result: HookSyncResult = { written: [], unchanged: [] };
 
   for (const relPath of GENERATED_HOOK_PATHS) {

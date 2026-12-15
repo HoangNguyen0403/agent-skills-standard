@@ -39,6 +39,18 @@ export type McpScope = 'project' | 'user' | 'snippets-only' | 'disabled';
 export type McpVia = 'auto' | 'npx' | 'global';
 
 /**
+ * How skill bodies reach the agent on hosts with native skill loading:
+ *   - `off`    — default. MCP tools always return the full skill body.
+ *   - `native` — Claude Code only. MCP `load_skills_for_files` /
+ *                `load_skills_for_keywords` return a short pointer instead of
+ *                the body, and `ags sync` also installs a flat native copy at
+ *                `.claude/skills/<category>-<skill>/` so the host can load the
+ *                same bytes as a host-managed skill and decide when to resend
+ *                them. Any other value is treated as `off`.
+ */
+export type ContextReuse = 'off' | 'native';
+
+/**
  * Optional MCP integration block for `.skillsrc`. The CLI never edits runtime
  * configs without explicit user consent recorded here.
  */
@@ -58,6 +70,13 @@ export interface McpConfig {
   via?: McpVia;
   /** Whether to additionally generate snippet files during MCP install. Default: false. */
   snippets?: boolean;
+  /**
+   * Native context reuse. Default: `off`. `native` asks the MCP to return
+   * pointers instead of bodies for Claude Code and makes `ags sync` write the
+   * flat native mirror under `.claude/skills/`. Invalid or unknown values are
+   * treated as `off`.
+   */
+  context_reuse?: ContextReuse;
 }
 
 /**

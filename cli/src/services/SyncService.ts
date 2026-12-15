@@ -31,6 +31,7 @@ import type { GithubRequestError } from './GithubService';
 import { IndexGeneratorServiceImpl } from './IndexGeneratorServiceImpl';
 import {
   isFlatSkillLayout,
+  nativeMirrorsEnabled,
   SkillAssemblyError,
   SkillSyncService,
 } from './SkillSyncService';
@@ -575,6 +576,7 @@ export class SyncService {
       this.ownership = new OwnershipWriter({
         rootDir: process.cwd(),
         previous: lock?.entries ?? {},
+        previousMirrors: lock?.nativeMirrors ?? {},
         dryRun: this.dryRun,
         force: new Set(
           opts.force.map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
@@ -582,6 +584,12 @@ export class SyncService {
         adoptUnknown: migratedFromV1,
         overrides: config.custom_overrides ?? [],
         backups: new BackupService(),
+        onMirrorConflict: (rel) =>
+          console.log(
+            pc.yellow(
+              `    ⚠️  Not adopting non-matching native mirror (not AGS-owned): ${rel}`,
+            ),
+          ),
       });
       this.writer = this.ownership;
     } catch (error) {
@@ -671,6 +679,10 @@ export class SyncService {
         (Array.isArray(config.workflows) && config.workflows.length === 0));
     const pruneEnabled = config.prune !== false;
     const scope = this.installScope;
+    // Native mirrors are a skill-install side effect: they follow the same
+    // ownership/prune lifecycle as the nested package they duplicate, but
+    // their records live in the additive `nativeMirrors` namespace.
+    const mirrorsEnabled = nativeMirrorsEnabled(config, resolvedAgents);
     const shadowSkillIds = Object.fromEntries(
       [...configured].map((category) => [
         category,
@@ -718,48 +730,59 @@ export class SyncService {
     // stale output. Detect before finalize so the prune loop can remove only
     // entries the lock proves owned and unedited.
     await this.collectStaleFlatIndexes(resolvedAgents, configured);
-    const { plan, entries } = await this.ownership.finalize((_rel, e) => {
-      if (!pruneEnabled) return false;
-      // In a skill-only apply, workflow/specialist installations belong to
-      // another lifecycle entirely — including those of agents that are no
-      // longer in the target set.
-      if (
-        scope === 'skills' &&
-        (e.owner === 'workflow' || e.owner === 'specialist')
-      ) {
-        return false;
-      }
-      // The shared canonical body is not owned by a provider; handle it
-      // before the per-agent gate so it is never treated as an unknown agent.
-      if (e.owner === 'workflow' && e.agent === SHARED_WORKFLOW_AGENT) {
-        return workflowsOk;
-      }
-      if (!agents.has(e.agent)) return true;
-      switch (e.owner) {
-        case 'skill': {
-          const cat = categoryOf(e.source);
-          return !configured.has(cat) || completed.has(cat);
+    const { plan, entries, nativeMirrors } = await this.ownership.finalize(
+      (_rel, e) => {
+        if (!pruneEnabled) return false;
+        // In a skill-only apply, workflow/specialist installations belong to
+        // another lifecycle entirely — including those of agents that are no
+        // longer in the target set.
+        if (
+          scope === 'skills' &&
+          (e.owner === 'workflow' || e.owner === 'specialist')
+        ) {
+          return false;
         }
-        case 'index': {
-          // A flat-layout agent has no category folders, so an index under
-          // `.kiro/skills/<category>/` is stale output from an older version.
-          if (this.pruneUnsupportedIndices.has(_rel)) return true;
-          const cat = categoryOf(e.source);
-          if (run.refreshIndices && configured.has(cat)) {
-            // A completed category with no desired skill has no index
-            // content; keeping the old file would advertise pruned skills.
-            return completed.has(cat) && !withDesiredSkills.has(cat);
-          }
-          return !configured.has(cat) || completed.has(cat);
-        }
-        case 'workflow':
+        // The shared canonical body is not owned by a provider; handle it
+        // before the per-agent gate so it is never treated as an unknown agent.
+        if (e.owner === 'workflow' && e.agent === SHARED_WORKFLOW_AGENT) {
           return workflowsOk;
-        case 'specialist':
-          return run.specialistsOk;
-        case 'bridge':
-          return !run.refreshIndices;
-      }
-    }, refreshIndices);
+        }
+        if (!agents.has(e.agent)) return true;
+        switch (e.owner) {
+          case 'skill': {
+            const cat = categoryOf(e.source);
+            return !configured.has(cat) || completed.has(cat);
+          }
+          case 'index': {
+            // A flat-layout agent has no category folders, so an index under
+            // `.kiro/skills/<category>/` is stale output from an older version.
+            if (this.pruneUnsupportedIndices.has(_rel)) return true;
+            const cat = categoryOf(e.source);
+            if (run.refreshIndices && configured.has(cat)) {
+              // A completed category with no desired skill has no index
+              // content; keeping the old file would advertise pruned skills.
+              return completed.has(cat) && !withDesiredSkills.has(cat);
+            }
+            return !configured.has(cat) || completed.has(cat);
+          }
+          case 'workflow':
+            return workflowsOk;
+          case 'specialist':
+            return run.specialistsOk;
+          case 'bridge':
+            return !run.refreshIndices;
+        }
+      },
+      refreshIndices,
+      (_rel, record) => {
+        if (!pruneEnabled) return false;
+        // Mirrors of a skill whose category is gone or completed without it
+        // are stale duplicates; turning the opt-in off prunes all of them.
+        if (!mirrorsEnabled) return true;
+        const cat = categoryOf(record.source);
+        return !configured.has(cat) || completed.has(cat);
+      },
+    );
     if (!this.dryRun) {
       // Publish the lock last; the workflow catalog is derived from the actual
       // post-reconciliation bytes, never from the intended download only.
@@ -782,6 +805,9 @@ export class SyncService {
         entries,
       );
       if (attribution) lock.attributionCatalog = attribution;
+      if (Object.keys(nativeMirrors).length > 0) {
+        lock.nativeMirrors = nativeMirrors;
+      }
       await this.lockfileService.write(process.cwd(), lock);
       // Only an install that holds the routing lock may publish or withdraw a
       // shadow manifest; unlocked writers leave routing state untouched.
@@ -1226,6 +1252,10 @@ export class SyncService {
       config,
       agents,
       this.writer,
+      process.cwd(),
+      // A flat mirror dir owned by another skill must not be silently
+      // re-owned just because the selection changed between runs.
+      this.previousLock?.nativeMirrors ?? {},
     );
   }
 
@@ -2112,18 +2142,20 @@ export class SyncService {
         result: { ok: false, mismatches: [], missing: [] },
       };
     }
-    const entries = agent
-      ? Object.values(lock.entries).filter((e) => e.agent === agent)
-      : Object.values(lock.entries);
-    const result = await this.lockfileService.verifyEntries(
+    const verified = await this.lockfileService.verifyInstallation(
       process.cwd(),
       lock.entries,
+      lock.nativeMirrors,
       agent,
     );
     return {
       found: true,
-      checked: entries.length,
-      result,
+      checked: verified.checked,
+      result: {
+        ok: verified.ok,
+        mismatches: verified.mismatches,
+        missing: verified.missing,
+      },
     };
   }
 

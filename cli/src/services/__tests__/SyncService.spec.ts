@@ -111,6 +111,7 @@ type SyncServicePrivates = {
     readDisclosed: ReturnType<typeof vi.fn>;
     writeDisclosed: ReturnType<typeof vi.fn>;
     verifyEntries: ReturnType<typeof vi.fn>;
+    verifyInstallation: ReturnType<typeof vi.fn>;
   };
   configService: {
     reconcileDependencies: ReturnType<typeof vi.fn>;
@@ -261,6 +262,8 @@ describe('SyncService', () => {
         config,
         [Agent.Cursor],
         expect.anything(),
+        process.cwd(),
+        {},
       );
     });
   });
@@ -280,7 +283,7 @@ describe('SyncService', () => {
       expect(result.result.ok).toBe(false);
     });
 
-    it('verifies entries across all agents when no agent is specified', async () => {
+    it('verifies entries and native mirrors across all agents when no agent is specified', async () => {
       const config = makeConfig({ agents: [Agent.Claude, Agent.Cursor] });
       const p = privatesOf(syncService);
       const entries = {
@@ -307,24 +310,26 @@ describe('SyncService', () => {
         },
         migratedFromV1: false,
       });
-      vi.mocked(p.lockfileService.verifyEntries).mockResolvedValue({
+      vi.mocked(p.lockfileService.verifyInstallation).mockResolvedValue({
         ok: true,
         mismatches: [],
         missing: [],
+        checked: 2,
       });
 
       const result = await syncService.verifyInstall(config);
 
       expect(result.found).toBe(true);
       expect(result.checked).toBe(2);
-      expect(p.lockfileService.verifyEntries).toHaveBeenCalledWith(
+      expect(p.lockfileService.verifyInstallation).toHaveBeenCalledWith(
         process.cwd(),
         entries,
+        undefined,
         undefined,
       );
     });
 
-    it('filters checked count and passes agent to verifyEntries when agent is specified', async () => {
+    it('passes the agent and reports the filtered checked count', async () => {
       const config = makeConfig({ agents: [Agent.Claude, Agent.Cursor] });
       const p = privatesOf(syncService);
       const entries = {
@@ -351,19 +356,21 @@ describe('SyncService', () => {
         },
         migratedFromV1: false,
       });
-      vi.mocked(p.lockfileService.verifyEntries).mockResolvedValue({
+      vi.mocked(p.lockfileService.verifyInstallation).mockResolvedValue({
         ok: true,
         mismatches: [],
         missing: [],
+        checked: 1,
       });
 
       const result = await syncService.verifyInstall(config, Agent.Cursor);
 
       expect(result.found).toBe(true);
       expect(result.checked).toBe(1);
-      expect(p.lockfileService.verifyEntries).toHaveBeenCalledWith(
+      expect(p.lockfileService.verifyInstallation).toHaveBeenCalledWith(
         process.cwd(),
         entries,
+        undefined,
         Agent.Cursor,
       );
     });
@@ -889,6 +896,8 @@ describe('SyncService', () => {
         config,
         [],
         expect.anything(),
+        process.cwd(),
+        {},
       );
     });
 
@@ -907,6 +916,8 @@ describe('SyncService', () => {
         config,
         [Agent.Claude],
         expect.anything(),
+        process.cwd(),
+        {},
       );
     });
 

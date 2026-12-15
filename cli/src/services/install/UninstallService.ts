@@ -7,6 +7,7 @@ import {
   LOCKFILE_NAME,
   LockfileService,
   ManifestEntry,
+  NativeMirrorRecord,
   sha256,
   type SkillsLockFile,
   type WorkflowCatalog,
@@ -165,6 +166,20 @@ export class UninstallService {
       (a) => !selection.agents?.includes(a),
     );
 
+    const classify = async (rel: string, expectedSha: string) => {
+      const absPath = path.join(rootDir, rel);
+      if (!(await fs.pathExists(absPath))) {
+        missing.push(rel);
+        return;
+      }
+      const content = await fs.readFile(absPath);
+      if (sha256(content) === expectedSha) {
+        remove.push(rel);
+      } else {
+        keepEdited.push(rel);
+      }
+    };
+
     for (const [rel, entry] of Object.entries(lock.entries)) {
       let candidate = false;
 
@@ -211,18 +226,24 @@ export class UninstallService {
         }
       }
 
-      const absPath = path.join(rootDir, rel);
-      if (!(await fs.pathExists(absPath))) {
-        missing.push(rel);
-        continue;
-      }
+      await classify(rel, entry.sha256);
+    }
 
-      const content = await fs.readFile(absPath);
-      if (sha256(content) === entry.sha256) {
-        remove.push(rel);
-      } else {
-        keepEdited.push(rel);
-      }
+    // Native mirrors are a separate additive namespace; they follow the same
+    // agent/category selection as the skill package they duplicate.
+    for (const [rel, record] of Object.entries(lock.nativeMirrors ?? {})) {
+      const candidate = hasAll
+        ? true
+        : hasAgents && !hasCategories
+          ? selection.agents!.includes(record.agent as Agent)
+          : hasCategories && !hasAgents
+            ? selection.categories!.includes(categoryOf(record.source))
+            : hasAgents && hasCategories
+              ? selection.agents!.includes(record.agent as Agent) &&
+                selection.categories!.includes(categoryOf(record.source))
+              : false;
+      if (!candidate) continue;
+      await classify(rel, record.sha256);
     }
 
     // Partial agent removal: the shared canonical body survives while any
@@ -361,6 +382,17 @@ export class UninstallService {
           }
         }
         lock.entries = newEntries;
+        if (lock.nativeMirrors) {
+          const remainingMirrors: Record<string, NativeMirrorRecord> = {};
+          for (const [k, v] of Object.entries(lock.nativeMirrors)) {
+            if (!dropSet.has(k)) remainingMirrors[k] = v;
+          }
+          if (Object.keys(remainingMirrors).length > 0) {
+            lock.nativeMirrors = remainingMirrors;
+          } else {
+            delete lock.nativeMirrors;
+          }
+        }
         if (lock.workflowCatalog) {
           const removedAgents = new Set(plan.removedAgents ?? []);
           const workflows: WorkflowCatalog['workflows'] = {};

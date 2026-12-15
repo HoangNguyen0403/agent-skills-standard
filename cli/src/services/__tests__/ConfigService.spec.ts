@@ -83,6 +83,67 @@ describe('ConfigService', () => {
       expect(config?.specialists_ref).toBe('specialists-v2.0.0');
     });
 
+    it('reads mcp.context_reuse: native as native', async () => {
+      vi.mocked(fs.pathExists).mockImplementation(() => Promise.resolve(true));
+      vi.mocked(fs.readFile).mockImplementation(() =>
+        Promise.resolve('mockYaml' as unknown as Buffer),
+      );
+      vi.mocked(yaml.load).mockReturnValue({
+        registry: 'https://example.com',
+        agents: [Agent.Claude],
+        skills: {},
+        mcp: {
+          enabled: true,
+          scope: 'project',
+          prompted: true,
+          context_reuse: 'native',
+        },
+      });
+
+      const config = await configService.loadConfig(mockCwd);
+
+      expect(config?.mcp?.context_reuse).toBe('native');
+    });
+
+    it('treats an unknown mcp.context_reuse value as off', async () => {
+      vi.mocked(fs.pathExists).mockImplementation(() => Promise.resolve(true));
+      vi.mocked(fs.readFile).mockImplementation(() =>
+        Promise.resolve('mockYaml' as unknown as Buffer),
+      );
+      vi.mocked(yaml.load).mockReturnValue({
+        registry: 'https://example.com',
+        agents: [Agent.Claude],
+        skills: {},
+        mcp: {
+          enabled: true,
+          scope: 'project',
+          prompted: true,
+          context_reuse: 'sometimes',
+        },
+      });
+
+      const config = await configService.loadConfig(mockCwd);
+
+      expect(config?.mcp?.context_reuse).toBe('off');
+    });
+
+    it('leaves mcp.context_reuse absent when the key is not configured', async () => {
+      vi.mocked(fs.pathExists).mockImplementation(() => Promise.resolve(true));
+      vi.mocked(fs.readFile).mockImplementation(() =>
+        Promise.resolve('mockYaml' as unknown as Buffer),
+      );
+      vi.mocked(yaml.load).mockReturnValue({
+        registry: 'https://example.com',
+        agents: [Agent.Claude],
+        skills: {},
+        mcp: { enabled: true, scope: 'project', prompted: true },
+      });
+
+      const config = await configService.loadConfig(mockCwd);
+
+      expect(config?.mcp).not.toHaveProperty('context_reuse');
+    });
+
     it('should retain an explicit skills_mode from configuration', async () => {
       vi.mocked(fs.pathExists).mockImplementation(() => Promise.resolve(true));
       vi.mocked(fs.readFile).mockImplementation(() =>

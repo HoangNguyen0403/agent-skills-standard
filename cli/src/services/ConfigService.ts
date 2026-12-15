@@ -21,6 +21,19 @@ import { defaultCategorySelection } from './CategoryDefaults';
 
 const McpScopeSchema = z.enum(['project', 'user', 'snippets-only', 'disabled']);
 
+/**
+ * Tolerant by contract: anything that is not exactly `native` (or `off`)
+ * resolves to `off`, so an unknown value never enables the MCP pointer mode.
+ * An absent key stays absent and is read as the `off` default.
+ */
+const ContextReuseSchema = z.preprocess(
+  (value) =>
+    value === undefined || value === 'off' || value === 'native'
+      ? value
+      : 'off',
+  z.enum(['off', 'native']).optional(),
+);
+
 const McpConfigSchema = z.object({
   enabled: z.boolean(),
   scope: McpScopeSchema,
@@ -28,6 +41,7 @@ const McpConfigSchema = z.object({
   version: z.string().optional(),
   via: z.enum(['auto', 'npx', 'global']).optional(),
   snippets: z.boolean().optional(),
+  context_reuse: ContextReuseSchema,
 });
 
 const SkillConfigSchema = z.object({
@@ -98,6 +112,7 @@ const MCP_FIELD_KEYS = [
   'version',
   'via',
   'snippets',
+  'context_reuse',
 ] as const;
 
 const DEFAULT_SDLC_SUPPORT_CATEGORIES = ['quality-engineering'] as const;
