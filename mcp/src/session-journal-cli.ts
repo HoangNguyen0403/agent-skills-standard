@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { collectSessionJournal } from "./services/SessionJournal";
+import {
+  compareSessionCohorts,
+  formatCohortComparisonMarkdown,
+} from "./services/SessionCohortComparison";
 
 export async function runSessionJournalCli(
   args: string[] = process.argv.slice(2),
 ): Promise<string> {
-  let values: { manifest?: string; json: boolean };
+  let values: { manifest?: string; compare?: string; json: boolean };
   try {
     ({ values } = parseArgs({
       args,
       options: {
         manifest: { type: "string" },
+        compare: { type: "string" },
         json: { type: "boolean", default: false },
       },
       allowPositionals: false,
@@ -18,11 +23,24 @@ export async function runSessionJournalCli(
     }));
   } catch {
     throw new Error(
-      "Usage: ags-mcp-session-report --manifest <manifest.json> [--json].",
+      "Usage: ags-mcp-session-report (--manifest <manifest.json> | --compare <cohort.json>) [--json].",
     );
   }
-  if (!values.manifest)
+  if (values.manifest !== undefined && values.compare !== undefined) {
+    throw new Error("--manifest and --compare are mutually exclusive.");
+  }
+  if (values.compare !== undefined) {
+    if (values.compare.trim().length === 0) {
+      throw new Error("--compare requires a non-empty path.");
+    }
+    const comparison = await compareSessionCohorts(values.compare);
+    if (values.json) return JSON.stringify(comparison, null, 2);
+    return formatCohortComparisonMarkdown(comparison);
+  }
+  if (values.manifest === undefined)
     throw new Error("--manifest <explicit-manifest.json> is required.");
+  if (values.manifest.trim().length === 0)
+    throw new Error("--manifest requires a non-empty path.");
   const report = await collectSessionJournal(values.manifest);
   if (values.json) return JSON.stringify(report, null, 2);
   const lines = [

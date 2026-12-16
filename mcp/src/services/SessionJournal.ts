@@ -1,5 +1,12 @@
-import { createReadStream } from "node:fs";
-import { realpath, readFile } from "node:fs/promises";
+import { constants, createReadStream, type Stats } from "node:fs";
+import {
+  realpath,
+  readFile,
+  stat,
+  open,
+  type FileHandle,
+} from "node:fs/promises";
+import { createHash, type Hash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 
@@ -118,6 +125,11 @@ interface Aggregate extends SessionUsageGroup {
 
 const MAX_LINE_CHARS = 1_000_000;
 const MAX_TRACKED_IDENTITIES = 10_000;
+const READ_CHUNK_BYTES = 64 * 1024;
+const STRICT_OPEN_FLAGS: number =
+  constants.O_RDONLY |
+  (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0) |
+  (typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0);
 const PHASES: readonly SessionPhase[] = [
   "planning",
   "repair",
@@ -153,6 +165,100 @@ function readLabel(value: unknown, field: string): string | null {
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export interface FileIdentity {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  birthtimeMs: number;
+}
+
+export function fileIdentity(info: Stats): FileIdentity {
+  return {
+    dev: info.dev,
+    ino: info.ino,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+    birthtimeMs: info.birthtimeMs,
+  };
+}
+
+export function sameFileIdentity(a: FileIdentity, b: FileIdentity): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.birthtimeMs === b.birthtimeMs
+  );
+}
+
+/**
+ * Reads a bounded regular file through one descriptor opened with no-follow and
+ * non-blocking flags, so the byte cap covers the bytes actually read and a
+ * replaced, truncated, or appended file cannot be billed as its preflight
+ * snapshot.
+ */
+export async function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number,
+): Promise<string> {
+  let handle: FileHandle | null = null;
+  try {
+    try {
+      handle = await open(filePath, STRICT_OPEN_FLAGS);
+    } catch {
+      throw new Error("Cohort input must be a regular file.");
+    }
+    const before = await handle.stat();
+    if (!before.isFile())
+      throw new Error("Cohort input must be a regular file.");
+    if (before.size > maxBytes)
+      throw new Error("Cohort input exceeds its byte budget.");
+    const chunks: Buffer[] = [];
+    const buffer = Buffer.allocUnsafe(
+      Math.min(READ_CHUNK_BYTES, Math.max(before.size, 1)),
+    );
+    let total = 0;
+    while (total < before.size) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        Math.min(buffer.length, before.size - total),
+        total,
+      );
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes)
+        throw new Error("Cohort input exceeds its byte budget.");
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    const after = await handle.stat();
+    if (
+      total !== before.size ||
+      !sameFileIdentity(fileIdentity(before), fileIdentity(after))
+    )
+      throw new Error("Cohort input changed while being read.");
+    return Buffer.concat(chunks, total).toString("utf8");
+  } finally {
+    if (handle) await handle.close();
+  }
+}
+
+export interface JournalIngestBudget {
+  bytes: number;
+  rows: number;
+  groups: number;
+}
+
+export interface CollectJournalOptions {
+  strict?: boolean;
+  budget?: JournalIngestBudget;
 }
 
 export async function* boundedLines(
@@ -557,6 +663,7 @@ function addUsage(
     nativeModelRole?: string | null;
     countMessage?: boolean;
   } = {},
+  budget?: JournalIngestBudget,
 ): void {
   const role = session.role;
   const usageKind = options.usageKind ?? "conversation";
@@ -580,6 +687,13 @@ function addUsage(
   );
   let group = groups.get(key);
   if (!group) {
+    if (budget) {
+      budget.groups -= 1;
+      if (budget.groups < 0)
+        throw new Error(
+          "Cohort exceeds the maximum allowed usage group budget.",
+        );
+    }
     group = {
       role,
       usageKind,
@@ -819,27 +933,127 @@ function redactActorLabels(
   };
 }
 
-export async function collectSessionJournal(
+const MAX_MANIFEST_BYTES = 1_048_576;
+
+export interface PreparedSessionManifest {
+  manifestRealPath: string;
+  manifest: SessionManifest;
+  workspaceRealPath: string;
+  sessionRealPaths: string[];
+  startMs: number;
+  endMs: number;
+  /** Set by the comparison route; legacy `--manifest` keeps its old policy. */
+  strict: boolean;
+  /** Preflight file snapshots, present only for strict comparison ingestion. */
+  sessionIdentities: FileIdentity[] | null;
+}
+
+export async function prepareSessionManifest(
   manifestPath: string,
-): Promise<SessionJournalReport> {
+  options: { strict?: boolean } = {},
+): Promise<PreparedSessionManifest> {
+  const strict = options.strict === true;
   const manifestRealPath = await realpath(manifestPath).catch(() => null);
   if (!manifestRealPath)
     throw new Error("Session manifest could not be opened.");
   let raw: unknown;
-  try {
-    raw = JSON.parse(await readFile(manifestRealPath, "utf8"));
-  } catch {
-    throw new Error("Session manifest is not valid JSON.");
+  if (strict) {
+    const text = await readBoundedRegularFile(
+      manifestRealPath,
+      MAX_MANIFEST_BYTES,
+    );
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error("Session manifest is not valid JSON.");
+    }
+  } else {
+    const info = await stat(manifestRealPath).catch(() => null);
+    if (!info || !info.isFile())
+      throw new Error("Session manifest must be a regular file.");
+    try {
+      raw = JSON.parse(await readFile(manifestRealPath, "utf8"));
+    } catch {
+      throw new Error("Session manifest is not valid JSON.");
+    }
   }
   const manifest = readManifest(raw);
-  const workspace = await realpath(manifest.workspace).catch(() => null);
-  if (!workspace) throw new Error("Manifest workspace does not exist.");
+  const workspaceRealPath = await realpath(manifest.workspace).catch(
+    () => null,
+  );
+  if (!workspaceRealPath) throw new Error("Manifest workspace does not exist.");
   const manifestDir = path.dirname(manifestRealPath);
-  const paths = manifest.sessions.map((session) =>
+  const resolvedPaths = manifest.sessions.map((session) =>
     path.resolve(manifestDir, session.path),
   );
-  if (new Set(paths).size !== paths.length)
+  if (new Set(resolvedPaths).size !== resolvedPaths.length)
     throw new Error("Duplicate session paths are not allowed.");
+  const sessionRealPaths: string[] = [];
+  for (const file of resolvedPaths) {
+    const actualPath = await realpath(file).catch(() => null);
+    if (!actualPath)
+      throw new Error("A manifest-selected file could not be opened.");
+    sessionRealPaths.push(actualPath);
+  }
+  let sessionIdentities: FileIdentity[] | null = null;
+  if (strict) {
+    sessionIdentities = [];
+    for (const actualPath of sessionRealPaths) {
+      const info = await stat(actualPath).catch(() => null);
+      if (!info || !info.isFile())
+        throw new Error("A manifest-selected file must be a regular file.");
+      sessionIdentities.push(fileIdentity(info));
+    }
+  }
+  return {
+    manifestRealPath,
+    manifest,
+    workspaceRealPath,
+    sessionRealPaths,
+    startMs: Date.parse(manifest.startedAt),
+    endMs: Date.parse(manifest.completedAt),
+    strict,
+    sessionIdentities,
+  };
+}
+
+async function* hashingChunks(
+  source: AsyncIterable<Buffer>,
+  hash: Hash,
+  charge: (length: number) => void,
+): AsyncGenerator<Buffer> {
+  for await (const chunk of source) {
+    charge(chunk.length);
+    hash.update(chunk);
+    yield chunk;
+  }
+}
+
+export interface JournalSnapshot {
+  /** Private canonical path of the verified journal file. */
+  realPath: string;
+  /** Native provider format and identity observed from this exact stream. */
+  format: SessionFormat;
+  sessionId: string;
+  /** SHA-256 of the complete verified bytes billed from this descriptor. */
+  digest: string;
+}
+
+export interface CollectedSessionJournal {
+  report: SessionJournalReport;
+  observedSessionIds: string[];
+  /** One verified record per journal; empty outside strict comparison ingest. */
+  journalSnapshots: JournalSnapshot[];
+}
+
+export async function collectPreparedSessionJournal(
+  prepared: PreparedSessionManifest,
+  options: CollectJournalOptions = {},
+): Promise<CollectedSessionJournal> {
+  const { manifest, workspaceRealPath: workspace, sessionRealPaths } = prepared;
+  const budget = options.budget;
+  const journalSnapshots: JournalSnapshot[] = [];
+  const strict = prepared.strict || options.strict === true;
   const selectedIds = new Set<string>();
   const nativeIdentities = new Set<string>();
 
@@ -864,12 +1078,58 @@ export async function collectSessionJournal(
     sessionIndex += 1
   ) {
     const session = manifest.sessions[sessionIndex];
-    const file = paths[sessionIndex];
-    const actualPath = await realpath(file).catch(() => null);
-    if (!actualPath)
-      throw new Error("A manifest-selected file could not be opened.");
+    const actualPath = sessionRealPaths[sessionIndex];
     let sessionId: string | null = null;
-    const stream = createReadStream(actualPath);
+    let handle: FileHandle | null = null;
+    let before: Stats | null = null;
+    let hash: Hash | null = null;
+    let bytesRead = 0;
+    let stream: AsyncIterable<Buffer>;
+    let destroyStream: (() => void) | null;
+    if (strict) {
+      try {
+        try {
+          handle = await open(actualPath, STRICT_OPEN_FLAGS);
+        } catch {
+          throw new Error("A manifest-selected journal could not be opened.");
+        }
+        before = await handle.stat();
+        if (!before.isFile())
+          throw new Error(
+            "A manifest-selected journal must be a regular file.",
+          );
+        const expected = prepared.sessionIdentities?.[sessionIndex];
+        if (!expected || !sameFileIdentity(expected, fileIdentity(before)))
+          throw new Error(
+            "A manifest-selected journal changed after preflight.",
+          );
+      } catch (error) {
+        await handle?.close();
+        throw error;
+      }
+      hash = createHash("sha256");
+      const digest = hash;
+      const rawStream = handle.createReadStream({
+        start: 0,
+        end: before.size > 0 ? before.size - 1 : 0,
+        autoClose: false,
+      });
+      destroyStream = () => rawStream.destroy();
+      stream = hashingChunks(rawStream, digest, (length) => {
+        bytesRead += length;
+        if (budget) {
+          budget.bytes -= length;
+          if (budget.bytes < 0)
+            throw new Error(
+              "Cohort exceeds the maximum allowed journal byte budget.",
+            );
+        }
+      });
+    } else {
+      const rawStream = createReadStream(actualPath);
+      destroyStream = () => rawStream.destroy();
+      stream = rawStream;
+    }
     let previous: Counters | null = null;
     let model = "unreported";
     let used = false;
@@ -884,6 +1144,13 @@ export async function collectSessionJournal(
     };
     try {
       for await (const { line, tooLong } of boundedLines(stream)) {
+        if (budget) {
+          budget.rows -= 1;
+          if (budget.rows < 0)
+            throw new Error(
+              "Cohort exceeds the maximum allowed journal row budget.",
+            );
+        }
         if (tooLong) {
           if (session.format === "omp") nativeProvenanceComplete = false;
           coverage.malformedLines += 1;
@@ -1005,6 +1272,8 @@ export async function collectSessionJournal(
             phaseFor(manifest, time),
             usage,
             true,
+            undefined,
+            budget,
           );
           used = true;
         } else {
@@ -1159,13 +1428,57 @@ export async function collectSessionJournal(
                   countMessage: false,
                 }
               : undefined,
+            budget,
           );
           used = true;
         }
       }
       if (sessionId === null) throw new Error("Native session file is empty.");
+      if (strict && handle && before && hash) {
+        if (bytesRead !== before.size) {
+          // Accounting may stop early on a bounded-line or identity cap.
+          // Destroy the paused stream and finish hashing the untouched bytes
+          // from the same descriptor so the digest covers the whole file.
+          destroyStream?.();
+          destroyStream = null;
+          const drain = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+          let position = bytesRead;
+          while (position < before.size) {
+            const { bytesRead: drained } = await handle.read(
+              drain,
+              0,
+              Math.min(drain.length, before.size - position),
+              position,
+            );
+            if (drained === 0) break;
+            if (budget) {
+              budget.bytes -= drained;
+              if (budget.bytes < 0)
+                throw new Error(
+                  "Cohort exceeds the maximum allowed journal byte budget.",
+                );
+            }
+            hash.update(drain.subarray(0, drained));
+            position += drained;
+          }
+          bytesRead = position;
+        }
+        const after = await handle.stat();
+        if (
+          bytesRead !== before.size ||
+          !sameFileIdentity(fileIdentity(before), fileIdentity(after))
+        )
+          throw new Error("A manifest-selected journal changed while read.");
+        journalSnapshots.push({
+          realPath: actualPath,
+          format: session.format,
+          sessionId,
+          digest: hash.digest("hex"),
+        });
+      }
     } finally {
-      stream.destroy();
+      destroyStream?.();
+      if (handle) await handle.close();
     }
     groups = redactNativeIdentities(
       groups,
@@ -1277,20 +1590,32 @@ export async function collectSessionJournal(
         (a.auxiliaryPurpose ?? "").localeCompare(b.auxiliaryPurpose ?? ""),
     );
   return {
-    window: {
-      startedAt: manifest.startedAt,
-      completedAt: manifest.completedAt,
+    observedSessionIds: [...selectedIds].sort(),
+    journalSnapshots,
+    report: {
+      window: {
+        startedAt: manifest.startedAt,
+        completedAt: manifest.completedAt,
+      },
+      coverage,
+      groups: reportGroups,
+      limitations: [
+        "Only explicitly listed session files, expected identities, roles, workspace, and time bounds were read; other host activity is not measured.",
+        "Caller-supplied inventory is a scope declaration, not proof of complete host activity. Missing expected native identities, missing declared actors (listed by task/parent/role/purpose labels only), and malformed, invalid, aborted, or no-usage sessions make coverage incomplete.",
+        "Phase gaps and undeclared outcomes remain unattributed or unknown; elapsed session spans are not billed compute.",
+        "Provider-unreported submetrics and native cost unavailable in session records remain unknown. OMP orchestration buckets are preserved independently when present; no rates or invoice totals are inferred.",
+        `Oversized records longer than ${MAX_LINE_CHARS} characters or selected journals exceeding ${MAX_TRACKED_IDENTITIES} tracked native identities stop accounting for that journal, set the resource-limit flag, and make coverage incomplete.`,
+        `Cross-journal OMP privacy membership is separately capped at ${MAX_TRACKED_IDENTITIES} distinct row identities; reaching that cap withholds all native provenance and sets resource-limited incomplete coverage while valid accounting continues.`,
+        "Prompts, responses, credentials, filesystem paths, and native session identities are not included in reports. Declared task/parent/purpose labels that collide with a selected or expected native identity are withheld as unknown and make coverage incomplete while usage stays accounted.",
+      ],
     },
-    coverage,
-    groups: reportGroups,
-    limitations: [
-      "Only explicitly listed session files, expected identities, roles, workspace, and time bounds were read; other host activity is not measured.",
-      "Caller-supplied inventory is a scope declaration, not proof of complete host activity. Missing expected native identities, missing declared actors (listed by task/parent/role/purpose labels only), and malformed, invalid, aborted, or no-usage sessions make coverage incomplete.",
-      "Phase gaps and undeclared outcomes remain unattributed or unknown; elapsed session spans are not billed compute.",
-      "Provider-unreported submetrics and native cost unavailable in session records remain unknown. OMP orchestration buckets are preserved independently when present; no rates or invoice totals are inferred.",
-      `Oversized records longer than ${MAX_LINE_CHARS} characters or selected journals exceeding ${MAX_TRACKED_IDENTITIES} tracked native identities stop accounting for that journal, set the resource-limit flag, and make coverage incomplete.`,
-      `Cross-journal OMP privacy membership is separately capped at ${MAX_TRACKED_IDENTITIES} distinct row identities; reaching that cap withholds all native provenance and sets resource-limited incomplete coverage while valid accounting continues.`,
-      "Prompts, responses, credentials, filesystem paths, and native session identities are not included in reports. Declared task/parent/purpose labels that collide with a selected or expected native identity are withheld as unknown and make coverage incomplete while usage stays accounted.",
-    ],
   };
+}
+
+export async function collectSessionJournal(
+  manifestPath: string,
+): Promise<SessionJournalReport> {
+  const prepared = await prepareSessionManifest(manifestPath);
+  const { report } = await collectPreparedSessionJournal(prepared);
+  return report;
 }
