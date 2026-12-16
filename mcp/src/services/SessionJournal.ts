@@ -1029,6 +1029,35 @@ async function* hashingChunks(
   }
 }
 
+/**
+ * Reads the exact preflight byte count of one already-open descriptor in
+ * bounded chunks. Descriptor ownership stays with the caller: an early stop
+ * only returns this generator, so the caller can still hash and stat the same
+ * descriptor rather than reopening the path (SRS-010).
+ */
+async function* exactFileChunks(
+  handle: FileHandle,
+  size: number,
+): AsyncGenerator<Buffer> {
+  const buffer = Buffer.allocUnsafe(
+    Math.min(READ_CHUNK_BYTES, Math.max(size, 1)),
+  );
+  let position = 0;
+  while (position < size) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, size - position),
+      position,
+    );
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    // The consumer decodes a chunk before requesting the next one, so the
+    // shared read buffer is never observed after the following read.
+    yield buffer.subarray(0, bytesRead);
+  }
+}
+
 export interface JournalSnapshot {
   /** Private canonical path of the verified journal file. */
   realPath: string;
@@ -1085,7 +1114,7 @@ export async function collectPreparedSessionJournal(
     let hash: Hash | null = null;
     let bytesRead = 0;
     let stream: AsyncIterable<Buffer>;
-    let destroyStream: (() => void) | null;
+    let destroyStream: (() => void) | null = null;
     if (strict) {
       try {
         try {
@@ -1109,22 +1138,22 @@ export async function collectPreparedSessionJournal(
       }
       hash = createHash("sha256");
       const digest = hash;
-      const rawStream = handle.createReadStream({
-        start: 0,
-        end: before.size > 0 ? before.size - 1 : 0,
-        autoClose: false,
-      });
-      destroyStream = () => rawStream.destroy();
-      stream = hashingChunks(rawStream, digest, (length) => {
-        bytesRead += length;
-        if (budget) {
-          budget.bytes -= length;
-          if (budget.bytes < 0)
-            throw new Error(
-              "Cohort exceeds the maximum allowed journal byte budget.",
-            );
-        }
-      });
+      // A stream over this handle would close the descriptor when the decoder
+      // stops at a cap, so the digest reads the descriptor directly.
+      stream = hashingChunks(
+        exactFileChunks(handle, before.size),
+        digest,
+        (length) => {
+          bytesRead += length;
+          if (budget) {
+            budget.bytes -= length;
+            if (budget.bytes < 0)
+              throw new Error(
+                "Cohort exceeds the maximum allowed journal byte budget.",
+              );
+          }
+        },
+      );
     } else {
       const rawStream = createReadStream(actualPath);
       destroyStream = () => rawStream.destroy();
@@ -1437,10 +1466,8 @@ export async function collectPreparedSessionJournal(
       if (strict && handle && before && hash) {
         if (bytesRead !== before.size) {
           // Accounting may stop early on a bounded-line or identity cap.
-          // Destroy the paused stream and finish hashing the untouched bytes
-          // from the same descriptor so the digest covers the whole file.
-          destroyStream?.();
-          destroyStream = null;
+          // Finish hashing the untouched bytes from the same descriptor, which
+          // this strict read still owns, so the digest covers the whole file.
           const drain = Buffer.allocUnsafe(READ_CHUNK_BYTES);
           let position = bytesRead;
           while (position < before.size) {
