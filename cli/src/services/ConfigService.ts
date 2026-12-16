@@ -851,6 +851,36 @@ export class ConfigService {
   }
 
   /**
+   * Updates only the MCP version in the revision-verified raw document. Unlike
+   * reviewed config publication, this keeps every other persisted value
+   * verbatim, including accepted values normalized by the parsed model.
+   */
+  async saveMcpVersion(
+    snapshot: ConfigSnapshot,
+    version: string,
+    cwd: string = process.cwd(),
+  ): Promise<ConfigSnapshot> {
+    const mcp = snapshot.config.mcp;
+    if (!mcp) {
+      throw new Error(
+        'Cannot update the MCP version without an existing .skillsrc mcp configuration.',
+      );
+    }
+    const next: SkillConfig = {
+      ...snapshot.config,
+      mcp: { ...mcp, version },
+    };
+
+    return this.commitReviewedSnapshot(snapshot, next, cwd, (baseline) => {
+      const rawMcp = this.isRecord(baseline.raw.mcp) ? baseline.raw.mcp : {};
+      return {
+        ...baseline.raw,
+        mcp: { ...rawMcp, version },
+      };
+    });
+  }
+
+  /**
    * Shared publication: validate, verify the snapshot still matches the file
    * bytes, re-parse those bytes as the only baseline, build and validate the
    * normalized document, then write. Any failure refuses before the filesystem

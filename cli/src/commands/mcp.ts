@@ -1,10 +1,11 @@
 import { execFileSync, execSync } from 'child_process';
 import inquirer from 'inquirer';
 import path from 'path';
+import { isDeepStrictEqual } from 'node:util';
 import pc from 'picocolors';
 import { Agent } from '../constants';
 import { MCP_COMPATIBLE_VERSION } from '../constants/mcp';
-import { ConfigService } from '../services/ConfigService';
+import { ConfigService, ConfigSnapshot } from '../services/ConfigService';
 import {
   McpConfigService,
   PACKAGE,
@@ -656,10 +657,42 @@ export class McpCommand {
     cwd: string,
     options: Record<string, string>,
   ): Promise<void> {
-    const mcp = config?.mcp ?? defaultMcpConfig();
     const dryRun = Boolean(options.dryRun);
 
     const explicitTarget = options.target ?? options.version ?? options.to;
+    if (explicitTarget && !VERSION_PATTERN.test(explicitTarget)) {
+      console.log(pc.red(`❌ Invalid version: ${explicitTarget}`));
+      process.exitCode = 1;
+      return;
+    }
+    // A first project pin must merge into the original document: loadConfig
+    // returns the schema projection, which strips extension fields. Bind the
+    // snapshot before the awaited install; the save re-verifies the bytes.
+    const firstPinEligible =
+      !dryRun &&
+      !options.compatible &&
+      Boolean(explicitTarget) &&
+      config?.mcp?.enabled === true &&
+      config?.mcp?.scope === 'project' &&
+      !config?.mcp?.version;
+    let firstPinSnapshot: ConfigSnapshot | null = null;
+    if (firstPinEligible) {
+      firstPinSnapshot = await this.configService.readSnapshot(cwd);
+      if (
+        !firstPinSnapshot ||
+        !isDeepStrictEqual(firstPinSnapshot.config, config)
+      ) {
+        console.log(
+          pc.red(
+            '❌ Cannot establish the project pin because .skillsrc changed or is unavailable; reload and retry.',
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    const mcp = config?.mcp ?? defaultMcpConfig();
     let target: string;
     let targetSource:
       | 'explicit'
@@ -681,11 +714,6 @@ export class McpCommand {
         return;
       }
     } else if (explicitTarget) {
-      if (!VERSION_PATTERN.test(explicitTarget)) {
-        console.log(pc.red(`❌ Invalid version: ${explicitTarget}`));
-        process.exitCode = 1;
-        return;
-      }
       target = explicitTarget;
       targetSource = 'explicit';
     } else {
@@ -860,9 +888,23 @@ export class McpCommand {
       },
       userScopePrompt: (agent, file) => this.promptUserScopeWrite(agent, file),
     });
-    if (config?.mcp?.version && config.mcp.version !== target) {
-      config.mcp = { ...config.mcp, version: target };
-      await this.configService.saveConfig(config);
+    // Only an explicit target may establish a first pin, and only for an
+    // enabled project scope: implicit/compat refreshes must not silently pin a
+    // project, and user scope has no project pin to establish.
+    const existingPin = config?.mcp?.version;
+    const firstPinFromExplicitProject =
+      firstPinEligible && targetSource === 'explicit';
+    if (
+      config?.mcp &&
+      config.mcp.version !== target &&
+      (Boolean(existingPin) || firstPinFromExplicitProject)
+    ) {
+      if (firstPinFromExplicitProject && firstPinSnapshot) {
+        await this.configService.saveMcpVersion(firstPinSnapshot, target);
+      } else if (existingPin) {
+        config.mcp = { ...config.mcp, version: target };
+        await this.configService.saveConfig(config);
+      }
       console.log(pc.green(`✅ Updated .skillsrc mcp.version to ${target}.`));
     }
     this.printReport(report, cwd);
