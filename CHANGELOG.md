@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [mcp-v0.12.0] - 2026-12-16
+
+**Category**: MCP Server
+
+### Added
+- Compare token usage and estimated cost per accepted task with `ags-mcp-session-report --compare`. Comparisons include retries and background work and do not claim savings when coverage or comparable pricing is missing (#415).
+
+### Fixed
+- Cohort comparisons now return partial reports, rather than a read error, when an oversized record or the per-journal identity cap stops decoding (#416).
+
 ## [cli-v2.11.1] - 2026-12-15
 
 **Category**: CLI Tool
