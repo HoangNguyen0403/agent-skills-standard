@@ -520,8 +520,8 @@
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
-        "total_tokens": 60396,
-        "avg_tokens_per_skill": 1184,
+        "total_tokens": 61006,
+        "avg_tokens_per_skill": 1196,
         "largest_skill": "common-decision-discipline (3243 tokens)"
       },
       "owners": [
@@ -872,8 +872,8 @@
       "tag_prefix": "database-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 4406,
-        "avg_tokens_per_skill": 551,
+        "total_tokens": 4817,
+        "avg_tokens_per_skill": 602,
         "largest_skill": "database-hana (920 tokens)"
       },
       "owners": [
