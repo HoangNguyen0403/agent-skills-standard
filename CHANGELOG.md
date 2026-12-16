@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.11.2] - 2026-12-16
+
+**Category**: CLI Tool
+
+### Fixed
+- `ags mcp upgrade <version>` saves the first pin for enabled project integrations. The next `ags sync` uses the selected version, and unrelated `.skillsrc` values are preserved (#418).
+
 ## [mcp-v0.12.0] - 2026-12-16
 
 **Category**: MCP Server

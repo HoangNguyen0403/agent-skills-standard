@@ -77,7 +77,7 @@ ags mcp upgrade --compatible --via global  # override launch mode for this run o
 
 In compatible mode, the command never edits `.skillsrc` and can align an existing global MCP outside an AGS project. `--dry-run` previews the steps without installing or writing configs. Neither mode grants consent or restarts a host process: each agent picks up the pin on its next MCP start.
 
-Without `--compatible`, standalone `ags mcp upgrade` checks the npm release (keeping a higher project pin), and `ags mcp upgrade <version>` selects an explicit target. These paths can update an existing `.skillsrc` MCP pin; they are not used by `ags upgrade`.
+Without `--compatible`, standalone `ags mcp upgrade` checks the npm release (keeping a higher project pin) and can update an existing pin. A successful `ags mcp upgrade <version>` sets `mcp.version` in `.skillsrc` when MCP is enabled at project scope, even if no pin was set before. The next `ags sync` uses that pin instead of the CLI default. Neither standalone path is used by `ags upgrade`.
 
 ### Troubleshooting and migration
 
