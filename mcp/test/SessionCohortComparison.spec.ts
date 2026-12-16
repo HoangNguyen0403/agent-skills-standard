@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   type CohortComparisonInput,
   type CohortRecordInput,
   type RunMode,
+  type SessionCohortComparisonReport,
 } from "../src/services/SessionCohortComparison";
 import {
   collectPreparedSessionJournal,
@@ -267,6 +269,100 @@ async function writeCohort(
   const file = path.join(root, name);
   await fs.writeFile(file, JSON.stringify(input));
   return file;
+}
+
+type ResourceLimitingCap = "oversized-row" | "row-identity";
+
+// Mirrors the opt-in comparison ingest budget that the CLI applies to journals.
+const MAX_COHORT_BYTES = 512 * 1024 * 1024;
+const MAX_COHORT_ROWS = 200_000;
+const MAX_TOTAL_GROUPS = 2_000;
+
+/**
+ * Writes a native OMP journal whose strict read stops at one validated cap: a
+ * record longer than the line cap, or the row-identity cap. Both fixtures keep
+ * one in-window usage row before the cap, then an ignored usage row and more
+ * than two 64 KiB reads of valid records after it, so the stop point leaves the
+ * tail and EOF in later chunks while the whole file must still be hashed.
+ */
+async function writeResourceLimitedJournal(
+  journalPath: string,
+  workspace: string,
+  sessionId: string,
+  timestamp: string,
+  cap: ResourceLimitingCap,
+): Promise<void> {
+  const usage = {
+    input: 400,
+    cacheRead: 5,
+    cacheWrite: 0,
+    output: 100,
+    cost: { total: 0.01 },
+  };
+  const header = JSON.stringify({
+    type: "session",
+    version: 3,
+    id: sessionId,
+    timestamp,
+    cwd: workspace,
+  });
+  const prefix = JSON.stringify({
+    type: "message",
+    id: "u1",
+    timestamp,
+    message: {
+      role: "assistant",
+      model: "m1",
+      stopReason: "stop",
+      usage,
+    },
+  });
+  const capRows =
+    cap === "oversized-row"
+      ? [
+          JSON.stringify({
+            type: "custom",
+            id: "oversized",
+            data: "x".repeat(1_000_001),
+          }),
+        ]
+      : [
+          ...Array.from({ length: 9_999 }, (_, index) =>
+            JSON.stringify({ type: "custom", id: `row-${index}` }),
+          ),
+          JSON.stringify({ type: "custom", id: "row-cap" }),
+        ];
+  const unreadTail = [
+    JSON.stringify({
+      type: "message",
+      id: "ignored-after-cap",
+      timestamp,
+      message: {
+        role: "assistant",
+        model: "m1",
+        stopReason: "stop",
+        usage: {
+          input: 900_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 900_000,
+        },
+      },
+    }),
+    ...["a", "b"].flatMap((group) =>
+      Array.from({ length: 40 }, (_, index) =>
+        JSON.stringify({
+          type: "custom",
+          id: `tail-${group}-${index}`,
+          data: "y".repeat(1_800),
+        }),
+      ),
+    ),
+  ];
+  await fs.writeFile(
+    journalPath,
+    `${[header, prefix, ...capRows, ...unreadTail].join("\n")}\n`,
+  );
 }
 
 function singleSessionManifest(
@@ -2090,5 +2186,149 @@ describe("SessionCohortComparison", () => {
     expect(report.arms[0].missingActorRoles).toEqual([
       { role: "review", count: 1 },
     ]);
+  });
+
+  it("reports bounded incomplete accounting when a validated cap stops a strict read before the trailing bytes", async () => {
+    const root = await createTempRoot();
+    const ws = path.join(root, "ws");
+    await fs.mkdir(ws);
+    const capped = [
+      {
+        mode: "A" as const,
+        cap: "oversized-row" as const,
+        sessionId: "omp-cap-a",
+        journal: path.join(root, "oversized.jsonl"),
+        manifestName: "cap-a.json",
+        timestamp: "2026-10-01T10:01:00.000Z",
+        startedAt: "2026-10-01T10:00:00.000Z",
+        completedAt: "2026-10-01T10:10:00.000Z",
+      },
+      {
+        mode: "C" as const,
+        cap: "row-identity" as const,
+        sessionId: "omp-cap-c",
+        journal: path.join(root, "identity.jsonl"),
+        manifestName: "cap-c.json",
+        timestamp: "2026-10-01T10:11:00.000Z",
+        startedAt: "2026-10-01T10:10:00.000Z",
+        completedAt: "2026-10-01T10:20:00.000Z",
+      },
+    ];
+    for (const fixture of capped) {
+      await writeResourceLimitedJournal(
+        fixture.journal,
+        ws,
+        fixture.sessionId,
+        fixture.timestamp,
+        fixture.cap,
+      );
+      await writeManifest(
+        root,
+        fixture.manifestName,
+        singleSessionManifest(
+          ws,
+          fixture.journal,
+          fixture.sessionId,
+          fixture.startedAt,
+          fixture.completedAt,
+        ),
+      );
+    }
+    const cohortPath = await writeCohort(root, "cap-cohort.json", {
+      records: capped.map((fixture) =>
+        taskRecord(fixture.mode, "w1", "r1", fixture.manifestName, {
+          attemptRef: `attempt-${fixture.mode}`,
+        }),
+      ),
+    });
+
+    for (const fixture of capped) {
+      const prepared = await prepareSessionManifest(
+        path.join(root, fixture.manifestName),
+        { strict: true },
+      );
+      const budget = {
+        bytes: MAX_COHORT_BYTES,
+        rows: MAX_COHORT_ROWS,
+        groups: MAX_TOTAL_GROUPS,
+      };
+      const collected = await collectPreparedSessionJournal(prepared, {
+        strict: true,
+        budget,
+      });
+      const exactBytes = await fs.readFile(fixture.journal);
+      const ignoredUsageOffset = exactBytes.indexOf('"ignored-after-cap"');
+      expect(ignoredUsageOffset).toBeGreaterThan(0);
+      // The stop point can trail the ignored row by at most one 64 KiB chunk,
+      // so two chunks of tail guarantee at least one full drain read; a shorter
+      // tail can leave the cap delimiter and EOF in the same chunk.
+      expect(exactBytes.length - ignoredUsageOffset).toBeGreaterThan(
+        128 * 1024,
+      );
+
+      expect(collected.report.coverage.resourceLimitReached).toBe(true);
+      expect(collected.report.coverage.complete).toBe(false);
+      expect(collected.report.groups).toHaveLength(1);
+      expect(collected.report.groups[0].uncachedInputTokens).toBe(400);
+      expect(collected.report.groups[0].cachedInputTokens).toBe(5);
+      expect(collected.report.groups[0].outputTokens).toBe(100);
+      expect(collected.journalSnapshots).toHaveLength(1);
+      expect(collected.journalSnapshots[0].digest).toBe(
+        createHash("sha256").update(exactBytes).digest("hex"),
+      );
+      // The exact file, unread tail included, is charged once from one budget.
+      expect(MAX_COHORT_BYTES - budget.bytes).toBe(exactBytes.length);
+      // One byte tighter than the file can only fail once the tail is read.
+      await expect(
+        collectPreparedSessionJournal(prepared, {
+          strict: true,
+          budget: {
+            bytes: exactBytes.length - 1,
+            rows: MAX_COHORT_ROWS,
+            groups: MAX_TOTAL_GROUPS,
+          },
+        }),
+      ).rejects.toThrow(/byte budget/i);
+    }
+
+    const report = await compareSessionCohorts(cohortPath);
+    expect(report.arms.map((arm) => arm.mode)).toEqual(["A", "C"]);
+    for (const arm of report.arms) {
+      expect(arm.lineageComplete).toBe(false);
+      expect(arm.tokens.uncachedInput).toBe(400);
+      expect(arm.tokens.cachedInput).toBe(5);
+      expect(arm.tokens.cacheWrite).toBe(0);
+      expect(arm.tokens.output).toBe(100);
+      expect(arm.tokens.observedSubtotal).toBe(505);
+      expect(arm.tokens.total).toBeNull();
+      expect(arm.perAccepted.totalTokens).toBeNull();
+      expect(arm.perAccepted.cost).toBeNull();
+      expect(arm.cost.knownSubtotal).toBe(0.01);
+      expect(arm.cost.total).toBeNull();
+    }
+    const comparison = report.comparisons[0];
+    expect(comparison.lineageComplete).toBe(false);
+    expect(comparison.savings.eligible).toBe(false);
+    expect(comparison.savings.tokenSavingsClaimed).toBe(false);
+    expect(comparison.savings.costSavingsClaimed).toBe(false);
+    expect(comparison.savings.reason).toBe("partial-lineage");
+    expect(comparison.matchedDelta.totalTokens).toBeNull();
+    expect(comparison.matchedDelta.totalCost).toBeNull();
+    expect(comparison.matchedDelta.perAcceptedCost).toBeNull();
+    expect(formatCohortComparisonMarkdown(report)).toContain("incomplete");
+
+    const cliReport = JSON.parse(
+      await runSessionJournalCli(["--compare", cohortPath, "--json"]),
+    ) as SessionCohortComparisonReport;
+    expect(cliReport.arms.map((arm) => arm.mode)).toEqual(["A", "C"]);
+    for (const arm of cliReport.arms) {
+      expect(arm.lineageComplete).toBe(false);
+      expect(arm.tokens.observedSubtotal).toBe(505);
+      expect(arm.tokens.total).toBeNull();
+      expect(arm.perAccepted.totalTokens).toBeNull();
+      expect(arm.perAccepted.cost).toBeNull();
+    }
+    expect(cliReport.comparisons[0].savings.eligible).toBe(false);
+    expect(cliReport.comparisons[0].savings.reason).toBe("partial-lineage");
   });
 });
