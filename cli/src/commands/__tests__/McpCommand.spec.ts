@@ -1,3 +1,7 @@
+import fs from 'fs-extra';
+import * as yaml from 'js-yaml';
+import os from 'node:os';
+import path from 'node:path';
 import inquirer from 'inquirer';
 import {
   afterEach,
@@ -11,7 +15,7 @@ import {
 } from 'vitest';
 import { Agent } from '../../constants';
 import { MCP_COMPATIBLE_VERSION } from '../../constants/mcp';
-import { McpScope, SkillConfig } from '../../models/config';
+import { McpConfig, McpScope, SkillConfig } from '../../models/config';
 import { ConfigService } from '../../services/ConfigService';
 import { McpConfigService } from '../../services/McpConfigService';
 import { McpCommand, NpmVersionResolver } from '../mcp';
@@ -61,6 +65,8 @@ describe('McpCommand — actionStatus mismatch detection', () => {
       loadConfig: vi.fn(),
       readSnapshot: vi.fn(),
       saveConfig: vi.fn(),
+      saveReviewedConfig: vi.fn(),
+      saveMcpVersion: vi.fn(),
     } as unknown as Mocked<ConfigService>;
 
     mockMcpService = {
@@ -1227,10 +1233,27 @@ describe('McpCommand — actionStatus mismatch detection', () => {
       unsupported: [],
     };
 
-    function enabledConfig(): SkillConfig {
-      return makeConfig({
-        mcp: { enabled: true, scope: 'project', prompted: true, via: 'auto' },
-      });
+    function enabledConfig(): SkillConfig & { mcp: McpConfig } {
+      return {
+        ...makeConfig(),
+        mcp: {
+          enabled: true,
+          scope: 'project',
+          prompted: true,
+          via: 'auto',
+        },
+      };
+    }
+
+    function mockFirstPinSnapshot(config: SkillConfig = enabledConfig()) {
+      const snapshot = {
+        config,
+        raw: {},
+        sourcePath: '.skillsrc',
+        fingerprint: 'fixture',
+      };
+      mockConfigService.readSnapshot.mockResolvedValue(snapshot);
+      return snapshot;
     }
     let npmResolver: Mock<NpmVersionResolver>;
 
@@ -1423,6 +1446,7 @@ describe('McpCommand — actionStatus mismatch detection', () => {
       expect(installer).not.toHaveBeenCalled();
       expect(mockMcpService.install).not.toHaveBeenCalled();
       expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
       expect(output()).toContain('Dry run');
       expect(output()).toContain(
         `0.7.0 → agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
@@ -1704,15 +1728,104 @@ describe('McpCommand — actionStatus mismatch detection', () => {
           mcp: expect.objectContaining({ version: '0.8.4' }),
         }),
       );
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
       expect(output()).toContain('resolved from npm registry');
       expect(output()).toContain('Updated .skillsrc mcp.version to 0.8.4');
       expect(process.exitCode).toBeUndefined();
     });
 
-    it('uses explicit target version override when passed in options', async () => {
+    it.each([
+      ['missing snapshot', undefined],
+      [
+        'changed scope',
+        {
+          ...enabledConfig(),
+          mcp: { ...enabledConfig().mcp, scope: 'user' as const },
+        },
+      ],
+      ['changed agents', { ...enabledConfig(), agents: [Agent.Claude] }],
+    ])(
+      'refuses first-pin persistence when the config snapshot is %s',
+      async (_scenario, snapshotConfig) => {
+        const config = enabledConfig();
+        const installer = vi.fn();
+        command.setGlobalInstallerForTesting(installer);
+        mockConfigService.loadConfig.mockResolvedValue(config);
+        mockMcpService.install.mockResolvedValue(emptyReport);
+        mockConfigService.readSnapshot.mockResolvedValue(
+          snapshotConfig
+            ? {
+                config: snapshotConfig,
+                raw: {},
+                sourcePath: '.skillsrc',
+                fingerprint: 'fixture',
+              }
+            : null,
+        );
+        mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+        await command.run('upgrade', { target: '0.8.4' });
+
+        expect(process.exitCode).toBe(1);
+        expect(installer).not.toHaveBeenCalled();
+        expect(mockMcpService.install).not.toHaveBeenCalled();
+        expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+        expect(mockConfigService.saveMcpVersion).not.toHaveBeenCalled();
+        expect(output()).not.toContain('Updated .skillsrc');
+      },
+    );
+
+    it('keeps an empty target on the implicit upgrade path', async () => {
+      const config = enabledConfig();
+      npmResolver.mockResolvedValue('0.8.4');
+      mockConfigService.loadConfig.mockResolvedValue(config);
+      mockConfigService.readSnapshot.mockResolvedValue(null);
+      mockMcpService.install.mockResolvedValue(emptyReport);
+      mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+      await command.run('upgrade', { target: '' });
+
+      expect(npmResolver).toHaveBeenCalledOnce();
+      expect(mockConfigService.readSnapshot).not.toHaveBeenCalled();
+      expect(mockMcpService.install).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mcp: expect.objectContaining({ version: '0.8.4' }),
+        }),
+      );
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(output()).toContain('resolved from npm registry');
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('treats an empty project pin as an eligible first pin', async () => {
+      const config = makeConfig({
+        ...enabledConfig(),
+        mcp: { ...enabledConfig().mcp, version: '' },
+      });
+      const snapshot = mockFirstPinSnapshot(config);
       const installer = vi.fn();
       command.setGlobalInstallerForTesting(installer);
-      mockConfigService.loadConfig.mockResolvedValue(enabledConfig());
+      mockConfigService.loadConfig.mockResolvedValue(config);
+      mockMcpService.install.mockResolvedValue(emptyReport);
+      mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+      await command.run('upgrade', { target: '0.8.4' });
+
+      expect(mockConfigService.saveMcpVersion).toHaveBeenCalledWith(
+        snapshot,
+        '0.8.4',
+      );
+      expect(output()).toContain('Updated .skillsrc mcp.version to 0.8.4');
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('persists the first explicit project pin when the global install was stale', async () => {
+      const config = enabledConfig();
+      const snapshot = mockFirstPinSnapshot(config);
+      const installer = vi.fn();
+      command.setGlobalInstallerForTesting(installer);
+      mockConfigService.loadConfig.mockResolvedValue(config);
       mockMcpService.install.mockResolvedValue(emptyReport);
       mockMcpService.detectGlobalVersion
         .mockReturnValueOnce('0.8.0')
@@ -1727,8 +1840,182 @@ describe('McpCommand — actionStatus mismatch detection', () => {
           mcp: expect.objectContaining({ version: '0.8.4' }),
         }),
       );
+      expect(mockConfigService.saveMcpVersion).toHaveBeenCalledWith(
+        snapshot,
+        '0.8.4',
+      );
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
       expect(output()).toContain('0.8.4 (explicit override)');
+      expect(output()).toContain('Updated .skillsrc mcp.version to 0.8.4');
       expect(process.exitCode).toBeUndefined();
+    });
+
+    it.each(['target', 'version', 'to'] as const)(
+      'persists the first explicit pin via %s when the global binary already matches',
+      async (alias) => {
+        const config = enabledConfig();
+        const snapshot = mockFirstPinSnapshot(config);
+        const installer = vi.fn();
+        command.setGlobalInstallerForTesting(installer);
+        mockConfigService.loadConfig.mockResolvedValue(config);
+        mockMcpService.install.mockResolvedValue(emptyReport);
+        mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+        await command.run('upgrade', { [alias]: '0.8.4' });
+
+        expect(installer).not.toHaveBeenCalled();
+        expect(output()).toContain(
+          'Global ags-mcp already at 0.8.4 — no install needed',
+        );
+        expect(mockMcpService.install).toHaveBeenCalledWith(
+          expect.objectContaining({
+            mcp: expect.objectContaining({ version: '0.8.4' }),
+          }),
+        );
+        expect(mockConfigService.saveMcpVersion).toHaveBeenCalledWith(
+          snapshot,
+          '0.8.4',
+        );
+        expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+        expect(output()).toContain('Updated .skillsrc mcp.version to 0.8.4');
+        expect(process.exitCode).toBeUndefined();
+      },
+    );
+
+    it('does not create a first pin from an npm-resolved target', async () => {
+      npmResolver.mockResolvedValue('0.8.4');
+      const installer = vi.fn();
+      command.setGlobalInstallerForTesting(installer);
+      mockConfigService.loadConfig.mockResolvedValue(enabledConfig());
+      mockMcpService.install.mockResolvedValue(emptyReport);
+      mockMcpService.detectGlobalVersion
+        .mockReturnValueOnce('0.8.3')
+        .mockReturnValue('0.8.4');
+
+      await command.run('upgrade');
+
+      expect(installer).toHaveBeenCalledWith('agent-skills-standard-mcp@0.8.4');
+      expect(mockMcpService.install).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mcp: expect.objectContaining({ version: '0.8.4' }),
+        }),
+      );
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+      expect(output()).not.toContain('Updated .skillsrc');
+    });
+
+    it('does not create a first pin for a --compatible refresh', async () => {
+      command.setGlobalInstallerForTesting(vi.fn());
+      const config = enabledConfig();
+      mockConfigService.readSnapshot.mockResolvedValue({
+        config,
+        raw: {},
+        sourcePath: '.skillsrc',
+        fingerprint: 'fixture',
+      });
+      mockMcpService.install.mockResolvedValue(emptyReport);
+      mockMcpService.detectGlobalVersion.mockReturnValue(
+        MCP_COMPATIBLE_VERSION,
+      );
+
+      await command.run('upgrade', { compatible: 'true' });
+
+      expect(mockMcpService.install).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mcp: expect.objectContaining({ version: MCP_COMPATIBLE_VERSION }),
+        }),
+      );
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+      expect(output()).not.toContain('Updated .skillsrc');
+    });
+
+    it('does not create a first pin at user scope for an explicit target', async () => {
+      const installer = vi.fn();
+      command.setGlobalInstallerForTesting(installer);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: {
+            enabled: true,
+            scope: 'user',
+            prompted: true,
+            via: 'auto',
+          },
+        }),
+      );
+      mockMcpService.install.mockResolvedValue(emptyReport);
+      mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+      await command.run('upgrade', { target: '0.8.4' });
+
+      expect(mockMcpService.install).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mcp: expect.objectContaining({ version: '0.8.4', scope: 'user' }),
+        }),
+      );
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+      expect(output()).not.toContain('Updated .skillsrc');
+    });
+
+    it.each([
+      ['disabled', { enabled: false, scope: 'disabled', prompted: false }],
+      [
+        'enabled snippets-only',
+        { enabled: true, scope: 'snippets-only', prompted: true },
+      ],
+    ] as const)(
+      'does not create a first pin when the project is %s',
+      async (_state, mcp) => {
+        const installer = vi.fn();
+        command.setGlobalInstallerForTesting(installer);
+        mockConfigService.loadConfig.mockResolvedValue(makeConfig({ mcp }));
+        mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+        await command.run('upgrade', { target: '0.8.4' });
+
+        expect(installer).not.toHaveBeenCalled();
+        expect(mockMcpService.install).not.toHaveBeenCalled();
+        expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+        expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+        expect(output()).not.toContain('Updated .skillsrc');
+      },
+    );
+
+    it('does not write a first pin during an explicit-target dry run', async () => {
+      const installer = vi.fn();
+      command.setGlobalInstallerForTesting(installer);
+      mockConfigService.loadConfig.mockResolvedValue(enabledConfig());
+      mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+      await command.run('upgrade', { target: '0.8.4', dryRun: 'true' });
+
+      expect(installer).not.toHaveBeenCalled();
+      expect(mockMcpService.install).not.toHaveBeenCalled();
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
+      expect(output()).toContain('Dry run');
+      expect(output()).not.toContain('Updated .skillsrc');
+    });
+
+    it('does not write a first pin when the global probe reports another version', async () => {
+      const installer = vi.fn();
+      const config = enabledConfig();
+      mockFirstPinSnapshot(config);
+      command.setGlobalInstallerForTesting(installer);
+      mockConfigService.loadConfig.mockResolvedValue(config);
+      mockMcpService.detectGlobalVersion
+        .mockReturnValueOnce('0.7.0')
+        .mockReturnValue('0.8.3');
+
+      await command.run('upgrade', { target: '0.8.4' });
+
+      expect(process.exitCode).toBe(1);
+      expect(output()).toContain('reports 0.8.3');
+      expect(mockMcpService.install).not.toHaveBeenCalled();
+      expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
+      expect(mockConfigService.saveReviewedConfig).not.toHaveBeenCalled();
     });
 
     it('rejects invalid explicit version with exit code 1', async () => {
@@ -1789,6 +2076,70 @@ describe('McpCommand — actionStatus mismatch detection', () => {
       );
       expect(mockConfigService.saveConfig).not.toHaveBeenCalled();
       expect(process.exitCode).toBeUndefined();
+    });
+
+    it('persists only the pin into a real .skillsrc with extension fields', async () => {
+      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ags-mcp-pin-'));
+      const previousCwd = process.cwd();
+      try {
+        const fixture = [
+          'registry: https://example.com',
+          'agents:',
+          '  - claude',
+          '  - cursor',
+          'skills:',
+          '  common:',
+          '    ref: common-v2.0.4',
+          '    x-category-note: keep-category',
+          'x-owner: team-a',
+          'mcp:',
+          '  enabled: true',
+          '  scope: project',
+          '  prompted: true',
+          '  via: npx',
+          '  context_reuse: future-mode',
+          '  x-note: internal',
+          '',
+        ].join('\n');
+        const configPath = path.join(tempDir, '.skillsrc');
+        await fs.outputFile(configPath, fixture);
+        const configService = new ConfigService();
+        const localCommand = new McpCommand(configService, mockMcpService);
+        localCommand.setNpmVersionResolverForTesting(vi.fn());
+        mockMcpService.install.mockResolvedValue(emptyReport);
+        mockMcpService.detectGlobalVersion.mockReturnValue('0.8.4');
+
+        process.chdir(tempDir);
+        await localCommand.run('upgrade', { target: '0.8.4' });
+
+        const persistedDocument = yaml.load(
+          await fs.readFile(configPath, 'utf8'),
+        );
+        const expectedDocument = yaml.load(fixture) as Record<string, unknown>;
+        expectedDocument.mcp = {
+          ...(expectedDocument.mcp as Record<string, unknown>),
+          version: '0.8.4',
+        };
+        expect(persistedDocument).toEqual(expectedDocument);
+
+        const reloaded = await configService.loadConfig(tempDir);
+        expect(reloaded?.mcp).toMatchObject({
+          enabled: true,
+          scope: 'project',
+          prompted: true,
+          via: 'npx',
+          version: '0.8.4',
+        });
+        expect(mockMcpService.install).toHaveBeenCalledWith(
+          expect.objectContaining({
+            mcp: expect.objectContaining({ version: '0.8.4', via: 'npx' }),
+          }),
+        );
+        expect(process.exitCode).toBeUndefined();
+      } finally {
+        process.chdir(previousCwd);
+        await fs.remove(tempDir);
+      }
     });
   });
 });
