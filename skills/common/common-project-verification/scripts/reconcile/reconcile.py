@@ -120,6 +120,8 @@ class TargetVerdict:
     reasons: Tuple[str, ...]
     attempts: Tuple[str, ...] = ()
     result_statuses: Tuple[str, ...] = ()
+    # Presentation-only attempt/status pairs; closure_mapping intentionally omits this.
+    presentation_attempt_statuses: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -794,6 +796,9 @@ def _target_verdict(target_id, stream_name, entries, issues):
     attempts = tuple(sorted({entry[1] for entry in entries}))
     statuses = {entry[0] for entry in entries}
     result_statuses = tuple(sorted(statuses))
+    presentation_attempt_statuses = tuple(
+        sorted({(entry[1], entry[0]) for entry in entries})
+    )
     if results.STATUS_FAILED in statuses:
         attempts = tuple(
             sorted({entry[1] for entry in entries if entry[0] == results.STATUS_FAILED})
@@ -802,7 +807,13 @@ def _target_verdict(target_id, stream_name, entries, issues):
         if issues:
             reasons = reasons + tuple(issues)
         return TargetVerdict(
-            target_id, stream_name, STATUS_FAILED, reasons, attempts, result_statuses
+            target_id,
+            stream_name,
+            STATUS_FAILED,
+            reasons,
+            attempts,
+            result_statuses,
+            presentation_attempt_statuses,
         )
     if issues:
         return TargetVerdict(
@@ -812,6 +823,7 @@ def _target_verdict(target_id, stream_name, entries, issues):
             tuple(issues),
             attempts,
             result_statuses,
+            presentation_attempt_statuses,
         )
     if results.STATUS_SKIPPED in statuses:
         attempts = tuple(
@@ -824,10 +836,17 @@ def _target_verdict(target_id, stream_name, entries, issues):
             (f"skipped by runner in attempt {', '.join(attempts)}",),
             attempts,
             result_statuses,
+            presentation_attempt_statuses,
         )
     if results.STATUS_PASSED in statuses:
         return TargetVerdict(
-            target_id, stream_name, STATUS_PASSED, (), attempts, result_statuses
+            target_id,
+            stream_name,
+            STATUS_PASSED,
+            (),
+            attempts,
+            result_statuses,
+            presentation_attempt_statuses,
         )
     return TargetVerdict(
         target_id,
@@ -836,6 +855,7 @@ def _target_verdict(target_id, stream_name, entries, issues):
         ("no result",),
         attempts,
         result_statuses,
+        presentation_attempt_statuses,
     )
 
 
@@ -1567,11 +1587,14 @@ def _evidence_refs(case, index):
             matching = index_keys.get(key, ())
             proof_refs.extend(
                 f"{stream.source} ({stream.kind}; attempt {stream.attempt}; "
-                f"sha256:{stream.sha256[:12]})"
+                f"sha256:{stream.sha256[:12]}; mapped result: "
+                f"{', '.join(dashboard.attempt_result_statuses(target_verdict, stream.attempt))})"
                 for stream in matching
                 if (
                     stream.outcome == results.OUTCOME_CASES
-                    and stream.attempt in target_verdict.attempts
+                    and dashboard.attempt_result_statuses(
+                        target_verdict, stream.attempt
+                    )
                 )
             )
             diagnostics.extend(
@@ -1580,7 +1603,9 @@ def _evidence_refs(case, index):
                 for stream in matching
                 if (
                     stream.outcome != results.OUTCOME_CASES
-                    or stream.attempt not in target_verdict.attempts
+                    or not dashboard.attempt_result_statuses(
+                        target_verdict, stream.attempt
+                    )
                 )
             )
     if case.manual is not None:
@@ -1750,7 +1775,11 @@ def _passing_proof_by_run(closure):
                     groups.setdefault(key, set()).add(case.case_id)
             continue
         for _, target, stream in case_streams.get(case_index, ()):
-            if target.status != STATUS_PASSED:
+            if (
+                target.status != STATUS_PASSED
+                or results.STATUS_PASSED
+                not in dashboard.attempt_result_statuses(target, stream.attempt)
+            ):
                 continue
             key = (
                 stream.kind,

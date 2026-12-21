@@ -37,6 +37,19 @@ def _counts(cases):
     return {status: sum(case.status == status for case in cases) for status, _ in _STATUS_LABELS}
 
 
+def attempt_result_statuses(target_verdict, attempt):
+    """Return normalized statuses observed for one exact attempt."""
+    return tuple(
+        sorted(
+            {
+                status
+                for observed_attempt, status in target_verdict.presentation_attempt_statuses
+                if observed_attempt == attempt
+            }
+        )
+    )
+
+
 def exact_stream_matches(closure):
     """Return case-to-stream and stream-to-case links using mapped attempts only."""
     by_case = {}
@@ -51,10 +64,10 @@ def exact_stream_matches(closure):
                 if (
                     target_verdict.target is None
                     or target_verdict.stream is None
-                    or not target_verdict.attempts
+                    or not target_verdict.presentation_attempt_statuses
                 ):
                     continue
-                for attempt in target_verdict.attempts:
+                for attempt, status in target_verdict.presentation_attempt_statuses:
                     matching = stream_index.get(
                         (
                             test.runner,
@@ -77,7 +90,9 @@ def exact_stream_matches(closure):
                             stream.attempt,
                             stream.source,
                         )
-                        by_stream.setdefault(stream_key, set()).add(case_index)
+                        by_stream.setdefault(stream_key, {}).setdefault(
+                            case_index, set()
+                        ).add(status)
         if case.manual is not None:
             for record in pinned_manual_records(case):
                 for stream in closure.streams:
@@ -96,8 +111,13 @@ def exact_stream_matches(closure):
                         stream.attempt,
                         stream.source,
                     )
-                    by_stream.setdefault(stream_key, set()).add(case_index)
-    return by_case, by_stream
+                    by_stream.setdefault(stream_key, {}).setdefault(
+                        case_index, set()
+                    ).add(record.status)
+    return by_case, {
+        key: {case_index: tuple(sorted(statuses)) for case_index, statuses in cases.items()}
+        for key, cases in by_stream.items()
+    }
 
 
 def pinned_manual_records(case):
@@ -192,28 +212,49 @@ code, pre {{ overflow-wrap:anywhere; white-space:pre-wrap; }}
 
 
 def _overview(closure, counts):
+    missing_features = closure.missing["features"]
+    missing_cases = closure.missing["cases"]
     first_action = next(
         (case for case in closure.cases if case.status != "passed"), None
     )
-    top_risk = (
-        f"{first_action.status}: {first_action.expectation}"
-        if first_action is not None
-        else "No blocking case recorded."
-    )
+    risks = [
+        *(f"Missing required feature: {feature}" for feature in missing_features),
+        *(f"Missing required case: {case_id}" for case_id in missing_cases),
+    ]
+    if first_action is not None:
+        risks.append(f"{first_action.status}: {first_action.expectation}")
+    if not risks and not closure.technical_closure:
+        risks.append("Technical closure is blocked; inspect Actions and Evidence.")
+    if not risks:
+        risks.append("No blocking case or inventory obligation recorded.")
     actions = _action_cases(closure)
-    items = "".join(
-        f'<li><a href="#evidence-{i:04d}">{_text(case.case_id)}</a> — '
+    items = [
+        f'<li><a href="#evidence-{index:04d}">{_text(case.case_id)}</a> — '
         f'{_text(case.status)}; {_text(case.reasons[0] if case.reasons else "review case evidence")}</li>'
-        for i, case in actions[:5]
-    ) or "<li>No blocking case action recorded.</li>"
+        for index, case in actions[:5]
+    ]
+    items.extend(
+        f'<li><a href="#actions">Missing required feature:</a> {_text(feature)}</li>'
+        for feature in missing_features
+    )
+    items.extend(
+        f'<li><a href="#actions">Missing required case:</a> {_text(case_id)}</li>'
+        for case_id in missing_cases
+    )
+    if not items:
+        items.append(
+            "<li>No blocking case action recorded.</li>"
+            if closure.technical_closure
+            else '<li><a href="#actions">Technical closure is blocked; inspect Actions and Evidence.</a></li>'
+        )
     metrics = "".join(
         f'<div class="metric"><span>{_text(label)}</span><strong>{counts[status]}</strong></div>'
         for status, label in _STATUS_LABELS
     )
     return f'''<section aria-labelledby="overview"><h2 id="overview">Overview</h2>
-<p><strong>Top risk:</strong> {_text(top_risk)}</p>
-<div class="metrics">{metrics}<div class="metric"><span>Missing inventory obligations</span><strong>{len(closure.missing['features']) + len(closure.missing['cases'])}</strong></div></div>
-<h3>Action inbox</h3><ol class="actions">{items}</ol></section>'''
+<p><strong>Top risk:</strong> {_text("; ".join(risks))}</p>
+<div class="metrics">{metrics}<div class="metric"><span>Missing features</span><strong>{len(missing_features)}</strong></div><div class="metric"><span>Missing cases</span><strong>{len(missing_cases)}</strong></div></div>
+<h3>Action inbox</h3><ol class="actions">{"".join(items)}</ol></section>'''
 
 
 def _feature_section(closure):
@@ -341,7 +382,7 @@ def _evidence(closure):
                     f'{_text(stream.attempt)} · {_text(stream.target)}/{_text(stream.stream)}; '
                     f'expected: {_text(case.expectation)}; actual: {_text(test.runner)} '
                     f'{_text(test.suite)} {_text(test.name)} — normalized result(s) '
-                    f'{_text(", ".join(target_verdict.result_statuses) or "unavailable")}; '
+                    f'{_text(", ".join(attempt_result_statuses(target_verdict, stream.attempt)) or "unavailable")}; '
                     f'closure target status {_text(target_verdict.status)}.</li>'
                 )
             for test in case.tests:
@@ -411,11 +452,12 @@ def _evidence(closure):
             stream.attempt,
             stream.source,
         )
-        indexes = sorted(stream_cases.get(key, ()))
+        case_results = stream_cases.get(key, {})
         links = ", ".join(
             f'<a href="#{_case_anchor(case_index)}">'
-            f'{_text(closure.cases[case_index - 1].case_id)}</a>'
-            for case_index in indexes
+            f'{_text(closure.cases[case_index - 1].case_id)}</a> '
+            f'({_text(", ".join(case_results[case_index]))})'
+            for case_index in sorted(case_results)
         ) or "No case-level match recorded."
         grouped.append(
             f'<details id="{_run_anchor(run_index)}"><summary>{_text(stream.kind)} · {_text(stream.target)}/'

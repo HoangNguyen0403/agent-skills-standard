@@ -412,6 +412,76 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("skipped", " ".join(case["reasons"]).lower())
         self.assertEqual(self.mapping(closure)["verdict"], "blocked")
 
+    def test_mixed_attempt_statuses_are_preserved_for_presentation_only(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    attempt="a1",
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    attempt="a2",
+                ),
+                self.manual(),
+            ]
+        )
+        verdict = closure.cases[0].tests[0].targets[0]
+        serialized_target = self.case_map(closure)["REL-101"]["tests"][0]["targets"][0]
+        report = reconcile.render_report(closure)
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Passing Proof by Run", 1
+        )[0]
+
+        self.assertEqual(verdict.attempts, ("a1",))
+        self.assertEqual(verdict.result_statuses, ("failed", "passed"))
+        self.assertEqual(
+            verdict.presentation_attempt_statuses,
+            (("a1", "failed"), ("a2", "passed")),
+        )
+        self.assertNotIn("presentation_attempt_statuses", serialized_target)
+        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
+        self.assertIn("mapped result: failed", evidence)
+        self.assertIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
+        self.assertIn("mapped result: passed", evidence)
+        self.assertNotIn(
+            "stream diagnostics (not case proof): jest-a2-web.json",
+            evidence,
+        )
+
+    def test_skipped_and_passed_attempts_keep_per_attempt_statuses(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "pending")],
+                    attempt="a1",
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    attempt="a2",
+                ),
+                self.manual(),
+            ]
+        )
+        verdict = closure.cases[0].tests[0].targets[0]
+        report = reconcile.render_report(closure)
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Passing Proof by Run", 1
+        )[0]
+
+        self.assertEqual(verdict.status, "not_run")
+        self.assertEqual(verdict.attempts, ("a1",))
+        self.assertIn(("a1", "skipped"), verdict.presentation_attempt_statuses)
+        self.assertIn(("a2", "passed"), verdict.presentation_attempt_statuses)
+        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
+        self.assertIn("mapped result: skipped", evidence)
+        self.assertIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
+        self.assertIn("mapped result: passed", evidence)
+        self.assertNotIn(
+            "stream diagnostics (not case proof): jest-a2-web.json",
+            evidence,
+        )
+
     def test_result_for_one_target_does_not_prove_another(self):
         closure = self.current(
             [

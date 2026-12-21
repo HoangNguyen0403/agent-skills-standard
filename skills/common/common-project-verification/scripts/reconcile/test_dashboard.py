@@ -121,6 +121,54 @@ class DashboardContractTest(unittest.TestCase):
         self.assertIn('href="#case-0001">REL-101</a>', html)
         self.assert_internal_anchors_resolve_uniquely(html)
 
+    def test_skipped_and_passed_attempts_render_as_distinct_mapped_results(self):
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "pending")],
+                    attempt="a1",
+                ),
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    attempt="a2",
+                ),
+                self.fixture.manual(),
+            ]
+        )
+        html = dashboard.render_dashboard(closure)
+
+        self.assertIn("jest-a1-web.json · attempt a1", html)
+        self.assertIn("normalized result(s) skipped", html)
+        self.assertIn("jest-a2-web.json · attempt a2", html)
+        self.assertIn("normalized result(s) passed", html)
+        self.assertIn('href="#case-0001">REL-101</a> (skipped)', html)
+        self.assertIn('href="#case-0001">REL-101</a> (passed)', html)
+
+    def test_missing_only_inventory_blocker_is_visible_in_overview_actions(self):
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "passed")]
+                ),
+                self.fixture.manual(result="passed"),
+            ],
+            self.fixture.inventory(
+                required=("REL-101", "REL-102", "REL-999"),
+                features=("checkout.md", "billing.md"),
+            ),
+        )
+        html = dashboard.render_dashboard(closure)
+        overview = html.split('id="overview"', 1)[1].split("</section>", 1)[0]
+
+        self.assertFalse(closure.technical_closure)
+        self.assertIn("Missing features</span><strong>1</strong>", overview)
+        self.assertIn("Missing cases</span><strong>1</strong>", overview)
+        self.assertIn("Missing required feature: billing.md", overview)
+        self.assertIn("Missing required case: REL-999", overview)
+        self.assertIn("Missing required feature:</a> billing.md", overview)
+        self.assertIn("Missing required case:</a> REL-999", overview)
+        self.assertNotIn("No blocking case action recorded.", overview)
+
     def test_unrelated_and_retained_attempts_are_not_case_proof(self):
         unrelated = self.fixture.jest(
             [("[REL-999] unrelated result", "passed")], attempt="a2"
@@ -177,6 +225,10 @@ class DashboardContractTest(unittest.TestCase):
         self.assertIn("REL-101", html)
         self.assertIn("jest-a1-web.json · attempt a1", html)
         self.assertIn("jest-a2-web.json · attempt a2", html)
+        self.assertIn("normalized result(s) failed", html)
+        self.assertIn("normalized result(s) passed", html)
+        self.assertIn('href="#case-0001">REL-101</a> (failed)', html)
+        self.assertIn('href="#case-0001">REL-101</a> (passed)', html)
         self.assertIn("REL-101 (failed)", html)
         self.assertIn("cases:", html)
 
