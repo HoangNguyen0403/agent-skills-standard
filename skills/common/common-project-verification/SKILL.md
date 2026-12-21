@@ -31,6 +31,7 @@ Applies to all project-level verification kits, journey mapping, and maintenance
 - **Scoped freshness**: Dependency or build changes invalidate intersecting journeys. Unrelated proof remains valid with explicit identity basis. Timestamp alone is never freshness.
 - **Discrepancy discipline**: Classify discrepancies as documentation drift, harness failure, or product regression. Never alter application code or weaken criteria during kit maintenance.
 - **Opt-in release regression**: only the exact first-line opener of three backticks followed immediately by `release-regression` declares obligations parsed by `scripts/reconcile/catalog.py`; its structured header accepts column-1 `Release case <ID>` ATX headings and known fields/list items, then closes on an exact three-backtick line. All following Markdown is ignored. The parser rejects malformed opted-in headers and does not discover cases through general Markdown fences or containers. Field and list bullets support `-`, `*`, and `+`. Case tags supplement, never replace, `@AC-n`; QA standards retain scenario and manual case authorship, and completeness needs an independent inventory.
+- **Decision-first report**: the rendered report leads with recommendation and reason, per-feature counts, grouped blockers, expected/actual, and direct evidence references. Presentation only; the closure JSON plus matching provenance remains the verdict and never gains approval, proof, or publication authority.
 
 ## Verification Lifecycle
 

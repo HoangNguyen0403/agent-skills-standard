@@ -17,7 +17,8 @@ Goal: Produce deterministic, pinned technical closure for an adopted project's r
 2. Render locally with fresh paths, no publication:
    - Run `python3 <verification-kit>/scripts/reconcile/reconcile.py reconcile --features <features-dir> --candidate <candidate.json> --pin <pin.json> --inventory <inventory.json> --manifest <manifest.json> --evidence <file>... --closure <closure.json> --report <report.md>`.
    - Exit `2` is invalid input or an occupied output; exit `1` is a written blocked closure; exit `0` is ready. Never reuse output paths or accept a second closure from repeated/corrupt input.
-   - The closure JSON plus matching provenance is the verdict: never parse the Markdown or an editable status text.
+   - Read decision-first: recommendation and reason, feature counts, blocker group (failed, missing, blocked, manual), expected vs actual, then the exact evidence reference. The closure JSON plus matching provenance remains the verdict: never parse the Markdown or hand-edit readiness.
+   - Record future manual and API evidence as sanitized, candidate-bound artifacts: screenshots or short video plus request/response or status evidence, secrets and personal data redacted. Report only what was observed; never claim unshown behavior, coverage, or approval.
 3. Act on the verdict:
    - Ready: hand the closure to the next eligible UAT or deployment-planning stage; this is technical closure only. For handoff-backed runs, readiness requires both the passed original machine gate and the matching ready replay closure retaining the exact machine evidence subset plus authorized additions; a ready closure never clears a failed original gate.
    - Blocked: route failed or not-run cases to `dev-fix` or `test-loop`, missing evidence to the evidence owner, and unresolved authority or unpinned manual pairs to the QA owner. No waiver is applied inside the report; a waiver is a separate named human disposition.
@@ -58,14 +59,12 @@ Goal: Produce deterministic, pinned technical closure for an adopted project's r
 - release authorization: not granted
 - publication: not performed
 
-## Required Cases
-## Not Run
-## Missing
-## Uncatalogued
-## Manual Checklist
-## Evidence Streams
+## Decision
+## Feature Summary
+## What Blocks Release
+## Case Evidence
+## Evidence History
 ## Provenance
-## Blocking Reasons
 
 ## Outcome Report
 {schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: release-regression, feature_status: "[carried feature_status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}

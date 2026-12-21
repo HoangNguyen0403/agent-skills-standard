@@ -9,6 +9,7 @@ fresh outputs, and no second consumable closure from reused inputs.
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,10 @@ import results
 
 RECONCILE = Path(__file__).parent / "reconcile.py"
 SECRET = "SECRET_TOKEN=do-not-disclose"
+
+
+def outside_code_spans(text):
+    return re.sub(r"(`+)(.+?)\1", "", text, flags=re.S)
 
 
 def structured(body):
@@ -854,6 +859,362 @@ class ReconcileContractTest(unittest.TestCase):
         second = self.jest([("[REL-101] saves profile display name", "passed")], attempt="a2")
         with self.assertRaises(reconcile.ReconcileError):
             self.current([first, second], manifest=self.manifest([first]))
+
+
+    # -- human report ----------------------------------------------------
+
+    def test_blocked_report_states_owner_recommendation_and_grouped_next_proof(self):
+        closure = self.current(
+            [self.jest([("[REL-101] saves profile display name", "failed")])],
+            self.inventory(
+                required=("REL-101", "REL-102", "REL-999"),
+                features=("checkout.md", "absent.md"),
+            ),
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn("**Recommendation: BLOCKED", report)
+        self.assertIn("## What Blocks Release", report)
+        self.assertIn("### Failed (1)", report)
+        self.assertIn("### Missing (2)", report)
+        self.assertIn("### Blocked (0)", report)
+        self.assertIn("### Manual verification outstanding (1)", report)
+        self.assertIn("| `checkout.md` | 2 | 0 | 1 | 1 | 0 | 2 |", report)
+        self.assertIn("test-loop", report)
+        self.assertIn("evidence owner", report)
+        self.assertIn("QA owner", report)
+        self.assertIn("record a sanitized observation", report)
+        self.assertIn("No manual observation supplied.", report)
+        self.assertNotIn("pinned verifier", report)
+        self.assertNotIn("pinned authority", report)
+        self.assertNotIn("pinned Zephyr", report)
+        self.assertIn("Release authorization: NOT GRANTED", report)
+
+    def test_blocked_stream_reports_are_grouped_as_blocked_not_failed(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    complete=False,
+                ),
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn("**Recommendation: BLOCKED", report)
+        self.assertIn("### Failed (0)", report)
+        self.assertIn("### Blocked (1)", report)
+        self.assertIn("### Manual verification outstanding (0)", report)
+        self.assertIn("| `checkout.md` | 2 | 1 | 0 | 1 | 0 | 1 |", report)
+        self.assertIn("partial", report)
+
+    def test_ready_report_recommends_handoff_and_shows_no_blockers(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn("**Recommendation: READY", report)
+        self.assertNotIn("**Recommendation: BLOCKED", report)
+        self.assertIn("### Failed (0)", report)
+        self.assertIn("### Missing (0)", report)
+        self.assertIn("### Blocked (0)", report)
+        self.assertIn("### Manual verification outstanding (0)", report)
+        self.assertIn("| `checkout.md` | 2 | 2 | 0 | 0 | 0 | 0 |", report)
+        self.assertIn("cataloged case result(s) passed", report)
+        self.assertIn(
+            "every applicable pinned target and owning stream for this invocation",
+            report,
+        )
+        self.assertNotIn("all 2 required cases passed", report)
+        self.assertIn("grants no release authorization", report)
+        self.assertIn("<details>", report)
+        self.assertIn("Show pin, manifest, invocation", report)
+        self.assertIn("No further manual observation is requested.", report)
+        self.assertIn("None; no further proof requested", report)
+
+    def test_missing_catalog_case_does_not_claim_all_cases_passed_or_render_a_false_empty_result(self):
+        self.rewrite(auto_case())
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+            ],
+            self.inventory(required=("REL-101", "REL-999"), manual=[]),
+        )
+        report = reconcile.render_report(closure)
+        case_evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Missing", 1
+        )[0]
+
+        self.assertEqual(self.mapping(closure)["missing"]["cases"], ["REL-999"])
+        self.assertIn("None; no case-specific evidence rows to show.", case_evidence)
+        self.assertNotIn("every required case passed", report)
+        self.assertNotIn("all required cases passed", report)
+
+    def test_passing_case_row_and_partial_stream_diagnostics_are_both_separate(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    attempt="a1",
+                ),
+                self.jest(
+                    [("[REL-999] unrelated result", "passed")],
+                    attempt="a2",
+                    complete=False,
+                ),
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        case_evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Missing", 1
+        )[0]
+
+        self.assertIn("case proof: jest-a1-web.json (jest; attempt a1; sha256:", case_evidence)
+        self.assertIn(
+            "stream diagnostics (not case proof): jest-a2-web.json (jest; attempt a2; partial: incomplete stream)",
+            case_evidence,
+        )
+        self.assertIn("mapped result: passed", case_evidence)
+        self.assertIn("partial: incomplete stream", case_evidence)
+
+    def test_failed_manual_observation_requires_fresh_pinned_closure(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(result="failed"),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        case_evidence = report.split("### `REL-102`", 1)[1].split(
+            "## Missing", 1
+        )[0]
+
+        self.assertIn("fix the observed defect", case_evidence)
+        self.assertIn("fresh, independently pinned closure with a new manifest", case_evidence)
+        self.assertIn("same-manifest reruns cannot clear this failure", case_evidence)
+
+    def test_report_separates_pinned_result_from_retained_attempt_history(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "failed")], attempt="a1"),
+                self.jest([("[REL-101] saves profile display name", "passed")], attempt="a2"),
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn("## Evidence History", report)
+        self.assertIn("pinned result for the candidate above", report)
+        self.assertNotIn("current pinned result", report)
+        self.assertNotIn("supersession", report)
+        self.assertIn("`a1` (`jest web/jest`)", report)
+        self.assertIn("`a2` (`jest web/jest`)", report)
+        self.assertIn("cannot be erased", report)
+        self.assertIn("failed in attempt a1", report)
+        self.assertIn("### Failed (1)", report)
+        self.assertIn("fresh, independently pinned closure with a new manifest", report)
+        self.assertIn("rerun in the retained manifest cannot clear this failure", report)
+
+    def test_manual_case_without_a_pinned_pair_requests_inventory_pinning(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(),
+            ],
+            self.inventory(manual=[]),
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn("### Manual verification outstanding (1)", report)
+        self.assertIn("Pin the manual case/target pair for REL-102", report)
+        self.assertIn("nonqualifying: target not pinned", report)
+        self.assertIn("manual-m1-web.json (manual; attempt m1; sha256:", report)
+
+    def test_pinned_manual_target_without_observation_shows_its_own_proof(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(target="web"),
+            ],
+            self.inventory(
+                targets=[
+                    target("web", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+                    target("ios", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+                ],
+                manual=[
+                    self.manual_req(target_id="web"),
+                    self.manual_req(target_id="ios"),
+                ],
+            ),
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn("ios: record a sanitized observation", report)
+        self.assertNotIn("web: record a sanitized observation", report)
+        self.assertNotIn("nonqualifying", report)
+        self.assertIn("manual-m1-web.json (manual; attempt m1; sha256:", report)
+
+    def test_manual_proof_names_only_inventory_supplied_bindings(self):
+        closure = self.current(
+            [self.jest([("[REL-101] saves profile display name", "passed")])],
+            self.inventory(
+                manual=[self.manual_req(verifier="QA One", zephyr="PROFILE-T42")]
+            ),
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn(
+            "it must match the pinned verifier QA One, Zephyr reference PROFILE-T42",
+            report,
+        )
+        self.assertNotIn("pinned authority", report)
+
+    def test_each_manual_case_references_only_its_observed_evidence(self):
+        self.rewrite(
+            auto_case()
+            + "\n"
+            + manual_case("REL-102")
+            + "\n"
+            + manual_case("REL-103")
+        )
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(case_id="REL-102", attempt="m1"),
+                self.manual(case_id="REL-103", attempt="m2"),
+            ],
+            self.inventory(
+                required=("REL-101", "REL-102", "REL-103"),
+                manual=[self.manual_req("REL-102"), self.manual_req("REL-103")],
+            ),
+        )
+        report = reconcile.render_report(closure)
+
+        start = report.index("### `REL-102`")
+        end = report.index("### `REL-103`")
+        block = report[start:end]
+        self.assertIn("manual-m1-web.json", block)
+        self.assertNotIn("manual-m2-web.json", block)
+
+    def test_auto_case_evidence_labels_unrelated_attempt_as_diagnostic_only(self):
+        unrelated = self.jest(
+            [("[REL-999] unrelated result", "passed")],
+            attempt="a2",
+        )
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    attempt="a1",
+                ),
+                unrelated,
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Missing", 1
+        )[0]
+
+        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
+        self.assertIn("stream diagnostics (not case proof):", evidence)
+        self.assertIn("jest-a2-web.json (jest; attempt a2; cases: no mapped case result)", evidence)
+        self.assertNotIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
+
+    def test_stream_diagnostics_are_not_presented_as_case_proof(self):
+        unrelated = self.jest(
+            [("[REL-999] unrelated result", "passed")],
+            attempt="a2",
+        )
+        closure = self.current(
+            [
+                unrelated,
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Missing", 1
+        )[0]
+
+        self.assertIn("stream diagnostics (not case proof):", evidence)
+        self.assertIn("jest-a2-web.json", evidence)
+        self.assertNotIn("- Evidence: `jest-a2-web.json (jest; attempt a2;", evidence)
+
+    def test_unpinned_manual_observation_is_marked_nonqualifying_in_checklist(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(),
+            ],
+            self.inventory(manual=[]),
+        )
+        report = reconcile.render_report(closure)
+        checklist = report.split("## Manual Checklist", 1)[1].split(
+            "## Evidence History", 1
+        )[0]
+
+        self.assertIn("nonqualifying: target not pinned", checklist)
+        self.assertIn("Observed the validation message", checklist)
+
+    def test_case_evidence_shows_expected_actual_and_direct_references(self):
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(observation="Validation message shown; value kept."),
+            ]
+        )
+        report = reconcile.render_report(closure)
+
+        self.assertIn(
+            "Expected: `A rejected display name shows a validation message", report
+        )
+        self.assertIn("Actual: `passed by QA One on web at", report)
+        self.assertIn("Validation message shown; value kept.", report)
+        self.assertIn("manual-m1-web.json (manual; attempt m1; sha256:", report)
+        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", report)
+        self.assertNotIn(str(self.root), report)
+
+    def test_untrusted_markdown_and_urls_render_inert(self):
+        self.rewrite(
+            auto_case()
+            + "\n"
+            + manual_case().replace(
+                "Submit a rejected display name.",
+                "<script>alert(1)</script>",
+            )
+        )
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(
+                    observation="<img src=x onerror=alert(1)> [run](https://evil.test) | pipe"
+                ),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        visible = outside_code_spans(report)
+
+        self.assertNotIn("<script>", visible)
+        self.assertNotIn("<img", visible)
+        self.assertNotIn("[run](", visible)
+        self.assertNotIn("https://evil.test", visible)
+        spans = re.findall(r"(`+)(.+?)\1", report, flags=re.S)
+        self.assertTrue(
+            any("https://evil.test" in content for _, content in spans),
+            "untrusted URL must be inside an inert code span",
+        )
+        self.assertIn("<script>alert(1)</script>", report)
+        self.assertIn(
+            "<img src=x onerror=alert(1)> [run](https://evil.test) | pipe", report
+        )
+        self.assertIn("\\| pipe", report)
 
     # -- CLI -------------------------------------------------------------
 
