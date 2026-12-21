@@ -23,6 +23,7 @@ from typing import Any, Optional, Tuple
 
 import catalog
 import results
+import dashboard
 
 INVENTORY_SCHEMA = "release-regression-inventory/v2"
 CLOSURE_SCHEMA = "release-regression-closure/v2"
@@ -1066,8 +1067,6 @@ def render_report(closure: Closure) -> str:
         f"- Candidate: app={_literal(closure.candidate.app)} "
         f"revision={_literal(closure.candidate.revision)} "
         f"build={_literal(closure.candidate.build)}",
-        f"- Catalog: {closure.catalog}",
-        f"- Inventory: {closure.inventory}",
         f"- Verdict: {'READY' if closure.verdict == VERDICT_READY else 'BLOCKED'}",
         f"- Technical closure: {'PASSED' if closure.technical_closure else 'BLOCKED'}",
         "- Release authorization: NOT GRANTED. This report is not UAT signoff "
@@ -1082,6 +1081,7 @@ def render_report(closure: Closure) -> str:
     lines += _blocker_sections(groups)
     lines += _required_cases(closure.cases, streams)
     lines += _case_evidence(closure.cases, streams)
+    lines += _passing_proof_by_run(closure)
     lines += _missing_section(closure.missing)
     lines += _uncatalogued_section(closure.uncatalogued)
     lines += _manual_checklist(closure.cases)
@@ -1569,7 +1569,10 @@ def _evidence_refs(case, index):
                 f"{stream.source} ({stream.kind}; attempt {stream.attempt}; "
                 f"sha256:{stream.sha256[:12]})"
                 for stream in matching
-                if stream.attempt in target_verdict.attempts
+                if (
+                    stream.outcome == results.OUTCOME_CASES
+                    and stream.attempt in target_verdict.attempts
+                )
             )
             diagnostics.extend(
                 f"{stream.source} ({stream.kind}; attempt {stream.attempt}; "
@@ -1581,21 +1584,32 @@ def _evidence_refs(case, index):
                 )
             )
     if case.manual is not None:
+        pinned_records = set(dashboard.pinned_manual_records(case))
         for record in case.manual.records:
             matches = [
                 stream
                 for stream in sources.get(record.source, ())
-                if stream.attempt == record.attempt
+                if stream.kind == "manual"
+                and stream.target == record.target
+                and stream.stream == "manual"
+                and stream.attempt == record.attempt
             ]
             digest = ""
             if len(matches) == 1:
                 digest = f"; sha256:{matches[0].sha256[:12]}"
-            proof_refs.append(
-                f"{record.source} (manual; attempt {record.attempt}{digest})"
-            )
+            if record in pinned_records:
+                proof_refs.append(
+                    f"{record.source} (manual; target {record.target}; "
+                    f"attempt {record.attempt}{digest})"
+                )
+            else:
+                diagnostics.append(
+                    f"{record.source} (manual; attempt {record.attempt}; "
+                    f"target {record.target} not pinned)"
+                )
     refs = []
     if proof_refs:
-        refs.append("case proof: " + ", ".join(dict.fromkeys(proof_refs)))
+        refs.append("mapped case evidence: " + ", ".join(dict.fromkeys(proof_refs)))
     if diagnostics:
         refs.append(
             "stream diagnostics (not case proof): "
@@ -1709,6 +1723,8 @@ def _provenance_section(closure):
         "<details>",
         "<summary>Show pin, manifest, invocation, and evidence digests</summary>",
         "",
+        f"- Catalog: {closure.catalog}",
+        f"- Inventory: {closure.inventory}",
         f"- Pin: {closure.pin}",
         f"- Manifest: {closure.manifest}",
         f"- Invocation: {closure.provenance['invocation']}",
@@ -1719,6 +1735,47 @@ def _provenance_section(closure):
         "</details>",
         "",
     ]
+
+
+def _passing_proof_by_run(closure):
+    groups = {}
+    case_streams, _ = dashboard.exact_stream_matches(closure)
+    for case_index, case in enumerate(closure.cases, start=1):
+        if case.status != STATUS_PASSED:
+            continue
+        if case.manual is not None:
+            for record in dashboard.pinned_manual_records(case):
+                if dashboard.manual_record_is_passing(case, record):
+                    key = ("manual", record.target, "manual", record.attempt, record.source)
+                    groups.setdefault(key, set()).add(case.case_id)
+            continue
+        for _, target, stream in case_streams.get(case_index, ()):
+            if target.status != STATUS_PASSED:
+                continue
+            key = (
+                stream.kind,
+                stream.target,
+                stream.stream,
+                stream.attempt,
+                stream.source,
+            )
+            groups.setdefault(key, set()).add(case.case_id)
+    lines = ["## Passing Proof by Run", ""]
+    if not groups:
+        return lines + ["No passing case proof recorded.", ""]
+    lines += [
+        "| Source / attempt | Kind | Scope | Passing cases |",
+        "| --- | --- | --- | --- |",
+    ]
+    for key in sorted(groups):
+        kind, target, stream, attempt, source = key
+        cases = ", ".join(_literal(case_id) for case_id in sorted(groups[key]))
+        lines.append(
+            f"| {_cell(source)} / {_cell(attempt)} | {_cell(kind)} | "
+            f"{_cell(target + '/' + stream)} | {cases} |"
+        )
+    lines.append("")
+    return lines
 
 
 def _blocking_reasons_section(reasons):
@@ -1789,6 +1846,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     reconcile_parser.add_argument("--evidence", action="append", default=[])
     reconcile_parser.add_argument("--closure", required=True)
     reconcile_parser.add_argument("--report", required=True)
+    reconcile_parser.add_argument("--dashboard", help="optional self-contained HTML dashboard")
 
     args = parser.parse_args(argv)
     try:
@@ -1806,13 +1864,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         closure_path = Path(args.closure)
         report_path = Path(args.report)
-        if closure_path.resolve() == report_path.resolve():
-            raise ReconcileError("closure and report paths must differ")
-        if closure_path.exists() or report_path.exists():
+        dashboard_path = Path(args.dashboard) if args.dashboard else None
+        output_paths = [closure_path, report_path]
+        if dashboard_path is not None:
+            output_paths.append(dashboard_path)
+        if len({path.resolve() for path in output_paths}) != len(output_paths):
+            raise ReconcileError("closure, report, and dashboard paths must differ")
+        if any(path.exists() or path.is_symlink() for path in output_paths):
             raise ReconcileError(
                 "output path already exists; every invocation requires fresh paths"
             )
-        for path in (closure_path, report_path):
+        for path in output_paths:
             if not path.parent.is_dir():
                 raise ReconcileError(
                     f"output directory does not exist: {path.parent.name}"
@@ -1831,15 +1893,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         evidence = [results.load_evidence_file(path)[0] for path in args.evidence]
         closure = reconcile(catalog_value, candidate, inventory, evidence, pin, manifest)
 
-        report_path.write_text(render_report(closure), encoding="utf-8")
-        closure_path.write_text(
-            json.dumps(closure_mapping(closure), indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        outputs = [
+            (report_path, render_report(closure)),
+            (
+                closure_path,
+                json.dumps(closure_mapping(closure), indent=2, sort_keys=True) + "\n",
+            ),
+        ]
+        if dashboard_path is not None:
+            outputs.append((dashboard_path, dashboard.render_dashboard(closure)))
+        _write_fresh_outputs(outputs)
         print(f"verdict: {closure.verdict}")
         print(f"technical closure: {'passed' if closure.technical_closure else 'blocked'}")
         print(f"closure: {args.closure}")
         print(f"report: {args.report}")
+        if dashboard_path is not None:
+            print(f"dashboard: {args.dashboard}")
         return 0 if closure.verdict == VERDICT_READY else 1
     except (
         catalog.CatalogError,
@@ -1850,6 +1919,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+
+
+def _write_fresh_outputs(outputs):
+    created = []
+    try:
+        for path, content in outputs:
+            with path.open("x", encoding="utf-8") as output:
+                created.append(path)
+                output.write(content)
+    except OSError:
+        for path in reversed(created):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        raise
 
 
 def _read_json(path, label):

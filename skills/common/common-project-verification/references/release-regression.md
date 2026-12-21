@@ -136,7 +136,7 @@ python3 scripts/reconcile/reconcile.py digest --features <features-dir> [--inven
 python3 scripts/reconcile/reconcile.py reconcile --features <features-dir> \
   --candidate <candidate.json> --pin <pin.json> --inventory <inventory.json> \
   --manifest <manifest.json> --evidence <file> [--evidence <file> ...] \
-  --closure <closure.json> --report <report.md>
+  --closure <closure.json> --report <report.md> [--dashboard <report.html>]
 ```
 
 Exit `0` = ready, `1` = blocked closure written, `2` = invalid input or
@@ -144,18 +144,45 @@ occupied output (no closure/report written). Every invocation requires fresh
 output paths; an existing closure or report is refused and never erased, so a
 corrupt or repeated invocation cannot produce a second consumable closure.
 Output is deterministic: no generated timestamps, sorted rows, basename
-evidence sources, and sha256 provenance. The report never includes raw failure
+evidence sources, and sha256 provenance. Neither report includes raw failure
 messages, stdout, stderr, credentials, or machine-local paths.
 
 ## 8a. Human report and capture guidance
+`--report` remains required. `reconcile.py reconcile` also accepts optional
+`--dashboard <report.html>`; when supplied, render deterministic, self-contained
+offline HTML from the same computed closure. It uses no external resources or
+raw logs and adds no verdict, proof, owner decision, authorization, or publication.
+Omitting the option preserves the Markdown-only output contract.
+
+The dashboard presents:
+- **Overview**: candidate and recommendation, top risk, separate feature/case
+  counts, and a short prioritized action inbox.
+- **Features**: health derived from the closure, not new evidence.
+- **Journeys**: only declared proof and steps; say unavailable when absent.
+  Never infer E2E or unit coverage from a runner name.
+- **Actions**: prioritized, traceable case IDs; distinguish human from
+  automation and identify missing obligations.
+- **Evidence**: direct failure details (expected, actual, source, attempt) and
+  grouped stream summaries retaining exact case traceability. Mixed outcomes
+  remain mixed; never turn partial or missing proof into a pass.
+
+Link from the dashboard overview to failure details in one click; other
+actionable evidence stays within two clicks. Group passing unit evidence and
+make failure evidence exact. Separate evidence recorded from evidence
+sufficient to satisfy the obligation. Show scope and role boundaries without
+inventing owners or decisions. Match proof to the declared stack: Playwright
+journeys, separate backend checks, Flutter, React Native, and native targets
+remain distinct; only supplied evidence establishes coverage. Automated
+collection is limited to sanitized candidate-bound artifacts; no raw logs,
+external resources, user-data navigation, or unprovided media.
 
 `--report` is the decision-first human view of the same closure: recommendation
 and reason first, per-feature counts, blockers grouped as failed, missing,
 blocked, or manual outstanding, expected vs actual where evidence supplies it,
 direct evidence references bound to the candidate, retained attempt history,
 and technical provenance inside expandable details. It never adds a status,
-proof, role, or approval. The closure JSON and matching provenance remain the
-verdict; the Markdown is presentation only.
+proof, role, or approval. The closure JSON and matching provenance remain the verdict; both formats are
+presentation only.
 
 - Derive the recommendation from the computed verdict and counts. Never
   hand-edit a report into readiness or add a pass for unobserved evidence.
@@ -189,9 +216,9 @@ the trusted capture host and hand over fixed-shape evidence per §12.
 
 ## 9. Publication boundary
 
-Local rendering is the default and the only action this tool performs. A
-report-only commit or one comment per release PR requires separate host
-authorization and is presentation, not the tested artifact. The publisher
+Local rendering is the default and the only action this tool performs. A Markdown-report-only commit or one comment per release PR requires separate
+host authorization and is presentation, not the tested artifact. The optional
+HTML dashboard is local-only and never published by this workflow. The publisher
 must upsert one comment per release PR, bind it to the closure provenance, and
 refuse a superseded or stale attempt overwriting the current record. It must
 not rerun release QA for the report-only commit, change CI permissions, or

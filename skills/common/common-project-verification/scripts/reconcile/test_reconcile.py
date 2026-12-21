@@ -283,6 +283,8 @@ class ReconcileContractTest(unittest.TestCase):
 
         report = reconcile.render_report(closure)
         for token in (
+            "Passing Proof by Run",
+            "jest-a1-web.json",
             "Verdict: READY",
             "Technical closure: PASSED",
             "Release authorization: NOT GRANTED",
@@ -975,7 +977,7 @@ class ReconcileContractTest(unittest.TestCase):
             "## Missing", 1
         )[0]
 
-        self.assertIn("case proof: jest-a1-web.json (jest; attempt a1; sha256:", case_evidence)
+        self.assertIn("mapped case evidence: jest-a1-web.json (jest; attempt a1; sha256:", case_evidence)
         self.assertIn(
             "stream diagnostics (not case proof): jest-a2-web.json (jest; attempt a2; partial: incomplete stream)",
             case_evidence,
@@ -1017,6 +1019,11 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("`a2` (`jest web/jest`)", report)
         self.assertIn("cannot be erased", report)
         self.assertIn("failed in attempt a1", report)
+        passing = report.split("## Passing Proof by Run", 1)[1].split(
+            "## Missing", 1
+        )[0]
+        self.assertNotIn("jest-a1-web.json", passing)
+        self.assertNotIn("jest-a2-web.json", passing)
         self.assertIn("### Failed (1)", report)
         self.assertIn("fresh, independently pinned closure with a new manifest", report)
         self.assertIn("rerun in the retained manifest cannot clear this failure", report)
@@ -1034,7 +1041,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("### Manual verification outstanding (1)", report)
         self.assertIn("Pin the manual case/target pair for REL-102", report)
         self.assertIn("nonqualifying: target not pinned", report)
-        self.assertIn("manual-m1-web.json (manual; attempt m1; sha256:", report)
+        self.assertIn("manual-m1-web.json (manual; attempt m1; target web not pinned)", report)
 
     def test_pinned_manual_target_without_observation_shows_its_own_proof(self):
         closure = self.current(
@@ -1058,7 +1065,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("ios: record a sanitized observation", report)
         self.assertNotIn("web: record a sanitized observation", report)
         self.assertNotIn("nonqualifying", report)
-        self.assertIn("manual-m1-web.json (manual; attempt m1; sha256:", report)
+        self.assertIn("manual-m1-web.json (manual; target web; attempt m1; sha256:", report)
 
     def test_manual_proof_names_only_inventory_supplied_bindings(self):
         closure = self.current(
@@ -1127,6 +1134,31 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("jest-a2-web.json (jest; attempt a2; cases: no mapped case result)", evidence)
         self.assertNotIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
 
+    def test_partial_and_complete_attempts_remain_diagnostics_when_incomplete(self):
+        complete = self.jest(
+            [("[REL-101] saves profile display name", "passed")], attempt="same"
+        )
+        partial = self.jest(
+            [("[REL-101] saves profile display name", "passed")],
+            complete=False,
+            attempt="partial",
+        )
+        report = reconcile.render_report(
+            self.current([complete, partial, self.manual()])
+        )
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Passing Proof by Run", 1
+        )[0]
+
+        self.assertIn("mapped case evidence: jest-same-web.json", evidence)
+        self.assertIn("stream diagnostics (not case proof):", evidence)
+        self.assertNotIn("mapped case evidence: jest-partial-web.json", evidence)
+        passing = report.split("## Passing Proof by Run", 1)[1].split(
+            "## Missing", 1
+        )[0]
+        self.assertNotIn("jest-same-web.json", passing)
+        self.assertNotIn("jest-partial-web.json", passing)
+
     def test_stream_diagnostics_are_not_presented_as_case_proof(self):
         unrelated = self.jest(
             [("[REL-999] unrelated result", "passed")],
@@ -1146,6 +1178,10 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("stream diagnostics (not case proof):", evidence)
         self.assertIn("jest-a2-web.json", evidence)
         self.assertNotIn("- Evidence: `jest-a2-web.json (jest; attempt a2;", evidence)
+        passing = report.split("## Passing Proof by Run", 1)[1].split(
+            "## Missing", 1
+        )[0]
+        self.assertNotIn("jest-a2-web.json", passing)
 
     def test_unpinned_manual_observation_is_marked_nonqualifying_in_checklist(self):
         closure = self.current(
@@ -1162,6 +1198,11 @@ class ReconcileContractTest(unittest.TestCase):
 
         self.assertIn("nonqualifying: target not pinned", checklist)
         self.assertIn("Observed the validation message", checklist)
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Passing Proof by Run", 1
+        )[0]
+        self.assertIn("not pinned", evidence)
+        self.assertNotIn("mapped case evidence: `manual-m1-web.json", evidence)
 
     def test_case_evidence_shows_expected_actual_and_direct_references(self):
         closure = self.current(
@@ -1177,7 +1218,7 @@ class ReconcileContractTest(unittest.TestCase):
         )
         self.assertIn("Actual: `passed by QA One on web at", report)
         self.assertIn("Validation message shown; value kept.", report)
-        self.assertIn("manual-m1-web.json (manual; attempt m1; sha256:", report)
+        self.assertIn("manual-m1-web.json (manual; target web; attempt m1; sha256:", report)
         self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", report)
         self.assertNotIn(str(self.root), report)
 
@@ -1281,7 +1322,7 @@ class ReconcileContractTest(unittest.TestCase):
             },
         ]
 
-    def run_cli(self, envelopes, inventory=None, tag="run", manifest_entries=None, pin_inventory=None, output_tag=None):
+    def run_cli(self, envelopes, inventory=None, tag="run", manifest_entries=None, pin_inventory=None, output_tag=None, dashboard=False):
         inventory_value = inventory or self.inventory()
         inventory_obj = reconcile.parse_inventory(inventory_value)
         candidate_path = self.write_json(f"{tag}-candidate.json", self.candidate)
@@ -1331,6 +1372,9 @@ class ReconcileContractTest(unittest.TestCase):
         ]
         for path in evidence_paths:
             command.extend(["--evidence", str(path)])
+        dashboard_path = self.root / f"{output_tag or tag}-dashboard.html"
+        if dashboard:
+            command.extend(["--dashboard", str(dashboard_path)])
         process = subprocess.run(command, capture_output=True, text=True, cwd=self.root)
         return process, closure, report, (candidate_path, inventory_path, pin_path, manifest_path, evidence_paths)
 
@@ -1367,6 +1411,75 @@ class ReconcileContractTest(unittest.TestCase):
             first[2].read_text(encoding="utf-8"),
             second[2].read_text(encoding="utf-8"),
         )
+
+    def test_cli_emits_optional_dashboard_from_same_closure(self):
+        process, closure_path, report_path, _ = self.run_cli(
+            self.ready_envelopes(), tag="dashboard", dashboard=True
+        )
+        dashboard_path = self.root / "dashboard-dashboard.html"
+
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertTrue(closure_path.exists())
+        self.assertTrue(report_path.exists())
+        html = dashboard_path.read_text(encoding="utf-8")
+        self.assertIn("Release QA dashboard", html)
+        self.assertIn("REL-101", html)
+        self.assertIn("REL-102", html)
+        self.assertIn("not-granted", html)
+        self.assertNotIn(SECRET, html)
+        self.assertNotIn("https://", html)
+        self.assertNotIn(str(self.root), html)
+
+    def test_cli_rejects_dangling_dashboard_symlink_without_creating_other_outputs(self):
+        dashboard_path = self.root / "dangling-dashboard.html"
+        dashboard_path.symlink_to(self.root / "missing-dashboard-target.html")
+
+        process, closure_path, report_path, _ = self.run_cli(
+            self.ready_envelopes(),
+            tag="dangling",
+            dashboard=True,
+        )
+
+        self.assertEqual(process.returncode, 2, process.stderr)
+        self.assertTrue(dashboard_path.is_symlink())
+        self.assertFalse(closure_path.exists())
+        self.assertFalse(report_path.exists())
+
+    def test_cli_dashboard_output_collision_writes_nothing(self):
+        process, _, _, _ = self.run_cli(
+            self.ready_envelopes(), tag="dashboard-collision", dashboard=True
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        dashboard_path = self.root / "dashboard-collision-dashboard.html"
+        before = dashboard_path.read_bytes()
+        closure_before = (self.root / "dashboard-collision-closure.json").read_bytes()
+        report_before = (self.root / "dashboard-collision-report.md").read_bytes()
+
+        process, closure_path, report_path, _ = self.run_cli(
+            self.ready_envelopes(),
+            tag="dashboard-collision-again",
+            dashboard=True,
+            output_tag="dashboard-collision",
+        )
+        self.assertEqual(process.returncode, 2, process.stderr)
+        self.assertEqual(closure_path.read_bytes(), closure_before)
+        self.assertEqual(report_path.read_bytes(), report_before)
+        self.assertEqual(dashboard_path.read_bytes(), before)
+
+    def test_cli_emits_blocked_dashboard_for_incomplete_closure(self):
+        process, closure_path, _, _ = self.run_cli(
+            self.ready_envelopes()[1:], tag="blocked-dashboard", dashboard=True
+        )
+
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertEqual(
+            json.loads(closure_path.read_text(encoding="utf-8"))["verdict"], "blocked"
+        )
+        html = (self.root / "blocked-dashboard-dashboard.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Technical recommendation: BLOCKED", html)
+        self.assertIn("Missing obligations", html)
 
     def test_cli_returns_one_for_blocked_closure(self):
         process, closure_path, _, _ = self.run_cli(
