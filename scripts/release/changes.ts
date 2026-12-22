@@ -1,4 +1,5 @@
 import fs from "fs-extra";
+import type { Dirent } from "node:fs";
 import path from "path";
 import yaml from "js-yaml";
 import { insertChangelogEntry, updateChangelog } from "../release-utils";
@@ -48,20 +49,6 @@ const STREAM_CATEGORIES: Record<ChangeStream, string> = {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function changelogHasEntry(
-  changelog: string,
-  heading: string,
-  notes: string,
-): boolean {
-  const start = changelog.indexOf(heading);
-  if (start === -1) return false;
-  const nextHeading = changelog.indexOf("\n## [", start + heading.length);
-  const entry = changelog.slice(
-    start,
-    nextHeading === -1 ? undefined : nextHeading,
-  );
-  return entry.includes(notes.trim());
-}
 
 export function parseChangeNote(fileName: string, content: string): ChangeNote {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(content);
@@ -109,7 +96,15 @@ export async function collectChangeNotes(
   changesDir: string,
   stream?: ChangeStream,
 ): Promise<ChangeNote[]> {
-  const entries = await fs.readdir(changesDir, { withFileTypes: true });
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(changesDir, { withFileTypes: true });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
   const errors: string[] = [];
   const notes: ChangeNote[] = [];
   for (const entry of entries) {
@@ -187,7 +182,7 @@ export async function writeCollectedChanges(
   const entry = `## ${heading}\n\n**Category**: ${STREAM_CATEGORIES[stream]}\n\n${rendered}\n\n`;
   await insertChangelogEntry(changelogPath, entry);
   const changelog = await fs.readFile(changelogPath, "utf8");
-  if (!changelogHasEntry(changelog, `## ${heading}`, rendered)) {
+  if (!changelog.includes(entry)) {
     throw new Error(
       `CHANGELOG.md does not contain the written entry ${heading}`,
     );
@@ -206,13 +201,11 @@ export async function writeReleaseChangeNotes(
   notes: string,
   files: readonly string[],
 ): Promise<void> {
-  if (files.length === 0) {
-    await updateChangelog(changelogPath, tagName, category, notes);
-    return;
-  }
-  await updateChangelog(changelogPath, tagName, category, notes);
+  if (files.length > 0 && !notes.trim()) return;
+  const entry = await updateChangelog(changelogPath, tagName, category, notes);
+  if (files.length === 0) return;
   const changelog = await fs.readFile(changelogPath, "utf8");
-  if (!changelogHasEntry(changelog, `## [${tagName}]`, notes)) {
+  if (!changelog.includes(entry)) {
     throw new Error(
       `CHANGELOG.md does not contain the written entry ${tagName}`,
     );

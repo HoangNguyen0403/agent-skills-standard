@@ -97,7 +97,7 @@ export async function updateChangelog(
   tagName: string,
   category: string,
   notes: string,
-): Promise<void> {
+): Promise<string> {
   const today = new Date().toISOString().split("T")[0];
   let date = today;
   try {
@@ -124,6 +124,7 @@ export async function updateChangelog(
 
   try {
     await insertChangelogEntry(changelogPath, changelogEntry);
+    return changelogEntry;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(`Failed to update changelog: ${msg}`);

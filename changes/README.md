@@ -4,8 +4,9 @@ Add one note file for each user-visible change in a pull request. Notes avoid
 conflicts when independent branches merge; release scripts gather notes by
 stream and remove the files they used after confirming the changelog entry.
 
-Create a Markdown file directly in `changes/` (not a subdirectory). Do not edit
-`CHANGELOG.md`.
+Create a Markdown file directly in `changes/` (not a subdirectory). Name it
+after the change, such as `cli-quiet-flag.md`; two branches using the same
+filename can still conflict. Do not edit `CHANGELOG.md`.
 
 ```md
 ---

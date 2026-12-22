@@ -9,6 +9,7 @@ import {
   parseChangeNote,
   renderChangeNotes,
   writeCollectedChanges,
+  writeReleaseChangeNotes,
 } from "./changes";
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
@@ -63,6 +64,12 @@ test("renders categories in order and note bodies as name-sorted bullets", () =>
   );
 });
 
+test("collect treats a missing changes directory as empty", async () => {
+  await withTempDir(async (root) => {
+    assert.deepEqual(await collectChangeNotes(path.join(root, "changes")), []);
+  });
+});
+
 test("collect ignores hidden files created by the operating system", async () => {
   await withTempDir(async (root) => {
     const changesDir = path.join(root, "changes");
@@ -90,13 +97,29 @@ test("collect validates all notes, refuses nested notes, and preserves invalid f
       note("cli", "bogus", "Bad"),
     );
     await fs.writeFile(
+      path.join(changesDir, "extra.md"),
+      "---\nstream: cli\ntype: added\nextra: no\n---\nExtra",
+    );
+    await fs.writeFile(
       path.join(changesDir, "nested", "hidden.md"),
       note("cli", "added", "Hidden"),
     );
     await fs.writeFile(changelog, "# Changelog\n\n## [older] - 2026-01-01\n");
     await assert.rejects(
       collectChangeNotes(changesDir, "cli"),
-      /bad\.md.*type|nested/i,
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /bad\.md: unknown type bogus/);
+        assert.match(
+          error.message,
+          /extra\.md: front matter must contain exactly stream and type/,
+        );
+        assert.match(
+          error.message,
+          /nested: nested directories are not allowed/,
+        );
+        return true;
+      },
     );
     assert.equal(
       await fs.readFile(path.join(changesDir, "bad.md"), "utf8").then(Boolean),
@@ -105,33 +128,96 @@ test("collect validates all notes, refuses nested notes, and preserves invalid f
   });
 });
 
-test("retains notes when changelog write fails or written entry cannot be confirmed", async () => {
+test("retains notes when an existing changelog cannot be written", async () => {
   await withTempDir(async (root) => {
     const changesDir = path.join(root, "changes");
     const changelog = path.join(root, "CHANGELOG.md");
     await fs.mkdir(changesDir);
     const file = path.join(changesDir, "a.md");
     await fs.writeFile(file, note("skills", "changed", "Updated skill"));
+    const original = "# Changelog\n\n## [older] - 2026-01-01\n";
+    await fs.writeFile(changelog, original);
+    await fs.chmod(changelog, 0o444);
     await assert.rejects(
       writeCollectedChanges(
         changesDir,
-        path.join(root, "missing", "CHANGELOG.md"),
+        changelog,
         "skills",
         "[common-v2.10.3] - 2026-12-22",
       ),
     );
+    assert.equal(await fs.readFile(changelog, "utf8"), original);
     assert.equal(await fs.readFile(file, "utf8").then(Boolean), true);
-    await fs.writeFile(changelog, "# Changelog\n\n## [older] - 2026-01-01\n");
-    await writeCollectedChanges(
-      changesDir,
+  });
+});
+
+test("blank release editor content keeps note files unchanged", async () => {
+  await withTempDir(async (root) => {
+    const changesDir = path.join(root, "changes");
+    const changelog = path.join(root, "CHANGELOG.md");
+    await fs.mkdir(changesDir);
+    const file = path.join(changesDir, "a.md");
+    await fs.writeFile(file, note("cli", "added", "Feature details"));
+    const original = "# Changelog\n\n## [older] - 2026-01-01\n";
+    await fs.writeFile(changelog, original);
+
+    await writeReleaseChangeNotes(
+      root,
       changelog,
-      "skills",
-      "[common-v2.10.3] - 2026-12-22",
+      "cli-v1.0.1",
+      "CLI Tool",
+      "  \n",
+      ["changes/a.md"],
     );
+    assert.equal(await fs.readFile(changelog, "utf8"), original);
+    assert.equal(await fs.readFile(file, "utf8").then(Boolean), true);
+
+    await writeReleaseChangeNotes(
+      root,
+      changelog,
+      "cli-v1.0.1",
+      "CLI Tool",
+      "  \n",
+      [],
+    );
+    assert.match(await fs.readFile(changelog, "utf8"), /## \[cli-v1\.0\.1\]/);
+  });
+});
+
+test("quoted changelog headings are confirmed for release and collect entries", async () => {
+  await withTempDir(async (root) => {
+    const changesDir = path.join(root, "changes");
+    const changelog = path.join(root, "CHANGELOG.md");
+    await fs.mkdir(changesDir);
+    await fs.writeFile(changelog, "# Changelog\n\n## [older] - 2026-01-01\n");
+    const body = "- Example\n\n```md\n## [quoted] - 2026-01-01\n```";
+    const notes =
+      "### Added\n- Example\n\n```md\n## [quoted] - 2026-01-01\n```";
+
+    const releaseFile = path.join(changesDir, "release.md");
+    await fs.writeFile(releaseFile, note("cli", "added", body));
+    await writeReleaseChangeNotes(
+      root,
+      changelog,
+      "cli-v1.0.1",
+      "CLI Tool",
+      notes,
+      ["changes/release.md"],
+    );
+    assert.equal(await fs.readdir(changesDir).then((files) => files.length), 0);
+
+    const collectedFile = path.join(changesDir, "collect.md");
+    await fs.writeFile(collectedFile, note("skills", "changed", body));
     assert.equal(
-      await fs.readdir(changesDir).then((files) => files.includes("a.md")),
-      false,
+      await writeCollectedChanges(
+        changesDir,
+        changelog,
+        "skills",
+        "[common-v2.10.3] - 2026-12-22",
+      ),
+      1,
     );
+    assert.equal(await fs.readdir(changesDir).then((files) => files.length), 0);
   });
 });
 
