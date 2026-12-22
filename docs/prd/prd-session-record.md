@@ -1,6 +1,6 @@
 # Feature Plan: Session record, slice 1 (decisions and repeated questions)
 
-**Status**: Approved, with the changes from the design; step 1 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-22
+**Status**: Approved, with the changes from the design; step 1 built and checked, one correction open (C-7), not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-22
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Profile: hybrid | Lane: both
 
@@ -26,10 +26,11 @@ This repository is public. This plan holds no question text, cost, waiting times
   - A record keeps text from one project only.
   - Very long text is cut and marked as shortened.
   - Turning text on again shows stored text again, unless that session's record in use was made while text was off.
-- **Changes from the design, approved 2026-12-22:** [the design](../srs/srs-session-record.md) lists them as DD-1 to DD-6 and C-1 to C-5. The main ones are:
+- **Changes from the design, approved 2026-12-22:** [the design](../srs/srs-session-record.md) lists them as DD-1 to DD-6 and C-1 to C-10. The main ones are:
   - Only sessions that start after you turn text on keep it automatically. Earlier ones need your confirmation.
   - "Same answer" became "similar answer", because agents word one option in many ways.
   - A clone that is moved or created again needs text turned on again.
+  - Rows that OMP copies into a forked session count once and keep text only in the session where they were written.
 - **Impact if wrong:** private text sits in a second local file that nobody reads. You can turn text off per project and delete stored records.
 - **How we will know it works:** the #334 session shows 39 forms, 23 answered and 16 cancelled, with one question at 6 attempts. The cross-session page shows both repeats named in the brief.
 - **Evidence and limitations:** the pieces to build on exist in the code (see Evidence). Not tested yet: grouping outside this repository, secret removal on form text, and whether the page changes what you do.
@@ -100,14 +101,15 @@ The time a form was open runs from the call to its first result. An answered for
 
 This is the only definition of when question and answer text may be read, kept or shown. Requirements refer to it by name.
 
-**Text is read and kept only when all four are true:**
+**Text is read and kept only when all five are true:**
 
 1. The person gave the new consent.
-2. The record's project is known. For the session that is preparing itself, it comes from that session's own folder. That counts only if the session started after text was last turned on for that project, and if AGS still runs in the folder it was started in (DD-6, C-1, C-2). For a chosen session, it is known only after the person confirms, in an interactive terminal, that this session belongs to that project. One answer can cover several sessions if the prompt lists each of them. A session or manifest source the person did not confirm gives counts only. A project name in an option, or a label in a manifest, never counts.
+2. The record's project is known. For the session that is preparing itself, it comes from that session's own folder. That counts only if the session started after text was last turned on for that project, if it was not moved from another folder, and if the folder at its path is still the folder in which AGS was started (DD-6, C-1, C-2, C-8). For a chosen session, it is known only after the person confirms, in an interactive terminal, that this session belongs to that project. One answer can cover several sessions if the prompt lists each of them. A session or manifest source the person did not confirm gives counts only. A project name in an option, or a label in a manifest, never counts.
 3. Text is on for that project at that moment.
-4. The session file belongs to that same project. A sub-agent session from another project gives counts only, whatever its own setting.
+4. The session file belongs to that same project. A sub-agent session from another project gives counts only, whatever its own setting. A sub-agent session keeps text only if the main session may keep it. It must also have started after text was last turned on and after its own worktree was created, and must not have been moved (C-6). Sub-agent sessions of a chosen session always need a person's confirmation.
+5. The question was asked in that session. When a session is forked or taken back to an earlier point, OMP can copy old rows into a new session file. AGS skips these copies, so a question counts and keeps text only where it was asked (C-7).
 
-Otherwise the record holds counts only and says why: "text off", "started before text was on", "project unknown" or "another project". A record made without a session file has no forms to count and reads "not measured".
+Otherwise the record holds counts only and says why: "text off", "started before text was on", "project unknown", "another project", "folder changed" or "session was moved". A record made without a session file has no forms to count and reads "not measured".
 
 **Turning text off** takes effect when the command reports success. From then on, no run reads more text from that project, and no run stores a record that holds it.
 
@@ -134,7 +136,7 @@ Otherwise the record holds counts only and says why: "text off", "started before
 | AC-004 | REQ-001 | A record made without a session file | It is shown | Forms read "not measured", not zero | QA / Reviewer | Unit |
 | AC-005 | REQ-007 | Records stored before this change | The cross-session page is built | The page opens and marks them "not recorded" for forms, and their own files are byte-identical | QA / Reviewer | Integration |
 | AC-006 | REQ-007 | Any new record or cross-session page | It is shown | It lists what it does not cover: sessions nobody prepared, approvals typed in chat, other hosts, older records without text, and unreadable forms. It also says that the count may be incomplete when reading stopped early, lines were skipped, or some sessions of the run could not be counted | QA / Reviewer | Unit |
-| AC-007 | REQ-007 | The same session | Its record is made before and after this change | The results, cost and sub-agent parts are the same | QA / Reviewer | Integration |
+| AC-007 | REQ-007 | The same session | Its record is made before and after this change | The results, cost and sub-agent parts are the same. The one exception: rows that were copied from an earlier session no longer count a second time (C-7) | QA / Reviewer | Integration |
 | AC-008 | REQ-002 | A consent given before this change, once the new consent ships | A record or page is requested | Nothing is read, and the status names the command that enables reports again | QA / Reviewer | Integration |
 | AC-009 | REQ-002 | An interactive terminal | A person turns text on for a project and types "yes" | Only that project is added, after a prompt that names it and says what will be kept | QA / Reviewer | Integration |
 | AC-010 | REQ-002 | No interactive terminal, or any answer other than "yes" | Someone tries to turn text on | The request is refused and the saved choice does not change | Security reviewer | Integration |
@@ -142,7 +144,7 @@ Otherwise the record holds counts only and says why: "text off", "started before
 | AC-012 | REQ-002 | A sub-agent session from another project than the main session, with every mix of text choices | The record is made | The sub-agent's forms are counts only | Security reviewer | Integration |
 | AC-013 | REQ-002 | A preparation that has read part of a session with text on | The command that turns text off reports success | The run reads no more text, stops, and stores nothing | Security reviewer | Integration |
 | AC-014 | REQ-002 | A preparation whose record with text is built but not yet stored | The command that turns text off reports success | No record holding that text is stored afterwards | Security reviewer | Integration |
-| AC-015 | REQ-002 | A session already prepared under one text choice, with no new activity | The choice changes, in either direction, and the session is prepared again | A new record follows the new choice, and the old record is unchanged. A session that started before text was turned on says so and keeps counts only, until the person chooses and confirms it (AC-024) | QA / Reviewer | Integration |
+| AC-015 | REQ-002 | A session already prepared under one text choice, with no new activity | The choice changes, in either direction, and the session is prepared again | A new record follows the new choice, and the old record is unchanged. A session that started before text was last turned on says so and keeps counts only, until the person chooses and confirms it (AC-024) | QA / Reviewer | Integration |
 | AC-016 | REQ-003 | Text on, and forms in both question layouts and every answer layout listed under Evidence, including one whose preselected and recommended options differ | The record is shown | Each question shows its text, options, preselected option ("not recorded" in the older layout), any "recommended" option and the answer | QA / Reviewer | Unit |
 | AC-017 | REQ-003 | An answer equal to the preselected option | The record is shown | The page says the answer may have been sent automatically | QA / Reviewer | Unit |
 | AC-018 | REQ-003 | An answered form whose text cannot be understood | The record is shown | The form still counts as answered, and its question reads "text not readable" | QA / Reviewer | Unit |
@@ -171,6 +173,9 @@ Otherwise the record holds counts only and says why: "text off", "started before
 | AC-041 | REQ-005 | The maintainer's own machine | They prepare the older sessions they choose and build the page | Both repeats named in the brief appear as groups. Only counts are reported back | Requesting maintainer | Manual |
 | AC-042 | REQ-005 | A session prepared with text on, then again with text off, where AC-036 selects the second record | Text is turned on again and the page is rebuilt | The session shows counts only until the person chooses, confirms and prepares it once more | QA / Reviewer | Integration |
 | AC-043 | REQ-005 | Stored records with text, in a project with text on | The cross-session page is built | Of everything the build writes or returns, only the page holds the text, and only the owner can read it. The tool response and terminal output never hold it | Security reviewer | Integration |
+| AC-044 | REQ-002 | A project with text on, and three cases nobody confirmed: a session that was moved from another folder, a session whose folder is not the one AGS was started in, and a sub-agent session that started before text was last turned on | Each is prepared | Each gives counts only and names its own reason | Security reviewer | Integration |
+| AC-045 | REQ-001 | A session and its fork, which holds copies of the old rows and one new question | The original session is prepared | Every question, turn, cost and agent launch counts once, in the session where it happened | QA / Reviewer | Integration |
+| AC-046 | REQ-002 | A project with text on, and a fork with marker text that stands only in its copied rows | The original session is prepared | The marker text is in no record and on no page | Security reviewer | Integration |
 
 ## Open Consequential Decisions
 
@@ -226,8 +231,8 @@ Each step runs from a real entry point to something a person can see. The steps 
 
 | Step | Entry point, and what you can see when it is done | Covers | Main files | Depends on | Size, confidence | SNC, tier hint |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1. Count the forms | Call `prepare_retrospective` and open the report: "39 question forms: 23 answered, 16 cancelled", with times | REQ-001, REQ-007; AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007; the rule of AC-036 for equal evidence | `aggregate.ts`, `ledger.ts`, `ledger-v2.ts`, `views/`, `index-report.ts` | Design approved, OD-3 | M, medium | S=1 N=1 C=2 high, `strong` |
-| 2. Questions and answers for one project | Turn text on with a new command, prepare, and read the questions. Turn it off, and the next record has none | REQ-002, REQ-003, REQ-008; AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022, AC-023 | `consent.ts`, `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts`, `prepare.ts`, a new form reader, `ledger.ts`, `views/`, privacy documents | Step 1, OD-1, OD-2 | L, medium | S=2 N=2 C=2 high, `strong` |
+| 1. Count the forms | Call `prepare_retrospective` and open the report: "39 question forms: 23 answered, 16 cancelled", with times | REQ-001, REQ-007; AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007; the rule of AC-036 for equal evidence; AC-045 as an open correction | `aggregate.ts`, `ledger.ts`, `ledger-v2.ts`, `views/`, `index-report.ts` | Design approved, OD-3 | M, medium | S=1 N=1 C=2 high, `strong` |
+| 2. Questions and answers for one project | Turn text on with a new command, prepare, and read the questions. Turn it off, and the next record has none | REQ-002, REQ-003, REQ-008; AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022, AC-023, AC-044, AC-046 | `consent.ts`, `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts`, `prepare.ts`, a new form reader, `ledger.ts`, `views/`, privacy documents | Step 1, OD-1, OD-2 | L, medium | S=2 N=2 C=2 high, `strong` |
 | 3. Older sessions | Run `prepare --session` for sessions from last month, confirm their project once, and open their reports | REQ-006; AC-024, AC-025, AC-026 | `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts` | Step 2 | M, medium | S=1 N=1 C=2 high, `strong` |
 | 4. Repeats inside one session | Prepare a session and see one question with 6 attempts, and groups of similar questions | REQ-004; AC-027, AC-028, AC-029, AC-030, AC-031, AC-032 | A new grouping module, `ledger.ts`, `views/` | Step 3, because AC-031 needs an older session | M, medium | S=1 N=2 C=1 medium, `standard` |
 | 5. Repeats across sessions | Run `ags retrospective index` and see the questions that keep getting a similar answer | REQ-005; AC-033, AC-034, AC-035, AC-036, AC-037, AC-038, AC-039, AC-040, AC-041, AC-042, AC-043; AC-023 again | `index-report.ts`, the grouping module, privacy documents | Step 4 | M, medium | S=1 N=2 C=2 high, `strong` |
@@ -259,6 +264,7 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 - Approved revision (SHA-256 of this file before the approval was recorded): `d3ece2696e9892b0b40dadd18bc648dcc4e9bffe4e98429aba60fd714e68443e`
 - Second approval: approved(requesting maintainer, 2026-12-22); scope: the design with its consent wording, its changes DD-1 to DD-6 and C-1 to C-3 to this plan, and code for step 1 in this repository; never merge, release, spend, or a consent change on any machine. Revision of this file before those changes (SHA-256): `7f6294145f6e112afbbbfcaa8dab9c9b9a01466c74635051b06efd826ec61882`
 - Third approval: approved(requesting maintainer, 2026-12-22); scope: two small changes found in the review of step 1 (C-4 and C-5 in the design). Revision of this file before those changes (SHA-256): `eb25e3207068f3448fc745ab1bb6af7ae2180e55f6b4781fba3f032f02cabb36`
+- Fourth approval: approved(requesting maintainer, 2026-12-22); scope: C-6 to C-10 in the design and their changes to this plan; code for C-7 and then for step 2; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `8613a7fff36e43499e781a8eae804074c7f95fc2b76afdc78d76c64ef7cb0b4f`
 - `feature_status`: `partially_implemented` (step 1 of 5, not merged).
 - Independent plan review, round 1 (2026-12-22): changes requested, with 2 blockers, 4 major findings and 1 minor. All seven led to changes in this version.
 - Independent plan review, round 2 (2026-12-22): two of the seven closed. Per-session confirmation, repeated results, turning text on again, the cross-session page exception, one evidence row and the scope of older sessions are changed in this version.
@@ -274,4 +280,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Step 1 is on a branch and not merged. Step 2 starts after the check of C-1 and C-2 in the design.
+Step 1 is on a branch and not merged. The correction C-7 comes first, then step 2.
