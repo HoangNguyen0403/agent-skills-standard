@@ -41,6 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [common-v2.10.2] / [quality-engineering-v1.6.6] / [workflows-v2.2.2] - Unreleased
+
+**Category**: Skill & Workflow Packs
+
+### Added
+- Release QA can generate an optional local HTML dashboard alongside its required Markdown report (#425).
+
+### Changed
+- Release QA and selected workflow reports lead with the recommendation, outstanding decisions, and links to supporting evidence. Reports distinguish missing proof from failed checks and technical readiness from release approval (#425).
+- Common API and verification guidance covers retryable backend writes and the evidence needed to show that retries do not repeat their effects (#420).
+
 ## [cli-v2.11.1] - 2026-12-15
 
 **Category**: CLI Tool
