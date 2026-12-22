@@ -211,7 +211,13 @@ export async function writeReleaseChangeNotes(
   if (changeNotes.files.length > 0 && !notes.trim()) return;
   if (changeNotes.files.length > 0) {
     const current = await loadReleaseChangeNotes(rootDir, changeNotes.stream);
-    if (current.notes !== changeNotes.notes) {
+    const currentFiles = [...current.files].sort();
+    const loadedFiles = [...changeNotes.files].sort();
+    if (
+      current.notes !== changeNotes.notes ||
+      currentFiles.length !== loadedFiles.length ||
+      currentFiles.some((file, index) => file !== loadedFiles[index])
+    ) {
       throw new Error(
         "A note in changes/ was added or edited after this release started. CHANGELOG.md is unchanged; undo the version change and start the release again.",
       );

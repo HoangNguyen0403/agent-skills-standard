@@ -212,6 +212,30 @@ test("refuses notes edited after a release starts", async () => {
     );
     assert.equal(await fs.readFile(changelog, "utf8"), originalChangelog);
     assert.equal(await fs.readFile(file, "utf8"), editedNote);
+
+    const originalNote = note("cli", "added", "Initial note");
+    await fs.writeFile(file, originalNote);
+    const loadedDuplicateCase = await loadReleaseChangeNotes(root, "cli");
+    const duplicateFile = path.join(changesDir, "duplicate.md");
+    const duplicateNote = note("cli", "added", "Initial note");
+    await fs.writeFile(duplicateFile, duplicateNote);
+    const reassignedNote = note("mcp", "changed", "Moved to MCP");
+    await fs.writeFile(file, reassignedNote);
+
+    await assert.rejects(
+      writeReleaseChangeNotes(
+        root,
+        changelog,
+        "cli-v1.0.1",
+        "CLI Tool",
+        loadedDuplicateCase.notes,
+        loadedDuplicateCase,
+      ),
+      /A note in changes\/ was added or edited after this release started/,
+    );
+    assert.equal(await fs.readFile(changelog, "utf8"), originalChangelog);
+    assert.equal(await fs.readFile(file, "utf8"), reassignedNote);
+    assert.equal(await fs.readFile(duplicateFile, "utf8"), duplicateNote);
   });
 });
 
