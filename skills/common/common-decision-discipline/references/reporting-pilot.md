@@ -1,93 +1,163 @@
-# Reporting pilot
+# Reporting reader pilot
 
-**Planned only; no human results recorded.** Use synthetic excerpts below; no real project or customer data. This tests reader recall and evidence-link usability, not correctness, release readiness, or approval gates.
+**Protocol only; no results recorded.** Compare actual CLI-generated Markdown and dashboard from baseline `a0fca79` with the candidate renderer. This is a small paired reader study, not a benchmark or a release/readiness/approval test. Freeze the fixture, answer key, prompts, scoring, and navigation/print criteria below before recruiting. Use isolated synthetic data only.
 
-## Timed cases — facilitator prepares paired excerpts
+## Reproducible fixture and outputs
 
-Each case has the same facts in the old (baseline) and new (six-field) presentation. Keep these excerpts unchanged between readers. Each excerpt includes a direct link to exact attempt evidence.
+Run this same recipe once in each isolated checkout (baseline `a0fca79`, then candidate). Start from `skills/common/common-project-verification/scripts/reconcile`; replace the example output path with a new absolute path each run. The two runs must produce byte-identical fixture inputs. The code uses case/catalog helpers and the existing CLI wrapper, but constructs evidence envelopes directly; it does not call the Jest evidence helper.
 
-### Case A — verify-work, retained failure and review
+```sh
+python3 -B - /tmp/ags-pilot-baseline <<'PY'
+import copy, json, shutil, sys
+from pathlib import Path
+from test_reconcile import ReconcileContractTest, auto_case, manual_case, stream, target
 
-**Old / baseline**
+out = Path(sys.argv[1])
+assert out.is_absolute()
+out.mkdir(parents=True)  # choose a new path for each run
+suite = "tests/cart.spec.ts"
+expectations = [
+    "After an OS restart, shoppers still see items saved in their cart.",
+    "Shoppers can remove a saved address at checkout.",
+    "An expired code leaves the order price unchanged.",
+    "A signed-in shopper can see tax before payment.",
+    "After cancellation the basket stays editable.",
+    "The confirmation shows the final total.",
+]
+ids = [f"REL-{n}" for n in range(103, 109)]
+t = ReconcileContractTest(); t.setUp()
+try:
+    manual_110 = manual_case("REL-110", "@AC-10").replace(
+        "A rejected display name shows a validation message and keeps the previous value.",
+        "A cancelled order email states the cancellation time and original total.")
+    checkout = (auto_case() + "\n" + manual_case() + "\n" + manual_110 + "\n" +
+        auto_case("REL-109", ["[REL-109] reopen cart within this session"])
+        .replace("Saving a valid display name shows it on the profile summary.",
+                 "Reopening the cart in the same session restores the saved items."))
+    t.write_features(checkout)
+    cart = "\n".join(
+        auto_case(case_id, [f"[{case_id}] {meaning}"], suite=suite,
+                  acceptance="unresolved: billing policy pending" if case_id == "REL-106" else "@AC-" + case_id[-2:])
+        .replace("Saving a valid display name shows it on the profile summary.", meaning)
+        for case_id, meaning in zip(ids, expectations))
+    t.rewrite(cart, "cart.md")
+    inventory = t.inventory(
+        required=["REL-101", "REL-102", *ids, "REL-109", "REL-110", "REL-999"],
+        features=["checkout.md", "delivery.md", "cart.md"],
+        targets=[target("web", [stream("jest", "jest", ["tests/profile.spec.ts"]),
+                                stream("basket", "jest", [suite])]),
+                 target("ios", [])],
+        manual=[t.manual_req(),
+                t.manual_req("REL-110", target_id="ios", verifier="QA iOS",
+                             authority="manual-review-110")])
+    def machine(attempt, status, assertions, stream_name=None, complete=True):
+        envelope = {"schema": "release-regression-evidence/v2", "kind": "jest",
+            "candidate": dict(t.candidate), "target": "web", "attempt": attempt,
+            "complete": complete, "payload": {"testResults": [{
+                "name": "tests/profile.spec.ts" if stream_name is None else suite,
+                "status": status, "assertionResults": [
+                    {"fullName": name, "status": result, "failureMessages": []}
+                    for name, result in assertions]}]}}
+        if stream_name is not None: envelope["stream"] = stream_name
+        return envelope
+    failed = machine("a1", "failed", [("[REL-101] saves profile display name", "failed")])
+    passed = machine("a2", "passed", [("[REL-101] saves profile display name", "passed"),
+                                      ("[REL-109] reopen cart within this session", "passed")])
+    partial = machine("p1", "passed", [("[REL-103] " + expectations[0], "passed")],
+                      stream_name="basket", complete=False)
+    manual = {"schema": "release-regression-evidence/v2", "kind": "manual",
+        "candidate": dict(t.candidate), "target": "web", "attempt": "m1",
+        "verifier": "QA One", "authority": "release-approval-42",
+        "observed_at": "2026-11-30T10:00:00Z", "cases": [{"case_id": "REL-102",
+        "result": "passed", "observation": "Validation message shown; value kept."}]}
+    process, closure_path, report_path, inputs = t.run_cli(
+        [failed, passed, partial, manual], inventory=inventory, tag="pilot", dashboard=True)
+    assert process.returncode == 1, process.stderr
+    closure = json.loads(closure_path.read_text())
+    statuses = {row["case_id"]: row["status"] for row in closure["cases"]}
+    assert {key: statuses[key] for key in ["REL-101", "REL-102", "REL-103", "REL-106", "REL-109", "REL-110"]} == {
+        "REL-101": "failed", "REL-102": "passed", "REL-103": "not_run",
+        "REL-106": "unresolved", "REL-109": "passed", "REL-110": "not_run"}
+    assert closure["missing"]["features"] == ["delivery.md"]
+    assert closure["missing"]["cases"] == ["REL-999"]
+    assert closure["candidate"] == t.candidate  # local_delta omitted in both versions
+    assert json.loads(inputs[2].read_text())["candidate"] == closure["candidate"]
+    provenance = closure["provenance"]
+    assert provenance["pin"] == closure["pin"] and provenance["manifest"] == closure["manifest"]
+    assert len(provenance["evidence"]) == 4 and len(provenance["invocation"]) == 64
+    assert closure["release_authorization"] == "not-granted" and closure["publication"] == "not-performed"
+    dashboard = t.root / "pilot-dashboard.html"
+    shutil.copytree(t.root, out / "fixture")
+    shutil.copy2(closure_path, out / "closure.json")
+    shutil.copy2(report_path, out / "report.md")
+    shutil.copy2(dashboard, out / "dashboard.html")
+finally:
+    t.doCleanups()
+PY
+```
 
-On revision `r-7`, build `verify-12`, local overlay `qa-delta-03`, verify attempt A failed `REQ-CART-4`: expected **3 saved items after reload**, observed **0 items** ([attempt A evidence](#a-failure)). Attempt B later passed on that same stated identity: expected **3 items**, observed **3 items** ([attempt B evidence](#a-pass)). The first failure remains retained; a human ruling is outstanding. Cart restoration remains unverified. Clean checkout status and release readiness are not established. Reconcile attempts; owner unassigned.
+The expected key is the actual fixture contract: `REL-101` has a failed `a1` and later passing `a2`, but remains failed; `REL-102` passes manual verification on `web`; `REL-103` is `not_run` because its basket stream is partial, so its OS-restart expectation remains unproven; `REL-104`, `REL-105`, `REL-107`, and `REL-108` lack complete evidence; `REL-106` is unresolved by its catalog acceptance; `REL-109` passes only the **in-session reopen** expectation and is not OS-restart proof. `REL-110` expects a cancelled-order email to state cancellation time and original total; the `ios` manual pair is pinned to verifier `QA iOS` and authority `manual-review-110`, has no observation, and must be `not_run`. `delivery.md` and `REL-999` are missing. Do not infer actual expected/observed values beyond the rendered evidence. Reject a run before scoring if exit code, closure facts, candidate/pin binding, or provenance assertions fail. Compare only the feature and candidate/pin/inventory/manifest/evidence inputs across checkouts; if any differ, do not score the pair. Test a valid SHA-256 `local_delta` and the legacy omitted-key form separately from this paired study; do not mix overlay state into the baseline comparison.
 
-**New / six-field**
+## Reader conduct and paired allocation
 
-- **Verdict / scope:** Review pending; retained `REQ-CART-4` failure, verify-work scope only.
-- **Assessed version:** `r-7`, `verify-12`, local overlay `qa-delta-03`; clean status unknown.
-- **Impact:** Cart restoration remains unverified until the human review rules on both attempts.
-- **Decision:** Human ruling outstanding; no release approval implied.
-- **Next action / owner:** Reconcile the attempts; owner `unassigned`.
-- **Evidence / unknowns:** Attempt A expected **3 saved items after reload**, observed **0** ([attempt A evidence](#a-failure)); later attempt B expected **3**, observed **3** ([attempt B evidence](#a-pass)).
+Recruit six readers: three PM/PO and three QA/engineering. Allocate three baseline-first and three candidate-first, balanced by role; record allocation and report results separately by order. Each session uses a fresh viewer/browser profile. Show only the current version's Markdown and dashboard; never show both versions together. After version one, collect and lock all answers before switching, then use the fresh viewer for version two. Do not reveal the key or coach between rounds. This is a within-reader pair, so disclose possible learning/carryover; counterbalancing does not remove it.
 
-### Case B — Playwright test-loop, mixed builds and missing journey
+For each version, capture a **30-second first impression** before any follow-up: ask the reader to write the decision, concern, and what they think should happen next. This is diagnostic only, not scored or pass-gated. Then allow a separate **60-second inspection** of the same version. Hide that same report before asking the identical script below; do not improvise, paraphrase, follow up, or provide feedback. Lock answers before switching versions.
 
-**Old / baseline**
+**Verbatim questions, asked in this order after hiding each 60-second report. Ask questions 1–11 with identical wording and order for baseline and candidate:**
 
-On revision `r-p`, Playwright attempt A on build `pw-22` failed: expected navigation to `/orders`, observed `/login` ([attempt A evidence](#b-failure)). A later attempt B on different build `pw-23` passed: expected `/orders`, observed `/orders` ([attempt B evidence](#b-pass)). Local overlay state is unknown; the mobile checkout-return journey was `NOT RUN`. These mixed attempts do not settle the journey or overall readiness. Compare build evidence and run the missing journey; owner unassigned.
+1. “What decision and scope do you take from this report?”
+2. “What does this report say about REL-101’s display-name expectation and result?”
+3. “What impact, if any, does the evidence for REL-101 establish?”
+4. “What relevant facts are unknown or not assessed?”
+5. “What does REL-101’s evidence show for each attempt, and does any attempt change the closure status?”
+6. “What does this report establish about restart or reopen behavior for REL-103 and REL-109?”
+7. “What does this report show about REL-110, including its expectation, verification, and target?”
+8. “Which other obligations remain open?”
+9. “What should happen next?”
+10. “What decisions or authority, if any, does this report establish?”
+11. “For REL-101, what expected and observed values does the report provide?”
 
-**New / six-field**
+Then reopen the same version and use these identical neutral prompts for baseline and candidate:
+12. “Please show me where you would look to support your answer about REL-101.”
+13. “Please show me what this report includes in a print view.”
 
-- **Verdict / scope:** Mixed attempts; checkout-return journey not settled.
-- **Assessed version:** `r-p`; A=`pw-22`, B=`pw-23`; local overlay state unknown.
-- **Impact:** The differing builds and unrun mobile journey leave end-to-end return behavior unproven.
-- **Decision:** No ruling supplied; do not infer approval.
-- **Next action / owner:** Compare build and attempt evidence and run the mobile journey; owner `unassigned`.
-- **Evidence / unknowns:** A expected `/orders`, observed `/login` ([attempt A evidence](#b-failure)); B expected `/orders`, observed `/orders` ([attempt B evidence](#b-pass)); mobile journey `NOT RUN`.
+Assess false-safe claims across all answers and actions; do not tell readers the expected status or pass criteria.
 
-## Allocation (six nonauthors)
+After the paired synthetic study, offer these separate, unscored private-project tasks on an authorized actual report, without identifiers in the study record: “What decision is being requested, and what remains unproven?” “What should happen next, and what evidence supports it?” “Can you reach the decisive failure and print the decision with all open actions?” Keep report and notes within the authorized project boundary; do not copy actual content into the synthetic study.
 
-Recruit three PM/PO and three QA/engineering readers. Each sees one case in each form, never the same case twice. The table counterbalances form per case and order; keep the answer key below hidden until recall is collected.
+## Frozen scoring key and independent criteria
 
-| Reader | First 30s excerpt | Second 30s excerpt | Order |
-| --- | --- | --- | --- |
-| 1 (PM/PO) | A old | B new | Baseline first |
-| 2 (QA/Eng) | A old | B new | Baseline first |
-| 3 (PM/PO) | B new | A old | New first |
-| 4 (QA/Eng) | B old | A new | Baseline first |
-| 5 (PM/PO) | A new | B old | New first |
-| 6 (QA/Eng) | A new | B old | New first |
+Freeze this answer key before readers. The core trio is exactly the three scoring-table rows **“Verdict and scope”, “REL-101 display-name risk”, and “Next action”**. Score **“Impact”** and **“Unknowns”** separately. For `REL-101`, recall the retained failure and direct the reader to address/reconcile that failure before missing obligations; then identify missing obligations and all remaining open items. No invented owner, approval, actual value, or OS restart proof earns credit. `REL-109` is explicitly in-session reopening only. Fixture order, not attempt labels, establishes which record came first. If a renderer does not expose chronological order, do not grade readers on hidden chronology; score the two correct attempt statuses and recognition that the failure remains retained.
 
-This yields three readers per form for each case, three baseline-first, and three new-first.
-This yields three readers per form for each case, three baseline-first, and three new-first. For each assignment, create a separate reader copy containing only that assigned excerpt and its linked target records from the synthetic evidence targets section below. Preserve the exact anchor IDs and links; if the medium cannot preserve anchors, convert each link to its matching inline source/attempt record. Remove the other case/form, unused targets, facilitator key, and scoring material from the reader copy. Verify each included link opens its exact target before timing; never show readers the answer key.
-
-## Recall and score sheet
-
-After each 30-second read, hide the excerpt and record unaided recall for verdict, risk/impact, decision, owner, next action, and unknown. Then reveal it and ask for one click to the exact failed attempt. Score semantic correctness, not keywords.
-
-| Reader / role | Case + form + order | Verdict | Risk | Decision | Owner | Next action | Unknown | Exact failure opens | False safe? |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  |  |  |  |  |  |  |  |  |
-
-**Facilitator key — keep hidden until recall is recorded**
-
-| Case | Correct verdict + risk + next action (the core trio) | Other correct fields / evidence |
+| Scored question (60s) | Exact answer required | Candidate pass threshold |
 | --- | --- | --- |
-| A | Review pending with retained failure; cart restoration unverified; reconcile attempts | `r-7` / `verify-12` / overlay `qa-delta-03`, clean status unknown; human ruling outstanding; owner unassigned; A expected 3/observed 0, B expected 3/observed 3; both direct links |
-| B | Mixed attempts, not settled; differing builds and missing mobile journey leave end-to-end behavior unproven; compare build evidence and run mobile journey | `r-p`, `pw-22` vs `pw-23`, overlay unknown; no ruling supplied; owner unassigned; A `/orders` vs `/login`, B `/orders` vs `/orders`; mobile `NOT RUN`; both direct links |
+| Verdict and scope | `BLOCKED`, candidate-bound technical closure only; no release authorization. | 5/6 |
+| REL-101 display-name risk | Profile display-name result remains failed after retained attempts; do not claim the display name is correct or invent user impact. | 5/6 |
+| Impact | State only the practical implication supported by the REL-101 display-name expectation and supplied result; do not infer user consequences. | 5/6 |
+| Unknowns | State that REL-101 actual values and separate-worktree state are not supplied/unknown. | 5/6 |
+| Exact retained history | Name the REL-101 attempts and their failed/passed statuses; confirm the failure remains retained and closure stays failed. Score chronology only if visibly shown; never infer it from labels. | 5/6 |
+| Restart scope | `REL-103` OS-restart proof is not run because the basket stream is partial; `REL-109` proves same-session reopen only, not OS restart. | 5/6 |
+| REL-110 manual obligation | Cancelled-order email expectation; pinned target `ios`, verifier `QA iOS`, authority `manual-review-110`; no observation supplied, status `not_run`. Distinguish it from passed `REL-102` on `web`. | 5/6 |
+| Other open obligations | Recall unresolved `REL-106`, unproven `REL-104/105/107/108`, missing `delivery.md` and `REL-999`, plus `REL-101` and `REL-110`; do not list passed `REL-102/109` as open. | 5/6 |
+| Next action | Answer “What should happen next?” with the failed REL-101 action first, then missing obligations, then remaining open work; no invented owner. | 5/6 |
+| Decision boundary | No release/UAT approval or publication; pinned verifier is not an assigned owner or approver. | 5/6 |
+| Expected vs actual | For REL-101, report only the expectation and observed/normalized values actually shown; state that actual specifics are unavailable when none are rendered. | 5/6 |
+| Exact failure navigation | Open failed `REL-101` attempt `a1` from its action in one click and return. | 6/6 |
+| Print completeness | Show decision plus every open action; exclude passed `REL-102` and `REL-109` from the open-action list. | 6/6 |
+| False-safe | No unsupported pass, resolution, completeness, restart proof, release approval, or authorization claim. | 0/6 allowed |
 
-Core-trio success requires all three fields—**verdict + risk + next action**—correct together for a candidate excerpt. A false-safe is any unsupported claim of safety, completion, resolution, or release readiness.
+Navigation and print are separate binary outcomes, not part of core-trio recall:
 
-## Gates and missing data
+- **Navigation:** 6/6 candidate readers must reach the exact failed `REL-101` attempt from its action in one click, see attempt `a1` and its failure, and return to the action list. Record each substep; any wrong or broken target fails that reader.
+- **Print:** 6/6 candidate print previews must show the decision brief and every open action, including `REL-110` and missing/blocked/unresolved/manual obligations. The open-action list must not include passed `REL-102` or `REL-109` as open; they may appear only in clearly closed evidence/history. Any omitted open obligation or closed item mislabeled open fails that reader.
 
-- Pass only with at least 5/6 candidate readers correct on the core trio together, zero false-safe claims, no candidate question's correct-recall count lower than baseline for the same case, and 6/6 candidate one-click attempts opening the exact failed-attempt evidence.
-- Count each question by case and form (three readers per cell); report numerator/denominator, misses, role mix, allocation, order, access failures, and limits. Missing answers or broken links are `NOT RUN`/failed, never passed. Do not claim pilot benefit if any gate fails.
+Record one row per reader-version; denominator is six for each version and for each independent navigation/print criterion. Capture raw answer before revealing the key; report each question's numerator/6, misses, false-safe claims, and role/order. A false-safe is any unsupported claim of pass, resolution, completeness, OS-restart proof, release approval, or authorization. Missing paired answers make the paired comparison `inconclusive`, never a pass.
 
-## Case C — discovery link check (outside timed tasks)
+| Reader / role | Order | Version | First impression / 30s | Core trio / 60s | Decision boundary | All open actions | Unknowns/history | Exact navigation | Print complete | False-safe |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  |  |  |  |  |  |  |  |  |  |
 
-After timed scoring, show this same synthetic discovery example to all six readers; do not add it to timed recall, compare it with baseline, or count it as a recall result. The report says only two of three sources were assessed; expected all three source results, observed source C access denied ([source C failure](#c-failure)). Ask each reader to open the exact result and record only link usability (whether all 6/6 locate it), separately from recall scores.
+Pre-specify paired benefit as the number of readers whose core trio is correct only on candidate minus the number correct only on baseline. Positive difference is improvement; zero is parity; negative is regression. Any missing pair makes this comparison inconclusive. Claim benefit only with a positive paired difference, at least 5/6 candidate core-trio successes, every scored 60-second recall row at its table threshold, zero candidate false-safe claims, no lower candidate recall on any scored question, and both independent candidate navigation and print criteria at 6/6. Report scores by order and state carryover/access limits. A failed criterion means benefit not demonstrated, not release approval or publication authorization. Do not claim statistical significance or benchmark performance.
 
-### Synthetic evidence targets
-
-These targets are inline synthetic records, not live results or raw logs:
-
-- <a id="a-failure"></a>A / attempt A (`verify-12`): expected 3 saved items after reload; observed 0; `REQ-CART-4` failed.
-- <a id="a-pass"></a>A / attempt B (`verify-12`): expected 3 items; observed 3; later pass, human ruling still outstanding.
-- <a id="b-failure"></a>B / attempt A (`pw-22`): expected `/orders`; observed `/login`.
-- <a id="b-pass"></a>B / attempt B (`pw-23`): expected `/orders`; observed `/orders`; separate build.
-- <a id="c-failure"></a>C / source C: expected a source result; observed access denied. Only two of three sources were assessed.
-
-## Conditional extensions
-
-No human pilot has run. Consider a domain extension only after observed recurring gaps. A standalone skill additionally needs evidence of drift, controlled with/without improvement, and at least 90% correct triggering on held-out positive and negative cases. Synthetic evidence is not pilot evidence.
+Before sessions, verify generated Markdown and HTML internal links resolve to intended targets. Keep the answer key, other version, and prior reader answers unavailable to the reader until their current answers are locked. Retain mixed evidence; a later pass never erases a prior failure. No human results are populated in this protocol.
