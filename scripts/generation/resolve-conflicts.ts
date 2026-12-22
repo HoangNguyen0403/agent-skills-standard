@@ -233,16 +233,19 @@ export async function resolveConflicts(
   const metadataWorktree = classification.metadataPath
     ? worktreeSnapshots.get(classification.metadataPath)
     : undefined;
+  // AUTO_MERGE records the worktree tree Git created when the rebase stopped.
+  const autoMergeMetadata = classification.metadataPath
+    ? await git(["show", `AUTO_MERGE:${classification.metadataPath}`]).catch(
+        () => null,
+      )
+    : null;
   const editedMetadata =
     metadata !== null &&
-    metadata.conflicts.length === 0 &&
-    metadataWorktree !== null &&
-    metadataWorktree !== undefined &&
-    hasHandEditedMetadata(
-      metadataWorktree.toString("utf8"),
-      metadata.ours,
-      metadata.theirs,
-    );
+    (metadataWorktree === null ||
+      metadataWorktree === undefined ||
+      autoMergeMetadata === null ||
+      metadataWorktree.toString("utf8").replace(/\r\n/g, "\n") !==
+        autoMergeMetadata.replace(/\r\n/g, "\n"));
   const blockers = [
     ...(editedMetadata && classification.metadataPath
       ? [
@@ -401,12 +404,7 @@ async function restorePublishedFiles(
 async function readMetadataStages(
   root: string,
   file: string,
-): Promise<{
-  value: JsonValue;
-  conflicts: string[];
-  ours: JsonValue;
-  theirs: JsonValue;
-}> {
+): Promise<{ value: JsonValue; conflicts: string[] }> {
   const stageTexts = await Promise.all(
     [1, 2, 3].map(async (stage) =>
       gitOutput(root, ["show", `:${stage}:${file}`]),
@@ -415,86 +413,7 @@ async function readMetadataStages(
   const [base, ours, theirs] = stageTexts.map(
     (text) => JSON.parse(text) as JsonValue,
   );
-  return {
-    ...mergeMetadataStages(base, ours, theirs),
-    ours,
-    theirs,
-  };
-}
-
-function hasHandEditedMetadata(
-  workingCopy: string,
-  ours: JsonValue,
-  theirs: JsonValue,
-): boolean {
-  const [oursText, theirsText] = splitMetadataConflictVersions(workingCopy);
-  return (
-    !isUneditedVersion(oursText, ours, theirs) ||
-    !isUneditedVersion(theirsText, ours, theirs)
-  );
-}
-
-function isUneditedVersion(
-  text: string,
-  ours: JsonValue,
-  theirs: JsonValue,
-): boolean {
-  try {
-    const value = JSON.parse(text) as JsonValue;
-    // JSON.parse drops the first of duplicate object keys.
-    return (
-      `${JSON.stringify(value, null, 2)}\n` === text &&
-      isExplainedMetadataValue(value, ours, theirs)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function splitMetadataConflictVersions(content: string): [string, string] {
-  const ours: string[] = [];
-  const theirs: string[] = [];
-  let section: "shared" | "ours" | "base" | "theirs" = "shared";
-  for (const line of content.split(/\r?\n/)) {
-    if (line.startsWith("<<<<<<<")) section = "ours";
-    else if (line.startsWith("|||||||")) section = "base";
-    else if (line.startsWith("=======")) section = "theirs";
-    else if (line.startsWith(">>>>>>>")) section = "shared";
-    else if (section === "shared") {
-      ours.push(line);
-      theirs.push(line);
-    } else if (section === "ours") ours.push(line);
-    else if (section === "theirs") theirs.push(line);
-  }
-  return [ours.join("\n"), theirs.join("\n")];
-}
-
-function isExplainedMetadataValue(
-  value: MaybeJson,
-  ours: MaybeJson,
-  theirs: MaybeJson,
-  key?: string,
-): boolean {
-  if (
-    key === "token_metrics" ||
-    jsonEqual(value, ours) ||
-    jsonEqual(value, theirs)
-  )
-    return true;
-  if (!isObject(value) || (!isObject(ours) && !isObject(theirs))) return false;
-  const keys = new Set([
-    ...Object.keys(value),
-    ...(isObject(ours) ? Object.keys(ours) : []),
-    ...(isObject(theirs) ? Object.keys(theirs) : []),
-  ]);
-  return [...keys].every((child) =>
-    isExplainedMetadataValue(
-      property(value, child),
-      property(ours, child),
-      property(theirs, child),
-      child,
-    ),
-  );
+  return mergeMetadataStages(base, ours, theirs);
 }
 
 function parseUnmergedEntries(output: string): GitEntry[] {
