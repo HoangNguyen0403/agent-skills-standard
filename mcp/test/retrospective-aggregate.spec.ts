@@ -5937,12 +5937,6 @@ describe("retrospective aggregate pass", () => {
             cwd: "/tmp/cutoff-project",
             timestamp: "2026-10-01T10:00:30.000Z",
           },
-          ompAssistantRow({
-            messageId: "m-before-header",
-            timestamp: "2026-10-01T10:00:10.000Z",
-            calls: [],
-            usage: { input: 1, output: 1 },
-          }),
         ],
         {
           ...DEFAULT_LIMITS,
@@ -5951,9 +5945,6 @@ describe("retrospective aggregate pass", () => {
       );
 
       expect(result.folder?.name).toBe("cutoff-project");
-      expect(result.first).toBe("2026-10-01T10:00:10.000Z");
-      expect(result.last).toBe("2026-10-01T10:00:10.000Z");
-      expect(result.assistantTurns).toBe(1);
     });
 
     it("drops post-cutoff permission observations entirely", async () => {
@@ -6532,5 +6523,438 @@ describe("question form counting", () => {
     expect(tree?.items[599]?.at).toBe("2026-09-30T09:00:00.000Z");
     expect(tree?.items[600]?.at).toBe("2026-09-30T09:10:00.000Z");
     expect(tree?.items[999]?.at).toBe("2026-09-30T09:10:00.000Z");
+  });
+});
+
+describe("retrospective aggregate pass: copied rows in a fork", () => {
+  const startMs = Date.parse("2026-10-01T10:00:00.000Z");
+  const at = (minutes: number): string =>
+    new Date(startMs + minutes * 60_000).toISOString();
+
+  const forkHeader = {
+    type: "session",
+    version: 3,
+    id: MAIN.sessionId,
+    timestamp: at(30),
+    cwd: "/made-up/project",
+    parentSession: "original-session",
+  };
+
+  it("counts only the new rows for turns, cost, tokens, calls, decisions, lookups, forms, times and gaps", async () => {
+    const root = await temporaryRoot();
+    const decision = {
+      basis: "default-pending-review",
+      impact: "high",
+      reversible: false,
+      label: "Copied decision",
+    };
+    const result = await aggregateRows(root, "fork-new-rows.jsonl", [
+      forkHeader,
+      {
+        type: "model_change",
+        id: "old-model",
+        timestamp: at(0),
+        model: "provider/old",
+      },
+      ompAssistantRow({
+        messageId: "old-turn",
+        timestamp: at(5),
+        calls: [
+          { id: "old-bash", name: "bash" },
+          serverCall({
+            id: "old-decision",
+            tool: "record_decision",
+            extraArgs: { content: JSON.stringify(decision) },
+          }),
+        ],
+        usage: {
+          input: 100,
+          output: 50,
+          cacheRead: 10,
+          cacheWrite: 4,
+          cost: { total: 5 },
+        },
+      }),
+      {
+        type: "message",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-bash",
+          toolName: "bash",
+          isError: true,
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(7),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-decision",
+          toolName: "write",
+        },
+      },
+      ompAssistantRow({
+        messageId: "old-ask",
+        timestamp: at(9),
+        calls: [{ id: "old-ask", name: "ask" }],
+      }),
+      {
+        type: "message",
+        timestamp: at(10),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-ask",
+          toolName: "ask",
+          isError: false,
+        },
+      },
+      ompAssistantRow({
+        messageId: "old-skills",
+        timestamp: at(25),
+        calls: [serverCall({ id: "old-skills", tool: "load_skills_for_files" })],
+      }),
+      {
+        type: "message",
+        timestamp: at(26),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-skills",
+          toolName: "write",
+          content: [{ type: "text", text: "made up" }],
+        },
+      },
+      { type: "compaction", timestamp: at(27) },
+      {
+        type: "message",
+        id: "new-turn",
+        timestamp: at(35),
+        message: {
+          role: "assistant",
+          usage: {
+            input: 10,
+            output: 5,
+            cacheRead: 2,
+            cacheWrite: 0,
+            cost: { total: 1 },
+          },
+          content: [{ type: "toolCall", id: "new-ask", name: "ask" }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(36),
+        message: {
+          role: "toolResult",
+          toolCallId: "new-ask",
+          toolName: "ask",
+          isError: true,
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(46),
+        message: { role: "user", content: [{ type: "text", text: "hello" }] },
+      },
+    ]);
+
+    expect(result.assistantTurns).toBe(1);
+    expect(result.cost).toBe(1);
+    expect(result.tokens).toEqual({
+      input: 10,
+      output: 5,
+      cacheRead: 2,
+      cacheWrite: 0,
+    });
+    expect(result.toolCalls).toEqual({ ask: 1 });
+    expect(result.toolErrors).toEqual({ ask: 1 });
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.accepted).toEqual([]);
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(0);
+    expect(result.questionForms.counts).toEqual({
+      total: 1,
+      answered: 0,
+      cancelled: 1,
+      unreadable: 0,
+    });
+    expect(result.compactions).toBe(0);
+    expect(result.first).toBe(at(30));
+    expect(result.last).toBe(at(46));
+    expect(result.idleGaps).toEqual([600]);
+    // The copied model_change still names the model for a new turn without one.
+    expect(result.models).toEqual({ "provider/old": 1 });
+  });
+
+  it("does not remember a call reused after the cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "fork-cutoff-call.jsonl",
+      [
+        forkHeader,
+        ompAssistantRow({
+          messageId: "copied-call",
+          timestamp: at(5),
+          calls: [{ id: "same-call", name: "bash" }],
+        }),
+        ompAssistantRow({
+          messageId: "after-cutoff-reuse",
+          timestamp: at(50),
+          calls: [{ id: "same-call", name: "bash" }],
+        }),
+        {
+          type: "message",
+          timestamp: at(40),
+          message: {
+            role: "toolResult",
+            toolCallId: "same-call",
+            toolName: "bash",
+            isError: true,
+          },
+        },
+      ],
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(45)) },
+    );
+
+    expect(result.toolCalls).toEqual({});
+    expect(result.toolErrors).toEqual({});
+    expect(result.assistantTurns).toBe(0);
+  });
+
+  it("counts a reused copied call after the fork without a cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-reused-call.jsonl", [
+      forkHeader,
+      ompAssistantRow({
+        messageId: "copied-call",
+        timestamp: at(5),
+        calls: [{ id: "same", name: "bash" }],
+      }),
+      {
+        type: "message",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "same",
+          toolName: "bash",
+          isError: false,
+        },
+      },
+      ompAssistantRow({
+        messageId: "new-call",
+        timestamp: at(35),
+        calls: [{ id: "same", name: "bash" }],
+      }),
+      {
+        type: "message",
+        timestamp: at(36),
+        message: {
+          role: "toolResult",
+          toolCallId: "same",
+          toolName: "bash",
+          isError: true,
+        },
+      },
+    ]);
+
+    expect(result.toolCalls).toEqual({ bash: 1 });
+    expect(result.toolErrors).toEqual({ bash: 1 });
+  });
+
+  it("recognizes copied assistant calls using only message.timestamp before cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "fork-cutoff-message-time.jsonl",
+      [
+        forkHeader,
+        {
+          type: "message",
+          id: "copied-call-message-time",
+          message: {
+            role: "assistant",
+            timestamp: at(5),
+            content: [{ type: "toolCall", id: "message-time-call", name: "bash" }],
+          },
+        },
+        {
+          type: "message",
+          timestamp: at(40),
+          message: {
+            role: "toolResult",
+            toolCallId: "message-time-call",
+            toolName: "bash",
+            isError: true,
+          },
+        },
+      ],
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(45)) },
+    );
+
+    expect(result.toolCalls).toEqual({});
+    expect(result.toolErrors).toEqual({});
+    expect(result.assistantTurns).toBe(0);
+  });
+
+  it("skips copied rows in a fork with a cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "fork-cutoff-copied.jsonl",
+      [
+        forkHeader,
+        ompAssistantRow({
+          messageId: "copied-turn",
+          timestamp: at(5),
+          calls: [{ id: "old-call", name: "bash" }],
+        }),
+        {
+          type: "message",
+          timestamp: at(20),
+          message: {
+            role: "toolResult",
+            toolCallId: "old-call",
+            toolName: "bash",
+            isError: true,
+          },
+        },
+      ],
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(30)) },
+    );
+
+    expect(result.toolCalls).toEqual({});
+    expect(result.toolErrors).toEqual({});
+    expect(result.assistantTurns).toBe(0);
+  });
+
+  it.each([
+    { copiedCompaction: false, unguarded: 0 },
+    { copiedCompaction: true, unguarded: 1 },
+  ])(
+    "carries the copied skill load into new edits (copied compaction: $copiedCompaction)",
+    async ({ copiedCompaction, unguarded }) => {
+      const root = await temporaryRoot();
+      const rows: unknown[] = [
+        forkHeader,
+        ompAssistantRow({
+          messageId: "old-skills",
+          timestamp: at(5),
+          calls: [
+            serverCall({ id: "old-skills", tool: "load_skills_for_files" }),
+          ],
+        }),
+        ...(copiedCompaction
+          ? [{ type: "compaction", timestamp: at(10) }]
+          : []),
+        ompAssistantRow({
+          messageId: "new-edit",
+          timestamp: at(40),
+          calls: [{ id: "new-edit", name: "edit" }],
+        }),
+      ];
+      const result = await aggregateRows(root, "fork-routing.jsonl", rows);
+      expect(result.routing.editEpisodes).toBe(1);
+      expect(result.routing.unguardedEditEpisodes).toBe(unguarded);
+    },
+  );
+
+  it("adds a compaction message's own time to last without a row time", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-compaction-message.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: at(0),
+      },
+      {
+        type: "message",
+        id: "turn",
+        timestamp: at(10),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          usage: { input: 1, output: 1 },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        message: { role: "compaction", timestamp: at(30) },
+      },
+    ]);
+    expect(result.compactions).toBe(1);
+    expect(result.assistantTurns).toBe(1);
+    expect(result.first).toBe(at(0));
+    expect(result.last).toBe(at(30));
+  });
+
+  it("counts every row when the first rows sit exactly at the start time", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-start-equal.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: at(10),
+      },
+      {
+        type: "message",
+        id: "first-turn",
+        timestamp: at(10),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          usage: {
+            input: 20,
+            output: 4,
+            cacheRead: 1,
+            cacheWrite: 0,
+            cost: { total: 1 },
+          },
+          content: [{ type: "toolCall", id: "ask-first", name: "ask" }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(10),
+        message: {
+          role: "toolResult",
+          toolCallId: "ask-first",
+          toolName: "ask",
+          isError: false,
+        },
+      },
+      {
+        type: "message",
+        id: "second-turn",
+        timestamp: at(20),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          usage: {
+            input: 5,
+            output: 2,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: { total: 1 },
+          },
+          content: [],
+        },
+      },
+    ]);
+
+    expect(result.assistantTurns).toBe(2);
+    expect(result.cost).toBe(2);
+    expect(result.tokens.input).toBe(25);
+    expect(result.toolCalls).toEqual({ ask: 1 });
+    expect(result.questionForms.counts).toEqual({
+      total: 1,
+      answered: 1,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(result.first).toBe(at(10));
+    expect(result.last).toBe(at(20));
   });
 });

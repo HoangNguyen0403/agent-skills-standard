@@ -26,6 +26,7 @@ import {
   SERVER_HOUSEKEEPING_TOOLS,
   extractServerToolName,
 } from "./server-tools";
+import { createCopiedRows } from "./copied-rows";
 
 export type ServerObservation = {
   workspace: string;
@@ -609,6 +610,7 @@ async function parseCandidateFile(
     const pendingCalls = new Map<string, CandidateCall>();
     const housekeepingCallIds = new Set<string>();
     const nonHousekeepingCallIds = new Set<string>();
+    const copiedRows = createCopiedRows();
     let skippedRows = 0;
 
     const processLine = (buffer: Buffer): void => {
@@ -631,6 +633,8 @@ async function parseCandidateFile(
         skippedRows += 1;
         return;
       }
+
+      const rowIsCopied = copiedRows.isCopied(row);
 
       if (!firstRowSeen) {
         if (row.type === "title" && row.v === 1 && !titlePreambleSeen) {
@@ -655,6 +659,9 @@ async function parseCandidateFile(
           headerConflict = true;
         }
       }
+
+      if (rowIsCopied) return;
+      copiedRows.noteCounted(row);
 
       let rowTs = NaN;
       if (typeof row.timestamp === "string") {

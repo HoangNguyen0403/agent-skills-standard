@@ -1083,3 +1083,126 @@ describe("retrospective tree collection", () => {
     expect(isPathInside("C:\\Work\\x", "C:\\work", true)).toBe(true);
   });
 });
+
+describe("retrospective tree collection: copied rows", () => {
+  it("counts a launch copied into a linked fork only once", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0030.jsonl");
+    const forkFile = path.join(sessions, "fork-0030.jsonl");
+    const launch = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id,
+        timestamp,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: `call-${id}`,
+              name: "create_agent",
+              arguments: { title: "made-up worker" },
+            },
+          ],
+        },
+      });
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0030", cwd: workspace }),
+      launch("launch-old", "2026-11-01T12:01:00.000Z"),
+    ]);
+    await writeSession(forkFile, [
+      sessionHeader({
+        id: "fork-0030",
+        cwd: workspace,
+        timestamp: "2026-11-01T12:30:00.000Z",
+        parentSession: "main-0030",
+      }),
+      launch("launch-old", "2026-11-01T12:01:00.000Z"),
+      launch("launch-new", "2026-11-01T12:40:00.000Z"),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.nodes.map((node) => node.key.sessionId).sort()).toEqual([
+      "fork-0030",
+      "main-0030",
+    ]);
+    expect(discovery.hostAgentsCreatedCount).toBe(2);
+    expect(discovery.taskAgentsCreatedCount).toBe(0);
+    expect(discovery.createdAgentsCount).toBe(2);
+  });
+
+  it("uses a reused call's result as the last substantive event", async () => {
+    const copiedCall = JSON.stringify({
+      type: "message",
+      id: "copied-call-row",
+      timestamp: "2026-11-01T11:58:00.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "same", name: "bash", arguments: {} }],
+      },
+    });
+    const copiedResult = JSON.stringify({
+      type: "message",
+      id: "copied-result-row",
+      timestamp: "2026-11-01T11:59:00.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "same",
+        toolName: "bash",
+        isError: false,
+      },
+    });
+    const newCall = JSON.stringify({
+      type: "message",
+      id: "new-call-row",
+      timestamp: "2026-11-01T12:01:00.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "same", name: "bash", arguments: {} }],
+      },
+    });
+    const checkpointIds: string[] = [];
+
+    for (const [index, resultId] of ["result-one", "result-two"].entries()) {
+      const root = await temporaryDirectory();
+      const sessions = path.join(root, "sessions");
+      const workspace = path.join(root, "workspace");
+      const consent = createConsent([sessions], path.join(root, "store"));
+      const mainFile = path.join(sessions, `main-result-${index}.jsonl`);
+      await writeSession(mainFile, [
+        sessionHeader({ id: "main-checkpoint", cwd: workspace }),
+        copiedCall,
+        copiedResult,
+        newCall,
+        JSON.stringify({
+          type: "message",
+          id: resultId,
+          timestamp: "2026-11-01T12:02:00.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "same",
+            toolName: "bash",
+            isError: false,
+          },
+        }),
+      ]);
+      const discovery = await discoverSession(
+        consent,
+        observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+      );
+      expect(discovery.state).toBe("bound");
+      if (discovery.state !== "bound") return;
+      checkpointIds.push(discovery.manifest.checkpointId);
+    }
+
+    expect(checkpointIds[0]).not.toBe(checkpointIds[1]);
+  });
+});

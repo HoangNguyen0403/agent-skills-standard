@@ -206,6 +206,10 @@ durable source; retrospective aggregation reads and revalidates only this server
 arguments become readable through that exception. Reported decision counts are agent-declared and
 unverified; labels stay in the local ledger/report and never appear in tool receipts.
 
+In an OMP session file, a row that is older than the start time in the first row is treated as a copy
+from an earlier session and skipped before anything is counted, so a fork does not count it twice.
+Only two states carry over: the current model, and whether skills were loaded since the last
+compaction.
 Question forms are counted while a session is read, from the `ask` tool name, call id, error flag
 and row time (using the message time when the row has no usable time); the aggregate never reads a
 question's arguments or a result's content for this.

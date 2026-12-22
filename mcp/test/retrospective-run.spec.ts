@@ -4939,3 +4939,232 @@ describe("question forms through the run", () => {
     await expect(loadCommittedLedger(result.viewPaths.ledger)).resolves.toBeDefined();
   });
 });
+
+describe("copied rows through the run (AC-045)", () => {
+  const startMs = Date.parse("2026-12-01T09:00:00.000Z");
+  const at = (minutes: number): string =>
+    new Date(startMs + minutes * 60_000).toISOString();
+
+  async function setupFork(prefix: string): Promise<{
+    sessionsDir: string;
+    workspaceDir: string;
+    consentPath: string;
+    mainFile: string;
+    forkFile: string;
+    tracker: SessionTracker;
+  }> {
+    const root = await makeTempDir(prefix);
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(
+      createConsentRecord(path.join(root, "store"), [sessionsDir]),
+      consentPath,
+    );
+    return {
+      sessionsDir,
+      workspaceDir,
+      consentPath,
+      mainFile: path.join(sessionsDir, "original-045.jsonl"),
+      forkFile: path.join(sessionsDir, "fork-045.jsonl"),
+      tracker: new SessionTracker(),
+    };
+  }
+
+  function askTurn(
+    callId: string,
+    minute: number,
+    cost: number,
+    extraCalls: unknown[] = [],
+  ): string[] {
+    return [
+      lineJson({
+        type: "message",
+        id: `msg-${callId}`,
+        timestamp: at(minute),
+        message: {
+          role: "assistant",
+          model: "made-up/m",
+          stopReason: "toolUse",
+          usage: {
+            input: 100,
+            output: 10,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: { total: cost },
+          },
+          content: [
+            { type: "toolCall", id: callId, name: "ask", arguments: {} },
+            ...extraCalls,
+          ],
+        },
+      }),
+      lineJson({
+        type: "message",
+        id: `res-${callId}`,
+        timestamp: at(minute + 1),
+        message: {
+          role: "toolResult",
+          toolCallId: callId,
+          toolName: "ask",
+          isError: false,
+          content: [{ type: "text", text: "made up" }],
+        },
+      }),
+    ];
+  }
+
+  it("prepares an original with its linked fork once per question, turn, cost and launch", async () => {
+    const fixture = await setupFork("ags-run-fork-045-");
+    const originalRows = [
+      sessionHeader({ id: "original-045", cwd: fixture.workspaceDir }),
+      ...askTurn("q1", 5, 1),
+      ...askTurn("q2", 10, 1, [
+        {
+          type: "toolCall",
+          id: "launch-045",
+          name: "create_agent",
+          arguments: { title: "made-up worker" },
+        },
+      ]),
+    ];
+    await fsp.writeFile(fixture.mainFile, originalRows.join(""), {
+      mode: 0o600,
+    });
+    await fsp.writeFile(
+      fixture.forkFile,
+      [
+        lineJson({
+          type: "session",
+          version: 3,
+          id: "fork-045",
+          timestamp: at(30),
+          cwd: fixture.workspaceDir,
+          parentSession: "original-045",
+          forkTrigger: "fork",
+        }),
+        ...originalRows.slice(1),
+        ...askTurn("q3", 40, 1),
+      ].join(""),
+      { mode: 0o600 },
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
+    expect(ledger.questionForms.counts).toEqual({
+      total: 3,
+      answered: 3,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    const agents = ledger.agents as Array<{
+      label: string;
+      turns: number;
+      costCents: number;
+    }>;
+    expect(agents.find((agent) => agent.label === "main")).toMatchObject({
+      turns: 2,
+      costCents: 200,
+    });
+    expect(agents.find((agent) => agent.label === "worker-1")).toMatchObject({
+      turns: 1,
+      costCents: 100,
+    });
+    expect(ledger.treeCoverage.hostAgents.created).toBe(1);
+  });
+
+  it("counts a question open at the fork and answered after it once", async () => {
+    const fixture = await setupFork("ags-run-fork-open-045-");
+    const originalRows = [
+      sessionHeader({ id: "original-open-045", cwd: fixture.workspaceDir }),
+      ...askTurn("q1", 5, 1),
+      lineJson({
+        type: "message",
+        id: "msg-q-open",
+        timestamp: at(10),
+        message: {
+          role: "assistant",
+          model: "made-up/m",
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "q-open", name: "ask" }],
+        },
+      }),
+    ];
+    await fsp.writeFile(fixture.mainFile, originalRows.join(""), {
+      mode: 0o600,
+    });
+    await fsp.writeFile(
+      fixture.forkFile,
+      [
+        lineJson({
+          type: "session",
+          version: 3,
+          id: "fork-open-045",
+          timestamp: at(30),
+          cwd: fixture.workspaceDir,
+          parentSession: "original-open-045",
+          forkTrigger: "fork",
+        }),
+        ...originalRows.slice(1),
+        lineJson({
+          type: "message",
+          id: "res-q-open",
+          timestamp: at(31),
+          message: {
+            role: "toolResult",
+            toolCallId: "q-open",
+            toolName: "ask",
+            isError: false,
+            content: [{ type: "text", text: "made up" }],
+          },
+        }),
+      ].join(""),
+      { mode: 0o600 },
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
+    expect(ledger.questionForms.counts).toEqual({
+      total: 2,
+      answered: 1,
+      cancelled: 0,
+      unreadable: 1,
+    });
+    const items = ledger.questionForms.items as Array<{ at: string | null }>;
+    expect(items.filter((item) => item.at === at(10))).toHaveLength(1);
+    const forkAgent = ledger.agents.find(
+      (agent: { label: string; toolCalls: number; toolErrors: number }) =>
+        agent.label === "worker-1",
+    );
+    expect(forkAgent?.toolCalls).toBe(0);
+    expect(forkAgent?.toolErrors).toBe(0);
+  });
+});

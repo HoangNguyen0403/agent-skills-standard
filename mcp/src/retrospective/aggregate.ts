@@ -15,6 +15,8 @@ import {
   extractServerToolName,
 } from "./server-tools";
 import { parseLookupResult } from "./lookup-results";
+import { createCopiedRows } from "./copied-rows";
+import { toEpochMillis } from "./row-time";
 import { deduplicatePermissionEvents } from "./permission-friction";
 import {
   createQuestionFormCollector,
@@ -830,25 +832,19 @@ function boundIdentifier(value: unknown): string {
   return value.slice(0, MAX_IDENTIFIER_LENGTH);
 }
 
-const MAX_EPOCH_MILLIS = 8_640_000_000_000_000;
-// Values below this are treated as epoch seconds, at or above as epoch millis.
-const EPOCH_MILLIS_THRESHOLD = 1e11;
-
-function toEpochMillis(value: unknown): number | null {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || value < 0) return null;
-    const millis =
-      value >= EPOCH_MILLIS_THRESHOLD ? value : Math.round(value * 1000);
-    if (!Number.isFinite(millis) || millis > MAX_EPOCH_MILLIS) return null;
-    return millis;
+function isCompactionRow(row: Record<string, unknown>): boolean {
+  if (
+    row.type === "compaction" ||
+    row.type === "context_compaction" ||
+    row.type === "compact"
+  ) {
+    return true;
   }
-  if (typeof value === "string" && value) {
-    const parsed = Date.parse(value);
-    if (!Number.isFinite(parsed)) return null;
-    if (parsed < 0 || parsed > MAX_EPOCH_MILLIS) return null;
-    return parsed;
+  if (row.type === "custom") return row.customType === "compaction";
+  if (row.type === "message") {
+    return isObject(row.message) && row.message.role === "compaction";
   }
-  return null;
+  return false;
 }
 
 function extractDay(timestamp: unknown): string {
@@ -1316,6 +1312,12 @@ export async function aggregateSession(
       );
     };
 
+    const noteCompaction = (): void => {
+      compactions += 1;
+      afterCompaction = true;
+      filesLookupSeen = false;
+    };
+
     const processOmpRow = (
       row: Record<string, unknown>,
       recordTimestamps: boolean,
@@ -1338,24 +1340,12 @@ export async function aggregateSession(
         return;
       }
 
-      if (
-        row.type === "compaction" ||
-        row.type === "context_compaction" ||
-        row.type === "compact"
-      ) {
-        compactions += 1;
-        afterCompaction = true;
-        filesLookupSeen = false;
+      if (row.type !== "message" && isCompactionRow(row)) {
+        noteCompaction();
         return;
       }
 
       if (row.type === "custom") {
-        if (row.customType === "compaction") {
-          compactions += 1;
-          afterCompaction = true;
-          filesLookupSeen = false;
-          return;
-        }
         if (row.customType === "tool_execution_start" && isObject(row.data)) {
           const toolName =
             typeof row.data.toolName === "string"
@@ -1413,6 +1403,11 @@ export async function aggregateSession(
         const msg = row.message;
         if (recordTimestamps) updateTimestamps(msg.timestamp);
 
+        if (isCompactionRow(row)) {
+          noteCompaction();
+          return;
+        }
+
         if (msg.role === "user") {
           userMessages += 1;
           if (msg.steering === true) activity.steering += 1;
@@ -1459,13 +1454,6 @@ export async function aggregateSession(
               }
             }
           }
-          return;
-        }
-
-        if (msg.role === "compaction") {
-          compactions += 1;
-          afterCompaction = true;
-          filesLookupSeen = false;
           return;
         }
 
@@ -2141,9 +2129,50 @@ export async function aggregateSession(
       }
     };
 
+    const copiedRows = source.format === "omp" ? createCopiedRows() : null;
+
+    /**
+     * A copied row keeps two states and nothing else: the current model, and
+     * whether skills were loaded since the last compaction.
+     */
+    const carryCopiedRow = (row: Record<string, unknown>): void => {
+      if (row.type === "model_change") {
+        if (typeof row.model === "string") {
+          currentModel = boundIdentifier(row.model);
+        }
+        return;
+      }
+      if (isCompactionRow(row)) {
+        filesLookupSeen = false;
+        return;
+      }
+      const message = row.message;
+      if (
+        isObject(message) &&
+        message.role === "assistant" &&
+        Array.isArray(message.content)
+      ) {
+        for (const part of message.content) {
+          if (
+            isObject(part) &&
+            (part.type === "toolCall" || part.type === "tool_use") &&
+            extractServerToolName(part.name, part.arguments) ===
+              "load_skills_for_files"
+          ) {
+            filesLookupSeen = true;
+            return;
+          }
+        }
+      }
+    };
+
     const processRow = (row: unknown): void => {
       if (!isObject(row)) {
         skippedLines += 1;
+        return;
+      }
+      if (copiedRows !== null && copiedRows.isCopied(row)) {
+        carryCopiedRow(row);
         return;
       }
       let recordTimestamps = true;
@@ -2166,6 +2195,7 @@ export async function aggregateSession(
           recordTimestamps = false;
         }
       }
+      copiedRows?.noteCounted(row);
       if (recordTimestamps) {
         const timestamp =
           row.timestamp ??

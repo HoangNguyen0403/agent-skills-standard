@@ -244,6 +244,15 @@ These distinctions hold across `summary.md`, `report.html` and `ledger.json`. Th
 presentation of the committed ledger; additive metadata does not change the meaning of existing
 ledger fields.
 
+- **Copied rows.** When you fork an OMP session or go back in it, OMP can write a new session file
+  that starts with copies of the old rows. AGS treats every row that is older than the start time in
+  the file's first row as such a copy and skips it. So turns, cost, tool calls, decisions, lookups,
+  question forms and times are not counted twice. The original session still counts them, if it is
+  part of the report. Two things carry over from the copies: the model in use, and whether skills
+  were loaded. Limits: copies without a time, or with exactly the start time, are not recognised. If
+  the computer's clock is set back below the start time during a session, the next rows look like
+  copies and are skipped. A permission that was requested in the copied part and answered later can
+  lose its match.
 - **Files read versus worker inventory.** Header evidence coverage and tree coverage describe distinct
   evidence: observed task calls and host-agent records, or create_agent call attempts, do not prove
   successful worker creation. Delegation coverage uses declared worker inventory when known and
