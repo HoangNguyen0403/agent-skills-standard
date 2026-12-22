@@ -1761,6 +1761,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertNotIn(str(self.root), report)
 
     def test_untrusted_markdown_and_urls_render_inert(self):
+        observation = "<img src=x onerror=alert(1)> [run](https://evil.test) | pipe"
         self.rewrite(
             auto_case()
             + "\n"
@@ -1772,9 +1773,7 @@ class ReconcileContractTest(unittest.TestCase):
         closure = self.current(
             [
                 self.jest([("[REL-101] saves profile display name", "passed")]),
-                self.manual(
-                    observation="<img src=x onerror=alert(1)> [run](https://evil.test) | pipe"
-                ),
+                self.manual(observation=observation),
             ]
         )
         report = reconcile.render_report(closure)
@@ -1785,9 +1784,12 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertNotIn("[run](", visible)
         self.assertNotIn("https://evil.test", visible)
         spans = re.findall(r"(`+)(.+?)\1", report, flags=re.S)
+        expected_span_content = (
+            "passed by QA One on web at 2026-11-30T10:00:00Z: " + observation
+        )
         self.assertTrue(
-            any("https://evil.test" in content for _, content in spans),
-            "untrusted URL must be inside an inert code span",
+            any(content == expected_span_content for _, content in spans),
+            "untrusted observation must be inside an inert code span",
         )
         self.assertIn("<script>alert(1)</script>", report)
         self.assertIn(

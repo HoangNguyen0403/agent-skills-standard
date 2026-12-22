@@ -96,4 +96,4 @@ Stop when thinking: "too simple to need a brief", "they said implement, so skip 
 
 ## References
 
-[Decision And Evidence Fidelity](references/decision-evidence-fidelity.md) · [Contract Templates](references/contract-template.md) · [Evidence Ledger](references/evidence-ledger.md) · [Option Card](references/option-card.md) · [Brainstorm Review](references/brainstorm-review.md)
+[Decision And Evidence Fidelity](references/decision-evidence-fidelity.md) · [Contract Templates](references/contract-template.md) · [Evidence Ledger](references/evidence-ledger.md) · [Option Card](references/option-card.md) · [Brainstorm Review](references/brainstorm-review.md) · [Decision Reporting](references/reporting.md)
