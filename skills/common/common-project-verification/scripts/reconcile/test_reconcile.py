@@ -255,6 +255,105 @@ class ReconcileContractTest(unittest.TestCase):
 
     # -- readiness -------------------------------------------------------
 
+    def test_report_decision_uses_expected_behavior_and_direct_evidence_link(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")]
+                ),
+                self.manual(result="passed"),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        decision = report.split("## Decision Brief", 1)[1].split(
+            "## Technical Appendix", 1
+        )[0]
+
+        self.assertIn(
+            r"At risk\: Saving a valid display name shows it on the profile summary",
+            decision,
+        )
+        self.assertIn(
+            "Next: Resolve the defect and verify under comparable conditions",
+            decision,
+        )
+        self.assertIn("[See evidence](#case-evidence-0001)", decision)
+        self.assertNotIn("Next action: `", decision)
+        self.assertIn("Top outstanding actions:", report)
+        self.assertIn("## Journeys by Feature", report)
+        self.assertIn(
+            "expected: `Saving a valid display name shows it on the profile summary.`",
+            report,
+        )
+
+    def test_local_delta_binds_pin_provenance_and_report_but_legacy_shape_stays_unchanged(self):
+        inventory_value = self.inventory()
+        inventory = self.parsed_inventory(inventory_value)
+        legacy = self.pin(inventory)
+        expected_legacy = reconcile._sha256_json({
+            "schema": reconcile.PIN_SCHEMA,
+            "candidate": dict(self.candidate),
+            "inventory": inventory.sha256,
+        })
+        self.assertEqual(legacy.sha256, expected_legacy)
+        self.assertEqual(
+            results.candidate_mapping(results.parse_candidate(self.candidate)),
+            self.candidate,
+        )
+
+        clean = {**self.candidate, "local_delta": "clean"}
+        dirty = {**self.candidate, "local_delta": "a" * 64}
+        clean_pin = self.pin(inventory, candidate=clean)
+        dirty_pin = self.pin(inventory, candidate=dirty)
+        self.assertNotEqual(clean_pin.sha256, dirty_pin.sha256)
+
+        self.candidate["local_delta"] = "clean"
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(),
+            ],
+            inventory=inventory_value,
+            pin=clean_pin,
+        )
+        self.assertEqual(self.mapping(closure)["candidate"]["local_delta"], "clean")
+        self.assertEqual(
+            self.mapping(closure)["candidate"],
+            results.candidate_mapping(closure.candidate),
+        )
+        report = reconcile.render_report(closure)
+        self.assertIn(r"Local state\: clean\.", report)
+        self.assertNotIn(r"Local state\: unknown\.", report)
+        self.assertNotIn("local_delta=", report)
+
+    def test_pin_refuses_candidate_with_different_local_overlay(self):
+        inventory_value = self.inventory()
+        inventory = self.parsed_inventory(inventory_value)
+        pinned = {**self.candidate, "local_delta": "a" * 64}
+        self.candidate["local_delta"] = "b" * 64
+        pin = self.pin(inventory, candidate=pinned)
+
+        with self.assertRaises(reconcile.ReconcileError):
+            self.current(
+                [
+                    self.jest([("[REL-101] saves profile display name", "passed")]),
+                    self.manual(),
+                ],
+                inventory=inventory_value,
+                pin=pin,
+            )
+
+    def test_candidate_ingress_rejects_duplicate_local_delta_members(self):
+        path = self.root / "duplicate-candidate.json"
+        path.write_text(
+            '{"candidate":{"app":"shop","revision":"r9","build":"b9",'
+            '"catalog":"catalog","local_delta":"clean","local_delta":null}}',
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(reconcile.ReconcileError, "duplicate JSON object key"):
+            reconcile._read_json(path, "candidate")
+
     def test_ready_closure_is_pinned_and_separates_authorization(self):
         closure = self.current(
             [
@@ -270,6 +369,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertEqual(mapping["release_authorization"], "not-granted")
         self.assertEqual(mapping["publication"], "not-performed")
         self.assertEqual(mapping["candidate"], self.candidate)
+        self.assertNotIn("local_delta", mapping["candidate"])
         self.assertEqual(
             {case["case_id"]: case["status"] for case in mapping["cases"]},
             {"REL-101": "passed", "REL-102": "passed"},
@@ -286,10 +386,10 @@ class ReconcileContractTest(unittest.TestCase):
         for token in (
             "Decision Brief",
             "Assessed version",
-            "separate worktree state: unknown",
-            "Impact",
-            "Decision needed",
-            "Next action",
+            r"Local state\: unknown\.",
+            "At risk",
+            "Decision",
+            "Next",
             "Owner: unassigned; suggested role:",
             "Evidence and unknowns",
             "Technical Appendix",
@@ -844,7 +944,7 @@ class ReconcileContractTest(unittest.TestCase):
             self.assertIn("fresh, independently pinned closure", action)
             self.assertIn("comparable conditions", action)
 
-    def test_graph_reopen_warning_is_scoped_to_restart_obligations(self):
+    def test_graph_reopen_uses_conditional_restart_scope_guidance(self):
         self.rewrite(
             auto_case().replace(
                 "Expectation: Saving a valid display name shows it on the profile summary.",
@@ -861,14 +961,23 @@ class ReconcileContractTest(unittest.TestCase):
                 self.manual(),
             ]
         )
-        action = dashboard.case_action(closure.cases[0])["next_action"]
+        report = reconcile.render_report(closure)
 
         self.assertIn(
-            "a graph reopen alone does not prove an OS restart",
-            action,
+            "Without an explicit structured scope, a graph reopen in the same session",
+            report,
         )
+        self.assertIn(
+            "an app relaunch does not establish a device reboot",
+            report,
+        )
+        self.assertNotIn("The requirement is an OS restart", report)
+        self.assertEqual(report.count("Restart scope:"), 1)
+        self.assertNotIn("restart is insufficient.", dashboard.case_action(
+            closure.cases[0]
+        )["next_action"])
 
-    def test_report_preserves_supplied_overlay_identity_but_marks_worktree_unknown(self):
+    def test_report_preserves_supplied_overlay_identity_and_uses_one_local_state_label(self):
         self.candidate["revision"] = "r9+overlay-17"
         self.candidate["build"] = "b9+local-delta-abc"
         closure = self.current(
@@ -882,8 +991,9 @@ class ReconcileContractTest(unittest.TestCase):
 
         self.assertIn("revision=`r9+overlay-17`", report)
         self.assertIn("build=`b9+local-delta-abc`", report)
-        self.assertIn("separate worktree state: unknown", report)
-        self.assertIn("immutable recheck required if local changes may exist.", report)
+        self.assertIn(r"Local state\: unknown\.", report)
+        self.assertNotIn("separate worktree state: unknown", report)
+        self.assertNotIn("immutable recheck required if local changes may exist.", report)
 
     def test_named_stream_source_and_attempt_remain_case_proof(self):
         first = self.jest(
@@ -915,6 +1025,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertTrue(links)
         self.assertTrue(set(links).issubset(anchors))
         self.assertIn("[`REL-101`](#case-evidence-0001)", report)
+        self.assertNotIn("](#case-proof-0001)", report)
         self.assertIn("jest-a2-web.json (jest; attempt a2;", evidence)
 
     def test_skipped_and_passed_attempts_keep_per_attempt_statuses(self):
@@ -2018,7 +2129,7 @@ class ReconcileContractTest(unittest.TestCase):
         html = (self.root / "blocked-dashboard-dashboard.html").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Verdict and scope:</strong> BLOCKED", html)
+        self.assertIn("<strong>Verdict:</strong> BLOCKED", html)
         self.assertIn("Missing obligations", html)
 
     def test_cli_returns_one_for_blocked_closure(self):
