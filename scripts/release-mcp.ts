@@ -229,7 +229,7 @@ async function main() {
         tagName,
         'MCP Server',
         notes,
-        changeNotes.files,
+        changeNotes,
       );
     }
 

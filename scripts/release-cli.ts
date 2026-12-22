@@ -223,7 +223,7 @@ async function main() {
         tagName,
         'CLI Tool',
         notes,
-        changeNotes.files,
+        changeNotes,
       );
     }
 

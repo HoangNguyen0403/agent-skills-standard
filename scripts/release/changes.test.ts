@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   collectChangeNotes,
+  loadReleaseChangeNotes,
   parseChangeNote,
   renderChangeNotes,
   writeCollectedChanges,
@@ -160,6 +161,7 @@ test("blank release editor content keeps note files unchanged", async () => {
     await fs.writeFile(file, note("cli", "added", "Feature details"));
     const original = "# Changelog\n\n## [older] - 2026-01-01\n";
     await fs.writeFile(changelog, original);
+    const changeNotes = await loadReleaseChangeNotes(root, "cli");
 
     await writeReleaseChangeNotes(
       root,
@@ -167,7 +169,7 @@ test("blank release editor content keeps note files unchanged", async () => {
       "cli-v1.0.1",
       "CLI Tool",
       "  \n",
-      ["changes/a.md"],
+      changeNotes,
     );
     assert.equal(await fs.readFile(changelog, "utf8"), original);
     assert.equal(await fs.readFile(file, "utf8").then(Boolean), true);
@@ -178,9 +180,38 @@ test("blank release editor content keeps note files unchanged", async () => {
       "cli-v1.0.1",
       "CLI Tool",
       "  \n",
-      [],
+      { ...changeNotes, files: [] },
     );
     assert.match(await fs.readFile(changelog, "utf8"), /## \[cli-v1\.0\.1\]/);
+  });
+});
+
+test("refuses notes edited after a release starts", async () => {
+  await withTempDir(async (root) => {
+    const changesDir = path.join(root, "changes");
+    const changelog = path.join(root, "CHANGELOG.md");
+    await fs.mkdir(changesDir);
+    const file = path.join(changesDir, "release.md");
+    await fs.writeFile(file, note("cli", "added", "Initial note"));
+    const originalChangelog = "# Changelog\n\n## [older] - 2026-01-01\n";
+    await fs.writeFile(changelog, originalChangelog);
+    const loaded = await loadReleaseChangeNotes(root, "cli");
+
+    const editedNote = note("cli", "changed", "Maintainer correction");
+    await fs.writeFile(file, editedNote);
+    await assert.rejects(
+      writeReleaseChangeNotes(
+        root,
+        changelog,
+        "cli-v1.0.1",
+        "CLI Tool",
+        loaded.notes,
+        loaded,
+      ),
+      /A note in changes\/ was added or edited after this release started/,
+    );
+    assert.equal(await fs.readFile(changelog, "utf8"), originalChangelog);
+    assert.equal(await fs.readFile(file, "utf8"), editedNote);
   });
 });
 
@@ -196,13 +227,14 @@ test("quoted changelog headings are confirmed for release and collect entries", 
 
     const releaseFile = path.join(changesDir, "release.md");
     await fs.writeFile(releaseFile, note("cli", "added", body));
+    const releaseNotes = await loadReleaseChangeNotes(root, "cli");
     await writeReleaseChangeNotes(
       root,
       changelog,
       "cli-v1.0.1",
       "CLI Tool",
       notes,
-      ["changes/release.md"],
+      releaseNotes,
     );
     assert.equal(await fs.readdir(changesDir).then((files) => files.length), 0);
 

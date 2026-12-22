@@ -30,6 +30,12 @@ export interface ChangeNote {
   body: string;
 }
 
+export interface ReleaseChangeNotes {
+  stream: ChangeStream;
+  notes: string;
+  files: string[];
+}
+
 const TYPE_HEADINGS: Record<ChangeType, string> = {
   added: "### Added",
   changed: "### Changed",
@@ -160,10 +166,11 @@ export function renderChangeNotes(notes: readonly ChangeNote[]): string {
 export async function loadReleaseChangeNotes(
   rootDir: string,
   stream: ChangeStream,
-): Promise<{ notes: string; files: string[] }> {
+): Promise<ReleaseChangeNotes> {
   const allNotes = await collectChangeNotes(path.join(rootDir, "changes"));
   const selected = allNotes.filter((note) => note.stream === stream);
   return {
+    stream,
     notes: renderChangeNotes(selected),
     files: selected.map((note) => path.join("changes", note.fileName)),
   };
@@ -199,16 +206,26 @@ export async function writeReleaseChangeNotes(
   tagName: string,
   category: string,
   notes: string,
-  files: readonly string[],
+  changeNotes: ReleaseChangeNotes,
 ): Promise<void> {
-  if (files.length > 0 && !notes.trim()) return;
+  if (changeNotes.files.length > 0 && !notes.trim()) return;
+  if (changeNotes.files.length > 0) {
+    const current = await loadReleaseChangeNotes(rootDir, changeNotes.stream);
+    if (current.notes !== changeNotes.notes) {
+      throw new Error(
+        "A note in changes/ was added or edited after this release started. CHANGELOG.md is unchanged; undo the version change and start the release again.",
+      );
+    }
+  }
   const entry = await updateChangelog(changelogPath, tagName, category, notes);
-  if (files.length === 0) return;
+  if (changeNotes.files.length === 0) return;
   const changelog = await fs.readFile(changelogPath, "utf8");
   if (!changelog.includes(entry)) {
     throw new Error(
       `CHANGELOG.md does not contain the written entry ${tagName}`,
     );
   }
-  await Promise.all(files.map((file) => fs.remove(path.join(rootDir, file))));
+  await Promise.all(
+    changeNotes.files.map((file) => fs.remove(path.join(rootDir, file))),
+  );
 }

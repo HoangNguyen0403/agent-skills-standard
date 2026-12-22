@@ -157,7 +157,7 @@ async function main() {
         tagName,
         'Feedback Server',
         notes,
-        changeNotes.files,
+        changeNotes,
       );
     }
 

@@ -6,6 +6,7 @@ import pc from "picocolors";
 import {
   loadReleaseChangeNotes,
   writeReleaseChangeNotes,
+  type ReleaseChangeNotes,
 } from "./release/changes";
 import { getGitLogs, getSmartChangelog } from "./release-utils";
 
@@ -290,6 +291,7 @@ async function executeRelease(
   pkg: Record<string, unknown>,
   plan: WebsiteReleasePlan,
   hasChangelog: boolean,
+  changeNotes: ReleaseChangeNotes,
 ): Promise<void> {
   if (hasChangelog && plan.notes && plan.changeFiles.length > 0) {
     gitRun([
@@ -311,7 +313,7 @@ async function executeRelease(
       plan.tagName,
       "Website",
       plan.notes,
-      plan.changeFiles,
+      changeNotes,
     );
   }
 
@@ -408,7 +410,7 @@ export async function main(
     return;
   }
 
-  await executeRelease(pkg, plan, hasChangelog);
+  await executeRelease(pkg, plan, hasChangelog, changeNotes);
 }
 
 const isDirectRun =
