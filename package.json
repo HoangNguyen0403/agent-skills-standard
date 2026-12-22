@@ -136,13 +136,13 @@
     "globals": "^17.15.0",
     "gpt-tokenizer": "^4.1.2",
     "husky": "^9.1.7",
-    "inquirer": "^15.0.0",
+    "inquirer": "^16.0.0",
     "jiti": "^2.7.0",
     "js-yaml": "^5.6.0",
     "picocolors": "^1.1.1",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.75.0"
+    "typescript-eslint": "^8.76.0"
   }
 }
