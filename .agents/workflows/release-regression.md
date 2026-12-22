@@ -17,6 +17,7 @@ Goal: Produce deterministic, pinned technical closure for an adopted project's r
 2. Render locally with fresh paths, no publication:
    - Run `python3 <verification-kit>/scripts/reconcile/reconcile.py reconcile --features <features-dir> --candidate <candidate.json> --pin <pin.json> --inventory <inventory.json> --manifest <manifest.json> --evidence <file>... --closure <closure.json> --report <report.md> [--dashboard <report.html>]`.
    - Markdown remains required. The optional dashboard is deterministic, self-contained, offline, and derived from the same closure; omit it to disable.
+   - Use installed `common-decision-discipline`, `references/reporting.md` for the human release report; retain exact build/overlay identity, prior-run history, current actions, role source, and all existing gates.
    - Exit `2` is invalid input or an occupied output; exit `1` is a written blocked closure; exit `0` is ready. Never reuse output paths or accept a second closure from repeated/corrupt input.
    - If `--dashboard` is supplied, its conditional sections show feature health, declared journey proof (or explicit unavailable), prioritized actions, and exact evidence. Otherwise use the Markdown-only path: recommendation/reason, per-feature counts, grouped blockers, expected vs actual, direct evidence references, attempt history, and provenance. The closure JSON plus matching provenance remains the verdict: never parse either report or hand-edit readiness.
    - Record future manual and API evidence as sanitized, candidate-bound artifacts: screenshots or short video plus request/response or status evidence, secrets and personal data redacted. Report only what was observed; never claim unshown behavior, coverage, or approval.
@@ -40,21 +41,23 @@ Goal: Produce deterministic, pinned technical closure for an adopted project's r
 - Reminder delivery is manual and independent of closure, report publication, UAT, and deployment authority; no new notification system, approval inference, or auto-send is introduced.
 
 ## Handoff Payload
-
 - `slug`, `operator_profile`, `delivery_mode`, work-item reference and revision, candidate, catalog digest, pin digest, inventory digest, manifest digest, invocation digest, closure path, report path, verdict, per-case statuses, manual pair statuses, missing evidence, blocking reasons, publication state, next workflow.
 
 ## Blocking Questions
-
 - Ask max 3 at a time with a recommended default and 2-3 options: missing exact candidate, absent pin/manifest/inventory, or conflicting publication authorization.
-
 ## Output Template
-
 ```md
 # Release QA Report: [app]
-
+## Decision Brief
+- Verdict / scope: [ready | blocked] technical closure for this exact candidate and applicable targets/streams.
+- Assessed version: exact revision/build/declared overlays; local delta identity or unknown.
+- Impact: affected features, failed/missing cases, and unverified scope.
+- Decision: release authorization is not granted; state any existing ruling and authority, or none.
+- Next action / owner: evidence-selected route; named only when supplied, otherwise unassigned.
+- Evidence / unknowns: direct case evidence, attempt history, provenance, material gaps, and NOT RUN lanes.
+## Technical Appendix
 ## Candidate
 - app: ; revision: ; build: ; catalog:
-
 ## Verdict
 - technical closure: ready | blocked
 - release authorization: not granted
@@ -66,7 +69,6 @@ Goal: Produce deterministic, pinned technical closure for an adopted project's r
 ## Case Evidence
 ## Evidence History
 ## Provenance
-
 ## Outcome Report
 {schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: release-regression, feature_status: "[carried feature_status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 
@@ -75,5 +77,4 @@ uat-signoff | deploy-release | dev-fix
 ```
 
 ## Cost Report
-
 Call `get_session_cost(workflow="release-regression")` before final handoff.

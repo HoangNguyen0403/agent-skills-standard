@@ -32,13 +32,20 @@ Goal: Prove a bug fix works in the UAT environment from comparative before/after
 
 Load `references/pr-audit-workflow-templates.md` from installed `common/common-workflow-writing` or flattened `common-common-workflow-writing`: resolve `<SKILLS>` to the active provider skills root, checking nested providers (for example `.claude/skills` or `.codex/skills`) and flattened providers (for example `.kiro/skills`). Use its walkthrough shape. Fall back to `skills/common/common-workflow-writing` only when that source tree exists.
 
+<!-- Optional pilot opening only when requested; otherwise use the existing verdict-only output. -->
+## Optional UAT Comparison Pilot
+- Verdict / scope: PASS, FAIL, NEEDS-HUMAN, or BLOCKED per exact market and reproduction steps.
+- Assessed revision/build: before provenance and reviewed after identity; unknown gaps remain explicit.
+- Impact / decision: observed expected-vs-actual result; any ruling and authority, or none.
+- Next action / owner: authorized action only; otherwise unassigned.
+- Evidence / unknowns: link before/after attempts and diagnostic classification.
 ## Outcome Report
 {schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: verify-bug, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 ## Next Workflow
 deploy-release | dev-fix | null (null for every verdict in the default terminal mode)
 
 ## Runtime Contract
-- Use for post-merge UAT verification of a bug fix against ticket reproduce steps. Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
+- Use for post-merge UAT verification of a bug fix against ticket reproduce steps. Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate. Use `references/reporting.md` only for the opt-in pilot.
 - Required inputs: ticket URL/key or exported ticket text with reproduce steps and expected result, the authorization actually granted for each tracker action, and baseline provenance when `--baseline-image` is used.
 - In verdict-only mode the successor is `null` for every verdict. Otherwise select from evidence and held approvals: `PASS` routes to `deploy-release` only with that lane's own release authorization, `FAIL` routes to `dev-fix` only when that lane is separately authorized, and `NEEDS-HUMAN` or an unheld approval yields `recommended_next_workflow: null` with the pending decision.
 - Return `NEEDS-HUMAN` only when the end state deviates from both expected and original-bug behavior; a missing driver or unreadable ticket is `BLOCKED`.

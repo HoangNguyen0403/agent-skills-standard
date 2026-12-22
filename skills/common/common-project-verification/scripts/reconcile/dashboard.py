@@ -143,9 +143,278 @@ def manual_record_is_passing(case, record):
     )
 
 
+def _blocked_scope_problem(case):
+    return any(
+        target_verdict.status != "passed"
+        and (target_verdict.target is None or target_verdict.stream is None)
+        for test in case.tests
+        for target_verdict in test.targets
+    )
+
+
+def _runner_scope(case):
+    runners = dict.fromkeys(
+        test.runner
+        for test in case.tests
+        if any(target.status != "passed" for target in test.targets)
+    )
+    return "/".join(runners) or "runner"
+
+
+def _suite_scope(case):
+    scopes = []
+    for test in case.tests:
+        for target in test.targets:
+            if target.status != "passed":
+                scope = target.target or "no target"
+                if target.stream:
+                    scope += f"/{target.stream}"
+                scopes.append(f"{test.runner} {test.suite} on {scope}")
+    return "; ".join(dict.fromkeys(scopes)) or "the affected runner streams"
+
+
+def _manual_targets(case):
+    return tuple(
+        dict.fromkeys(pair.target for pair in case.manual.pairs if pair.target)
+    ) if case.manual is not None else ()
+
+
+def _manual_binding_clause(pair):
+    bindings = []
+    if pair.verifier is not None:
+        bindings.append(f"verifier {pair.verifier}")
+    if pair.authority is not None:
+        bindings.append(f"authority {pair.authority}")
+    if pair.zephyr is not None:
+        bindings.append(f"Zephyr reference {pair.zephyr}")
+    return "; it must match the pinned " + ", ".join(bindings) if bindings else ""
+
+
+def _manual_pair_action(case, pair):
+    matching_pass = any(
+        record.target == pair.target and record.status == "passed"
+        for record in pinned_manual_records(case)
+    )
+    blocked = "blocked" in " ".join(pair.reasons).casefold()
+    if pair.status == "failed":
+        action = (
+            "review existing passing evidence for this exact pair; resolve the observed "
+            "failure cause, then fix the observed defect and verify a passing observation "
+            "under comparable conditions"
+            if matching_pass
+            else "resolve the observed failure cause, then fix the observed defect and "
+            "record a passing observation under comparable conditions"
+        )
+    elif blocked:
+        action = (
+            "a passing observation is recorded but insufficient for this blocked pair; "
+            "unblock it and record a sanitized qualifying observation"
+            if matching_pass
+            else "unblock this pair and record a sanitized qualifying observation"
+        )
+    else:
+        action = (
+            "a passing observation is recorded but insufficient for this pair; reconcile "
+            "the evidence and record a sanitized qualifying pass"
+            if matching_pass
+            else "record a sanitized qualifying pass for this pair"
+        )
+    return f"pinned manual target {pair.target}: {action}{_manual_binding_clause(pair)}"
+
+
+def _manual_next_action(case):
+    if not _manual_targets(case):
+        return f"Pin the manual case/target pair for {case.case_id}, then record a sanitized observation."
+    actions = [
+        _manual_pair_action(case, pair)
+        for pair in case.manual.pairs
+        if pair.status != "passed" and pair.target
+    ]
+    return "; ".join(actions) + "." if actions else "No further manual observation is requested."
+
+
+def _failed_scope_actions(case):
+    actions = []
+    for test in case.tests:
+        for target in test.targets:
+            if target.status == "passed":
+                continue
+            scope = (
+                f"mapped test {test.name}, target {target.target or 'unavailable'}, "
+                f"stream {target.stream or 'unavailable'}"
+            )
+            statuses = {
+                status for _, status in target.presentation_attempt_statuses
+            }
+            if target.status == "failed":
+                action = (
+                    f"{scope}: review the recorded pass for this exact scope"
+                    if "passed" in statuses
+                    else f"{scope}: resolve this failed scope and retest it"
+                )
+            elif "passed" in statuses:
+                action = (
+                    f"{scope}: a passing attempt is recorded but insufficient for this "
+                    f"{target.status} scope; supply complete proof"
+                )
+            else:
+                action = (
+                    f"{scope}: supply complete proof for this {target.status} scope"
+                )
+            actions.append(action)
+
+    if case.manual is not None:
+        actions.extend(
+            _manual_pair_action(case, pair)
+            for pair in case.manual.pairs
+            if pair.status != "passed" and pair.target is not None
+        )
+    return tuple(actions)
+
+
+def _restart_scope_note(case):
+    obligation = case.expectation.casefold()
+    if "graph" in obligation and ("restart" in obligation or "reboot" in obligation):
+        return " For this obligation, a graph reopen alone does not prove an OS restart."
+    return ""
+
+
+def _failed_action(case):
+    scopes = _failed_scope_actions(case)
+    next_proof = "; ".join(scopes) or "resolve the observed failure cause and verify a pass"
+    return (
+        f"{case.case_id}: obligation: {case.expectation} Next proof: {next_proof}. "
+        "Resolve defect causes only for scopes marked failed. Unblock or supply missing "
+        "proof for other nonpassing scopes without claiming a defect. Require passing "
+        "evidence under comparable conditions at the required proof level "
+        "(unknown if not declared in this closure). Obtain a fresh, independently "
+        "pinned closure with a new manifest. Same-manifest reruns cannot clear this "
+        f"failure.{_restart_scope_note(case)}"
+    )
+
+
+def _case_role(case):
+    if case.status == "passed":
+        return "none for this case"
+    if case.verify == "manual" and case.status in ("failed", "not_run"):
+        return "QA owner / named manual verifier"
+    if case.status == "failed":
+        return "test-loop / dev-fix"
+    if case.status == "unresolved" or _blocked_scope_problem(case):
+        return "QA owner"
+    return "evidence owner"
+
+
+def case_action(case):
+    """Return shared, evidence-bounded next action and unassigned suggested role."""
+    if case.status == "passed":
+        action = (
+            "No further manual observation is requested."
+            if case.manual is not None
+            else "No further proof requested."
+        )
+    elif case.status == "failed":
+        action = _failed_action(case)
+    elif case.status == "unresolved":
+        action = (
+            f"{case.case_id}: resolve the documented unresolved authority in the catalog, "
+            "then reconcile evidence for the resolved expectation."
+        )
+    elif case.verify == "manual":
+        action = f"{case.case_id}: {_manual_next_action(case)}"
+    elif _blocked_scope_problem(case):
+        action = (
+            f"{case.case_id}: declare the missing target or owning stream in the approved "
+            "inventory, then run and reconcile the test."
+        )
+    else:
+        action = (
+            f"{case.case_id}: supply a complete {_runner_scope(case)} stream covering "
+            f"{_suite_scope(case)}; skipped, partial, aggregate-only, or build-only "
+            "results cannot close the case."
+        )
+    return {
+        "case_id": case.case_id,
+        "next_action": action,
+        "suggested_role": _case_role(case),
+        "owner": "unassigned",
+    }
+
+
+def missing_action(feature=None, case_id=None):
+    if feature is not None:
+        return (
+            f"Feature {feature}: Restore or add the feature file to the opted-in catalog, "
+            "or correct the approved inventory."
+        )
+    return (
+        f"Case {case_id}: Add the required case to the opted-in catalog, or correct "
+        "the approved inventory."
+    )
+
+
+def decision_brief(closure):
+    """Build the structured decision brief shared by Markdown and HTML renderers."""
+    counts = _counts(closure.cases)
+    case_actions = tuple(
+        case_action(case) for _, case in _action_cases(closure)
+    )
+    missing_actions = tuple(
+        {
+            "case_id": case_id,
+            "next_action": missing_action(feature=feature, case_id=case_id),
+            "suggested_role": "evidence owner",
+            "owner": "unassigned",
+        }
+        for feature, case_id in (
+            [(feature, None) for feature in closure.missing["features"]]
+            + [(None, case_id) for case_id in closure.missing["cases"]]
+        )
+    )
+    actions = case_actions + missing_actions
+    if actions:
+        next_action = actions[0]["next_action"]
+        suggested_role = actions[0]["suggested_role"]
+    elif closure.technical_closure:
+        next_action = "No technical follow-up; UAT and release authorization remain separate."
+        suggested_role = "none for technical closure"
+    else:
+        next_action = "Review blocking reasons and identify the required evidence."
+        suggested_role = "evidence owner"
+    impact = (
+        f'{len(closure.blocking_reasons)} blocking reason(s); {counts["failed"]} failed, '
+        f'{counts["not_run"]} not run, {counts["unresolved"]} unresolved; '
+        f'{len(closure.missing["features"])} missing feature(s), '
+        f'{len(closure.missing["cases"])} missing case(s).'
+    )
+    candidate = closure.candidate
+    return {
+        "verdict_scope": (
+            f'{"READY" if closure.verdict == _READY else "BLOCKED"}; '
+            "candidate-bound technical closure only."
+        ),
+        "assessed_version": (
+            f"app={candidate.app} revision={candidate.revision} build={candidate.build}; "
+            "separate worktree state: unknown; immutable recheck required if local changes may exist."
+        ),
+        "impact": impact,
+        "decision_needed": (
+            "None for technical closure; UAT signoff and release authorization remain separate."
+            if closure.technical_closure
+            else "Resolve blockers; this report does not authorize release."
+        ),
+        "next_action": next_action,
+        "suggested_role": suggested_role,
+        "owner": f"unassigned; suggested role: {suggested_role}",
+        "evidence_unknowns": (
+            "Pinned evidence is detailed in the appendix; attempt ordering is not inferred."
+        ),
+        "actions": actions,
+    }
+
+
 def _document_start(closure):
     candidate = closure.candidate
-    verdict = "READY" if closure.verdict == _READY else "BLOCKED"
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -154,7 +423,7 @@ def _document_start(closure):
 <title>Release QA dashboard — {_text(candidate.app)}</title>
 <style>
 :root {{ color-scheme: light; --ink:#182331; --muted:#526171; --line:#c7d0d9; --paper:#f3f6f8; --surface:#fff; --accent:#125d70; --bad:#8b2028; --good:#17613c; --focus:#074fd0; }}
-* {{ box-sizing:border-box; }}
+* {{ box-sizing:border-box; min-width:0; overflow-wrap:anywhere; }}
 body {{ margin:0; background:var(--paper); color:var(--ink); font:16px/1.5 system-ui,-apple-system,sans-serif; }}
 nav {{ max-width:1120px; margin:auto; padding:.65rem clamp(1rem,3vw,2rem); display:flex; flex-wrap:wrap; gap:.45rem; background:var(--surface); border-bottom:1px solid var(--line); }}
 nav a {{ display:inline-block; padding:.25rem .6rem; border:1px solid var(--line); border-radius:.35rem; font-weight:650; }}
@@ -190,16 +459,19 @@ code, pre {{ overflow-wrap:anywhere; white-space:pre-wrap; }}
   td::before, tbody th::before {{ content:attr(data-label); font-weight:650; color:var(--muted); }}
   section {{ padding:.8rem; }}
 }}
-@media print {{ body {{ background:white; }} section {{ break-inside:avoid; }} a {{ color:inherit; }} details > * {{ display:block; }} }}
+@media print {{
+  body {{ background:white; }}
+  header,nav,main > section:not([aria-labelledby="decision-brief"]) {{ display:none !important; }}
+  main {{ max-width:none; padding:0; }}
+  main > section[aria-labelledby="decision-brief"] {{ display:block; break-inside:avoid; margin:0; border:0; padding:0; }}
+}}
 @media (forced-colors:active) {{ .pill,section,.metric {{ border:1px solid CanvasText; }} }}
 </style>
 </head>
 <body>
 <header>
 <h1>Release QA dashboard</h1>
-<p class="status {'ready' if closure.technical_closure else 'blocked'}">Technical recommendation: {verdict}</p>
-<p>Candidate <strong>{_text(candidate.app)}</strong> · revision <code>{_text(candidate.revision)}</code> · build <code>{_text(candidate.build)}</code></p>
-<p>Technical closure does not grant release authorization. Authorization: {_text(_RELEASE_AUTHORIZATION)}. Publication: {_text(_PUBLICATION)}.</p>
+<p>Release authorization: {_text(_RELEASE_AUTHORIZATION)}. Publication: {_text(_PUBLICATION)}.</p>
 </header>
 <nav aria-label="Report sections">
 <a href="#overview">Overview</a>
@@ -212,33 +484,23 @@ code, pre {{ overflow-wrap:anywhere; white-space:pre-wrap; }}
 
 
 def _overview(closure, counts):
+    brief = decision_brief(closure)
     missing_features = closure.missing["features"]
     missing_cases = closure.missing["cases"]
-    first_action = next(
-        (case for case in closure.cases if case.status != "passed"), None
-    )
-    risks = [
-        *(f"Missing required feature: {feature}" for feature in missing_features),
-        *(f"Missing required case: {case_id}" for case_id in missing_cases),
-    ]
-    if first_action is not None:
-        risks.append(f"{first_action.status}: {first_action.expectation}")
-    if not risks and not closure.technical_closure:
-        risks.append("Technical closure is blocked; inspect Actions and Evidence.")
-    if not risks:
-        risks.append("No blocking case or inventory obligation recorded.")
     actions = _action_cases(closure)
     items = [
         f'<li><a href="#evidence-{index:04d}">{_text(case.case_id)}</a> — '
-        f'{_text(case.status)}; {_text(case.reasons[0] if case.reasons else "review case evidence")}</li>'
+        f'{_text(case_action(case)["next_action"])}</li>'
         for index, case in actions[:5]
     ]
     items.extend(
-        f'<li><a href="#actions">Missing required feature:</a> {_text(feature)}</li>'
+        f'<li><a href="#actions">Missing required feature:</a> {_text(feature)} — '
+        f'{_text(missing_action(feature=feature))}</li>'
         for feature in missing_features
     )
     items.extend(
-        f'<li><a href="#actions">Missing required case:</a> {_text(case_id)}</li>'
+        f'<li><a href="#actions">Missing required case:</a> {_text(case_id)} — '
+        f'{_text(missing_action(case_id=case_id))}</li>'
         for case_id in missing_cases
     )
     if not items:
@@ -251,8 +513,15 @@ def _overview(closure, counts):
         f'<div class="metric"><span>{_text(label)}</span><strong>{counts[status]}</strong></div>'
         for status, label in _STATUS_LABELS
     )
-    return f'''<section aria-labelledby="overview"><h2 id="overview">Overview</h2>
-<p><strong>Top risk:</strong> {_text("; ".join(risks))}</p>
+    brief_markup = f'''<section aria-labelledby="decision-brief"><h2 id="decision-brief">Decision brief</h2>
+<p><strong>Verdict and scope:</strong> {_text(brief["verdict_scope"])}</p>
+<p><strong>Assessed version:</strong> {_text(brief["assessed_version"])}</p>
+<p><strong>Impact:</strong> {_text(brief["impact"])}</p>
+<p><strong>Decision needed:</strong> {_text(brief["decision_needed"])}</p>
+<p><strong>Next action:</strong> {_text(brief["next_action"])}</p>
+<p><strong>Owner:</strong> {_text(brief["owner"])}</p>
+<p><strong>Evidence and unknowns:</strong> {_text(brief["evidence_unknowns"])}</p></section>'''
+    return f'''{brief_markup}<section aria-labelledby="overview"><h2 id="overview">Overview</h2>
 <div class="metrics">{metrics}<div class="metric"><span>Missing features</span><strong>{len(missing_features)}</strong></div><div class="metric"><span>Missing cases</span><strong>{len(missing_cases)}</strong></div></div>
 <h3>Action inbox</h3><ol class="actions">{"".join(items)}</ol></section>'''
 
@@ -323,20 +592,28 @@ def _actions(closure):
     else:
         rows = []
         for index, case in ordered:
-            role = "human verification" if case.verify == "manual" else "automation evidence"
-            reasons = "; ".join(case.reasons) or "No additional obligation recorded."
+            action = case_action(case)
+            role = f'{action["suggested_role"]} (suggested; unassigned)'
             links = _action_case_links(index, case, case_streams, run_anchors)
             rows.append(
                 f'<tr id="{_case_anchor(index)}">'
                 f'<th scope="row" data-label="Case">{links}</th>'
                 f'<td data-label="Priority">{_text(case.priority)}</td>'
                 f'<td data-label="Status">{_text(case.status)}</td>'
-                f'<td data-label="Owner type">{role}</td>'
-                f'<td data-label="Recorded obligation">{_text(reasons)}</td></tr>'
+                f'<td data-label="Suggested role (unassigned)">{_text(role)}</td>'
+                f'<td data-label="Next action">{_text(action["next_action"])}</td></tr>'
             )
-        body = '<table><thead><tr><th scope="col">Case</th><th scope="col">Priority</th><th scope="col">Status</th><th scope="col">Owner type</th><th scope="col">Recorded obligation</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>"
-    missing = [f'<li>Feature: {_text(item)}</li>' for item in closure.missing["features"]]
-    missing += [f'<li>Case: {_text(item)}</li>' for item in closure.missing["cases"]]
+        body = '<table><thead><tr><th scope="col">Case</th><th scope="col">Priority</th><th scope="col">Status</th><th scope="col">Suggested role (unassigned)</th><th scope="col">Next action</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>"
+    missing = [
+        f'<li>{_text(missing_action(feature=item))} '
+        '(suggested role: evidence owner; owner unassigned)</li>'
+        for item in closure.missing["features"]
+    ]
+    missing += [
+        f'<li>{_text(missing_action(case_id=item))} '
+        '(suggested role: evidence owner; owner unassigned)</li>'
+        for item in closure.missing["cases"]
+    ]
     missing_markup = "<ul>" + "".join(missing) + "</ul>" if missing else "<p>None.</p>"
     return f'<section aria-labelledby="actions"><h2 id="actions">Actions</h2>{body}<h3>Missing obligations</h3>{missing_markup}</section>'
 
@@ -440,7 +717,8 @@ def _evidence(closure):
             f'<p>Expected behavior and mapped case evidence are distinguished '
             f'from stream diagnostics; raw logs are not included.</p>'
             f'<ul>{"".join(details)}</ul>'
-            f'<p>Next proof: {_text("; ".join(case.reasons) or "No additional proof recorded.")}</p>'
+            f'<p>Recorded reasons: {_text("; ".join(case.reasons) or "No recorded reasons.")}</p>'
+            f'<p>Next action: {_text(case_action(case)["next_action"])}</p>'
             f'</details>'
         )
     grouped = []

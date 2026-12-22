@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import dashboard
+import reconcile
 import test_reconcile
 
 
@@ -54,7 +55,13 @@ class DashboardContractTest(unittest.TestCase):
         self.assertIn('href="#evidence-0001"', html)
         self.assertIn('id="case-0001"', html)
         self.assertIn("REL-101", html)
-        self.assertIn("human verification", html)
+        self.assertIn("manual verifier (suggested; unassigned)", html)
+        self.assertIn("Assessed version", html)
+        self.assertIn("separate worktree state: unknown", html)
+        self.assertIn("Decision needed", html)
+        self.assertIn("Next action", html)
+        self.assertIn("unassigned; suggested role:", html)
+        self.assertIn("Evidence and unknowns", html)
         self.assertIn("Declared steps unavailable", html)
         self.assertNotIn("Failure evidence — REL-102", html)
         self.assertIn("Manual evidence — REL-102", html)
@@ -79,6 +86,119 @@ class DashboardContractTest(unittest.TestCase):
         ids = set(parser.ids)
         self.assertTrue(ids)
         self.assertTrue(set(parser.hrefs).issubset(ids), set(parser.hrefs) - ids)
+
+    def test_long_candidate_overlay_wraps_at_mobile_width(self):
+        self.fixture.candidate["build"] = (
+            "mobile-42+local-overlay.sha256." + "a" * 64
+        )
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "passed")]
+                ),
+                self.fixture.manual(result="passed"),
+            ]
+        )
+
+        html = dashboard.render_dashboard(closure)
+
+        self.assertIn(
+            "* { box-sizing:border-box; min-width:0; overflow-wrap:anywhere; }",
+            html,
+        )
+        self.assertIn("mobile-42+local-overlay.sha256." + "a" * 64, html)
+
+    def test_print_is_brief_only_and_mobile_header_does_not_repeat_candidate_or_verdict(self):
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "failed")]
+                ),
+                self.fixture.manual(result="blocked"),
+            ]
+        )
+
+        html = dashboard.render_dashboard(closure)
+        print_rules = html.split("@media print", 1)[1].split(
+            "@media (forced-colors", 1
+        )[0]
+
+        self.assertIn("display:none", print_rules)
+        self.assertIn("nav", print_rules)
+        self.assertIn('main > section:not([aria-labelledby="decision-brief"])', print_rules)
+        self.assertIn('aria-labelledby="decision-brief"', html)
+        self.assertNotIn("Technical recommendation:", html)
+        self.assertNotIn("Candidate <strong>", html)
+        self.assertIn("Verdict and scope:", html)
+
+    def test_failure_evidence_labels_recorded_reasons_and_reuses_actions_table_action(self):
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    attempt="a1",
+                ),
+                self.fixture.manual(result="passed"),
+            ]
+        )
+        html = dashboard.render_dashboard(closure)
+        detail = html.split('id="evidence-0001"', 1)[1].split("</details>", 1)[0]
+        action = dashboard.case_action(closure.cases[0])["next_action"]
+
+        self.assertIn("Recorded reasons:", detail)
+        self.assertNotIn("Next proof: jest", detail)
+        self.assertIn(f"<p>Next action: {action}</p>", detail)
+        self.assertIn("jest-a1-web.json · attempt a1", detail)
+
+    def test_case_actions_and_owners_match_markdown_for_manual_and_automated_cases(self):
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "failed")]
+                ),
+                self.fixture.manual(result="failed"),
+            ]
+        )
+        brief = dashboard.decision_brief(closure)
+        html = dashboard.render_dashboard(closure)
+        report = reconcile.render_report(closure)
+
+        for case in closure.cases:
+            action = dashboard.case_action(case)
+            self.assertIn(action["next_action"], html)
+            self.assertIn(action["suggested_role"], html)
+            self.assertIn(action["next_action"], report)
+            self.assertIn(action["suggested_role"], report)
+        selected = brief["actions"][0]
+        self.assertEqual(brief["next_action"], selected["next_action"])
+        self.assertIn(selected["suggested_role"], brief["owner"])
+
+    def test_missing_only_obligations_name_the_required_action_and_owner(self):
+        closure = self.fixture.current(
+            [
+                self.fixture.jest(
+                    [("[REL-101] saves profile display name", "passed")]
+                ),
+                self.fixture.manual(result="passed"),
+            ],
+            self.fixture.inventory(
+                required=("REL-101", "REL-102", "REL-999"),
+                features=("checkout.md", "billing.md"),
+            ),
+        )
+        brief = dashboard.decision_brief(closure)
+        html = dashboard.render_dashboard(closure)
+        report = reconcile.render_report(closure)
+
+        self.assertIn("Feature billing.md", brief["next_action"])
+        self.assertEqual(brief["suggested_role"], "evidence owner")
+        self.assertIn(brief["next_action"], html)
+        self.assertIn(brief["next_action"], report)
+        for action in brief["actions"]:
+            self.assertIn(action["next_action"], html)
+            self.assertIn(action["next_action"], report)
+            self.assertEqual(action["suggested_role"], "evidence owner")
+        self.assertIn("unassigned", brief["owner"])
 
     def test_ready_case_actions_link_to_grouped_runs_and_back_without_case_logs(self):
         closure = self.fixture.current(
@@ -163,10 +283,8 @@ class DashboardContractTest(unittest.TestCase):
         self.assertFalse(closure.technical_closure)
         self.assertIn("Missing features</span><strong>1</strong>", overview)
         self.assertIn("Missing cases</span><strong>1</strong>", overview)
-        self.assertIn("Missing required feature: billing.md", overview)
-        self.assertIn("Missing required case: REL-999", overview)
-        self.assertIn("Missing required feature:</a> billing.md", overview)
         self.assertIn("Missing required case:</a> REL-999", overview)
+        self.assertIn("Missing required feature:</a> billing.md", overview)
         self.assertNotIn("No blocking case action recorded.", overview)
 
     def test_unrelated_and_retained_attempts_are_not_case_proof(self):

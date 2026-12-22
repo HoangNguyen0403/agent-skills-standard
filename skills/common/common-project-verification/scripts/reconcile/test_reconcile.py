@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import catalog
+import dashboard
 import reconcile
 import results
 
@@ -283,6 +284,15 @@ class ReconcileContractTest(unittest.TestCase):
 
         report = reconcile.render_report(closure)
         for token in (
+            "Decision Brief",
+            "Assessed version",
+            "separate worktree state: unknown",
+            "Impact",
+            "Decision needed",
+            "Next action",
+            "Owner: unassigned; suggested role:",
+            "Evidence and unknowns",
+            "Technical Appendix",
             "Passing Proof by Run",
             "jest-a1-web.json",
             "Verdict: READY",
@@ -448,6 +458,464 @@ class ReconcileContractTest(unittest.TestCase):
             "stream diagnostics (not case proof): jest-a2-web.json",
             evidence,
         )
+
+    def test_mixed_failure_and_pass_requires_comparable_proof_and_fresh_closure(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    attempt="a1",
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    attempt="a2",
+                ),
+                self.manual(),
+            ]
+        )
+
+        report = reconcile.render_report(closure)
+        action = dashboard.case_action(closure.cases[0])["next_action"]
+
+        self.assertIn("REL-101", action)
+        self.assertIn("review the recorded pass for this exact scope", action)
+        self.assertIn("comparable conditions", action)
+        self.assertIn("required proof level (unknown if not declared in this closure)", action)
+        self.assertIn("mapped test [REL-101] saves profile display name, target web, stream jest", action)
+        self.assertIn("Resolve defect causes only for scopes marked failed", action)
+        self.assertIn("required proof level (unknown if not declared in this closure)", action)
+        self.assertIn("fresh, independently pinned closure", action)
+        self.assertNotIn("graph reopen", action)
+        self.assertNotIn("later pass", action.lower())
+        self.assertIn(action, report)
+
+    def test_independent_target_and_mapped_test_statuses_are_not_mixed_retries(self):
+        inventory = self.inventory(
+            targets=[
+                target("web", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+                target("ios", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+            ]
+        )
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    target="web",
+                    attempt="a1",
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    target="ios",
+                    attempt="a2",
+                ),
+                self.manual(),
+            ],
+            inventory,
+        )
+        case = next(case for case in closure.cases if case.case_id == "REL-101")
+        action = dashboard.case_action(case)["next_action"]
+        self.assertIn(
+            "mapped test [REL-101] saves profile display name, target web, stream jest: "
+            "resolve this failed scope and retest it",
+            action,
+        )
+        self.assertNotIn("target ios", action)
+        self.assertIn("comparable conditions", action)
+        self.assertIn("fresh, independently pinned closure", action)
+
+        self.rewrite(
+            auto_case().replace(
+                "  - jest :: tests/profile.spec.ts :: [REL-101] saves profile display name",
+                "  - jest :: tests/profile.spec.ts :: [REL-101] saves profile display name\n"
+                "  - jest :: tests/other.spec.ts :: [REL-101] saves profile display name",
+            )
+            + "\n"
+            + manual_case()
+        )
+        inventory = self.inventory(
+            targets=[
+                target(
+                    "web",
+                    [
+                        stream(
+                            "jest",
+                            "jest",
+                            ["tests/profile.spec.ts", "tests/other.spec.ts"],
+                        )
+                    ],
+                )
+            ]
+        )
+        failing_payload = {
+            "testResults": [
+                {
+                    "name": "tests/profile.spec.ts",
+                    "status": "failed",
+                    "assertionResults": [
+                        {
+                            "fullName": "[REL-101] saves profile display name",
+                            "status": "failed",
+                        }
+                    ],
+                }
+            ]
+        }
+        passing_payload = {
+            "testResults": [
+                {
+                    "name": "tests/other.spec.ts",
+                    "status": "passed",
+                    "assertionResults": [
+                        {
+                            "fullName": "[REL-101] saves profile display name",
+                            "status": "passed",
+                        }
+                    ],
+                }
+            ]
+        }
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    attempt="a1",
+                    payload=failing_payload,
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    attempt="a2",
+                    payload=passing_payload,
+                ),
+                self.manual(),
+            ],
+            inventory,
+        )
+        case = next(case for case in closure.cases if case.case_id == "REL-101")
+        action = dashboard.case_action(case)["next_action"]
+        self.assertIn("target web, stream jest: resolve this failed scope and retest it", action)
+        self.assertNotIn("tests/other.spec.ts", action)
+
+    def test_simultaneous_failed_targets_keep_retry_advice_scoped_to_matching_pass(self):
+        inventory = self.inventory(
+            targets=[
+                target("web", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+                target("ios", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+            ]
+        )
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    target="web",
+                    attempt="a1",
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")],
+                    target="web",
+                    attempt="a2",
+                ),
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    target="ios",
+                    attempt="a3",
+                ),
+                self.manual(),
+            ],
+            inventory,
+        )
+        case = next(case for case in closure.cases if case.case_id == "REL-101")
+        action = dashboard.case_action(case)["next_action"]
+        self.assertIn("target ios, stream jest: resolve this failed scope and retest it", action)
+        self.assertIn("target web, stream jest: review the recorded pass for this exact scope", action)
+        self.assertIn("Resolve defect causes only for scopes marked failed", action)
+        self.assertIn("comparable conditions", action)
+        self.assertIn("fresh, independently pinned closure", action)
+        self.assertNotIn("target android", action)
+        self.assertNotIn("No matching pass is recorded; verify target web", action)
+
+    def test_failed_and_not_run_scopes_are_actioned_without_defect_claims_for_incomplete_proof(self):
+        self.rewrite(
+            auto_case().replace(
+                "  - jest :: tests/profile.spec.ts :: [REL-101] saves profile display name",
+                "  - jest :: tests/profile.spec.ts :: [REL-101] saves profile display name\n"
+                "  - jest :: tests/other.spec.ts :: [REL-101] saves profile display name",
+            )
+            + "\n"
+            + manual_case()
+        )
+        inventory = self.inventory(
+            targets=[
+                target(
+                    "web",
+                    [
+                        stream(
+                            "jest",
+                            "jest",
+                            ["tests/profile.spec.ts", "tests/other.spec.ts"],
+                        )
+                    ],
+                )
+            ]
+        )
+        mapped_name = "[REL-101] saves profile display name"
+        failed = self.jest(
+            [(mapped_name, "failed")],
+            attempt="a1",
+            payload={
+                "testResults": [
+                    {
+                        "name": "tests/profile.spec.ts",
+                        "status": "failed",
+                        "assertionResults": [{"fullName": mapped_name, "status": "failed"}],
+                    }
+                ]
+            },
+        )
+        passed = self.jest(
+            [(mapped_name, "passed")],
+            attempt="a2",
+            payload={
+                "testResults": [
+                    {
+                        "name": "tests/other.spec.ts",
+                        "status": "passed",
+                        "assertionResults": [{"fullName": mapped_name, "status": "passed"}],
+                    }
+                ]
+            },
+        )
+        skipped = self.jest(
+            [(mapped_name, "pending")],
+            attempt="a3",
+            payload={
+                "testResults": [
+                    {
+                        "name": "tests/other.spec.ts",
+                        "status": "skipped",
+                        "assertionResults": [{"fullName": mapped_name, "status": "pending"}],
+                    }
+                ]
+            },
+        )
+        closure = self.current([failed, passed, skipped, self.manual()], inventory)
+        case = next(case for case in closure.cases if case.case_id == "REL-101")
+        action = dashboard.case_action(case)["next_action"]
+
+        self.assertIn(
+            "mapped test [REL-101] saves profile display name, target web, stream jest: "
+            "resolve this failed scope and retest it",
+            action,
+        )
+        self.assertIn("a passing attempt is recorded but insufficient for this not_run scope", action)
+        self.assertIn("supply complete proof", action)
+        self.assertNotIn("no matching pass", action.lower())
+        self.assertIn("Resolve defect causes only for scopes marked failed", action)
+
+    def test_manual_blocked_pair_unblocks_with_or_without_retained_pass(self):
+        inventory = self.inventory(
+            manual=[
+                self.manual_req(
+                    target_id="web",
+                    verifier="QA One",
+                    authority="release-approval-42",
+                    zephyr="ZE-102",
+                )
+            ]
+        )
+        for retained_pass in (False, True):
+            evidence = [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")]
+                )
+            ]
+            if retained_pass:
+                evidence.append(
+                    self.manual(
+                        result="passed",
+                        verifier="QA One",
+                        authority="release-approval-42",
+                        zephyr="ZE-102",
+                        attempt="m1",
+                    )
+                )
+            evidence.append(
+                self.manual(
+                    result="blocked",
+                    verifier="QA One",
+                    authority="release-approval-42",
+                    zephyr="ZE-102",
+                    attempt="m2" if retained_pass else "m1",
+                )
+            )
+            closure = self.current(evidence, inventory)
+            case = next(case for case in closure.cases if case.case_id == "REL-102")
+            action = dashboard.case_action(case)["next_action"]
+
+            self.assertIn("unblock", action)
+            self.assertIn("pinned manual target web", action)
+            self.assertIn(
+                "verifier QA One, authority release-approval-42, Zephyr reference ZE-102",
+                action,
+            )
+            self.assertNotIn("fix the defect", action)
+            if retained_pass:
+                self.assertIn("passing observation is recorded but insufficient", action)
+
+    def test_failed_manual_pairs_keep_each_pinned_binding_and_skip_passed_pairs(self):
+        inventory = self.inventory(
+            targets=[
+                target("web", [stream("jest", "jest", ["tests/profile.spec.ts"])]),
+                target("ios", []),
+                target("mac", []),
+            ],
+            manual=[
+                self.manual_req(target_id="web", verifier="QA Web", authority="auth-web", zephyr="ZE-W"),
+                self.manual_req(target_id="ios", verifier="QA iOS", authority="auth-ios", zephyr="ZE-I"),
+                self.manual_req(target_id="mac", verifier="QA Mac", authority="auth-mac", zephyr="ZE-M"),
+            ],
+        )
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "passed")]
+                ),
+                self.manual(
+                    result="failed",
+                    target="web",
+                    verifier="QA Web",
+                    authority="auth-web",
+                    zephyr="ZE-W",
+                    attempt="m1",
+                ),
+                self.manual(
+                    result="failed",
+                    target="ios",
+                    verifier="QA iOS",
+                    authority="auth-ios",
+                    zephyr="ZE-I",
+                    attempt="m2",
+                ),
+                self.manual(
+                    result="passed",
+                    target="mac",
+                    verifier="QA Mac",
+                    authority="auth-mac",
+                    zephyr="ZE-M",
+                    attempt="m3",
+                ),
+            ],
+            inventory,
+        )
+        case = next(case for case in closure.cases if case.case_id == "REL-102")
+        action = dashboard.case_action(case)["next_action"]
+
+        self.assertIn("pinned manual target web", action)
+        self.assertIn("verifier QA Web, authority auth-web, Zephyr reference ZE-W", action)
+        self.assertIn("pinned manual target ios", action)
+        self.assertIn("verifier QA iOS, authority auth-ios, Zephyr reference ZE-I", action)
+        self.assertNotIn("QA Mac", action)
+        self.assertNotIn("target mac", action)
+
+    def test_failed_only_automated_and_manual_cases_require_comparable_passing_retest(self):
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")],
+                    attempt="a1",
+                ),
+                self.manual(result="failed", attempt="m1"),
+            ]
+        )
+
+        for case in closure.cases:
+            if case.status != "failed":
+                continue
+            action = dashboard.case_action(case)["next_action"]
+            self.assertIn(f"{case.case_id}: obligation: {case.expectation}", action)
+            if case.manual is not None:
+                self.assertIn("fix the observed defect", action)
+            else:
+                self.assertIn("Resolve defect causes only for scopes marked failed", action)
+            self.assertIn(
+                "Require passing evidence under comparable conditions at the required proof level",
+                action,
+            )
+            self.assertIn("unknown if not declared in this closure", action)
+            self.assertIn("fresh, independently pinned closure", action)
+            self.assertIn("comparable conditions", action)
+
+    def test_graph_reopen_warning_is_scoped_to_restart_obligations(self):
+        self.rewrite(
+            auto_case().replace(
+                "Expectation: Saving a valid display name shows it on the profile summary.",
+                "Expectation: Reopen the graph, then verify an OS restart.",
+            )
+            + "\n"
+            + manual_case()
+        )
+        closure = self.current(
+            [
+                self.jest(
+                    [("[REL-101] saves profile display name", "failed")]
+                ),
+                self.manual(),
+            ]
+        )
+        action = dashboard.case_action(closure.cases[0])["next_action"]
+
+        self.assertIn(
+            "a graph reopen alone does not prove an OS restart",
+            action,
+        )
+
+    def test_report_preserves_supplied_overlay_identity_but_marks_worktree_unknown(self):
+        self.candidate["revision"] = "r9+overlay-17"
+        self.candidate["build"] = "b9+local-delta-abc"
+        closure = self.current(
+            [
+                self.jest([("[REL-101] saves profile display name", "passed")]),
+                self.manual(),
+            ]
+        )
+
+        report = reconcile.render_report(closure)
+
+        self.assertIn("revision=`r9+overlay-17`", report)
+        self.assertIn("build=`b9+local-delta-abc`", report)
+        self.assertIn("separate worktree state: unknown", report)
+        self.assertIn("immutable recheck required if local changes may exist.", report)
+
+    def test_named_stream_source_and_attempt_remain_case_proof(self):
+        first = self.jest(
+            [("[REL-101] saves profile display name", "failed")],
+            attempt="a1",
+            stream="profile-ci",
+        )
+        second = self.jest(
+            [("[REL-101] saves profile display name", "passed")],
+            attempt="a2",
+            stream="profile-ci",
+        )
+        inventory = self.inventory(
+            targets=[
+                target("web", [stream("profile-ci", "jest", ["tests/profile.spec.ts"])]),
+            ]
+        )
+        closure = self.current([first, second, self.manual()], inventory)
+        report = reconcile.render_report(closure)
+        evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Passing Proof by Run", 1
+        )[0]
+
+        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
+        self.assertIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
+        self.assertNotIn("jest-a2-web.json (jest; attempt a2; cases: no mapped case result)", evidence)
+        links = re.findall(r"\]\(#(case-evidence-\d{4})\)", report)
+        anchors = re.findall(r'<a id="(case-evidence-\d{4})"></a>', report)
+        self.assertTrue(links)
+        self.assertTrue(set(links).issubset(anchors))
+        self.assertIn("[`REL-101`](#case-evidence-0001)", report)
+        self.assertIn("jest-a2-web.json (jest; attempt a2;", evidence)
 
     def test_skipped_and_passed_attempts_keep_per_attempt_statuses(self):
         closure = self.current(
@@ -955,7 +1423,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("test-loop", report)
         self.assertIn("evidence owner", report)
         self.assertIn("QA owner", report)
-        self.assertIn("record a sanitized observation", report)
+        self.assertIn("record a sanitized qualifying pass", report)
         self.assertIn("No manual observation supplied.", report)
         self.assertNotIn("pinned verifier", report)
         self.assertNotIn("pinned authority", report)
@@ -1007,7 +1475,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("<details>", report)
         self.assertIn("Show pin, manifest, invocation", report)
         self.assertIn("No further manual observation is requested.", report)
-        self.assertIn("None; no further proof requested", report)
+        self.assertIn("none for this case", report)
 
     def test_missing_catalog_case_does_not_claim_all_cases_passed_or_render_a_false_empty_result(self):
         self.rewrite(auto_case())
@@ -1069,7 +1537,7 @@ class ReconcileContractTest(unittest.TestCase):
 
         self.assertIn("fix the observed defect", case_evidence)
         self.assertIn("fresh, independently pinned closure with a new manifest", case_evidence)
-        self.assertIn("same-manifest reruns cannot clear this failure", case_evidence)
+        self.assertIn("Same-manifest reruns cannot clear this failure", case_evidence)
 
     def test_report_separates_pinned_result_from_retained_attempt_history(self):
         closure = self.current(
@@ -1096,7 +1564,7 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertNotIn("jest-a2-web.json", passing)
         self.assertIn("### Failed (1)", report)
         self.assertIn("fresh, independently pinned closure with a new manifest", report)
-        self.assertIn("rerun in the retained manifest cannot clear this failure", report)
+        self.assertIn("Same-manifest reruns cannot clear this failure", report)
 
     def test_manual_case_without_a_pinned_pair_requests_inventory_pinning(self):
         closure = self.current(
@@ -1132,8 +1600,8 @@ class ReconcileContractTest(unittest.TestCase):
         )
         report = reconcile.render_report(closure)
 
-        self.assertIn("ios: record a sanitized observation", report)
-        self.assertNotIn("web: record a sanitized observation", report)
+        self.assertIn("pinned manual target ios: record a sanitized qualifying pass", report)
+        self.assertNotIn("pinned manual target web: record a sanitized qualifying pass", report)
         self.assertNotIn("nonqualifying", report)
         self.assertIn("manual-m1-web.json (manual; target web; attempt m1; sha256:", report)
 
@@ -1548,7 +2016,7 @@ class ReconcileContractTest(unittest.TestCase):
         html = (self.root / "blocked-dashboard-dashboard.html").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Technical recommendation: BLOCKED", html)
+        self.assertIn("Verdict and scope:</strong> BLOCKED", html)
         self.assertIn("Missing obligations", html)
 
     def test_cli_returns_one_for_blocked_closure(self):

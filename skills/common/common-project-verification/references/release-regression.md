@@ -148,6 +148,7 @@ evidence sources, and sha256 provenance. Neither report includes raw failure
 messages, stdout, stderr, credentials, or machine-local paths.
 
 ## 8a. Human report and capture guidance
+Use the [canonical decision-reporting contract](../../common-decision-discipline/references/reporting.md) for the human brief and technical appendix. Preserve the exact assessed revision/build and declared overlays (local delta identity when applicable), prior-run distinction, known impact, owner only when evidenced, and unknowns. Do not change closure verdicts, provenance, machine schemas, publication limits, or authorization.
 `--report` remains required. `reconcile.py reconcile` also accepts optional
 `--dashboard <report.html>`; when supplied, render deterministic, self-contained
 offline HTML from the same computed closure. It uses no external resources or

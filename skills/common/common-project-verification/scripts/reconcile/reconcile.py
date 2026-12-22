@@ -1076,13 +1076,27 @@ _STATUS_LABELS = (
 _BACKTICKS = re.compile(r"`+")
 
 
+
 def render_report(closure: Closure) -> str:
     """Render the deterministic decision-first Markdown release report."""
     counts = _status_counts(closure.cases)
     groups = _blocker_groups(closure)
     streams = _stream_index(closure)
+    brief = dashboard.decision_brief(closure)
     lines = [
         f"# Release QA Report: {_literal(closure.candidate.app)}",
+        "",
+        "## Decision Brief",
+        "",
+        f"- Verdict and scope: {_literal(brief['verdict_scope'])}",
+        f"- Assessed version: {_literal(brief['assessed_version'])}",
+        f"- Impact: {_literal(brief['impact'])}",
+        f"- Decision needed: {_literal(brief['decision_needed'])}",
+        f"- Next action: {_literal(brief['next_action'])}",
+        f"- Owner: unassigned; suggested role: {_literal(brief['suggested_role'])}",
+        f"- Evidence and unknowns: {_literal(brief['evidence_unknowns'])}",
+        "",
+        "## Technical Appendix",
         "",
         f"- Candidate: app={_literal(closure.candidate.app)} "
         f"revision={_literal(closure.candidate.revision)} "
@@ -1098,7 +1112,7 @@ def render_report(closure: Closure) -> str:
     lines += _decision_section(closure, counts, groups)
     lines += _summary_section(counts, len(closure.blocking_reasons))
     lines += _feature_section(closure.cases)
-    lines += _blocker_sections(groups)
+    lines += _blocker_sections(groups, closure.cases)
     lines += _required_cases(closure.cases, streams)
     lines += _case_evidence(closure.cases, streams)
     lines += _passing_proof_by_run(closure)
@@ -1185,12 +1199,13 @@ def _decision_section(closure, counts, groups):
             f"remain ({failed} failed, {missing} missing, {blocked} blocked, "
             f"{manual} manual outstanding).",
             '- Next proof: resolve the items under "What Blocks Release"; each row '
-            "names the evidence still required and its owning role.",
+            "names evidence requirements and a suggested, unassigned role.",
         ]
     lines += [
-        "- Roles: test-loop or dev-fix own failed cases; the evidence owner "
-        "supplies missing catalog entries and complete runner streams; the QA "
-        "owner resolves unresolved authority and manual observations.",
+        "- Suggested roles only; no person or team assignment is recorded. "
+        "Test-loop/dev-fix may address failures; an evidence owner may supply "
+        "missing catalog entries and complete streams; a QA owner may resolve "
+        "unresolved authority and manual observations.",
         "- Scope: technical closure only; this report grants no release "
         "authorization and performs no publication.",
         "",
@@ -1251,31 +1266,34 @@ def _feature_row(feature, row, literal=True):
     return "| " + " | ".join(cells) + " |"
 
 
-def _blocker_sections(groups):
+def _blocker_sections(groups, cases):
+    case_anchors = {
+        case.case_id: index for index, case in enumerate(cases, start=1)
+    }
     lines = ["## What Blocks Release", ""]
     lines += _group_table(
         "Failed",
         len(groups["failed"]),
-        ("Case", "Feature", "Why", "Next proof", "Role"),
+        ("Case", "Feature", "Why", "Next proof", "Suggested role (unassigned)"),
         [
             (
                 case.case_id,
                 case.feature_path,
                 "; ".join(case.reasons) or "observed failure",
-                _next_proof(case),
-                _role(case),
+                dashboard.case_action(case)["next_action"],
+                dashboard.case_action(case)["suggested_role"] + " (unassigned)",
             )
             for case in groups["failed"]
         ],
+        link_anchors=[case_anchors[case.case_id] for case in groups["failed"]],
     )
     missing_rows = [
         (
             f"Feature: {feature}",
             "Feature file",
             "Required feature is missing from the opted-in catalog.",
-            "Restore or add the feature file to the opted-in catalog, or correct "
-            "the approved inventory.",
-            "evidence owner",
+            dashboard.missing_action(feature=feature),
+            "evidence owner (unassigned)",
         )
         for feature in groups["missing_features"]
     ]
@@ -1284,59 +1302,65 @@ def _blocker_sections(groups):
             f"Case: {case_id}",
             "Case",
             "Required case is missing from the opted-in catalog.",
-            "Add the required case to the opted-in catalog, or correct the "
-            "approved inventory.",
-            "evidence owner",
+            dashboard.missing_action(case_id=case_id),
+            "evidence owner (unassigned)",
         )
         for case_id in groups["missing_cases"]
     ]
     lines += _group_table(
         "Missing",
         len(missing_rows),
-        ("Item", "Kind", "Why", "Next proof", "Role"),
+        ("Item", "Kind", "Why", "Next proof", "Suggested role (unassigned)"),
         missing_rows,
     )
     lines += _group_table(
         "Blocked",
         len(groups["blocked"]),
-        ("Case", "Feature", "Why", "Next proof", "Role"),
+        ("Case", "Feature", "Why", "Next proof", "Suggested role (unassigned)"),
         [
             (
                 case.case_id,
                 case.feature_path,
                 "; ".join(case.reasons) or "no runnable result",
-                _next_proof(case),
-                _role(case),
+                dashboard.case_action(case)["next_action"],
+                dashboard.case_action(case)["suggested_role"] + " (unassigned)",
             )
             for case in groups["blocked"]
         ],
+        link_anchors=[case_anchors[case.case_id] for case in groups["blocked"]],
     )
     lines += _group_table(
         "Manual verification outstanding",
         len(groups["manual"]),
-        ("Case", "Feature", "Why", "Next proof", "Role"),
+        ("Case", "Feature", "Why", "Next proof", "Suggested role (unassigned)"),
         [
             (
                 case.case_id,
                 case.feature_path,
                 "; ".join(case.reasons) or "no manual observation",
-                _next_proof(case),
-                _role(case),
+                dashboard.case_action(case)["next_action"],
+                dashboard.case_action(case)["suggested_role"] + " (unassigned)",
             )
             for case in groups["manual"]
         ],
+        link_anchors=[case_anchors[case.case_id] for case in groups["manual"]],
     )
     return lines
 
 
-def _group_table(title, count, headers, rows):
+def _group_table(title, count, headers, rows, link_anchors=()):
     lines = [f"### {title} ({count})", ""]
     if rows:
         lines.append("| " + " | ".join(headers) + " |")
         lines.append("| " + " | ".join("---" for _ in headers) + " |")
-        lines += [
-            "| " + " | ".join(_cell(value) for value in row) + " |" for row in rows
-        ]
+        for row_index, row in enumerate(rows):
+            cells = [
+                f"[{_literal(value)}](#case-evidence-{link_anchors[row_index]:04d})"
+                if cell_index == 0 and row_index < len(link_anchors)
+                else _cell(value)
+                for cell_index, value in enumerate(row)
+            ]
+            lines.append("| " + " | ".join(cells) + " |")
     else:
         lines.append("None.")
     lines.append("")
@@ -1381,14 +1405,17 @@ def _case_evidence(cases, streams):
     lines = ["## Case Evidence", ""]
     if not attention:
         return lines + ["None; no case-specific evidence rows to show.", ""]
-    for case in attention:
+    for index, case in enumerate(cases, start=1):
+        if case not in attention:
+            continue
         lines += [
+            f'<a id="case-evidence-{index:04d}"></a>',
             f"### {_literal(case.case_id)} - {case.status}",
             f"- Expected: {_literal(case.expectation)}",
             f"- Actual: {_literal(_actual(case))}",
             f"- Evidence: {_literal(_evidence_text(case, streams))}",
-            f"- Next proof: {_literal(_next_proof(case))}",
-            f"- Role: {_literal(_role(case))}",
+            f"- Next proof: {_literal(dashboard.case_action(case)['next_action'])}",
+            f"- Suggested role (unassigned): {_literal(dashboard.case_action(case)['suggested_role'])}",
             "",
         ]
     return lines
@@ -1425,98 +1452,6 @@ def _actual(case):
     return "; ".join(rows) or "No verification result supplied."
 
 
-def _next_proof(case):
-    if case.status == STATUS_UNRESOLVED:
-        return (
-            "Resolve the documented unresolved authority in the catalog, then "
-            "reconcile evidence for the resolved expectation."
-        )
-    if case.status == STATUS_FAILED:
-        if case.manual is not None:
-            return _manual_proof(case) + (
-                " For a new verdict, reconcile under a fresh, independently "
-                "pinned closure with a new manifest; same-manifest reruns "
-                "cannot clear this failure."
-            )
-        return (
-            f"Fix or triage the failing test, then obtain a fresh, independently "
-            f"pinned closure with a new manifest covering {_suite_scope(case)}; "
-            "a rerun in the retained manifest cannot clear this failure."
-        )
-    if case.verify == "manual":
-        return _manual_proof(case)
-    if _blocked_scope_problem(case):
-        return (
-            "Declare the missing target or owning stream in the approved "
-            "inventory, then run and reconcile the test."
-        )
-    return (
-        f"Supply a complete {_runner_scope(case)} stream covering "
-        f"{_suite_scope(case)}; skipped, partial, aggregate-only, or build-only "
-        "results cannot close the case."
-    )
-
-
-def _manual_proof(case):
-    if not _manual_targets(case):
-        return (
-            f"Pin the manual case/target pair for {case.case_id} in the approved "
-            "inventory, then record a sanitized manual observation."
-        )
-    steps = []
-    for pair in case.manual.pairs:
-        if pair.status == STATUS_PASSED or not pair.target:
-            continue
-        if pair.status == STATUS_FAILED:
-            action = "fix the observed defect, then re-observe and record"
-        else:
-            action = "record"
-        steps.append(
-            f"{pair.target}: {action} a sanitized observation with screenshots "
-            f"or video and API evidence where applicable{_binding_clause(pair)}"
-        )
-    if not steps:
-        return "No further manual observation is requested."
-    return "; ".join(steps) + "."
-
-
-def _binding_clause(pair):
-    bindings = []
-    if pair.verifier is not None:
-        bindings.append(f"verifier {pair.verifier}")
-    if pair.authority is not None:
-        bindings.append(f"authority {pair.authority}")
-    if pair.zephyr is not None:
-        bindings.append(f"Zephyr reference {pair.zephyr}")
-    if not bindings:
-        return ""
-    return "; it must match the pinned " + ", ".join(bindings)
-
-
-def _role(case):
-    if case.status == STATUS_PASSED:
-        return "None; no further proof requested"
-    if case.verify == "manual" and case.status in (STATUS_FAILED, STATUS_NOT_RUN):
-        return "QA owner / named manual verifier"
-    if case.status == STATUS_FAILED:
-        return "test-loop / dev-fix"
-    if case.status == STATUS_UNRESOLVED:
-        return "QA owner"
-    if _blocked_scope_problem(case):
-        return "QA owner"
-    return "evidence owner"
-
-
-def _blocked_scope_problem(case):
-    for test in case.tests:
-        for target_verdict in test.targets:
-            if target_verdict.status == STATUS_PASSED:
-                continue
-            if target_verdict.target is None or target_verdict.stream is None:
-                return True
-    return False
-
-
 def _manual_targets(case):
     if case.manual is None:
         return ()
@@ -1525,50 +1460,17 @@ def _manual_targets(case):
     )
 
 
-def _case_scope(case):
-    if case.manual is not None:
-        return ", ".join(_manual_targets(case)) or "the affected target"
-    scopes = []
-    for test in case.tests:
-        for target_verdict in test.targets:
-            scope = target_verdict.target or "no target"
-            if target_verdict.stream:
-                scope = f"{scope}/{target_verdict.stream}"
-            scopes.append(scope)
-    return ", ".join(dict.fromkeys(scopes)) or "the affected target"
-
-
-def _suite_scope(case):
-    scopes = []
-    for test in case.tests:
-        for target_verdict in test.targets:
-            if target_verdict.status == STATUS_PASSED:
-                continue
-            label = f"{test.runner} {test.suite}"
-            if target_verdict.target:
-                label += f" on {target_verdict.target}"
-                if target_verdict.stream:
-                    label += f"/{target_verdict.stream}"
-            scopes.append(label)
-    return "; ".join(dict.fromkeys(scopes)) or "the affected runner streams"
-
-
-def _runner_scope(case):
-    runners = []
-    for test in case.tests:
-        if any(
-            target_verdict.status != STATUS_PASSED
-            for target_verdict in test.targets
-        ):
-            runners.append(test.runner)
-    return "/".join(dict.fromkeys(runners)) or "runner"
+def _stream_match_key(target, kind, stream):
+    return target, kind, stream
 
 
 def _stream_index(closure):
     keys = {}
     sources = {}
     for stream in closure.streams:
-        keys.setdefault((stream.target, stream.stream, stream.kind), []).append(
+        keys.setdefault(
+            _stream_match_key(stream.target, stream.kind, stream.stream), []
+        ).append(
             stream
         )
         sources.setdefault(stream.source, []).append(stream)
@@ -1583,7 +1485,9 @@ def _evidence_refs(case, index):
         for target_verdict in test.targets:
             if not target_verdict.target or not target_verdict.stream:
                 continue
-            key = (target_verdict.target, test.runner, target_verdict.stream)
+            key = _stream_match_key(
+                target_verdict.target, test.runner, target_verdict.stream
+            )
             matching = index_keys.get(key, ())
             proof_refs.extend(
                 f"{stream.source} ({stream.kind}; attempt {stream.attempt}; "
