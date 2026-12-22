@@ -291,6 +291,10 @@ async function executeRelease(
   plan: WebsiteReleasePlan,
   hasChangelog: boolean,
 ): Promise<void> {
+  if (hasChangelog && plan.notes && plan.changeFiles.length > 0) {
+    gitRun(["ls-files", "--error-unmatch", "--", ...plan.changeFiles]);
+  }
+
   pkg.version = plan.nextVersion;
   await fs.writeJson(PACKAGE_JSON_PATH, pkg, { spaces: 2 });
 
