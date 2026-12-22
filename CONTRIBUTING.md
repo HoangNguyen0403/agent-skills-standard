@@ -468,6 +468,8 @@ We use specialized scripts for releasing components independently:
 
 During a rebase with conflicts in generated files, resolve any hand-written conflicts first, then run `pnpm conflicts:generated`. It rebuilds generated files against the commit being rebased onto and refuses while any hand-written file remains in conflict. After the rebase finishes, run `pnpm generate-indices` once. This is the one routine use of `--adopt-base`, limited to an active rebase.
 
+The command also refuses a file such as `skills/README.md` when the same commit changes both its generated and its hand-written part. Take the upstream version (`git checkout --ours -- <file>`, then `git add <file>`), run the command again and finish the rebase. Then add your text back and commit it. If `pnpm generate-indices` refuses that file afterwards, delete your local `.skills-lock.json` and run it again.
+
 When `.agents/workflows/**` changes, bump `releases.workflows.version` in `skills/metadata.json`. Every registry release publishes a `MANIFEST.json` containing sha256 checksums of all released files along with a GitHub build-provenance attestation.
 
 Pull requests add one release note file under `changes/`; do not edit `CHANGELOG.md`. Release scripts collect notes for their stream and delete the note files only after confirming the changelog entry was written. Maintainers run `pnpm changes:collect` for `skills` and `tooling`, because those streams have no release script that writes the changelog.

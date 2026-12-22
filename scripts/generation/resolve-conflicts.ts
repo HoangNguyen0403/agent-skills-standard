@@ -16,9 +16,11 @@ const execFileAsync = promisify(execFile);
 const LOCK_PATH = ".skills-lock.json";
 const GENERATED_SECTION_FILES = new Set([
   "AGENTS.md",
+  "CLAUDE.md",
   "README.md",
-  "skills/README.md",
   "cli/README.md",
+  "server/AGENTS.md",
+  "skills/README.md",
 ]);
 const SECTION_START = "<!-- SKILLS_INDEX_START -->";
 const SECTION_END = "<!-- SKILLS_INDEX_END -->";
@@ -36,6 +38,7 @@ export function classifyConflictPaths(
   paths: string[],
   plan: GenerationPlan,
   conflictContents: ReadonlyMap<string, string> = new Map(),
+  oursContents: ReadonlyMap<string, string> = new Map(),
 ): ConflictClassification {
   const planned = new Set(plan.declaredFiles);
   const generatedPaths: string[] = [];
@@ -48,7 +51,11 @@ export function classifyConflictPaths(
     }
     if (
       !planned.has(file) ||
-      !isConflictInsideGeneratedSection(file, conflictContents.get(file))
+      !isConflictInsideGeneratedSection(
+        file,
+        conflictContents.get(file),
+        oursContents.get(file),
+      )
     ) {
       blockedPaths.push(file);
       continue;
@@ -61,16 +68,21 @@ export function classifyConflictPaths(
 function isConflictInsideGeneratedSection(
   file: string,
   content: string | undefined,
+  ours: string | undefined,
 ): boolean {
   if (!GENERATED_SECTION_FILES.has(file)) return true;
-  if (content === undefined) return false;
+  if (content === undefined || ours === undefined) return false;
   const start = content.indexOf(SECTION_START);
-  const end = content.indexOf(SECTION_END);
-  if (start < 0 || end < start) return false;
+  const end = content.indexOf(SECTION_END, start + SECTION_START.length);
+  const oursStart = ours.indexOf(SECTION_START);
+  const oursEnd = ours.indexOf(SECTION_END, oursStart + SECTION_START.length);
+  if (start < 0 || end < 0 || oursStart < 0 || oursEnd < 0) return false;
   const left = content.slice(0, start);
   const generated = content.slice(start, end + SECTION_END.length);
   const right = content.slice(end + SECTION_END.length);
   return (
+    left === ours.slice(0, oursStart) &&
+    right === ours.slice(oursEnd + SECTION_END.length) &&
     !containsConflict(left) &&
     containsConflict(generated) &&
     !containsConflict(right)
@@ -188,21 +200,33 @@ export async function resolveConflicts(
   }
 
   const plan = await planBuilder(root);
+  const entries = parseUnmergedEntries(await git(["ls-files", "-u", "-z"]));
+  const stage2Files = new Set(
+    entries.filter(({ stage }) => stage === "2").map(({ file }) => file),
+  );
   const conflictContents = new Map<string, string>();
+  const oursContents = new Map<string, string>();
   const worktreeSnapshots = new Map<string, Buffer | null>();
   for (const file of paths) {
     try {
       const bytes = await fs.readFile(path.join(root, file));
       worktreeSnapshots.set(file, bytes);
-      if (GENERATED_SECTION_FILES.has(file))
+      if (GENERATED_SECTION_FILES.has(file)) {
         conflictContents.set(file, bytes.toString("utf8"));
+        if (stage2Files.has(file))
+          oursContents.set(file, await git(["show", `:2:${file}`]));
+      }
     } catch (error: unknown) {
       if (!isMissingFile(error)) throw error;
       worktreeSnapshots.set(file, null);
     }
   }
-  const classification = classifyConflictPaths(paths, plan, conflictContents);
-  const entries = parseUnmergedEntries(await git(["ls-files", "-u", "-z"]));
+  const classification = classifyConflictPaths(
+    paths,
+    plan,
+    conflictContents,
+    oursContents,
+  );
   const metadata = classification.metadataPath
     ? await readMetadataStages(root, classification.metadataPath)
     : null;
@@ -425,11 +449,14 @@ async function isRebase(
   root: string,
   git: (args: string[]) => Promise<string>,
 ): Promise<boolean> {
-  for (const marker of ["rebase-merge", "rebase-apply"]) {
-    const gitPath = (await git(["rev-parse", "--git-path", marker])).trim();
-    if (await fs.pathExists(path.resolve(root, gitPath))) return true;
-  }
-  return false;
+  const mergePath = (
+    await git(["rev-parse", "--git-path", "rebase-merge"])
+  ).trim();
+  if (await fs.pathExists(path.resolve(root, mergePath))) return true;
+  const applyMarker = (
+    await git(["rev-parse", "--git-path", "rebase-apply/rebasing"])
+  ).trim();
+  return fs.pathExists(path.resolve(root, applyMarker));
 }
 
 async function gitOutput(root: string, args: string[]): Promise<string> {

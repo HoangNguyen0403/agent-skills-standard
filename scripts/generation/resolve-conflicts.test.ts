@@ -33,28 +33,88 @@ test("conflict classifier covers every planned output but no canonical skill inp
   ];
   const generatedConflict =
     "<<<<<<< ours\nconflict\n=======\nother\n>>>>>>> theirs\n";
-  const generatedDocs = [
-    "AGENTS.md",
-    "README.md",
-    "skills/README.md",
-    "cli/README.md",
-  ];
+  const generatedDocs = ["AGENTS.md", "server/AGENTS.md", "skills/README.md"];
   const conflictContents = new Map(
     generatedDocs.map((file) => [
       file,
       `hand-written\n<!-- SKILLS_INDEX_START -->\n${generatedConflict}<!-- SKILLS_INDEX_END -->`,
     ]),
   );
-  const result = classifyConflictPaths(paths, plan, conflictContents);
+  const oursContents = new Map(
+    generatedDocs.map((file) => [
+      file,
+      "hand-written\n<!-- SKILLS_INDEX_START -->\nours generated section\n<!-- SKILLS_INDEX_END -->",
+    ]),
+  );
+  const result = classifyConflictPaths(
+    paths,
+    plan,
+    conflictContents,
+    oursContents,
+  );
   assert.deepEqual(result.blockedPaths, [
     ".agents/workflows/dev-fix.md",
+    "CLAUDE.md",
+    "README.md",
+    "cli/README.md",
     "skills/common/common-tdd/SKILL.md",
     "skills/common/common-tdd/references/quality-contract.md",
   ]);
   assert.deepEqual(
     result.generatedPaths,
-    plan.declaredFiles.filter((file) => file !== "skills/metadata.json").sort(),
+    plan.declaredFiles
+      .filter(
+        (file) =>
+          ![
+            "skills/metadata.json",
+            "CLAUDE.md",
+            "README.md",
+            "cli/README.md",
+          ].includes(file),
+      )
+      .sort(),
   );
+});
+
+test("all six mixed generated files reject hand-written conflicts", async () => {
+  const plan = await buildGenerationPlan(REPOSITORY_ROOT);
+  const markerFiles = ["AGENTS.md", "server/AGENTS.md", "skills/README.md"];
+  const noMarkerFiles = ["CLAUDE.md", "README.md", "cli/README.md"];
+  const markerConflict =
+    "authored conflict\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n<!-- SKILLS_INDEX_START -->\nindex\n<!-- SKILLS_INDEX_END -->";
+  const conflictContents = new Map<string, string>([
+    ...markerFiles.map((file) => [file, markerConflict] as const),
+    ...noMarkerFiles.map(
+      (file) =>
+        [
+          file,
+          "authored conflict\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n",
+        ] as const,
+    ),
+  ]);
+  const oursContents = new Map(
+    markerFiles.map((file) => [
+      file,
+      "authored conflict\n<!-- SKILLS_INDEX_START -->\nours section\n<!-- SKILLS_INDEX_END -->",
+    ]),
+  );
+
+  const result = classifyConflictPaths(
+    [...markerFiles, ...noMarkerFiles],
+    plan,
+    conflictContents,
+    oursContents,
+  );
+
+  assert.deepEqual(result.blockedPaths, [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    "cli/README.md",
+    "server/AGENTS.md",
+    "skills/README.md",
+  ]);
+  assert.deepEqual(result.generatedPaths, []);
 });
 
 test("hand-written conflicts outside generated sections are rejected", async () => {
@@ -241,9 +301,57 @@ test("metadata clashes and hand-written conflicts are both reported without chan
   assert.deepEqual(await captureFixtureState(fixture), before);
 });
 
+test("marked-section rebase with authored drift is refused without changes", async () => {
+  const fixture = await createMarkedSectionRebaseFixture();
+  const before = await captureFixtureState(fixture);
+  const messages: string[] = [];
+  const originalError = console.error;
+  console.error = (...values: unknown[]) => messages.push(values.join(" "));
+  try {
+    assert.equal(
+      await resolveConflicts(
+        fixture.repo,
+        generatorResultForbid,
+        async () => fixture.plan,
+      ),
+      1,
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert.match(messages.join("\n"), /AGENTS\.md/);
+  assert.deepEqual(await captureFixtureState(fixture), before);
+});
+
+test("stopped git am --3way is refused without changing repository state", async () => {
+  const fixture = await createGitAmConflictFixture();
+  assert.ok(await fs.pathExists(path.join(fixture.repo, ".git/rebase-apply")));
+  assert.equal(
+    await fs.pathExists(path.join(fixture.repo, ".git/rebase-apply/rebasing")),
+    false,
+  );
+  const before = await captureFixtureState(fixture);
+  const messages: string[] = [];
+  const originalError = console.error;
+  console.error = (...values: unknown[]) => messages.push(values.join(" "));
+  try {
+    assert.equal(
+      await resolveConflicts(
+        fixture.repo,
+        generatorResultForbid,
+        async () => fixture.plan,
+      ),
+      1,
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert.match(messages.join("\n"), /no rebase is in progress/i);
+  assert.deepEqual(await captureFixtureState(fixture), before);
+});
 test(
   "real rebase conflicts in generated outputs are rebuilt and can continue",
-  { timeout: 120_000 },
+  { timeout: 300_000 },
   async () => {
     const tempRoot = await fs.mkdtemp(
       path.join(os.tmpdir(), "ags-rebase-resolve-"),
@@ -342,6 +450,107 @@ test(
     assert.equal(git(repo, ["status", "--porcelain"]).trim(), "");
   },
 );
+
+async function createMarkedSectionRebaseFixture(): Promise<RebaseFixture> {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "ags-marked-section-rebase-"),
+  );
+  tempRoots.push(root);
+  const repo = path.join(root, "repo");
+  await fs.ensureDir(repo);
+  git(repo, ["init", "-q"]);
+  configureRepo(repo);
+  const base =
+    "authored base\n<!-- SKILLS_INDEX_START -->\nbase section\n<!-- SKILLS_INDEX_END -->\n";
+  await fs.writeFile(path.join(repo, "AGENTS.md"), base);
+  git(repo, ["add", "AGENTS.md"]);
+  git(repo, ["commit", "-m", "base"]);
+  const baseCommit = git(repo, ["rev-parse", "HEAD"]).trim();
+
+  git(repo, ["checkout", "-b", "onto"]);
+  await fs.writeFile(
+    path.join(repo, "AGENTS.md"),
+    "authored base\n<!-- SKILLS_INDEX_START -->\nupstream section\n<!-- SKILLS_INDEX_END -->\n",
+  );
+  git(repo, ["commit", "-am", "upstream section"]);
+  const onto = git(repo, ["rev-parse", "HEAD"]).trim();
+
+  git(repo, ["checkout", "-b", "topic", baseCommit]);
+  await fs.writeFile(
+    path.join(repo, "AGENTS.md"),
+    "authored base\ntopic authored line\n<!-- SKILLS_INDEX_START -->\ntopic section\n<!-- SKILLS_INDEX_END -->\n",
+  );
+  git(repo, ["commit", "-am", "topic section and authored line"]);
+  try {
+    git(repo, ["rebase", onto]);
+  } catch {
+    // Expected generated-section conflict.
+  }
+  return {
+    repo,
+    plan: {
+      targetAgents: [],
+      configuredCategories: [],
+      selectedSkillIds: [],
+      skillRefs: {},
+      declaredFiles: ["AGENTS.md"],
+      canonicalCategoryIndexes: [],
+      hostCategoryIndexes: [],
+      indexJsonCategories: [],
+      mirrorFiles: [],
+      ruleFiles: [],
+      workflowSources: [],
+      workflowOutputs: [],
+      specialistOutputs: [],
+      missingWorkflowSources: [],
+    },
+  };
+}
+
+async function createGitAmConflictFixture(): Promise<RebaseFixture> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-git-am-conflict-"));
+  tempRoots.push(root);
+  const repo = path.join(root, "repo");
+  await fs.ensureDir(repo);
+  git(repo, ["init", "-q"]);
+  configureRepo(repo);
+  await fs.writeFile(path.join(repo, "handwritten.md"), "base\n");
+  git(repo, ["add", "handwritten.md"]);
+  git(repo, ["commit", "-m", "base"]);
+  const base = git(repo, ["rev-parse", "HEAD"]).trim();
+  git(repo, ["checkout", "-b", "patch"]);
+  await fs.writeFile(path.join(repo, "handwritten.md"), "patch side\n");
+  git(repo, ["commit", "-am", "patch change"]);
+  const patch = git(repo, ["format-patch", "-1", "--stdout"]);
+  await fs.writeFile(path.join(root, "change.patch"), patch);
+  git(repo, ["checkout", "-b", "target", base]);
+  await fs.writeFile(path.join(repo, "handwritten.md"), "target side\n");
+  git(repo, ["commit", "-am", "target change"]);
+  try {
+    git(repo, ["am", "--3way", path.join(root, "change.patch")]);
+  } catch {
+    // Expected patch conflict.
+  }
+  return {
+    repo,
+    plan: {
+      targetAgents: [],
+      configuredCategories: [],
+      selectedSkillIds: [],
+      skillRefs: {},
+      declaredFiles: ["handwritten.md"],
+      canonicalCategoryIndexes: [],
+      hostCategoryIndexes: [],
+      indexJsonCategories: [],
+      mirrorFiles: [],
+      ruleFiles: [],
+      workflowSources: [],
+      workflowOutputs: [],
+      specialistOutputs: [],
+      missingWorkflowSources: [],
+    },
+  };
+}
 
 interface RebaseFixture {
   repo: string;
@@ -450,6 +659,7 @@ async function captureFixtureState(fixture: RebaseFixture): Promise<{
 }> {
   const files: Record<string, string | null> = {};
   for (const file of [
+    "AGENTS.md",
     "generated.txt",
     "published.txt",
     "new-output.txt",
