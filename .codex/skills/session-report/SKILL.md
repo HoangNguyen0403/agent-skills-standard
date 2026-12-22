@@ -66,13 +66,15 @@ Goal: Preserve a concise artifact of what changed, how it was verified, and what
 
 ```md
 # Session Report
-
+<!-- Optional pilot only when requested; default remains this complete session report. -->
+## Optional Session Pilot
+- Result / scope: changes and task outcome, not an acceptance or release decision.
+- Revision/build/delta and impact: exact identity or unknown; practical effect.
+- Decision / authority: pending ruling and source, or none; next action/owner unassigned if unknown.
+- Evidence / unknowns: checks run, NOT RUN, blockers, risks, and direct evidence.
 ## Goal
-
 ## Changes
-
 ## Verification
-
 | Command/Check | Result | Evidence |
 | --- | --- | --- |
 | [check] | [result] | [evidence] |
@@ -83,11 +85,8 @@ Goal: Preserve a concise artifact of what changed, how it was verified, and what
 - Lanes: technical [ref], acceptance [not assessed], release [not assessed]; SDD status view: [projection ref or n/a]
 
 ## BRD/PRD/SRS Update Status
-
 ## Risks And Follow-Ups
-
 ## Skill Feedback Candidates
-
 ## Outcome Report
 {schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: session-report, feature_status: "[evidence-derived status]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 

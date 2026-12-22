@@ -81,3 +81,22 @@ For each Partial or questionable TC:
 1. **Release readiness**: sufficient to release? Risk if P1 items are not created?
 2. **QE team actions**: TCs to create/update before sprint ends?
 3. **Process improvement**: structural issues (combined TCs, wrong labels, generic objectives)?
+
+## Optional Decision-Reporting Pilot (opt in only; default above remains unchanged)
+
+Use the installed `common-decision-discipline` skill's `references/reporting.md` when this pilot is requested.
+
+### Decision Brief
+- Verdict / scope: separate AC/platform mapping, test execution, and evidence sufficiency; lead unresolved AC/platform links.
+- Assessed version: exact revision/build and supplied local delta, or unknown.
+- Impact: affected platform/role and confirmed consequence versus risk.
+- Decision: specific ruling and authority, or none.
+- Next action / owner: evidence-based action; owner named only if supplied, otherwise unassigned.
+- Evidence / unknowns: direct AC/platform, TC, and run links; gaps and unrun lanes.
+
+### Technical Appendix (opt in only)
+| AC | Platform | Behavior | TC link(s) | Mapping | Run | Sufficiency | Risk | Gap / unknown |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [AC] | [platform] | [behavior] | [links or none] | [status] | [status] | [status] | [risk] | [reason] |
+
+State mapping, run result, and sufficiency independently. Never infer release readiness from coverage counts or upgrade the technical result.
