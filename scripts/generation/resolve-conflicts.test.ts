@@ -275,33 +275,53 @@ test("first-run and second-run generator failures restore index, files, and lock
   }
 });
 
-test("metadata conflict with unstaged hand-written line is refused without changes", async () => {
-  const fixture = await createRebaseFixture("metadata-hand-edit", {
-    mergeableMetadata: true,
-  });
-  const metadataPath = path.join(fixture.repo, "skills/metadata.json");
-  await fs.appendFile(metadataPath, '  "owners": ["manual edit"]\n');
-  const before = await captureFixtureState(fixture);
-  const messages: string[] = [];
-  const originalError = console.error;
-  console.error = (...values: unknown[]) => messages.push(values.join(" "));
-  try {
-    assert.equal(
-      await resolveConflicts(
-        fixture.repo,
-        generatorResultForbid,
-        async () => fixture.plan,
-      ),
-      1,
+test("metadata conflicts with typed, copied, or duplicate unstaged owners are refused", async () => {
+  for (const [name, owner] of [
+    ["copied-owner", "shared-owner"],
+    ["typed-owner", "manual-owner"],
+    ["duplicate-owner-key", "typed by hand"],
+  ]) {
+    const fixture = await createRebaseFixture(`metadata-${name}`, {
+      mergeableMetadata: true,
+    });
+    const metadataPath = path.join(fixture.repo, "skills/metadata.json");
+    const current = await fs.readFile(metadataPath, "utf8");
+    const edited =
+      name === "duplicate-owner-key"
+        ? current.replace(
+            '      "owners": [',
+            `      "owners": ["${owner}"],\n      "owners": [`,
+          )
+        : name === "typed-owner"
+          ? current.replace(
+              '"base-owner"',
+              `"base-owner",\n          "${owner}"`,
+            )
+          : current.replace('"base-owner"', `"${owner}"`);
+    assert.notEqual(edited, current);
+    await fs.writeFile(metadataPath, edited);
+    const before = await captureFixtureState(fixture);
+    const messages: string[] = [];
+    const originalError = console.error;
+    console.error = (...values: unknown[]) => messages.push(values.join(" "));
+    try {
+      assert.equal(
+        await resolveConflicts(
+          fixture.repo,
+          generatorResultForbid,
+          async () => fixture.plan,
+        ),
+        1,
+      );
+    } finally {
+      console.error = originalError;
+    }
+    assert.match(
+      messages.join("\n"),
+      /Edited by hand: skills\/metadata\.json \(finish it and run git add first\)/,
     );
-  } finally {
-    console.error = originalError;
+    assert.deepEqual(await captureFixtureState(fixture), before);
   }
-  assert.match(
-    messages.join("\n"),
-    /Edited by hand: skills\/metadata\.json \(finish it and run git add first\)/,
-  );
-  assert.deepEqual(await captureFixtureState(fixture), before);
 });
 
 test("metadata clashes and hand-written conflicts are both reported without changes", async () => {
@@ -609,8 +629,13 @@ async function createRebaseFixture(
         categories: {
           common: {
             version,
-            last_updated: lastUpdated,
+            owners: ["base-owner"],
             token_metrics: { count: 1 },
+            last_updated: lastUpdated,
+          },
+          typescript: {
+            version: "1.0.0",
+            owners: ["shared-owner"],
           },
         },
       },

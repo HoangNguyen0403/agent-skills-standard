@@ -235,11 +235,13 @@ export async function resolveConflicts(
     : undefined;
   const editedMetadata =
     metadata !== null &&
+    metadata.conflicts.length === 0 &&
     metadataWorktree !== null &&
     metadataWorktree !== undefined &&
-    hasHandEditedMetadataLines(
+    hasHandEditedMetadata(
       metadataWorktree.toString("utf8"),
-      metadata.stageLines,
+      metadata.ours,
+      metadata.theirs,
     );
   const blockers = [
     ...(editedMetadata && classification.metadataPath
@@ -402,7 +404,8 @@ async function readMetadataStages(
 ): Promise<{
   value: JsonValue;
   conflicts: string[];
-  stageLines: string[];
+  ours: JsonValue;
+  theirs: JsonValue;
 }> {
   const stageTexts = await Promise.all(
     [1, 2, 3].map(async (stage) =>
@@ -414,26 +417,84 @@ async function readMetadataStages(
   );
   return {
     ...mergeMetadataStages(base, ours, theirs),
-    stageLines: stageTexts,
+    ours,
+    theirs,
   };
 }
 
-function hasHandEditedMetadataLines(
+function hasHandEditedMetadata(
   workingCopy: string,
-  stageTexts: string[],
+  ours: JsonValue,
+  theirs: JsonValue,
 ): boolean {
-  const stageLines = new Set(
-    stageTexts
-      .flatMap((text) => text.split(/\r?\n/))
-      .filter((line) => !isMetadataConflictMarker(line)),
+  const [oursText, theirsText] = splitMetadataConflictVersions(workingCopy);
+  return (
+    !isUneditedVersion(oursText, ours, theirs) ||
+    !isUneditedVersion(theirsText, ours, theirs)
   );
-  return workingCopy
-    .split(/\r?\n/)
-    .some((line) => !isMetadataConflictMarker(line) && !stageLines.has(line));
 }
 
-function isMetadataConflictMarker(line: string): boolean {
-  return /^(<<<<<<<|\|{7}|=======|>>>>>>>)(?: |$)/.test(line);
+function isUneditedVersion(
+  text: string,
+  ours: JsonValue,
+  theirs: JsonValue,
+): boolean {
+  try {
+    const value = JSON.parse(text) as JsonValue;
+    // JSON.parse drops the first of duplicate object keys.
+    return (
+      `${JSON.stringify(value, null, 2)}\n` === text &&
+      isExplainedMetadataValue(value, ours, theirs)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function splitMetadataConflictVersions(content: string): [string, string] {
+  const ours: string[] = [];
+  const theirs: string[] = [];
+  let section: "shared" | "ours" | "base" | "theirs" = "shared";
+  for (const line of content.split(/\r?\n/)) {
+    if (line.startsWith("<<<<<<<")) section = "ours";
+    else if (line.startsWith("|||||||")) section = "base";
+    else if (line.startsWith("=======")) section = "theirs";
+    else if (line.startsWith(">>>>>>>")) section = "shared";
+    else if (section === "shared") {
+      ours.push(line);
+      theirs.push(line);
+    } else if (section === "ours") ours.push(line);
+    else if (section === "theirs") theirs.push(line);
+  }
+  return [ours.join("\n"), theirs.join("\n")];
+}
+
+function isExplainedMetadataValue(
+  value: MaybeJson,
+  ours: MaybeJson,
+  theirs: MaybeJson,
+  key?: string,
+): boolean {
+  if (
+    key === "token_metrics" ||
+    jsonEqual(value, ours) ||
+    jsonEqual(value, theirs)
+  )
+    return true;
+  if (!isObject(value) || (!isObject(ours) && !isObject(theirs))) return false;
+  const keys = new Set([
+    ...Object.keys(value),
+    ...(isObject(ours) ? Object.keys(ours) : []),
+    ...(isObject(theirs) ? Object.keys(theirs) : []),
+  ]);
+  return [...keys].every((child) =>
+    isExplainedMetadataValue(
+      property(value, child),
+      property(ours, child),
+      property(theirs, child),
+      child,
+    ),
+  );
 }
 
 function parseUnmergedEntries(output: string): GitEntry[] {
