@@ -292,7 +292,13 @@ async function executeRelease(
   hasChangelog: boolean,
 ): Promise<void> {
   if (hasChangelog && plan.notes && plan.changeFiles.length > 0) {
-    gitRun(["ls-files", "--error-unmatch", "--", ...plan.changeFiles]);
+    gitRun([
+      "--literal-pathspecs",
+      "ls-files",
+      "--error-unmatch",
+      "--",
+      ...plan.changeFiles,
+    ]);
   }
 
   pkg.version = plan.nextVersion;
@@ -310,7 +316,7 @@ async function executeRelease(
   }
 
   console.log(pc.gray("\n📦 Preparing git commit..."));
-  gitRun(["add", ...plan.filesToStage]);
+  gitRun(["--literal-pathspecs", "add", ...plan.filesToStage]);
 
   const staged = execFileSync("git", ["diff", "--cached", "--name-only"], {
     cwd: ROOT_DIR,
