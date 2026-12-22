@@ -75,7 +75,7 @@ class DashboardContractTest(unittest.TestCase):
         self.assertIn("attempt a1", html)
  
         self.assertIn("jest-a1-web.json · attempt a1", html)
-        self.assertIn("cases: ", html)
+        self.assertIn("Scoped observations:", html)
         self.assertIn("not an E2E result", html)
         self.assertNotIn("unit test", html.lower())
         self.assertNotIn(test_reconcile.SECRET, html)
@@ -449,8 +449,14 @@ class DashboardContractTest(unittest.TestCase):
         self.assertIn("normalized result(s) skipped", html)
         self.assertIn("jest-a2-web.json · attempt a2", html)
         self.assertIn("normalized result(s) passed", html)
-        self.assertIn('href="#case-0001">REL-101</a> (skipped)', html)
-        self.assertIn('href="#case-0001">REL-101</a> (passed)', html)
+        self.assertIn(
+            'href="#case-0001">REL-101</a> — observed status in this attempt: skipped',
+            html,
+        )
+        self.assertIn(
+            'href="#case-0001">REL-101</a> — observed status in this attempt: passed',
+            html,
+        )
 
     def test_short_decision_brief_avoids_duplicate_impact_and_preserves_clean_or_hash_label(self):
         self.fixture.candidate["local_delta"] = "clean"
@@ -650,7 +656,7 @@ class DashboardContractTest(unittest.TestCase):
         manual_stream = html.split(
             "<summary>manual · web/manual · attempt m1", 1
         )[1].split("</details>", 1)[0]
-        self.assertIn("No case-level match recorded.", manual_stream)
+        self.assertIn("No mapped scoped observation in this stream.", manual_stream)
         self.assertNotIn('href="#evidence-0002"', manual_stream)
         self.assertIn("Manual evidence — REL-102", html)
 
@@ -661,18 +667,39 @@ class DashboardContractTest(unittest.TestCase):
         passed = self.fixture.jest(
             [("[REL-101] saves profile display name", "passed")], attempt="a2"
         )
-        closure = self.fixture.current([failed, passed, self.fixture.manual()])
+        partial = self.fixture.jest(
+            [("[REL-101] saves profile display name", "passed")],
+            complete=False,
+            attempt="a3",
+        )
+        closure = self.fixture.current(
+            [failed, passed, partial, self.fixture.manual()]
+        )
         html = dashboard.render_dashboard(closure)
+        failed_run = html.split('id="run-0001"', 1)[1].split("</details>", 1)[0]
+        retained_run = html.split('id="run-0002"', 1)[1].split("</details>", 1)[0]
+        partial_run = html.split('id="run-0003"', 1)[1].split("</details>", 1)[0]
 
-        self.assertIn("REL-101", html)
         self.assertIn("jest-a1-web.json · attempt a1", html)
         self.assertIn("jest-a2-web.json · attempt a2", html)
         self.assertIn("normalized result(s) failed", html)
         self.assertIn("normalized result(s) passed", html)
-        self.assertIn('href="#case-0001">REL-101</a> (failed)', html)
-        self.assertIn('href="#case-0001">REL-101</a> (passed)', html)
-        self.assertIn("REL-101 (failed)", html)
-        self.assertIn("cases:", html)
+        self.assertIn("Scoped observations:", failed_run)
+        self.assertIn(
+            "REL-101</a> — observed status in this attempt: failed",
+            failed_run,
+        )
+        self.assertIn("Aggregate case verdicts:", failed_run)
+        self.assertIn("REL-101</a> — failed", failed_run)
+        self.assertIn(
+            "REL-101</a> — observed status in this attempt: passed",
+            retained_run,
+        )
+        self.assertIn("Aggregate case verdicts:", retained_run)
+        self.assertIn("REL-101</a> — failed", retained_run)
+        self.assertNotIn("REL-101 (passed)", retained_run)
+        self.assertIn("No mapped scoped observation in this stream.", partial_run)
+        self.assertNotIn("REL-101", partial_run)
 
     def test_partial_stream_and_case_attempt_are_diagnostics_only(self):
         complete = self.fixture.jest(
@@ -695,7 +722,7 @@ class DashboardContractTest(unittest.TestCase):
         self.assertIn("partial", case_evidence)
         self.assertIn("jest-same-web.json", case_evidence)
         self.assertIn("jest-partial-web.json", case_evidence)
-        self.assertIn("No case-level match recorded.", html)
+        self.assertIn("No mapped scoped observation in this stream.", html)
 
     def test_partial_stream_is_explicitly_not_run_with_attempt_source(self):
         partial = self.fixture.jest(

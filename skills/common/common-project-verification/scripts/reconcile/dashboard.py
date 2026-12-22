@@ -970,18 +970,31 @@ def _evidence(closure):
             stream.source,
         )
         case_results = stream_cases.get(key, {})
-        links = ", ".join(
-            f'<a href="#{_case_anchor(case_index)}">'
-            f'{_text(closure.cases[case_index - 1].case_id)}</a> '
-            f'({_text(", ".join(case_results[case_index]))})'
-            for case_index in sorted(case_results)
-        ) or "No case-level match recorded."
+        if case_results:
+            observations = ", ".join(
+                f'<a href="#{_case_anchor(case_index)}">'
+                f'{_text(closure.cases[case_index - 1].case_id)}</a> — '
+                f'observed status in this attempt: '
+                f'{_text(", ".join(case_results[case_index]))}'
+                for case_index in sorted(case_results)
+            )
+            aggregates = ", ".join(
+                f'<a href="#{_case_anchor(case_index)}">'
+                f'{_text(closure.cases[case_index - 1].case_id)}</a> — '
+                f'{_text(closure.cases[case_index - 1].status)}'
+                for case_index in sorted(case_results)
+            )
+        else:
+            observations = "No mapped scoped observation in this stream."
+            aggregates = "Not applicable; no case observation is mapped to this stream."
         grouped.append(
             f'<details id="{_run_anchor(run_index)}"><summary>{_text(stream.kind)} · {_text(stream.target)}/'
             f'{_text(stream.stream)} · attempt {_text(stream.attempt)} · '
             f'{_text(stream.outcome)}</summary><p>Source: {_text(stream.source)}; '
             f'complete: {_text("yes" if stream.complete else "no")}; '
-            f'normalized results: {stream.result_count}; cases: {links}</p></details>'
+            f'normalized results: {stream.result_count}.</p>'
+            f'<p>Scoped observations: {observations}</p>'
+            f'<p>Aggregate case verdicts: {aggregates}</p></details>'
         )
     if not case_sections:
         case_sections.append("<p>No failure or manual evidence details.</p>")
