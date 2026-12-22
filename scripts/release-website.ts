@@ -4,10 +4,10 @@ import inquirer from "inquirer";
 import path from "path";
 import pc from "picocolors";
 import {
-  getGitLogs,
-  getSmartChangelog,
-  updateChangelog,
-} from "./release-utils";
+  loadReleaseChangeNotes,
+  writeReleaseChangeNotes,
+} from "./release/changes";
+import { getGitLogs, getSmartChangelog } from "./release-utils";
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const WEBSITE_DIR = path.join(ROOT_DIR, "website");
@@ -28,6 +28,7 @@ export interface WebsiteReleasePlanInput {
   readonly nextVersion: string;
   readonly notes?: string;
   readonly hasChangelog?: boolean;
+  readonly changeFiles?: readonly string[];
 }
 
 /** Deterministic release plan for previewing or executing a website tag release. */
@@ -38,6 +39,7 @@ export interface WebsiteReleasePlan {
   readonly commitMessage: string;
   readonly filesToStage: readonly string[];
   readonly notes: string;
+  readonly changeFiles: readonly string[];
   readonly pushCommands: readonly (readonly string[])[];
 }
 
@@ -87,9 +89,12 @@ export function buildWebsiteTagName(version: string): string {
 }
 
 /** Returns only explicit release artifacts to stage (never `git add .`). */
-export function resolveFilesToStage(hasChangelogUpdate: boolean): string[] {
+export function resolveFilesToStage(
+  hasChangelogUpdate: boolean,
+  changeFiles: readonly string[] = [],
+): string[] {
   return hasChangelogUpdate
-    ? ["website/package.json", "CHANGELOG.md"]
+    ? ["website/package.json", "CHANGELOG.md", ...changeFiles]
     : ["website/package.json"];
 }
 
@@ -108,8 +113,9 @@ export function buildWebsiteReleasePlan(
     nextVersion: input.nextVersion,
     tagName,
     commitMessage: `chore(release): ${tagName}`,
-    filesToStage: resolveFilesToStage(hasChangelogUpdate),
+    filesToStage: resolveFilesToStage(hasChangelogUpdate, input.changeFiles),
     notes,
+    changeFiles: input.changeFiles ?? [],
     pushCommands: [
       ["git", "push"],
       ["git", "push", "origin", tagName],
@@ -196,6 +202,7 @@ function buildDefaultNotes(currentVersion: string): string {
 async function resolveChangelogNotes(
   currentVersion: string,
   options: CliOptions,
+  changeNotes: { notes: string; files: string[] },
 ): Promise<{ notes: string; hasChangelog: boolean }> {
   if (options.noChangelog || !fs.existsSync(CHANGELOG_PATH)) {
     return { notes: "", hasChangelog: false };
@@ -216,7 +223,7 @@ async function resolveChangelogNotes(
     return { notes: "", hasChangelog: false };
   }
 
-  const defaultNotes = buildDefaultNotes(currentVersion);
+  const defaultNotes = changeNotes.notes || buildDefaultNotes(currentVersion);
   if (options.noEdit) {
     return {
       notes: defaultNotes,
@@ -288,7 +295,14 @@ async function executeRelease(
   await fs.writeJson(PACKAGE_JSON_PATH, pkg, { spaces: 2 });
 
   if (hasChangelog && plan.notes) {
-    await updateChangelog(CHANGELOG_PATH, plan.tagName, "Website", plan.notes);
+    await writeReleaseChangeNotes(
+      ROOT_DIR,
+      CHANGELOG_PATH,
+      plan.tagName,
+      "Website",
+      plan.notes,
+      plan.changeFiles,
+    );
   }
 
   console.log(pc.gray("\n📦 Preparing git commit..."));
@@ -348,16 +362,19 @@ export async function main(
 
   console.log(pc.gray(`\nCurrent Website version: ${currentVersion}`));
 
+  const changeNotes = await loadReleaseChangeNotes(ROOT_DIR, "website");
   const nextVersion = await resolveNextVersion(currentVersion, options.version);
   const { notes, hasChangelog } = await resolveChangelogNotes(
     currentVersion,
     options,
+    changeNotes,
   );
   const plan = buildWebsiteReleasePlan({
     currentVersion,
     nextVersion,
     notes,
     hasChangelog,
+    changeFiles: changeNotes.files,
   });
 
   printReleasePlan(plan);

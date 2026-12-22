@@ -5,10 +5,10 @@ import path from 'path';
 import pc from 'picocolors';
 import { prepareCliReleaseVersion } from './release/prepare-cli-release';
 import {
-  getGitLogs,
-  getSmartChangelog,
-  updateChangelog,
-} from './release-utils';
+  loadReleaseChangeNotes,
+  writeReleaseChangeNotes,
+} from './release/changes';
+import { getGitLogs, getSmartChangelog } from './release-utils';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CLI_DIR = path.join(ROOT_DIR, 'cli');
@@ -19,6 +19,7 @@ const isDryRun = process.argv.includes('--dry-run');
 const noEdit = process.argv.includes('--no-edit');
 
 async function main() {
+  const changeNotes = await loadReleaseChangeNotes(ROOT_DIR, 'cli');
   console.log(pc.bold(pc.blue('\n🚀 Agent Skills CLI - Release Manager\n')));
 
   if (isDryRun) {
@@ -104,18 +105,20 @@ async function main() {
     ]);
 
     if (shouldUpdateChangelog) {
-      let defaultNotes = '### Added\n- ';
-      try {
-        const prevTag = `${tagPrefix}${currentVersion}`;
-        const logs = getGitLogs(prevTag, 'cli/');
-        if (logs) {
-          defaultNotes = getSmartChangelog(logs);
-        } else {
-          defaultNotes = '### Initial Release';
+      let defaultNotes = changeNotes.notes || '### Added\n- ';
+      if (!changeNotes.notes) {
+        try {
+          const prevTag = `${tagPrefix}${currentVersion}`;
+          const logs = getGitLogs(prevTag, 'cli/');
+          if (logs) {
+            defaultNotes = getSmartChangelog(logs);
+          } else {
+            defaultNotes = '### Initial Release';
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.error(pc.red(`❌ Failed to auto-generate logs: ${msg}`));
         }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        console.error(pc.red(`❌ Failed to auto-generate logs: ${msg}`));
       }
 
       notes = defaultNotes;
@@ -214,7 +217,14 @@ async function main() {
     });
 
     if (notes) {
-      await updateChangelog(CHANGELOG_PATH, tagName, 'CLI Tool', notes);
+      await writeReleaseChangeNotes(
+        ROOT_DIR,
+        CHANGELOG_PATH,
+        tagName,
+        'CLI Tool',
+        notes,
+        changeNotes.files,
+      );
     }
 
     console.log(pc.gray('Executing git operations...'));

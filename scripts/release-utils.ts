@@ -64,6 +64,33 @@ export function getGitLogs(prevTag: string, filterPath: string): string {
   }
 }
 
+/** Inserts one complete changelog entry before the first release entry. */
+export async function insertChangelogEntry(
+  changelogPath: string,
+  entry: string,
+): Promise<void> {
+  const currentChangelog = await fs.readFile(changelogPath, "utf-8");
+  const splitIndex = currentChangelog.indexOf("## [");
+
+  if (splitIndex !== -1) {
+    const newContent =
+      currentChangelog.slice(0, splitIndex) +
+      entry +
+      currentChangelog.slice(splitIndex);
+    await fs.outputFile(changelogPath, newContent);
+    console.log(pc.green(`✅ Updated CHANGELOG.md`));
+  } else {
+    const headerEnd = currentChangelog.indexOf("---\n\n");
+    const insertAt = headerEnd !== -1 ? headerEnd + 5 : currentChangelog.length;
+    const newContent =
+      currentChangelog.slice(0, insertAt) +
+      entry +
+      currentChangelog.slice(insertAt);
+    await fs.outputFile(changelogPath, newContent);
+    console.log(pc.green(`✅ Initialized CHANGELOG.md with first entry`));
+  }
+}
+
 /** Inserts a dated release entry near the top of CHANGELOG.md. */
 export async function updateChangelog(
   changelogPath: string,
@@ -96,28 +123,7 @@ export async function updateChangelog(
   const changelogEntry = `## [${tagName}] - ${date}\n\n**Category**: ${category}\n\n${notes.trim()}\n\n`;
 
   try {
-    const currentChangelog = await fs.readFile(changelogPath, "utf-8");
-    const splitIndex = currentChangelog.indexOf("## [");
-
-    if (splitIndex !== -1) {
-      const newContent =
-        currentChangelog.slice(0, splitIndex) +
-        changelogEntry +
-        currentChangelog.slice(splitIndex);
-      await fs.outputFile(changelogPath, newContent);
-      console.log(pc.green(`✅ Updated CHANGELOG.md`));
-    } else {
-      // If no entries yet, append after header
-      const headerEnd = currentChangelog.indexOf("---\n\n");
-      const insertAt =
-        headerEnd !== -1 ? headerEnd + 5 : currentChangelog.length;
-      const newContent =
-        currentChangelog.slice(0, insertAt) +
-        changelogEntry +
-        currentChangelog.slice(insertAt);
-      await fs.outputFile(changelogPath, newContent);
-      console.log(pc.green(`✅ Initialized CHANGELOG.md with first entry`));
-    }
+    await insertChangelogEntry(changelogPath, changelogEntry);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(`Failed to update changelog: ${msg}`);

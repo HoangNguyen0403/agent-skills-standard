@@ -4,10 +4,10 @@ import inquirer from 'inquirer';
 import path from 'path';
 import pc from 'picocolors';
 import {
-  getGitLogs,
-  getSmartChangelog,
-  updateChangelog,
-} from './release-utils';
+  loadReleaseChangeNotes,
+  writeReleaseChangeNotes,
+} from './release/changes';
+import { getGitLogs, getSmartChangelog } from './release-utils';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const MCP_DIR = path.join(ROOT_DIR, 'mcp');
@@ -43,6 +43,7 @@ async function syncCliCompatibleVersion(finalVersion: string): Promise<void> {
 }
 
 async function main() {
+  const changeNotes = await loadReleaseChangeNotes(ROOT_DIR, 'mcp');
   console.log(pc.bold(pc.blue('\n🚀 Agent Skills MCP - Release Manager\n')));
 
   if (isDryRun) {
@@ -111,18 +112,20 @@ async function main() {
     ]);
 
     if (shouldUpdateChangelog) {
-      let defaultNotes = '### Added\n- ';
-      try {
-        const prevTag = `${tagPrefix}${currentVersion}`;
-        const logs = getGitLogs(prevTag, 'mcp/');
-        if (logs) {
-          defaultNotes = getSmartChangelog(logs);
-        } else {
-          defaultNotes = '### Initial Release';
+      let defaultNotes = changeNotes.notes || '### Added\n- ';
+      if (!changeNotes.notes) {
+        try {
+          const prevTag = `${tagPrefix}${currentVersion}`;
+          const logs = getGitLogs(prevTag, 'mcp/');
+          if (logs) {
+            defaultNotes = getSmartChangelog(logs);
+          } else {
+            defaultNotes = '### Initial Release';
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.error(pc.red(`❌ Failed to auto-generate logs: ${msg}`));
         }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        console.error(pc.red(`❌ Failed to auto-generate logs: ${msg}`));
       }
 
       notes = defaultNotes;
@@ -220,7 +223,14 @@ async function main() {
 
     // 2. Update Changelog
     if (notes) {
-      await updateChangelog(CHANGELOG_PATH, tagName, 'MCP Server', notes);
+      await writeReleaseChangeNotes(
+        ROOT_DIR,
+        CHANGELOG_PATH,
+        tagName,
+        'MCP Server',
+        notes,
+        changeNotes.files,
+      );
     }
 
     console.log(pc.gray('Executing git operations...'));
