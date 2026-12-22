@@ -67,6 +67,17 @@ function makeMinimalLedger(options: {
   denied?: number;
   /** Adds the frozen complete/known evidence record used for comparable grouping. */
   comparablePopulation?: boolean;
+  /** Stored form counts; omitted entirely when the record predates them. */
+  questionForms?: {
+    state: "measured" | "not-measured";
+    sessionsNotMeasured?: number;
+    counts?: {
+      total: number;
+      answered: number;
+      cancelled: number;
+      unreadable: number;
+    };
+  };
   /** Descendant totals already include the host-agent subset. */
   evidenceCounts?: {
     created: number;
@@ -157,6 +168,20 @@ function makeMinimalLedger(options: {
       branch: "main",
       commits: 2,
     },
+    ...(options.questionForms === undefined
+      ? {}
+      : {
+          questionForms: {
+            ...options.questionForms,
+            sessionsNotMeasured: options.questionForms.sessionsNotMeasured ?? 0,
+            counts: options.questionForms.counts ?? {
+              total: 0,
+              answered: 0,
+              cancelled: 0,
+              unreadable: 0,
+            },
+          },
+        }),
     ...(options.treeCoverage
       ? {
           treeCoverage: {
@@ -283,6 +308,7 @@ async function publishTestLedger(
   checkpointId: string,
   ledgerContent: string,
   htmlContent: string = "<!doctype html><html><body>Report</body></html>",
+  publishedAt?: string,
 ) {
   const main: NodeKey = { hostId: "test-host", sessionId };
   const claim = await claimRun(root, main, checkpointId, { layout: "v2" });
@@ -298,6 +324,7 @@ async function publishTestLedger(
     status: "complete",
     layout: "v2",
     schemaVersion: 2,
+    ...(publishedAt !== undefined ? { publishedAt } : {}),
   });
 }
 
@@ -535,6 +562,139 @@ describe("parseIndexQuery", () => {
 });
 
 describe("collectIndex", () => {
+  it("uses the record saved last when two records of a session have the same end time", async () => {
+    const root = await newRoot();
+    for (let index = 0; index < 16; index += 1) {
+      const session = `same-end-${index}`;
+      // Half the sessions have the clock set back before the second save.
+      const clockSetBack = index % 2 === 1;
+      const savedFirst = makeMinimalLedger({
+        session,
+        label: "saved first",
+        to: "2026-10-05T12:00:00.000Z",
+      });
+      const savedLast = makeMinimalLedger({
+        session,
+        label: "saved last",
+        to: "2026-10-05T12:00:00.000Z",
+      });
+      await publishTestLedger(
+        root,
+        session,
+        `checkpoint-first-${index}`,
+        JSON.stringify(savedFirst),
+        undefined,
+        clockSetBack ? "2026-10-05T12:10:00.000Z" : "2026-10-05T12:20:00.000Z",
+      );
+      await publishTestLedger(
+        root,
+        session,
+        `checkpoint-last-${index}`,
+        JSON.stringify(savedLast),
+        undefined,
+        clockSetBack ? "2026-10-05T12:05:00.000Z" : "2026-10-05T12:30:00.000Z",
+      );
+    }
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+    expect(result.rows).toHaveLength(16);
+    expect(result.rows.every((row) => row.title === "saved last")).toBe(true);
+  });
+
+  it("uses the record with the latest end time, even if an older one is saved later", async () => {
+    const root = await newRoot();
+    const session = "session-later-older";
+    await publishTestLedger(
+      root,
+      session,
+      "checkpoint-latest",
+      JSON.stringify(
+        makeMinimalLedger({
+          session,
+          label: "latest end saved first",
+          to: "2026-10-05T12:00:00.000Z",
+        }),
+      ),
+    );
+    await publishTestLedger(
+      root,
+      session,
+      "checkpoint-older",
+      JSON.stringify(
+        makeMinimalLedger({
+          session,
+          label: "older end saved later",
+          to: "2026-10-01T12:00:00.000Z",
+        }),
+      ),
+    );
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].title).toBe("latest end saved first");
+    expect(result.rows[0].generations).toBe(2);
+  });
+
+  it("shows question form counts in the index and marks mixed-session counts incomplete", async () => {
+    const root = await newRoot();
+    const mixed = makeMinimalLedger({
+      session: "mixed-question-count",
+      to: "2026-10-05T12:00:00.000Z",
+      comparablePopulation: true,
+      questionForms: {
+        state: "measured",
+        sessionsNotMeasured: 1,
+        counts: { total: 39, answered: 23, cancelled: 16, unreadable: 0 },
+      },
+    });
+    await publishTestLedger(
+      root,
+      "mixed-question-count",
+      "checkpoint-mixed",
+      JSON.stringify(mixed),
+    );
+    const measured = makeMinimalLedger({
+      session: "measured-question-count",
+      to: "2026-10-06T12:00:00.000Z",
+      comparablePopulation: true,
+      questionForms: {
+        state: "measured",
+        sessionsNotMeasured: 0,
+        counts: { total: 39, answered: 23, cancelled: 16, unreadable: 0 },
+      },
+    });
+    await publishTestLedger(
+      root,
+      "measured-question-count",
+      "checkpoint-measured",
+      JSON.stringify(measured),
+    );
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+    const mixedRow = result.rows.find(
+      (row) => row.session === "mixed-question-count",
+    );
+    const measuredRow = result.rows.find(
+      (row) => row.session === "measured-question-count",
+    );
+    expect(mixedRow?.questionForms?.mayBeIncomplete).toBe(true);
+    expect(measuredRow?.questionForms?.mayBeIncomplete).toBe(false);
+    const html = renderIndexHtml(result);
+    expect(html).toContain("Question forms");
+    expect(html).toContain("23 answered, 16 cancelled (may be incomplete)");
+    expect(html).toContain("23 answered, 16 cancelled</td>");
+    expect(html).toContain("Question forms leave out sessions nobody prepared");
+  });
+
   it("keeps only the latest generation for a session and counts total generations", async () => {
     const root = await newRoot();
     const sessionId = "session-multi-gen";
@@ -693,49 +853,6 @@ describe("collectIndex", () => {
       decisionsMeasuredSessions: 1,
       decisionsNotMeasuredSessions: 1,
     });
-  });
-
-  it("breaks ties by greatest artifactId when to is identical", async () => {
-    const root = await newRoot();
-    const sessionId = "session-tie";
-
-    const ledgerA = makeMinimalLedger({
-      session: sessionId,
-      label: "Tie 1",
-      to: "2026-10-05T12:00:00.000Z",
-      turns: 10,
-    });
-    await publishTestLedger(root, sessionId, "cp-a", JSON.stringify(ledgerA));
-
-    const ledgerB = makeMinimalLedger({
-      session: sessionId,
-      label: "Tie 2",
-      to: "2026-10-05T12:00:00.000Z",
-      turns: 20,
-    });
-    await publishTestLedger(root, sessionId, "cp-b", JSON.stringify(ledgerB));
-
-    const query: IndexQuery = {
-      since: "2026-09-01",
-      until: "2026-10-31",
-      folder: null,
-    };
-    const result = await collectIndex(root, query);
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0].generations).toBe(2);
-
-    // Artifact ids are not ordered by publish time: the winner is the greatest id.
-    const page = await listPublished(root, {});
-    const ledgerIds = page.entries
-      .filter((entry) => entry.kind === "ledger")
-      .map((entry) => entry.artifactId)
-      .sort();
-    expect(ledgerIds).toHaveLength(2);
-    const resolved = await resolveArtifact(root, ledgerIds[1]);
-    const winnerText = await fs.readFile(resolved.absolutePath, "utf8");
-    const winnerLabel = winnerText.includes('"Tie 2"') ? "Tie 2" : "Tie 1";
-    expect(result.rows[0].title).toBe(winnerLabel);
-    expect(result.rows[0].turns).toBe(winnerLabel === "Tie 2" ? 20 : 10);
   });
 
   it("treats every null-session report as its own distinct row with generations 1", async () => {
@@ -2272,5 +2389,178 @@ describe("writeIndex", () => {
     const rewrittenPath = await writeIndex(root, newHtml);
     expect(rewrittenPath).toBe(writtenPath);
     expect(await fs.readFile(rewrittenPath, "utf8")).toBe(newHtml);
+  });
+});
+
+async function snapshotTree(root: string): Promise<Map<string, string>> {
+  const snapshot = new Map<string, string>();
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(absolute);
+      } else if (entry.isFile()) {
+        snapshot.set(
+          path.relative(root, absolute),
+          (await fs.readFile(absolute)).toString("base64"),
+        );
+      }
+    }
+  }
+  await walk(root);
+  return snapshot;
+}
+
+describe("question forms on the cross-session page", () => {
+  const QUERY: IndexQuery = {
+    since: "2026-09-01",
+    until: "2026-10-31",
+    folder: null,
+  };
+
+  it("shows the stored counts in a Question forms column after Cost", async () => {
+    const root = await newRoot();
+    await publishTestLedger(
+      root,
+      "session-forms",
+      "cp-forms",
+      JSON.stringify(
+        makeMinimalLedger({
+          session: "session-forms",
+          comparablePopulation: true,
+          questionForms: {
+            state: "measured",
+            counts: { total: 41, answered: 23, cancelled: 16, unreadable: 2 },
+          },
+        }),
+      ),
+    );
+    const index = await collectIndex(root, QUERY);
+    expect(index.rows[0]?.questionForms).toEqual({
+      state: "measured",
+      answered: 23,
+      cancelled: 16,
+      unreadable: 2,
+      mayBeIncomplete: false,
+    });
+    const html = renderIndexHtml(index);
+    expect(html).toContain('<th class="forms">Question forms</th>');
+    expect(html).toContain('<td class="forms">23 answered, 16 cancelled, 2 not readable</td>');
+    expect(html.indexOf(">Cost</th>")).toBeLessThan(
+      html.indexOf(">Question forms</th>"),
+    );
+    expect(html).toContain("th.forms,td.forms{text-align:left;white-space:normal");
+    expect(html).toContain("min-width:120px;max-width:170px");
+    expect(html.lastIndexOf(">Question forms leave out sessions nobody prepared")).toBeGreaterThan(
+      html.lastIndexOf("</table>"),
+    );
+    expect(html.lastIndexOf(">Question forms leave out sessions nobody prepared")).toBeLessThan(
+      html.indexOf("Narrow or widen with"),
+    );
+  });
+
+  it("marks a count that may be incomplete when the stored evidence is partial", async () => {
+    const root = await newRoot();
+    await publishTestLedger(
+      root,
+      "session-forms-partial",
+      "cp-forms-partial",
+      JSON.stringify(
+        makeMinimalLedger({
+          session: "session-forms-partial",
+          comparablePopulation: true,
+          evidenceCounts: { created: 2, read: 1, hostCreated: 1, hostRead: 0 },
+          questionForms: {
+            state: "measured",
+            counts: { total: 2, answered: 2, cancelled: 0, unreadable: 0 },
+          },
+        }),
+      ),
+    );
+    const index = await collectIndex(root, QUERY);
+    expect(index.rows[0]?.questionForms?.mayBeIncomplete).toBe(true);
+    expect(renderIndexHtml(index)).toContain(
+      '<td class="forms">2 answered, 0 cancelled (may be incomplete)</td>',
+    );
+  });
+
+  it("writes not measured and not recorded, never a zero", async () => {
+    const root = await newRoot();
+    await publishTestLedger(
+      root,
+      "session-forms-measured-empty",
+      "cp-forms-empty",
+      JSON.stringify(
+        makeMinimalLedger({
+          session: "session-forms-measured-empty",
+          questionForms: { state: "not-measured" },
+        }),
+      ),
+    );
+    const index = await collectIndex(root, QUERY);
+    expect(index.rows[0]?.questionForms).toEqual({
+      state: "not-measured",
+      answered: 0,
+      cancelled: 0,
+      unreadable: 0,
+      mayBeIncomplete: false,
+    });
+    const html = renderIndexHtml(index);
+    expect(html).toContain('<td class="forms">not measured</td>');
+
+    const olderRoot = await newRoot();
+    await publishTestLedger(
+      olderRoot,
+      "session-forms-absent",
+      "cp-forms-absent",
+      JSON.stringify(makeMinimalLedger({ session: "session-forms-absent" })),
+    );
+    const older = await collectIndex(olderRoot, QUERY);
+    expect(older.rows[0]?.questionForms).toBeNull();
+    expect(renderIndexHtml(older)).toContain('<td class="forms">not recorded</td>');
+  });
+
+  it("treats a stored part without counts as an unreadable record", async () => {
+    const root = await newRoot();
+    await publishTestLedger(
+      root,
+      "session-forms-damaged",
+      "cp-forms-damaged",
+      JSON.stringify({
+        ...makeMinimalLedger({ session: "session-forms-damaged" }),
+        questionForms: { state: "measured", items: [], itemsOmitted: 0 },
+      }),
+    );
+    const index = await collectIndex(root, QUERY);
+    expect(index.unreadable).toBe(1);
+    expect(index.rows).toHaveLength(0);
+  });
+
+  it("writes the page into the same store without changing the older record", async () => {
+    const storeRoot = await newRoot();
+    await publishTestLedger(
+      storeRoot,
+      "session-forms-older",
+      "cp-forms-older",
+      JSON.stringify(makeMinimalLedger({ session: "session-forms-older" })),
+    );
+    const before = await snapshotTree(storeRoot);
+    const index = await collectIndex(storeRoot, QUERY);
+    expect(index.rows[0]?.questionForms).toBeNull();
+    const indexPath = await writeIndex(storeRoot, renderIndexHtml(index));
+    expect(path.basename(indexPath)).toBe("index.html");
+    const after = await snapshotTree(storeRoot);
+    after.delete("index.html");
+    expect(after).toEqual(before);
+    expect(await fs.readFile(indexPath, "utf8")).toContain(
+      '<td class="forms">not recorded</td>',
+    );
+
+    const emptyRoot = await newRoot();
+    const empty = await collectIndex(emptyRoot, QUERY);
+    expect(empty.rows).toHaveLength(0);
+    expect(renderIndexHtml(empty)).toContain(
+      "Question forms leave out sessions nobody prepared",
+    );
   });
 });

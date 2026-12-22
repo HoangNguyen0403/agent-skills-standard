@@ -1,3 +1,5 @@
+import type { QuestionFormCounts } from "../question-forms";
+
 /** `1 session` / `2 sessions`; pass a plural form for nouns that do not take `s`. */
 export function plural(
   n: number,
@@ -68,6 +70,71 @@ export const CANDIDATE_HELD_OUT_LABELS: Readonly<Record<string, string>> =
     "failure-run-recovery": "Failure run recovery",
     "pending-decision-resolution": "Pending decision resolution",
   });
+
+/** One sentence on every page: what the form counts do and do not cover. */
+export const QUESTION_FORMS_LIMITS =
+  "Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read. No question or answer text is kept.";
+
+/** Shown only when a measured count may be too low. */
+export const QUESTION_FORMS_MAY_BE_INCOMPLETE =
+  "This count may be incomplete, because not everything was read.";
+
+/** `39 question forms` / `1 question form` / `No question forms`. */
+export function formatQuestionFormsTotal(counts: QuestionFormCounts): string {
+  if (counts.total === 0) return "No question forms";
+  return plural(counts.total, "question form");
+}
+
+/** `23 answered, 16 cancelled`, plus `, 2 not readable` when above zero. */
+export function formatQuestionFormsBreakdown(
+  counts: Pick<QuestionFormCounts, "answered" | "cancelled" | "unreadable">,
+  mayBeIncomplete = false,
+): string {
+  const base = `${counts.answered} answered, ${counts.cancelled} cancelled${
+    counts.unreadable > 0 ? `, ${counts.unreadable} not readable` : ""
+  }`;
+  return mayBeIncomplete ? `${base} (may be incomplete)` : base;
+}
+
+/** `39 question forms: 23 answered, 16 cancelled` / `No question forms`. */
+export function formatQuestionFormsLine(counts: QuestionFormCounts): string {
+  if (counts.total === 0) return "No question forms";
+  return `${formatQuestionFormsTotal(counts)}: ${formatQuestionFormsBreakdown(counts)}`;
+}
+
+/**
+ * True when a measured count can be too low: reading stopped early or skipped
+ * lines, helpers were not read, some sessions of the run cannot be counted, or
+ * the stored evidence record is missing. An unmeasured part is never called
+ * incomplete.
+ */
+export function questionFormsMayBeIncomplete(
+  part:
+    | { state: "measured" | "not-measured"; sessionsNotMeasured: number }
+    | undefined,
+  evidenceCoverage: { partialReasons: readonly string[] } | null | undefined,
+): boolean {
+  if (part === undefined || part.state !== "measured") return false;
+  return (
+    part.sessionsNotMeasured > 0 ||
+    evidenceCoverage == null ||
+    evidenceCoverage.partialReasons.length > 0
+  );
+}
+
+/**
+ * Time a form stayed open. Rounds down: 3,590 s reads `59 min`, 7,199 s reads
+ * `1 h 59 min`, 7,200 s reads `2 h 0 min`; under a minute it shows whole
+ * seconds. `null` means the time was not measured.
+ */
+export function formatOpenSeconds(seconds: number | null): string {
+  if (seconds === null) return "not measured";
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)} min`;
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  return `${hours} h ${minutes} min`;
+}
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => {

@@ -1,5 +1,6 @@
 import type { ImprovementCandidate, LedgerImprovement } from "../improvements";
 import type { Claim, Ledger, LedgerAgent } from "../ledger";
+import type { QuestionFormStatus } from "../question-forms";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
 import {
@@ -14,9 +15,15 @@ import {
   CANDIDATE_RULE_LABELS,
   escapeHtml,
   formatMoney,
+  formatOpenSeconds,
+  formatQuestionFormsLine,
+  formatQuestionFormsTotal,
   formatRate,
   formatTokensK,
   plural,
+  QUESTION_FORMS_LIMITS,
+  QUESTION_FORMS_MAY_BE_INCOMPLETE,
+  questionFormsMayBeIncomplete,
 } from "./format";
 
 export type LedgerFolder = { name: string; parent: string | null };
@@ -1214,6 +1221,87 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
       { id: "sec-signals", open: false },
     ),
     nav: { id: "sec-signals", label: "Session signals" },
+  };
+}
+
+const QUESTION_FORM_STATUS_LABELS: Readonly<
+  Record<QuestionFormStatus, string>
+> = Object.freeze({
+  answered: "answered",
+  cancelled: "cancelled",
+  unreadable: "not readable",
+});
+
+function questionFormSessionLabel(node: number): string {
+  return node === 0 ? "main" : `worker-${node}`;
+}
+
+function renderQuestionForms(ledger: Ledger): RenderedSection {
+  const part = ledger.questionForms;
+  const nav = { id: "sec-questions", label: "Questions" };
+
+  if (part === undefined) {
+    return {
+      html: wrapCollapsed(
+        "<h3>Question forms</h3>",
+        "not recorded",
+        `<p>Question forms were not recorded for this session.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
+        { id: "sec-questions", open: false },
+      ),
+      nav: { ...nav, badge: "not recorded", alert: false },
+    };
+  }
+
+  if (part.state !== "measured") {
+    return {
+      html: wrapCollapsed(
+        "<h3>Question forms</h3>",
+        "not measured",
+        `<p>Question forms: not measured.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
+        { id: "sec-questions", open: false },
+      ),
+      nav: { ...nav, badge: "not measured", alert: false },
+    };
+  }
+
+  const rows = part.items
+    .map(
+      (item, index) =>
+        `<tr><td>${index + 1}</td><td>${escapeHtml(item.at ?? "not measured")}</td><td>${escapeHtml(
+          questionFormSessionLabel(item.node),
+        )}</td><td>${escapeHtml(
+          QUESTION_FORM_STATUS_LABELS[item.status],
+        )}</td><td>${escapeHtml(formatOpenSeconds(item.openSeconds))}</td></tr>`,
+    )
+    .join("");
+  const omitted =
+    part.itemsOmitted > 0
+      ? `<p>${plural(part.itemsOmitted, "more question form")} counted but not listed.</p>`
+      : "";
+  const incomplete = questionFormsMayBeIncomplete(part, ledger.evidenceCoverage)
+    ? `<p>${escapeHtml(QUESTION_FORMS_MAY_BE_INCOMPLETE)}</p>`
+    : "";
+  const table =
+    rows.length === 0
+      ? ""
+      : `<div class="table-wrap"><table><thead><tr><th>#</th><th>Time asked</th><th>Session</th><th>Status</th><th>Time open</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  const summary = `${formatQuestionFormsTotal(part.counts)}${
+    incomplete.length > 0 ? " (may be incomplete)" : ""
+  }`;
+  const body = `<p>${escapeHtml(formatQuestionFormsLine(part.counts))}.</p>
+<p>Answered means at least one result and none with an error. Cancelled means every result had an error. Not readable means no result, or results that disagree.</p>
+${omitted}${incomplete}${table}
+<p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`;
+  return {
+    html: wrapCollapsed("<h3>Question forms</h3>", summary, body, {
+      id: "sec-questions",
+      open: false,
+    }),
+    nav: {
+      ...nav,
+      badge: `${part.counts.total}${incomplete.length > 0 ? "+" : ""}`,
+      alert: false,
+    },
   };
 }
 
@@ -2578,6 +2666,7 @@ export function renderReportHtml(
     renderEvidenceCoverage(ledger),
     renderVersions(ledger),
     renderCandidates(ledger),
+    renderQuestionForms(ledger),
     renderDecisionRecords(ledger),
     renderOutcome(vLedger.outcome),
     renderOutcomeEvidence(ledger),

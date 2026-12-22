@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { timestampSchema } from "./contracts";
+import { MAX_LISTED_QUESTION_FORMS } from "./question-forms";
 
 export type TreeCoverage = {
   state: "complete" | "partial" | "not-measured";
@@ -401,6 +403,28 @@ const storedCandidatesSchema = z
   .max(32)
   .optional();
 
+const storedQuestionFormItemSchema = z.strictObject({
+  at: timestampSchema.nullable(),
+  node: count,
+  status: z.enum(["answered", "cancelled", "unreadable"]),
+  openSeconds: count.nullable(),
+});
+
+const storedQuestionFormsSchema = z
+  .strictObject({
+    state: z.enum(["measured", "not-measured"]),
+    sessionsNotMeasured: count,
+    counts: z.strictObject({
+      total: count,
+      answered: count,
+      cancelled: count,
+      unreadable: count,
+    }),
+    items: z.array(storedQuestionFormItemSchema).max(MAX_LISTED_QUESTION_FORMS),
+    itemsOmitted: count,
+  })
+  .optional();
+
 /** Strict version-2 fields shared by every stored-ledger reader. */
 const storedOutcomeStoreHealthSchema = z.strictObject({
   corruptLines: z.number().int().nonnegative(),
@@ -413,6 +437,8 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   decisions: storedDecisionsSchema,
   // Additive and optional: version-2 ledgers written before these fields stay readable.
   evidenceCoverage: storedEvidenceCoverageSchema,
+  // Additive and optional: older version-2 ledgers stored no form counts.
+  questionForms: storedQuestionFormsSchema,
   versions: storedVersionsSchema,
   outcomeEvidence: storedOutcomeEvidenceSchema,
   outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),

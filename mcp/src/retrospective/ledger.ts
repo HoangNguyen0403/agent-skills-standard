@@ -9,6 +9,11 @@ import {
   type TreeAggregate,
 } from "./aggregate";
 import { MAX_COMMAND_CHARS } from "./permission-requests";
+import {
+  dropListedQuestionForms,
+  emptyQuestionForms,
+  type QuestionForms,
+} from "./question-forms";
 
 export { LOOKUP_TOOLS, type LookupToolName };
 import type { NodeKey } from "./contracts";
@@ -365,6 +370,11 @@ export type LedgerInput = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Frozen Task 1 collection coverage for native discovery. */
   collectionCoverage?: CollectionCoverage | null;
+  /**
+   * When false, the record keeps the form counts but stores no listed forms.
+   * Used for the stored-size check, never to hide a count.
+   */
+  listQuestionForms?: boolean;
 };
 
 export type LedgerCounts = {
@@ -461,6 +471,8 @@ export type Ledger = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Optional: redacted learning candidates, never adopted by preparation. */
   candidates?: ImprovementCandidate[];
+  /** Optional: absent means the record was stored before forms were counted. */
+  questionForms?: QuestionForms;
   otherAgents: { count: number; turns: number; costCents: number } | null;
   improvements: LedgerImprovement[];
   claims: Claim[];
@@ -3259,6 +3271,21 @@ export function buildLedger(input: LedgerInput): Ledger {
     overallCoverage,
     inventory,
   );
+  // Counts are always stored; only the listed forms can be dropped for size.
+  // The record gets its own copy so a later in-place change to either side is
+  // caught by verification instead of moving both sides together.
+  const collectedQuestionForms = tree?.questionForms ?? emptyQuestionForms();
+  const copiedQuestionForms: typeof collectedQuestionForms = {
+    state: collectedQuestionForms.state,
+    sessionsNotMeasured: collectedQuestionForms.sessionsNotMeasured,
+    counts: { ...collectedQuestionForms.counts },
+    items: collectedQuestionForms.items.map((item) => ({ ...item })),
+    itemsOmitted: collectedQuestionForms.itemsOmitted,
+  };
+  const questionForms =
+    input.listQuestionForms === false
+      ? dropListedQuestionForms(copiedQuestionForms)
+      : copiedQuestionForms;
 
   addCellEvidence(cells, evidence);
 
@@ -3533,6 +3560,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     time,
     decisions,
     evidenceCoverage,
+    questionForms,
     versions,
     outcomeEvidence: ledgerOutcomeEvidence,
     ...(input.outcomeStoreHealth === undefined
@@ -3946,6 +3974,8 @@ export function verifyLedger(
     JSON.stringify(ledger.versions) !== JSON.stringify(expected.versions) ||
     JSON.stringify(ledger.outcomeEvidence) !==
       JSON.stringify(expected.outcomeEvidence) ||
+    JSON.stringify(ledger.questionForms) !==
+      JSON.stringify(expected.questionForms) ||
     JSON.stringify(ledger.candidates) !== JSON.stringify(expected.candidates)
   ) {
     problems.add("NUMBER_MISMATCH");

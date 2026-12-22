@@ -53,6 +53,7 @@ The reader accepts only documented structural fields. New retrospective fields a
 | User-row attribution and steering | structured user-role rows | distinguish row categories | bounded attribution bucket and boolean; user-role rows are not inferred human turns |
 | Row ordering and timestamps | structured rows | failure streaks, durations and permission latency | timestamps and derived counts; missing timestamps are not zero |
 | Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
+| Question forms | the host's question tool (`ask`) calls and their results, from the session file: tool name, call ID, error flag and the row time (the message time when the row has none) | count answered, cancelled and unreadable forms and their open time | per form: status, call time, open time and the session number in the tree; `sessionsNotMeasured` counts sessions whose host could not be measured; not the question, its options or the answer |
 | Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
 | Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
 
@@ -209,6 +210,14 @@ counts and bounded attribution/steering; assistant stop-reason counts; per-tool 
 durations and timed permission latencies; validated decision records; recorded usage; and declared
 coverage gaps. These fields are derived from allowlisted structured rows, timestamps, tool results,
 and the decision exception described above.
+
+Question forms are counted from the tool name, the call ID, the error flag and the row time (or the
+message time when the row has none). AGS still loads whole lines of the session file, as before; this
+count does not take the question, its options or the answer out of them. Per form the store keeps the
+status, the call time, the open time and the session number in the tree; a mixed run has measured
+counts that may be incomplete, and `sessionsNotMeasured` counts the sessions whose host could not be
+measured. Counts always cover only what AGS read: when reading stopped early or skipped lines, every
+page says the count may be incomplete.
 
 **Missing measurement is never zero.** Unsupported sources, absent timestamps, tracker-only runs,
 older ledgers without a field, and truncated inputs remain explicitly not measured or partial.
@@ -369,10 +378,12 @@ is written directly into the store root:
 - **Content & privacy:** reads only ledger schemas 1 and 2 in the supported current v2 store layout. Self-contained HTML with inline CSS, zero
   `<script>`, zero external URLs, strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), and
   full HTML escaping. Contains folder `parent/name`, branch (from stored git outcome), agent-supplied
-  title (unverified; escaped), outcome text, cost estimate, turns (all observed agents), `ACT` /
-  `WATCH` / `Denied` badges, `ACT` vs `WATCH only` priority badges in `Recurring problems`, a
-  pure-CSS `Show ACT sessions only` filter toggle, and `Open report` relative links to each
-  session's `report.html` inside the store root (inside `.table-wrap` overflow-safe tables with
+  title (unverified; escaped), outcome text, cost estimate, turns (all observed agents), a
+  `Question forms` column (answered/cancelled counts, not-readable forms when above zero, a
+  may-be-incomplete note, or `not measured` / `not recorded`), the fixed question-form limits
+  sentence, `ACT` / `WATCH` / `Denied` badges, `ACT` vs `WATCH only` priority badges in `Recurring
+  problems`, a pure-CSS `Show ACT sessions only` filter toggle, and `Open report` relative links to
+  each session's `report.html` inside the store root (inside `.table-wrap` overflow-safe tables with
   non-wrapping date/money/count/action cells). It contains **no command text**. Checked structurally
   via unit tests and inspected in headless Chrome at 1280px desktop width on synthetic fixtures.
 

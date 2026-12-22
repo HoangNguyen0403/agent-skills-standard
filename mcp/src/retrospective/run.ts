@@ -76,6 +76,8 @@ export type RunDeps = {
   platform?: NodeJS.Platform;
   /** TEST SEAM ONLY: applied immediately after buildLedger and before verifyLedger */
   tamperLedger?: (ledger: Ledger) => Ledger;
+  /** TEST SEAM ONLY: lowers the stored-ledger byte limit. */
+  maxLedgerBytes?: number;
   /** Optional title from tool / agent */
   title?: string;
   /** When true (e.g. automatic trigger), require positively bound native main; refuse tracker-only */
@@ -130,6 +132,57 @@ type PublishedRunResult = Extract<
   RunResult,
   { state: "prepared" | "already-prepared" }
 >;
+
+/**
+ * Build, tamper-check, verify and serialize one ledger for storage.
+ *
+ * A ledger over the stored-size limit is rebuilt without its listed forms: the
+ * counts and `itemsOmitted` stay true, so a page can still say how many forms
+ * there were. If it still does not fit, nothing is stored.
+ */
+export function buildStorableLedger(
+  input: LedgerInput,
+  options: {
+    tamperLedger?: (ledger: Ledger) => Ledger;
+    maxBytes?: number;
+  } = {},
+): { ledger: Ledger; text: string } {
+  const maxBytes = options.maxBytes ?? MAX_STORED_LEDGER_BYTES;
+  const full = buildVerifiedLedger(input, options, maxBytes);
+  if (full !== null) return full;
+
+  const withoutList = buildVerifiedLedger(
+    { ...input, listQuestionForms: false },
+    options,
+    maxBytes,
+  );
+  if (withoutList !== null) return withoutList;
+
+  throw new RetrospectiveError(
+    "LEDGER_TOO_LARGE",
+    "The record would be larger than AGS can read back",
+  );
+}
+
+/** The ledger and its stored text, or null when it exceeds `maxBytes`. */
+function buildVerifiedLedger(
+  input: LedgerInput,
+  options: { tamperLedger?: (ledger: Ledger) => Ledger },
+  maxBytes: number,
+): { ledger: Ledger; text: string } | null {
+  let ledger = buildLedger(input);
+  if (options.tamperLedger) ledger = options.tamperLedger(ledger);
+  const verifyResult = verifyLedger(ledger, input);
+  if (!verifyResult.ok) {
+    throw new RetrospectiveError(
+      "LEDGER_INVALID",
+      "Ledger verification failed",
+    );
+  }
+  const text = `${JSON.stringify(ledger)}\n`;
+  if (Buffer.byteLength(text, "utf8") > maxBytes) return null;
+  return { ledger, text };
+}
 
 const DEFAULT_AGGREGATE_LIMITS: Readonly<AggregateLimits> = Object.freeze({
   maxBytes: 512 * 1024 * 1024,
@@ -1273,15 +1326,11 @@ async function runManifestPreparation(
     outcomeStoreHealth,
     versions: { server: pkg.version },
   };
-  let ledger = buildLedger(ledgerInput);
-  if (deps.tamperLedger) ledger = deps.tamperLedger(ledger);
-  const verifyResult = verifyLedger(ledger, ledgerInput);
-  if (!verifyResult.ok) {
-    return { resultVersion: 1, state: "failed", code: "LEDGER_INVALID" };
-  }
-
+  const { ledger, text: ledgerText } = buildStorableLedger(ledgerInput, {
+    tamperLedger: deps.tamperLedger,
+    maxBytes: deps.maxLedgerBytes,
+  });
   const summaryText = renderSummary(ledger);
-  const ledgerText = `${JSON.stringify(ledger)}\n`;
   const htmlText = renderReportHtml(ledger, {
     previous: [],
     indexHref: "../../../../index.html",
@@ -1452,17 +1501,11 @@ export async function runRetrospective(
         versions: { server: pkg.version },
       };
 
-      let ledger = buildLedger(ledgerInput);
-      if (deps.tamperLedger) {
-        ledger = deps.tamperLedger(ledger);
-      }
-      const verifyResult = verifyLedger(ledger, ledgerInput);
-      if (!verifyResult.ok) {
-        return { resultVersion: 1, state: "failed", code: "LEDGER_INVALID" };
-      }
-
+      const { ledger, text: ledgerText } = buildStorableLedger(ledgerInput, {
+        tamperLedger: deps.tamperLedger,
+        maxBytes: deps.maxLedgerBytes,
+      });
       const summaryText = renderSummary(ledger);
-      const ledgerText = `${JSON.stringify(ledger)}\n`;
       const htmlText = renderReportHtml(ledger, {
         previous: [],
         indexHref: "../../../../index.html",
@@ -1749,17 +1792,11 @@ export async function runRetrospective(
       outcomeStoreHealth,
       versions: { server: pkg.version },
     };
-    let ledger = buildLedger(ledgerInput);
-    if (deps.tamperLedger) {
-      ledger = deps.tamperLedger(ledger);
-    }
-    const verifyResult = verifyLedger(ledger, ledgerInput);
-    if (!verifyResult.ok) {
-      return { resultVersion: 1, state: "failed", code: "LEDGER_INVALID" };
-    }
-
+    const { ledger, text: ledgerText } = buildStorableLedger(ledgerInput, {
+      tamperLedger: deps.tamperLedger,
+      maxBytes: deps.maxLedgerBytes,
+    });
     const summaryText = renderSummary(ledger);
-    const ledgerText = `${JSON.stringify(ledger)}\n`;
 
     let previous: SessionRates[] = [];
     try {

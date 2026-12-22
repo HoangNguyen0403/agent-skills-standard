@@ -5,6 +5,7 @@ import type { ReportContext, SessionRates } from "../src/retrospective/trend";
 import {
   escapeHtml,
   formatMoney,
+  formatOpenSeconds,
   formatRate,
   formatTokensK,
   plural,
@@ -3881,5 +3882,148 @@ describe("renderReportHtml", () => {
       expect(tableCount).toBeGreaterThan(0);
       expect(wrappedTableCount).toBe(tableCount);
     });
+  });
+});
+
+describe("question forms section", () => {
+  const measuredPart = {
+    state: "measured" as const,
+    sessionsNotMeasured: 0,
+    counts: { total: 3, answered: 1, cancelled: 1, unreadable: 1 },
+    items: [
+      { at: "2026-10-01T10:00:00.000Z", status: "answered" as const, openSeconds: 45, node: 0 },
+      { at: "2026-10-01T10:10:00.000Z", status: "cancelled" as const, openSeconds: 3_590, node: 1 },
+      { at: null, status: "unreadable" as const, openSeconds: null, node: 2 },
+    ],
+    itemsOmitted: 7,
+  };
+
+  function questionsSection(markup: string): string {
+    const start = markup.indexOf("<h3>Question forms</h3>");
+    if (start < 0) return "";
+    const end = markup.indexOf("<h3>Decision records</h3>", start);
+    return markup.slice(start, end < 0 ? undefined : end);
+  }
+
+  it("lists counts, statuses, sessions, open times, omitted forms and the limits", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: measuredPart,
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const section = questionsSection(html);
+    expect(section).toContain(
+      "3 question forms: 1 answered, 1 cancelled, 1 not readable.",
+    );
+    expect(section).toContain("Answered means at least one result");
+    expect(section).toContain("<td>main</td>");
+    expect(section).toContain("<td>worker-1</td>");
+    expect(section).toContain("<td>worker-2</td>");
+    expect(section).toContain("<td>not readable</td>");
+    expect(section).toContain("<td>45 s</td>");
+    expect(section).toContain("<td>59 min</td>");
+    expect(section).toContain("<td>not measured</td>");
+    expect(section).toContain("7 more question forms counted but not listed.");
+    expect(section).toContain("Question forms leave out sessions nobody prepared");
+    expect(html).toContain('id="sec-questions"');
+    expect(html).toContain('href="#sec-questions"');
+    expect(html.indexOf('id="sec-questions"')).toBeLessThan(
+      html.indexOf('id="sec-decisions"'),
+    );
+  });
+
+  it("marks a measured count as possibly incomplete when reading was partial", () => {
+    const partial = renderReportHtml(
+      createLedgerFixture({
+        questionForms: measuredPart,
+        evidenceCoverage: {
+          ...COMPLETE_EVIDENCE,
+          partialReasons: ["time-ceiling"],
+        },
+      }),
+    );
+    expect(questionsSection(partial)).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+    const mixed = renderReportHtml(
+      createLedgerFixture({
+        questionForms: { ...measuredPart, sessionsNotMeasured: 1 },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    expect(questionsSection(mixed)).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+    expect(questionsSection(mixed)).toContain(
+      "3 question forms (may be incomplete)",
+    );
+    expect(mixed).toContain("Questions (3+)");
+
+    const complete = renderReportHtml(
+      createLedgerFixture({
+        questionForms: measuredPart,
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    expect(questionsSection(complete)).not.toContain(
+      "This count may be incomplete",
+    );
+  });
+
+  it("omits the table when a measured session has no listed forms", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+          items: [],
+          itemsOmitted: 0,
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    expect(questionsSection(html)).not.toContain("<table>");
+  });
+
+  it("shows not measured and not recorded without a zero", () => {
+    const notMeasured = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "not-measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+          items: [],
+          itemsOmitted: 0,
+        },
+      }),
+    );
+    expect(questionsSection(notMeasured)).toContain(
+      "Question forms: not measured.",
+    );
+    expect(questionsSection(notMeasured)).toContain("Question forms leave out");
+
+    const notRecorded = renderReportHtml(createLedgerFixture());
+    expect(questionsSection(notRecorded)).toContain(
+      "Question forms were not recorded for this session.",
+    );
+    expect(questionsSection(notRecorded)).toContain("Question forms leave out");
+    expect(questionsSection(notRecorded)).not.toContain("0 answered");
+  });
+});
+
+describe("open time rendering", () => {
+  it("rounds down and covers the boundaries the plan names", () => {
+    expect(formatOpenSeconds(null)).toBe("not measured");
+    expect(formatOpenSeconds(0)).toBe("0 s");
+    expect(formatOpenSeconds(45)).toBe("45 s");
+    expect(formatOpenSeconds(59)).toBe("59 s");
+    expect(formatOpenSeconds(60)).toBe("1 min");
+    expect(formatOpenSeconds(3_590)).toBe("59 min");
+    expect(formatOpenSeconds(3_599)).toBe("59 min");
+    expect(formatOpenSeconds(3_600)).toBe("1 h 0 min");
+    expect(formatOpenSeconds(7_199)).toBe("1 h 59 min");
+    expect(formatOpenSeconds(7_200)).toBe("2 h 0 min");
   });
 });

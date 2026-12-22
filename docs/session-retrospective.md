@@ -301,6 +301,16 @@ ledger fields.
   remain distinct in summaries and tables. Zero means "none recorded in what was read," not "none
   occurred"; partial reads may omit events or actors, and missing data proves neither global absence
   nor successful enforcement.
+- **Question forms.** One form is one call to the host question tool (`ask`), however many questions
+  it holds. Each form gets exactly one status from the call and its results: *answered* (at least one
+  result, none with an error), *cancelled* (at least one result, all with an error), or *not readable*
+  (no result, or results that disagree). If a run also has sessions that AGS cannot count, for
+  example a Codex main session, the record stores how many (`sessionsNotMeasured`), and every page
+  says that the count may be incomplete. Open time runs from the call to its first result and reads
+  `not measured` when a time is missing or the result precedes the call; a time the stored record
+  cannot name (after year 9999) counts as missing. A record stored before forms were counted shows
+  `not recorded`; a Codex session or a run without a session file shows `not measured`. When reading
+  stopped early or skipped lines, every page says the count may be incomplete.
 
 #### `summary.md` structure
 
@@ -324,8 +334,16 @@ Then fixed second-level sections:
 - `## Do next` — prioritized, actionable next steps for the operator or manager.
 - `## For the maintainer` — declared inventory gaps or worker-linkage lower bounds when inventory is
   known; estimated linkage and tracker-binding limitations otherwise, if present.
-- `## Limits` — fixed caveats: counts show where to look, not why; cost is an estimate from a price
+- `## Limits` — fixed caveats: counts show where to look, not why; question-form counts leave out
+  sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms
+  that could not be read, and no question or answer text is kept; cost is an estimate from a price
   table.
+
+`## Scorecards` carries one `Question forms` line after `Decisions`: `39 question forms: 23 answered,
+16 cancelled`, plus `, 2 not readable` when above zero and the incomplete sentence when the count
+may be incomplete. Without measurement it reads `Question forms: not measured.`; for a record stored
+before forms were counted it reads `Question forms: not recorded.`
+
 `time.main` is not measured when main-session timestamps are absent, even if worker timestamps
 establish tree `time.wallSeconds`. If a bounded failure-state cap sets `failureRuns.truncated`,
 reported runs and longest streaks are observed lower bounds; this warning does not by itself make
@@ -414,6 +432,13 @@ external URLs, and full HTML escaping:
     otherwise. Table of up to 12 observed agents (plus an overflow summary row if more), kind, model,
     turns, cost, cached tokens per turn, compactions, tool errors/calls, and permission-response
     attempts.
+  - *Question forms* (`#sec-questions`; headline: e.g. `39 question forms`) — **collapsed by
+    default**. Counts, one sentence per status, a table with the number, time asked, session
+    (`main` or `worker-N`), status and time open of each listed form, the number of forms counted
+    but not listed above the cap, the incomplete sentence when the count may be incomplete, and
+    the fixed limits sentence. It carries counts and times only, never question, option or answer
+    text. Only the first 1,000 forms by time are listed; that list is also left out when the stored
+    record would otherwise pass the size limit, and the counts stay.
   - *Limits* (`#sec-limits`) — **collapsed by default**. Fixed engine bounds, disclaimers, and
     pricing table notes.
   - *For the maintainer* (`#sec-maintainer`; headline: e.g. `X items`) — **collapsed by default**.
@@ -427,8 +452,10 @@ external URLs, and full HTML escaping:
 `ledger.json` holds verified facts, claims, day-model cells (up to 50 plus named cells), and committed
 counts. It also carries additive v2 metadata: `evidenceCoverage` (root/descendant enumeration and
 separate capture gaps), `versions` (allowlisted version snapshot or `not-measured`),
-`outcomeEvidence` (counts-only typed outcome projection), and `candidates` (redacted, proposed,
-never adopted). These fields are optional when reading older ledgers.
+`outcomeEvidence` (counts-only typed outcome projection), `candidates` (redacted, proposed,
+never adopted), and `questionForms` (form counts and the first 1,000 listed forms). These fields are
+optional when reading older ledgers, and `questionForms` can also have an empty list when the record
+would otherwise pass the stored-size limit.
 Every numeric claim value is backed by an evidence entry:
 
 - Fixed-template claims: `coverage`, `error-stop-exposure`, `skill-usage`, `skill-trigger-timing`,
@@ -504,8 +531,8 @@ Filtering is applied when the page is built (the generated HTML contains no clie
   (mode 0600) via atomic write. It is replaced on every call (no incremental state). The store does
   not list it and does not count it as a generation; its size (a few KB) does count toward the
   store byte cap, because the cap measures the whole store root.
-- **One row per session:** shows the generation with the latest end time (ties broken by greatest
-  artifact id). A session with multiple reports displays a `+N earlier` note.
+- **One row per session:** shows the generation with the latest end time; if two are equal, the one
+  saved last. A session with multiple reports displays a `+N earlier` note.
 - **Unreadable reports:** ledgers that cannot be read or lack a usable end date (older formats,
   damaged, oversized > 2 MiB, missing date) are counted as `unreadable` and noted on the page;
   they are never shown as sessions.
@@ -540,9 +567,14 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
    - *Overflow-safe tables & badges:* wrapped in `.table-wrap`, keeping `Date`, `Outcome`, `Cost`,
      `ACT`, `WATCH`, `Denied`, and `Report` cells non-wrapping (`white-space: nowrap`) while
      `Session (agent-supplied)` (title or short id, with `+N earlier` note), `Folder` (`parent/name`
-     or `name`), and `Branch` wrap cleanly inside bounded column widths. Numeric cells display
-     color-coded `ACT`, `WATCH`, and `Denied` badges (`0` muted), and `Report` shows an `Open report`
-     button linking via safe relative path to `report.html` (or a muted `missing` badge when absent).
+     or `name`), `Branch` and `Question forms` wrap cleanly inside bounded column widths. The
+     `Question forms` column sits after `Cost`, is about 120–170 px wide and wraps between words, and
+     reads e.g. `23 answered, 16 cancelled`, adding `, 2 not readable` when above zero and
+     ` (may be incomplete)` when the count may be incomplete, or `not measured` / `not recorded`
+     for unknown counts; the fixed limits sentence is shown once, in the notes under the tables,
+     also when there are no rows. Numeric cells display color-coded `ACT`, `WATCH`, and
+     `Denied` badges (`0` muted), and `Report` shows an `Open report` button linking via safe relative
+     path to `report.html` (or a muted `missing` badge when absent).
 4. **Hints & Range controls:** if no reports match, displays `No reports in this range.` along with
    total store sessions and the newest report date. Shows count of unreadable or omitted reports,
    and the exact CLI command (`ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME`)
@@ -604,6 +636,8 @@ Retrospective collection and storage are bounded as follows:
 | Remote requests / automatic retries | 0 / 0 |
 | Concurrent runs per session | 1 |
 | Store size / published generations | 268,435,456 bytes / 256 |
+| Question forms listed per record | 1,000 (the rest are counted, not listed) |
+| Stored record | 1,048,576 bytes; a larger record drops its listed forms first, then fails with `LEDGER_TOO_LARGE` and stores nothing |
 
 Byte bounds count invalid and discarded input too. Exhausting a bound yields a labelled partial
 result plus a continuation choice — never a silent budget increase or automatic restart. Store

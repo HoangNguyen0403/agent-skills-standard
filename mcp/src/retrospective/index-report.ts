@@ -8,7 +8,10 @@ import {
   CANDIDATE_RULE_LABELS,
   escapeHtml,
   formatMoney,
+  formatQuestionFormsBreakdown,
   plural,
+  questionFormsMayBeIncomplete,
+  QUESTION_FORMS_LIMITS,
 } from "./views/format";
 import { REPORT_CSS } from "./views/report-html";
 
@@ -95,6 +98,17 @@ export type IndexRow = {
   candidatesNotMeasured?: number | null;
   decisions?: IndexDecisionCounts | null;
   decisionsHighPending?: number | null;
+  /**
+   * Form counts read from the stored record; null when the record has no such
+   * part (stored before forms were counted), never a measured zero.
+   */
+  questionForms?: {
+    state: "measured" | "not-measured";
+    answered: number;
+    cancelled: number;
+    unreadable: number;
+    mayBeIncomplete: boolean;
+  } | null;
   generations: number; // how many reports exist for this session (latest is shown)
   reportHref: string | null; // relative URL from the index file to that generation's report.html, null when missing
 };
@@ -451,6 +465,24 @@ const looseCandidatesSchema = z
   .max(64)
   .optional();
 
+const looseQuestionFormsSchema = z
+  .object({
+    state: z.enum(["measured", "not-measured"]),
+    sessionsNotMeasured: storedCount,
+    // A stored part always has its counts; a part without them is damaged, so
+    // the whole record is counted as unreadable rather than shown as zero.
+    counts: z
+      .object({
+        total: storedCount,
+        answered: storedCount,
+        cancelled: storedCount,
+        unreadable: storedCount,
+      })
+      .passthrough(),
+  })
+  .passthrough()
+  .optional();
+
 const looseLedgerSchema = z
   .object({
     schemaVersion: z.number(),
@@ -468,6 +500,7 @@ const looseLedgerSchema = z
       .passthrough()
       .optional(),
     evidenceCoverage: looseEvidenceCoverageSchema,
+    questionForms: looseQuestionFormsSchema,
     outcomeEvidence: looseOutcomeEvidenceSchema,
     versions: z
       .object({ state: z.enum(["measured", "not-measured"]) })
@@ -645,7 +678,6 @@ function matchesFolder(
 
 type ScannedReport = {
   sessionId: string | null;
-  artifactId: string;
   to: string;
   from: string;
   day: string;
@@ -789,7 +821,6 @@ export async function collectIndex(
 
         readableReports.push({
           sessionId,
-          artifactId: entry.artifactId,
           to,
           from,
           day,
@@ -842,16 +873,8 @@ export async function collectIndex(
           });
         } else {
           existing.generations++;
-          const currentBest = existing.bestReport;
-          let isNewer = false;
-          if (report.to > currentBest.to) {
-            isNewer = true;
-          } else if (report.to === currentBest.to) {
-            if (report.artifactId > currentBest.artifactId) {
-              isNewer = true;
-            }
-          }
-          if (isNewer) {
+          // Later in the store's own list wins on an equal end time.
+          if (report.to >= existing.bestReport.to) {
             existing.bestReport = report;
           }
         }
@@ -1019,6 +1042,21 @@ export async function collectIndex(
               },
             };
 
+      const storedQuestionForms = data.questionForms;
+      const questionForms =
+        storedQuestionForms === undefined
+          ? null
+          : {
+              state: storedQuestionForms.state,
+              answered: storedQuestionForms.counts.answered,
+              cancelled: storedQuestionForms.counts.cancelled,
+              unreadable: storedQuestionForms.counts.unreadable,
+              mayBeIncomplete: questionFormsMayBeIncomplete(
+                storedQuestionForms,
+                coverage,
+              ),
+            };
+
       const outcomeEvidence = data.outcomeEvidence;
       const outcomeEvidenceState = outcomeEvidence?.state ?? "unknown";
       // Declared failed is an agent declaration, never a verified failure. Only
@@ -1069,6 +1107,7 @@ export async function collectIndex(
         decisions,
         decisionsHighPending:
           data.decisions?.byImpact?.high?.defaultPendingReview ?? null,
+        questionForms,
         turns,
         costCents,
         costMeasured: costCents !== null,
@@ -1332,6 +1371,7 @@ export function renderIndexHtml(result: IndexResult): string {
   if (result.unreadable > 0) {
     notesHtml += `<p class="hint">${plural(result.unreadable, "stored report")} could not be read (older format or damaged).</p>\n`;
   }
+  notesHtml += `<p class="hint">${escapeHtml(QUESTION_FORMS_LIMITS)}</p>\n`;
   notesHtml += `<p class="hint">Narrow or widen with: ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME</p>`;
   parts.push(notesHtml);
 
@@ -1366,6 +1406,7 @@ th.left,td.left{text-align:left}
 th.status,td.status{text-align:left;white-space:nowrap}
 th.date,td.date,th.money,td.money,th.num,td.num,th.outcome,td.outcome,th.action,td.action{white-space:nowrap}
 th.col-session,td.col-session{text-align:left;min-width:150px;max-width:260px}
+th.forms,td.forms{text-align:left;white-space:normal;overflow-wrap:normal;word-break:normal;min-width:120px;max-width:170px;width:150px}
 th.col-folder,td.col-folder{text-align:left;min-width:100px;max-width:190px}
 th.col-branch,td.col-branch{text-align:left;min-width:90px;max-width:170px}
 table td.col-session,table td.col-folder,table td.col-branch{white-space:normal;text-align:left;overflow-wrap:anywhere;word-break:break-word}
@@ -1425,6 +1466,20 @@ function renderRecurringTable(
 ${rowsHtml}</tbody>
 </table>
 </div>`;
+}
+
+/** One cell: counts, or an explicit unknown — never a measured zero. */
+function renderQuestionFormsCell(forms: IndexRow["questionForms"]): string {
+  if (forms === null || forms === undefined) return "not recorded";
+  if (forms.state !== "measured") return "not measured";
+  return formatQuestionFormsBreakdown(
+    {
+      answered: forms.answered,
+      cancelled: forms.cancelled,
+      unreadable: forms.unreadable,
+    },
+    forms.mayBeIncomplete,
+  );
 }
 
 function renderMonthlySections(rows: IndexRow[]): string {
@@ -1512,6 +1567,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
         row.costCents === null || row.costMeasured === false
           ? "not measured"
           : `${formatMoney(row.costCents)} est.`;
+      const questionFormsContent = renderQuestionFormsCell(row.questionForms);
       const reportContent =
         row.reportHref !== null
           ? `<a class="open-btn" href="${escapeHtml(row.reportHref)}">Open report</a>`
@@ -1521,7 +1577,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
           ? "not measured"
           : String(row.decisionsHighPending);
 
-      tableRows += `<tr class="${rowClass}"><td class="date">${escapeHtml(row.day)}</td><td class="col-session">${sessionContent}</td><td class="col-folder">${folderContent}</td><td class="col-branch">${branchContent}</td><td class="num">${treeContent}</td><td class="outcome left">${escapeHtml(row.outcome)}</td><td class="money">${escapeHtml(costContent)}</td><td class="num">${decisionsContent}</td><td class="num">${actBadge}</td><td class="num">${watchBadge}</td><td class="num">${deniedBadge}</td><td class="action">${reportContent}</td></tr>\n`;
+      tableRows += `<tr class="${rowClass}"><td class="date">${escapeHtml(row.day)}</td><td class="col-session">${sessionContent}</td><td class="col-folder">${folderContent}</td><td class="col-branch">${branchContent}</td><td class="num">${treeContent}</td><td class="outcome left">${escapeHtml(row.outcome)}</td><td class="money">${escapeHtml(costContent)}</td><td class="forms">${escapeHtml(questionFormsContent)}</td><td class="num">${decisionsContent}</td><td class="num">${actBadge}</td><td class="num">${watchBadge}</td><td class="num">${deniedBadge}</td><td class="action">${reportContent}</td></tr>\n`;
     }
 
     sections.push(`<details class="sec"${isOpen ? " open" : ""}>
@@ -1529,7 +1585,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
 <div class="table-wrap">
 <table>
 <thead>
-<tr><th class="date">Date</th><th class="col-session">Session (agent-supplied)</th><th class="col-folder">Folder</th><th class="col-branch">Branch</th><th class="num">Tree read/created (evidence)</th><th class="outcome left">Outcome</th><th class="money">Cost</th><th class="num">High-impact default pending review</th><th class="num">ACT</th><th class="num">WATCH</th><th class="num">Denied</th><th class="action">Report</th></tr>
+<tr><th class="date">Date</th><th class="col-session">Session (agent-supplied)</th><th class="col-folder">Folder</th><th class="col-branch">Branch</th><th class="num">Tree read/created (evidence)</th><th class="outcome left">Outcome</th><th class="money">Cost</th><th class="forms">Question forms</th><th class="num">High-impact default pending review</th><th class="num">ACT</th><th class="num">WATCH</th><th class="num">Denied</th><th class="action">Report</th></tr>
 </thead>
 <tbody>
 ${tableRows}</tbody>

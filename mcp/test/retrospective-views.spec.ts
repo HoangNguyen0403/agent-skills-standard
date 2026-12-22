@@ -280,6 +280,7 @@ type ViewLedgerInput = {
   failureRuns?: Ledger["failureRuns"];
   time?: Ledger["time"];
   evidenceCoverage?: Ledger["evidenceCoverage"];
+  questionForms?: Ledger["questionForms"];
   versions?: Ledger["versions"];
   candidates?: Ledger["candidates"];
   outcomeEvidence?: Ledger["outcomeEvidence"];
@@ -352,6 +353,7 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     decisions: null,
     otherAgents: input.otherAgents ?? null,
     evidenceCoverage: input.evidenceCoverage,
+    questionForms: input.questionForms,
     versions: input.versions,
     candidates: input.candidates,
     outcomeEvidence: input.outcomeEvidence,
@@ -1380,15 +1382,18 @@ describe("retrospective summary view v3", () => {
 
     expect(lines[limitsIdx + 1]).toBe("- Counts show where to look, not why.");
     expect(lines[limitsIdx + 2]).toBe(
-      "- Cost is a price-table estimate; call-share attribution is an estimate.",
+      "- Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read. No question or answer text is kept.",
     );
     expect(lines[limitsIdx + 3]).toBe(
-      "- Agents without a read session file are not covered.",
+      "- Cost is a price-table estimate; call-share attribution is an estimate.",
     );
     expect(lines[limitsIdx + 4]).toBe(
-      "- The root session is not verified against the host.",
+      "- Agents without a read session file are not covered.",
     );
     expect(lines[limitsIdx + 5]).toBe(
+      "- The root session is not verified against the host.",
+    );
+    expect(lines[limitsIdx + 6]).toBe(
       "- AGS lookups are counted, not whether the rules were followed.",
     );
   });
@@ -3445,5 +3450,154 @@ describe("retrospective summary view v3", () => {
       expect(fallbackLine).toContain("bash 2, read 1");
       expect(fallbackLine).toMatch(/1 unanswered/);
     });
+  });
+});
+
+describe("question forms in summary.md", () => {
+  function formsPart(overrides: {
+    state?: "measured" | "not-measured";
+    total?: number;
+    answered?: number;
+    cancelled?: number;
+    unreadable?: number;
+  }) {
+    const total = overrides.total ?? 39;
+    return {
+      state: overrides.state ?? ("measured" as const),
+      counts: {
+        total,
+        answered: overrides.answered ?? 23,
+        cancelled: overrides.cancelled ?? 16,
+        unreadable: overrides.unreadable ?? 0,
+      },
+      items: [],
+      itemsOmitted: 0,
+    };
+  }
+
+  const COMPLETE_COVERAGE: Ledger["evidenceCoverage"] = {
+    root: "unverified-root",
+    confidence: "complete",
+    provenance: "observed-native",
+    known: true,
+    state: "complete",
+    descendants: {
+      created: 0,
+      read: 0,
+      gapped: 0,
+      unlinked: 0,
+      restricted: 0,
+      unavailable: 0,
+      missing: 0,
+      remote: 0,
+    },
+    hostAgents: {
+      created: 0,
+      read: 0,
+      gapped: 0,
+      source: "call-count",
+      truncated: false,
+    },
+    partialReasons: [],
+    captureFailures: {
+      restrictedActors: 0,
+      unavailableActors: 0,
+      missingActors: 0,
+      remoteActors: 0,
+      unlinkedActors: 0,
+      truncatedHostInventory: false,
+      skippedLines: 0,
+    },
+  };
+
+  it("writes the counts line after Decisions and states what the count does not cover", () => {
+    const summary = renderSummary(
+      viewLedger({
+        questionForms: formsPart({}),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(summary).toContain("39 question forms: 23 answered, 16 cancelled.");
+    expect(summary).toContain("- Question forms leave out sessions nobody prepared");
+    expect(summary).not.toContain("This count may be incomplete");
+    const decisionsLine = summary
+      .split("\n")
+      .findIndex((entry) => entry.startsWith("Decisions"));
+    const formsLine = summary
+      .split("\n")
+      .findIndex((entry) => entry.startsWith("39 question forms"));
+    expect(formsLine).toBeGreaterThan(decisionsLine);
+  });
+
+  it("shows one form, no forms and unreadable forms as the same shared wording", () => {
+    const one = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ total: 1, answered: 1, cancelled: 0 }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(one).toContain("1 question form: 1 answered, 0 cancelled.");
+
+    const none = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ total: 0, answered: 0, cancelled: 0 }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(none).toContain("No question forms.");
+
+    const unreadable = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ total: 41, answered: 23, cancelled: 16, unreadable: 2 }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(unreadable).toContain(", 2 not readable.");
+  });
+
+  it("never reports an unmeasured or older record as zero", () => {
+    const notMeasured = renderSummary(
+      viewLedger({ questionForms: formsPart({ state: "not-measured" }) }),
+    );
+    expect(notMeasured).toContain("Question forms: not measured.");
+    expect(notMeasured).toContain("- Question forms leave out");
+
+    const notRecorded = renderSummary(viewLedger());
+    expect(notRecorded).toContain("Question forms: not recorded.");
+    expect(notRecorded).toContain("- Question forms leave out");
+    expect(notRecorded).not.toContain("0 answered");
+  });
+
+  it("marks a measured count as possibly incomplete only when reading was partial", () => {
+    const missingCoverage = renderSummary(viewLedger({ questionForms: formsPart({}) }));
+    expect(missingCoverage).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+
+    const partial = renderSummary(
+      viewLedger({
+        questionForms: formsPart({}),
+        evidenceCoverage: { ...COMPLETE_COVERAGE, partialReasons: ["time-ceiling"] },
+      }),
+    );
+    expect(partial).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+
+    const unmeasuredPartial = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ state: "not-measured" }),
+        evidenceCoverage: { ...COMPLETE_COVERAGE, partialReasons: ["time-ceiling"] },
+      }),
+    );
+    expect(unmeasuredPartial).not.toContain("This count may be incomplete");
+  });
+
+  it("keeps the 80-line and 8,192-byte summary budget", () => {
+    const summary = renderSummary(
+      viewLedger({ questionForms: formsPart({}), evidenceCoverage: COMPLETE_COVERAGE }),
+    );
+    expect(summary.split("\n").length).toBeLessThanOrEqual(80);
+    expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
   });
 });

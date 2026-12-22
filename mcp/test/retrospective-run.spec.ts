@@ -16,16 +16,19 @@ import { RetrospectiveError } from "../src/retrospective/errors";
 import { discoverSession } from "../src/retrospective/discovery";
 import { prepareV2 } from "../src/retrospective/prepare";
 import {
+  buildStorableLedger,
   evidenceCheckpointId,
   loadCommittedLedger,
   runRetrospective,
   type RunDeps,
 } from "../src/retrospective/run";
+import { rollUp } from "../src/retrospective/aggregate";
 import { renderRunResultText } from "../src/tools/retrospective";
 import { buildLedger } from "../src/retrospective/ledger";
 import { renderSummary } from "../src/retrospective/views/summary";
 import { renderReportHtml } from "../src/retrospective/views/report-html";
 import { runRetrospectiveCli } from "../src/retrospective-cli";
+import { collectIndex, renderIndexHtml } from "../src/retrospective/index-report";
 import { SessionTracker } from "../src/services/SessionTracker";
 import { readGitOutcome } from "../src/retrospective/outcome";
 import {
@@ -42,7 +45,8 @@ vi.mock("../src/retrospective/outcome", () => ({
   })),
 }));
 
-vi.mock("../src/retrospective/trend", () => ({
+vi.mock("../src/retrospective/trend", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   loadPreviousReports: vi.fn(async () => []),
 }));
 const tempDirs: string[] = [];
@@ -3031,6 +3035,81 @@ describe("explicit manifest preparation ingress", () => {
     });
   }
 
+  it("marks question-form counts incomplete for an unmeasured Codex main", async () => {
+    const root = await makeTempDir("ags-manifest-question-mixed-");
+    const storeRoot = path.join(root, "store");
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+    const mainId = "main-question-mixed";
+    const childId = "helper-question-mixed";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    const helperFile = path.join(sessionsDir, `${childId}.jsonl`);
+    await fsp.writeFile(
+      mainFile,
+      `${lineJson({ type: "session_meta", payload: { id: mainId } })}${lineJson({
+        type: "event_msg",
+        timestamp: "2026-11-16T15:22:00.000Z",
+        payload: {
+          type: "tool_call",
+          id: "codex-ask",
+          name: "ask",
+          arguments: { sensitive: "made-up" },
+        },
+      })}`,
+      { mode: 0o600 },
+    );
+    await writeTranscript(helperFile, childId, workspaceDir, mainId);
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(
+      manifestPath,
+      JSON.stringify(
+        manifestFor(mainId, [
+          {
+            key: { hostId: "local", sessionId: mainId },
+            parent: null,
+            disposition: "local-allowed",
+            source: { format: "codex", absolutePath: mainFile },
+          },
+          {
+            key: { hostId: "local", sessionId: childId },
+            parent: { hostId: "local", sessionId: mainId },
+            disposition: "local-allowed",
+            source: { format: "omp", absolutePath: helperFile },
+          },
+        ]),
+      ),
+      { mode: 0o600 },
+    );
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentFilePath({}, "linux", root),
+    );
+    const outcome = await runCli(root, ["prepare", "--manifest", manifestPath]);
+    expect(outcome.code).toBe(0);
+    const payload = JSON.parse(outcome.stdout) as {
+      views: { summary: string; ledger: string; html: string };
+    };
+    const summary = await fsp.readFile(payload.views.summary, "utf8");
+    const sessionPage = await fsp.readFile(payload.views.html, "utf8");
+    const index = await collectIndex(storeRoot, {
+      since: "2026-11-16",
+      until: "2026-11-16",
+      folder: null,
+    });
+    const crossSessionPage = renderIndexHtml(index);
+    for (const page of [summary, sessionPage]) {
+      expect(page).toContain("This count may be incomplete, because not everything was read.");
+    }
+    expect(summary).toContain(
+      "No question forms. This count may be incomplete, because not everything was read.",
+    );
+    expect(sessionPage).toContain("No question forms (may be incomplete)");
+    expect(sessionPage).toContain("Questions (0+)");
+    expect(crossSessionPage).toContain("0 answered, 0 cancelled (may be incomplete)");
+  });
+
   it("stops manifest header reads when consent is revoked between sources", async () => {
     const root = await makeTempDir("ags-manifest-revoked-");
     const sessionsDir = path.join(root, "sessions");
@@ -4425,5 +4504,438 @@ describe("explicit manifest preparation ingress", () => {
     expect(html).toContain("default-src 'none'; style-src 'unsafe-inline'");
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("<script");
+  });
+});
+
+/** Every file of a folder by relative path, so a missing or new file shows up. */
+async function snapshotStore(
+  root: string,
+): Promise<Map<string, string>> {
+  const snapshot = new Map<string, string>();
+  async function walk(dir: string): Promise<void> {
+    const entries = await fsp
+      .readdir(dir, { withFileTypes: true })
+      .catch(() => []);
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(absolute);
+      } else if (entry.isFile()) {
+        snapshot.set(
+          path.relative(root, absolute),
+          (await fsp.readFile(absolute)).toString("base64"),
+        );
+      }
+    }
+  }
+  await walk(root);
+  return snapshot;
+}
+
+/** A store root that exists but holds only a marker file. */
+async function emptyStoreWithMarker(root: string): Promise<string> {
+  const storeRoot = path.join(root, "store");
+  await fsp.mkdir(storeRoot, { recursive: true, mode: 0o700 });
+  await fsp.writeFile(path.join(storeRoot, "marker.txt"), "untouched\n", {
+    mode: 0o600,
+  });
+  return storeRoot;
+}
+
+describe("question forms through the run", () => {
+  it("stores measured counts for a session that asked, and shows them on both pages", async () => {
+    const fixture = await setupBoundSession("ags-run-forms-", "session-forms");
+    const observed = fixture.tracker.observedToolCalls()[0];
+    const callMs = Date.parse(observed.at) + 1_000;
+    await fsp.appendFile(
+      fixture.mainFile,
+      lineJson({
+        type: "message",
+        timestamp: new Date(callMs).toISOString(),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [
+            {
+              type: "toolCall",
+              id: "ask-forms-1",
+              name: "ask",
+              arguments: { questions: [{ question: "Synthetic?" }] },
+            },
+          ],
+        },
+      }) +
+        lineJson({
+          type: "message",
+          timestamp: new Date(callMs + 6_000).toISOString(),
+          message: {
+            role: "toolResult",
+            toolCallId: "ask-forms-1",
+            toolName: "ask",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+        }),
+    );
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+        clock: () => new Date(callMs + 30_000),
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(await fsp.readFile(result.viewPaths.ledger, "utf8"));
+    expect(ledger.questionForms).toEqual({
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: [
+        {
+          at: new Date(callMs).toISOString(),
+          status: "answered",
+          openSeconds: 6,
+          node: 0,
+        },
+      ],
+      itemsOmitted: 0,
+    });
+    const summary = await fsp.readFile(result.viewPaths.summary, "utf8");
+    expect(summary).toContain("1 question form: 1 answered, 0 cancelled.");
+    const html = await fsp.readFile(result.viewPaths.reportHtml, "utf8");
+    expect(html).toContain('id="sec-questions"');
+    expect(html).toContain("<td>main</td>");
+    expect(html).toContain("<td>6 s</td>");
+    expect(html).toContain("Question forms leave out sessions nobody prepared");
+  });
+
+  it("stores not measured without a session file, and both pages say so", async () => {
+    const root = await makeTempDir("ags-run-forms-tracker-");
+    const storeRoot = path.join(root, "store");
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(createConsentRecord(storeRoot, [root]), consentPath);
+    const tracker = new SessionTracker();
+    tracker.record({
+      via: "load_skills_for_files",
+      input: ["src/index.ts"],
+      loaded: ["skill-1"],
+    });
+    const result = await runRetrospective(
+      {
+        tracker,
+        workspace: path.join(root, "workspace-empty"),
+        consentPath,
+        hostEnv: {},
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(await fsp.readFile(result.viewPaths.ledger, "utf8"));
+    expect(ledger.questionForms).toEqual({
+      state: "not-measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    const summary = await fsp.readFile(result.viewPaths.summary, "utf8");
+    expect(summary).toContain("Question forms: not measured.");
+    expect(summary).toContain("- Question forms leave out");
+    expect(summary).not.toContain("0 answered");
+    expect(summary).not.toContain("No question forms");
+    const html = await fsp.readFile(result.viewPaths.reportHtml, "utf8");
+    expect(html).toContain("Question forms: not measured.");
+    expect(html).toContain("Question forms leave out sessions nobody prepared");
+    expect(html).not.toContain("0 answered");
+    expect(html).not.toContain("No question forms");
+  });
+
+  it("keeps the list at the byte limit, drops it one byte over, and fails far over", () => {
+    const tree = {
+      ...rollUp([]),
+      toolCalls: { ask: 3 },
+      questionForms: {
+        state: "measured" as const,
+        sessionsNotMeasured: 0,
+        counts: { total: 3, answered: 2, cancelled: 1, unreadable: 0 },
+        items: [
+          { at: "2026-10-01T10:00:00.000Z", status: "answered" as const, openSeconds: 5, node: 0 },
+          { at: "2026-10-01T10:10:00.000Z", status: "cancelled" as const, openSeconds: 12, node: 0 },
+          { at: "2026-10-01T10:20:00.000Z", status: "answered" as const, openSeconds: 1, node: 0 },
+        ],
+        itemsOmitted: 0,
+      },
+    };
+    const input = {
+      tree,
+      mainSessionId: "abcdef1234567890",
+      cutoff: "2026-10-01T12:00:00.000Z",
+      evidenceMode: "native-files" as const,
+      rootVerification: "unverified-root" as const,
+      unlinkedAgents: 0,
+      agentsCreated: 0,
+      sessionsLinked: 1,
+      skillUsage: null,
+      trackerSince: null,
+      label: null,
+      outcome: { source: "unavailable" as const, reason: "not-measured" as const },
+    };
+
+    const full = buildStorableLedger(input);
+    const fullBytes = Buffer.byteLength(full.text, "utf8");
+    expect(full.ledger.questionForms?.items).toHaveLength(3);
+
+    const atLimit = buildStorableLedger(input, { maxBytes: fullBytes });
+    expect(atLimit.ledger.questionForms?.items).toHaveLength(3);
+
+    const overLimit = buildStorableLedger(input, { maxBytes: fullBytes - 1 });
+    expect(overLimit.ledger.questionForms).toEqual({
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 3, answered: 2, cancelled: 1, unreadable: 0 },
+      items: [],
+      itemsOmitted: 3,
+    });
+    expect(Buffer.byteLength(overLimit.text, "utf8")).toBeLessThan(fullBytes);
+
+    let tooLarge: unknown;
+    try {
+      buildStorableLedger(input, { maxBytes: 1 });
+    } catch (error) {
+      tooLarge = error;
+    }
+    expect(tooLarge).toMatchObject({ code: "LEDGER_TOO_LARGE" });
+  });
+
+  it("fails with LEDGER_TOO_LARGE and leaves the store byte-identical, one session", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-forms-too-large-",
+      "session-forms-too-large",
+    );
+    await fsp.mkdir(fixture.storeRoot, { recursive: true, mode: 0o700 });
+    await fsp.writeFile(path.join(fixture.storeRoot, "marker.txt"), "untouched\n", {
+      mode: 0o600,
+    });
+    const before = await snapshotStore(fixture.storeRoot);
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+        maxLedgerBytes: 1,
+      },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "LEDGER_TOO_LARGE",
+    });
+    expect(await snapshotStore(fixture.storeRoot)).toEqual(before);
+  });
+
+  it("fails with LEDGER_TOO_LARGE and leaves the store byte-identical, a manifest", async () => {
+    const root = await makeTempDir("ags-run-forms-too-large-manifest-");
+    const storeRoot = await emptyStoreWithMarker(root);
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+    const mainId = "forms-manifest-main";
+    const mainFile = path.join(sessionsDir, "main.jsonl");
+    await fsp.writeFile(
+      mainFile,
+      [
+        sessionHeader({ id: mainId, cwd: workspaceDir }),
+        ompMcpToolCall({
+          callId: "call-1",
+          tool: "load_skills_for_files",
+          timestamp: "2026-11-16T15:22:00.000Z",
+        }),
+        toolResult({ callId: "call-1", timestamp: "2026-11-16T15:22:00.500Z" }),
+      ].join(""),
+      { mode: 0o600 },
+    );
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        provenance: "user-supplied",
+        main: { hostId: "local", sessionId: mainId },
+        checkpointId: "run-forms-manifest",
+        cutoff: "2026-11-16T17:24:09.386Z",
+        nodes: [
+          {
+            key: { hostId: "local", sessionId: mainId },
+            parent: null,
+            disposition: "local-allowed",
+            source: { format: "omp", absolutePath: mainFile },
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(createConsentRecord(storeRoot, [sessionsDir]), consentPath);
+
+    const before = await snapshotStore(storeRoot);
+    const result = await runRetrospective(
+      {
+        tracker: new SessionTracker(),
+        workspace: workspaceDir,
+        consentPath,
+        manifestPath,
+        maxLedgerBytes: 1,
+      },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "LEDGER_TOO_LARGE",
+    });
+    expect(await snapshotStore(storeRoot)).toEqual(before);
+  });
+
+  it("fails with LEDGER_TOO_LARGE and leaves the store byte-identical, counters only", async () => {
+    const root = await makeTempDir("ags-run-forms-too-large-counters-");
+    const storeRoot = await emptyStoreWithMarker(root);
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(createConsentRecord(storeRoot, [root]), consentPath);
+    const tracker = new SessionTracker();
+    tracker.record({
+      via: "load_skills_for_files",
+      input: ["src/index.ts"],
+      loaded: ["skill-1"],
+    });
+
+    const before = await snapshotStore(storeRoot);
+    const result = await runRetrospective(
+      {
+        tracker,
+        workspace: path.join(root, "workspace-empty"),
+        consentPath,
+        hostEnv: {},
+        maxLedgerBytes: 1,
+      },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "LEDGER_TOO_LARGE",
+    });
+    expect(await snapshotStore(storeRoot)).toEqual(before);
+  });
+
+  it("catches a count changed in place, because the record keeps its own copy", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-forms-tamper-",
+      "session-forms-tamper",
+    );
+    await fsp.appendFile(
+      fixture.mainFile,
+      lineJson({
+        type: "message",
+        timestamp: "2026-10-01T10:00:00.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [{ type: "toolCall", id: "ask-tamper-1", name: "ask", arguments: {} }],
+        },
+      }) +
+        lineJson({
+          type: "message",
+          timestamp: "2026-10-01T10:00:04.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "ask-tamper-1",
+            toolName: "ask",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+        }),
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+        tamperLedger: (ledger) => {
+          ledger.questionForms!.counts.cancelled += 1;
+          return ledger;
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "LEDGER_INVALID",
+    });
+    expect(await snapshotStore(fixture.storeRoot)).toEqual(new Map());
+  });
+
+  it("saves a time after year 9999 as missing, and the saved record opens again", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-forms-future-",
+      "session-forms-future",
+    );
+    await fsp.appendFile(
+      fixture.mainFile,
+      lineJson({
+        type: "message",
+        timestamp: 253_402_300_800_000,
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [
+            { type: "toolCall", id: "ask-future-1", name: "ask", arguments: {} },
+          ],
+        },
+      }) +
+        lineJson({
+          type: "message",
+          timestamp: 253_402_300_801_000,
+          message: {
+            role: "toolResult",
+            toolCallId: "ask-future-1",
+            toolName: "ask",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+        }),
+    );
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(await fsp.readFile(result.viewPaths.ledger, "utf8"));
+    expect(ledger.questionForms.items).toContainEqual({
+      at: null,
+      status: "answered",
+      openSeconds: null,
+      node: 0,
+    });
+    await expect(loadCommittedLedger(result.viewPaths.ledger)).resolves.toBeDefined();
   });
 });

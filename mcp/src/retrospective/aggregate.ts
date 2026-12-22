@@ -17,6 +17,13 @@ import {
 import { parseLookupResult } from "./lookup-results";
 import { deduplicatePermissionEvents } from "./permission-friction";
 import {
+  createQuestionFormCollector,
+  mergeQuestionForms,
+  QUESTION_FORM_TOOL,
+  type QuestionForms,
+  type SessionQuestionForms,
+} from "./question-forms";
+import {
   parsePermissionRequestMessage,
   permissionActorKey,
   permissionRequestIdentity,
@@ -424,6 +431,12 @@ export type SessionAggregate = {
     | "unreadable-lines"
     | "unknown-time-exclusions";
   skippedLines: number;
+  /**
+   * Every `ask` call counted, and the first 1,000 by time listed. Absent means
+   * this host's forms were not measured; a measured session with no calls has
+   * zero counts and no listed forms.
+   */
+  questionForms?: SessionQuestionForms;
 };
 
 export type SourceSnapshot = {
@@ -549,6 +562,8 @@ export type TreeAggregate = {
   skippedLines: number;
   metricCompleteness: MetricCompleteness;
   series: JointSeries;
+  /** Rolled-up form counts; `rollUp` always emits it. */
+  questionForms?: QuestionForms;
   activity?: {
     userRows: { total: number; steering: number; permissionNotifications: number; byAttribution: Record<string, number> };
     stopReasons: Record<string, number>;
@@ -1152,6 +1167,40 @@ export async function aggregateSession(
     let folder: FolderLabel | null = null;
     let cwdRaw: string | null = null;
     const lookupCallTool = new Map<string, LookupToolName>();
+    const questionForms = createQuestionFormCollector();
+
+    /**
+     * Counts one `ask` sighting from its tool name, call ID and time only; the
+     * arguments of the call are never read for this. The row time wins over the
+     * message time, which can be when the model started writing.
+     */
+    const recordQuestionFormCall = (
+      rawToolName: unknown,
+      callId: unknown,
+      rowTimestamp: unknown,
+      messageTimestamp: unknown,
+    ): void => {
+      if (rawToolName !== QUESTION_FORM_TOOL) return;
+      questionForms.recordCall(
+        typeof callId === "string" ? callId : null,
+        toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
+      );
+    };
+
+    const recordQuestionFormResult = (
+      rawToolName: unknown,
+      callId: unknown,
+      isError: boolean,
+      rowTimestamp: unknown,
+      messageTimestamp: unknown,
+    ): void => {
+      if (rawToolName !== QUESTION_FORM_TOOL) return;
+      questionForms.recordResult(
+        typeof callId === "string" ? callId : null,
+        isError,
+        toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
+      );
+    };
 
     const updateTimestamps = (ts: unknown): void => {
       const millis = toEpochMillis(ts);
@@ -1326,6 +1375,12 @@ export async function aggregateSession(
               recordBoundedMap(toolCalls, toolName);
             }
           }
+          recordQuestionFormCall(
+            row.data.toolName,
+            toolCallId,
+            row.timestamp,
+            null,
+          );
         }
         return;
       }
@@ -1437,6 +1492,13 @@ export async function aggregateSession(
           if (toolName) {
             recordFailureResult(toolName, msg.isError === true);
           }
+          recordQuestionFormResult(
+            msg.toolName,
+            toolCallId,
+            msg.isError === true,
+            row.timestamp,
+            msg.timestamp,
+          );
           const resultMillis = toEpochMillis(msg.timestamp ?? row.timestamp);
           finishDecisionCall(
             toolCallId,
@@ -1444,7 +1506,13 @@ export async function aggregateSession(
             resultMillis === null ? null : new Date(resultMillis).toISOString(),
           );
 
-          if (toolCallId && lookupCallTool.has(toolCallId)) {
+          // An `ask` result never reaches the lookup parser, even if its call
+          // ID was reused by a lookup.
+          if (
+            toolCallId &&
+            msg.toolName !== QUESTION_FORM_TOOL &&
+            lookupCallTool.has(toolCallId)
+          ) {
             const lookupTool = lookupCallTool.get(toolCallId)!;
             lookupCallTool.delete(toolCallId);
             lookups.tools[lookupTool].calls += 1;
@@ -1647,6 +1715,15 @@ export async function aggregateSession(
                     : typeof part.toolCallId === "string"
                       ? part.toolCallId
                       : undefined;
+                // Outside `isNewToolCall`: a `tool_execution_start` row may have
+                // recorded this call already, and the collector fills only a
+                // missing call time.
+                recordQuestionFormCall(
+                  typeof part.name === "string" ? part.name : part.toolName,
+                  toolCallId,
+                  row.timestamp,
+                  msg.timestamp,
+                );
                 if (serverTool !== null && LOOKUP_TOOLS_SET.has(serverTool)) {
                   if (toolCallId) {
                     if (lookupCallTool.has(toolCallId)) {
@@ -2393,6 +2470,9 @@ export async function aggregateSession(
       coverage,
       ...(partialReason !== undefined ? { partialReason } : {}),
       skippedLines,
+      ...(source.format === "omp"
+        ? { questionForms: questionForms.finish() }
+        : {}),
       series,
       snapshot: { ...snapshot },
       metricCompleteness,
@@ -2725,6 +2805,9 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     skippedLines,
     metricCompleteness,
     series,
+    questionForms: mergeQuestionForms(
+      aggregates.map((agg) => agg.questionForms),
+    ),
     activity: aggregates.length > 0
       ? {
           userRows: {

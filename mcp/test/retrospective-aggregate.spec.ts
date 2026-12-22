@@ -20,6 +20,10 @@ import {
   type LookupStats,
 } from "../src/retrospective/aggregate";
 import { extractHostSkillId } from "../src/retrospective/server-tools";
+import {
+  createQuestionFormCollector,
+  mergeQuestionForms,
+} from "../src/retrospective/question-forms";
 import { buildPermissionFriction } from "../src/retrospective/permission-friction";
 
 const MAIN: NodeKey = { hostId: "host-1", sessionId: "session-main" };
@@ -6023,5 +6027,510 @@ describe("retrospective aggregate pass", () => {
       expect(result.assistantTurns).toBe(2);
       expect(result.skippedLines).toBe(0);
     });
+  });
+});
+
+describe("question form counting", () => {
+  it("counts sessions without measured question forms", () => {
+    const measuredEmpty = {
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+    };
+    expect(mergeQuestionForms([undefined, measuredEmpty])).toEqual({
+      state: "measured",
+      sessionsNotMeasured: 1,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    expect(mergeQuestionForms([undefined, undefined])).toEqual({
+      state: "not-measured",
+      sessionsNotMeasured: 2,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    expect(mergeQuestionForms([measuredEmpty, measuredEmpty])).toMatchObject({
+      state: "measured",
+      sessionsNotMeasured: 0,
+    });
+  });
+
+  it("keeps equal-time forms in reading order after the listing cap", () => {
+    const collector = createQuestionFormCollector();
+    for (let index = 0; index < 999; index += 1) {
+      const callId = `f-equal-${index}`;
+      collector.recordCall(callId, 1_759_312_810_000);
+      collector.recordResult(callId, false, 1_759_312_811_000);
+    }
+    collector.recordCall("f-later", 1_759_312_820_000);
+    collector.recordResult("f-later", false, 1_759_312_821_000);
+    collector.recordCall("f-equal-cancelled", 1_759_312_810_000);
+    collector.recordResult("f-equal-cancelled", true, 1_759_312_811_000);
+
+    const finished = collector.finish();
+    expect(finished.counts.total).toBe(1_001);
+    expect(finished.items).toHaveLength(1_000);
+    expect(finished.items[998]?.status).toBe("answered");
+    expect(finished.items[999]).toEqual({
+      at: "2025-10-01T10:00:10.000Z",
+      status: "cancelled",
+      openSeconds: 1,
+    });
+    expect(finished.items.some((form) => form.at === "2025-10-01T10:00:20.000Z")).toBe(false);
+  });
+
+  it("lists an early call whose result row came first", () => {
+    const collector = createQuestionFormCollector();
+    for (let index = 0; index < 1_000; index += 1) {
+      collector.recordCall(`f-later-${index}`, 1_759_312_801_000 + index);
+    }
+    collector.recordResult("f-earliest", false, 1_759_312_790_000);
+    collector.recordCall("f-earliest", 1_759_312_800_000);
+
+    const forms = collector.finish().items;
+    expect(forms).toHaveLength(1_000);
+    expect(forms[0]?.at).toBe("2025-10-01T10:00:00.000Z");
+  });
+
+  const ASK_HTML = {
+    html: '<fieldset><legend>Which colour?</legend><label><input type="radio" name="colour" value="red">Red</label></fieldset>',
+  };
+  const ASK_LIST = {
+    questions: [{ question: "Which colour?", options: ["Red", "Blue"] }],
+  };
+
+  function askCall(id: string, tool = "ask", args: Record<string, unknown> = ASK_HTML) {
+    return { id, name: tool, arguments: args };
+  }
+
+  function toolResultRow(
+    id: string | undefined,
+    timestamp: string | undefined,
+    isError = false,
+    toolName = "ask",
+  ): Record<string, unknown> {
+    return {
+      type: "message",
+      ...(timestamp !== undefined ? { timestamp } : {}),
+      message: {
+        role: "toolResult",
+        ...(id !== undefined ? { toolCallId: id } : {}),
+        toolName,
+        isError,
+      },
+    };
+  }
+
+  function toolStartRow(
+    id: string,
+    timestamp: string,
+    toolName = "ask",
+  ): Record<string, unknown> {
+    return {
+      type: "custom",
+      timestamp,
+      customType: "tool_execution_start",
+      data: { toolCallId: id, toolName },
+    };
+  }
+
+  function formAt(
+    forms: Array<{ at: string | null; status: string; openSeconds: number | null }> | undefined,
+    at: string,
+  ) {
+    return forms?.find((form) => form.at === at);
+  }
+
+  it("gives every ask call one status, one open time, and a total equal to toolCalls.ask", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "forms-status.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({ messageId: "m-answered", timestamp: "2026-10-01T10:00:00.000Z", calls: [askCall("f-answered")] }),
+      toolResultRow("f-answered", "2026-10-01T10:00:05.000Z"),
+      ompAssistantRow({ messageId: "m-cancelled", timestamp: "2026-10-01T10:00:10.000Z", calls: [askCall("f-cancelled", "ask", ASK_LIST)] }),
+      toolResultRow("f-cancelled", "2026-10-01T10:00:20.000Z", true),
+      ompAssistantRow({ messageId: "m-noresult", timestamp: "2026-10-01T10:00:30.000Z", calls: [askCall("f-noresult")] }),
+      ompAssistantRow({ messageId: "m-agree-ok", timestamp: "2026-10-01T10:00:40.000Z", calls: [askCall("f-agree-ok")] }),
+      toolResultRow("f-agree-ok", "2026-10-01T10:00:42.000Z"),
+      toolResultRow("f-agree-ok", "2026-10-01T10:00:45.000Z"),
+      ompAssistantRow({ messageId: "m-agree-error", timestamp: "2026-10-01T10:00:50.000Z", calls: [askCall("f-agree-error")] }),
+      toolResultRow("f-agree-error", "2026-10-01T10:00:52.000Z", true),
+      toolResultRow("f-agree-error", "2026-10-01T10:00:55.000Z", true),
+      ompAssistantRow({ messageId: "m-disagree", timestamp: "2026-10-01T10:01:00.000Z", calls: [askCall("f-disagree")] }),
+      toolResultRow("f-disagree", "2026-10-01T10:01:02.000Z"),
+      toolResultRow("f-disagree", "2026-10-01T10:01:04.000Z", true),
+      ompAssistantRow({
+        messageId: "m-pair",
+        timestamp: "2026-10-01T10:01:10.000Z",
+        calls: [askCall("f-pair-a"), askCall("f-pair-b")],
+      }),
+      toolResultRow("f-pair-a", "2026-10-01T10:01:12.000Z"),
+      toolResultRow("f-pair-b", "2026-10-01T10:01:14.000Z"),
+      toolStartRow("f-start-before", "2026-10-01T10:02:00.000Z"),
+      ompAssistantRow({ messageId: "m-start-before", timestamp: "2026-10-01T10:02:10.000Z", calls: [askCall("f-start-before")] }),
+      toolResultRow("f-start-before", "2026-10-01T10:02:20.000Z"),
+      ompAssistantRow({ messageId: "m-start-after", timestamp: "2026-10-01T10:03:00.000Z", calls: [askCall("f-start-after")] }),
+      toolStartRow("f-start-after", "2026-10-01T10:03:05.000Z"),
+      toolResultRow("f-start-after", "2026-10-01T10:03:11.000Z"),
+      toolResultRow("f-orphan", "2026-10-01T10:04:00.000Z"),
+      ompAssistantRow({ messageId: "m-reversed", timestamp: "2026-10-01T10:05:00.000Z", calls: [askCall("f-reversed")] }),
+      toolResultRow("f-reversed", "2026-10-01T10:04:59.000Z"),
+      toolResultRow(undefined, "2026-10-01T10:06:00.000Z", true),
+    ]);
+
+    const forms = result.questionForms?.items;
+    expect(forms).toHaveLength(13);
+    expect(result.questionForms?.counts).toEqual({
+      total: 13,
+      answered: 8,
+      cancelled: 3,
+      unreadable: 2,
+    });
+    expect(result.toolCalls.ask).toBe(13);
+
+    expect(formAt(forms, "2026-10-01T10:00:00.000Z")).toEqual({
+      at: "2026-10-01T10:00:00.000Z",
+      status: "answered",
+      openSeconds: 5,
+    });
+    expect(formAt(forms, "2026-10-01T10:00:10.000Z")).toMatchObject({ status: "cancelled", openSeconds: 10 });
+    expect(formAt(forms, "2026-10-01T10:00:30.000Z")).toMatchObject({ status: "unreadable", openSeconds: null });
+    expect(formAt(forms, "2026-10-01T10:00:40.000Z")).toMatchObject({ status: "answered", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:00:50.000Z")).toMatchObject({ status: "cancelled", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:01:00.000Z")).toMatchObject({ status: "unreadable", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:01:10.000Z")).toMatchObject({ status: "answered", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:02:00.000Z")).toMatchObject({ status: "answered", openSeconds: 20 });
+    expect(formAt(forms, "2026-10-01T10:03:00.000Z")).toMatchObject({ status: "answered", openSeconds: 11 });
+    expect(formAt(forms, "2026-10-01T10:05:00.000Z")).toMatchObject({ status: "answered", openSeconds: null });
+
+    const counted = forms ?? [];
+    expect(counted.filter((form) => form.at === null)).toEqual([
+      { at: null, status: "answered", openSeconds: null },
+      { at: null, status: "cancelled", openSeconds: null },
+    ]);
+    expect(new Set(counted.map((form) => form.status))).toEqual(
+      new Set(["answered", "cancelled", "unreadable"]),
+    );
+    expect(counted.filter((form) => form.status === "answered")).toHaveLength(8);
+    expect(counted.filter((form) => form.status === "cancelled")).toHaveLength(3);
+    expect(counted.filter((form) => form.status === "unreadable")).toHaveLength(2);
+  });
+
+  it("counts an ask row that crosses the 64 KiB read block and a call with no time", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "forms-boundary.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      {
+        type: "message",
+        id: "m-long",
+        timestamp: "2026-10-01T10:00:00.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [
+            { type: "text", text: "x".repeat(70_000) },
+            {
+              type: "toolCall",
+              id: "f-crossing",
+              name: "ask",
+              arguments: { html: "<p>synthetic</p>" },
+            },
+          ],
+        },
+      },
+      toolResultRow("f-crossing", "2026-10-01T10:00:30.000Z"),
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [{ type: "toolCall", id: "f-no-time", name: "ask", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        message: { role: "toolResult", toolCallId: "f-no-time", toolName: "ask", isError: false },
+      },
+    ]);
+
+    expect(result.toolCalls.ask).toBe(2);
+    expect(result.questionForms?.counts.total).toBe(2);
+    expect(result.questionForms?.items).toHaveLength(2);
+    expect(formAt(result.questionForms?.items, "2026-10-01T10:00:00.000Z")).toMatchObject({
+      status: "answered",
+      openSeconds: 30,
+    });
+    expect(formAt(result.questionForms?.items, "1970-01-01T00:00:00.000Z")).toBeUndefined();
+    expect(result.questionForms?.items.filter((form) => form.at === null)).toEqual([
+      { at: null, status: "answered", openSeconds: null },
+    ]);
+  });
+
+  it("lists 1,000 forms of a 1,006-form tree, counts all of them and sets node per session", async () => {
+    const root = await temporaryRoot();
+    const calls = Array.from({ length: 1_005 }, (_, index) => askCall(`f-${index}`));
+    const results = calls.map((call, index) =>
+      toolResultRow(call.id, new Date(Date.parse("2026-10-01T10:00:01.000Z") + index).toISOString()),
+    );
+    const main = await aggregateRows(root, "forms-main.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({ messageId: "m-many", timestamp: "2026-10-01T10:00:00.000Z", calls }),
+      ...results,
+    ]);
+    const child = await aggregateRows(
+      root,
+      "forms-child.jsonl",
+      [
+        { type: "session", version: 3, id: "session-child", cwd: "/synthetic" },
+        ompAssistantRow({ messageId: "m-one", timestamp: "2026-09-30T09:00:00.000Z", calls: [askCall("f-child")] }),
+        toolResultRow("f-child", "2026-09-30T09:00:03.000Z"),
+      ],
+      "omp",
+      { hostId: "host-1", sessionId: "session-child" },
+    );
+
+    const tree = rollUp([main, child]);
+    const forms = tree.questionForms;
+    expect(forms?.state).toBe("measured");
+    expect(forms?.counts).toEqual({ total: 1_006, answered: 1_006, cancelled: 0, unreadable: 0 });
+    expect(forms?.items).toHaveLength(1_000);
+    expect(forms?.itemsOmitted).toBe(6);
+    expect(forms?.items[0]?.node).toBe(1);
+    expect(forms?.items[0]?.openSeconds).toBe(3);
+    expect(forms?.items.filter((item) => item.node === 0)).toHaveLength(999);
+  });
+
+  it("leaves a Codex session unmeasured and rolls a Codex-only tree up as not measured", async () => {
+    const root = await temporaryRoot();
+    const codex = await aggregateRows(
+      root,
+      "forms-codex.jsonl",
+      [
+        { type: "session_meta", timestamp: "2026-10-01T12:00:00.000Z", payload: { id: CODEX_NODE.sessionId } },
+        { type: "turn_context", payload: { model: "safe-model" } },
+      ],
+      "codex",
+    );
+    expect(codex.questionForms).toBeUndefined();
+
+    const tree = rollUp([codex]);
+    expect(tree.questionForms).toEqual({
+      state: "not-measured",
+      sessionsNotMeasured: 1,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+  });
+
+  it("collects duplicate sightings, anonymous rows and first-result time in file order", () => {
+    const collector = createQuestionFormCollector();
+    collector.recordResult("call-late", false, Date.parse("2026-10-01T10:00:30.000Z"));
+    collector.recordCall("call-late", Date.parse("2026-10-01T10:00:00.000Z"));
+    collector.recordCall("call-late", Date.parse("2026-10-01T10:00:09.000Z"));
+    collector.recordCall("call-untimed", null);
+    collector.recordResult("call-untimed", true, Date.parse("2026-10-01T10:00:04.000Z"));
+    collector.recordResult("call-untimed", true, Date.parse("2026-10-01T10:00:06.000Z"));
+    collector.recordResult(null, false, Date.parse("2026-10-01T10:01:00.000Z"));
+    collector.recordCall(null, Date.parse("2026-10-01T10:02:00.000Z"));
+
+    expect(collector.finish()).toEqual({
+      counts: { total: 4, answered: 2, cancelled: 1, unreadable: 1 },
+      items: [
+        { at: "2026-10-01T10:00:00.000Z", status: "answered", openSeconds: 30 },
+        { at: "2026-10-01T10:02:00.000Z", status: "unreadable", openSeconds: null },
+        { at: null, status: "cancelled", openSeconds: null },
+        { at: null, status: "answered", openSeconds: null },
+      ],
+    });
+  });
+
+  it("uses the row time over the message time, and the message time when the row has none", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "forms-time-source.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      {
+        type: "message",
+        id: "m-row-time",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          timestamp: "2026-10-01T10:00:08.000Z",
+          content: [{ type: "toolCall", id: "f-row-time", name: "ask", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:01:20.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "f-row-time",
+          toolName: "ask",
+          isError: false,
+          timestamp: "2026-10-01T10:01:55.000Z",
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          timestamp: "2026-10-01T11:00:08.000Z",
+          content: [{ type: "toolCall", id: "f-message-time", name: "ask", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          toolCallId: "f-message-time",
+          toolName: "ask",
+          isError: false,
+          timestamp: "2026-10-01T11:00:18.000Z",
+        },
+      },
+    ]);
+
+    expect(formAt(result.questionForms?.items, "2026-10-01T10:00:20.000Z")).toEqual({
+      at: "2026-10-01T10:00:20.000Z",
+      status: "answered",
+      openSeconds: 60,
+    });
+    expect(formAt(result.questionForms?.items, "2026-10-01T10:00:08.000Z")).toBeUndefined();
+    expect(formAt(result.questionForms?.items, "2026-10-01T11:00:08.000Z")).toEqual({
+      at: "2026-10-01T11:00:08.000Z",
+      status: "answered",
+      openSeconds: 10,
+    });
+  });
+
+  it("treats a call time after year 9999 as missing so the saved record can be read again", () => {
+    const collector = createQuestionFormCollector();
+    collector.recordCall("f-future", 253_402_300_800_000);
+    collector.recordResult("f-future", false, 253_402_300_801_000);
+    collector.recordResult("f-late-result", false, 253_402_300_800_000);
+    collector.recordCall("f-late-result", 1_759_312_800_000);
+
+    const finished = collector.finish();
+    expect(finished.counts).toEqual({
+      total: 2,
+      answered: 2,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(finished.items).toEqual([
+      { at: "2025-10-01T10:00:00.000Z", status: "answered", openSeconds: null },
+      { at: null, status: "answered", openSeconds: null },
+    ]);
+  });
+
+  it("never parses an ask answer as a lookup result when a call ID is reused", async () => {
+    const root = await temporaryRoot();
+    const marker = "<!-- skill: common/answer-marker | matched: x -->";
+    const result = await aggregateRows(root, "forms-lookup-collision.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({
+        messageId: "m-lookup",
+        timestamp: "2026-10-01T10:00:00.000Z",
+        calls: [serverCall({ id: "dup-1", tool: "load_skills_for_files" })],
+      }),
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:05.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "dup-1",
+          toolName: "ask",
+          isError: false,
+          content: [{ type: "text", text: marker }],
+        },
+      },
+    ]);
+
+    expect(result.lookups.tools.load_skills_for_files).toMatchObject({
+      calls: 0,
+      bodiesReturned: 0,
+    });
+    expect(result.lookups.skills).toEqual({});
+    expect(result.questionForms?.counts).toEqual({
+      total: 1,
+      answered: 1,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(JSON.stringify(result)).not.toContain("answer-marker");
+  });
+
+  it("caps every session at its first 1,000 forms by time when both sessions overflow", async () => {
+    const root = await temporaryRoot();
+    const mainCalls = Array.from({ length: 1_050 }, (_, index) =>
+      askCall(`f-main-${index}`),
+    );
+    const mainResults = mainCalls.map((call, index) =>
+      toolResultRow(
+        call.id,
+        new Date(Date.parse("2026-10-01T10:00:01.000Z") + index).toISOString(),
+      ),
+    );
+    const childCalls = Array.from({ length: 1_020 }, (_, index) =>
+      askCall(`f-child-${index}`),
+    );
+    const childResults = childCalls.map((call, index) =>
+      toolResultRow(
+        call.id,
+        index < 600
+          ? new Date(Date.parse("2026-09-30T09:00:01.000Z") + index).toISOString()
+          : new Date(
+              Date.parse("2026-09-30T09:10:01.000Z") + (index - 600),
+            ).toISOString(),
+      ),
+    );
+    const main = await aggregateRows(root, "forms-many-main.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({ messageId: "m-many", timestamp: "2026-10-01T10:00:00.000Z", calls: mainCalls }),
+      ...mainResults,
+    ]);
+    const child = await aggregateRows(
+      root,
+      "forms-many-child.jsonl",
+      [
+        { type: "session", version: 3, id: "session-child", cwd: "/synthetic" },
+        ompAssistantRow({
+          messageId: "m-many-a",
+          timestamp: "2026-09-30T09:00:00.000Z",
+          calls: childCalls.slice(0, 600),
+        }),
+        ompAssistantRow({
+          messageId: "m-many-b",
+          timestamp: "2026-09-30T09:10:00.000Z",
+          calls: childCalls.slice(600),
+        }),
+        ...childResults,
+      ],
+      "omp",
+      { hostId: "host-1", sessionId: "session-child" },
+    );
+
+    expect(main.questionForms?.counts.total).toBe(1_050);
+    expect(main.questionForms?.items).toHaveLength(1_000);
+    expect(child.questionForms?.counts.total).toBe(1_020);
+    expect(child.questionForms?.items).toHaveLength(1_000);
+
+    const tree = rollUp([main, child]).questionForms;
+    expect(tree?.counts).toEqual({
+      total: 2_070,
+      answered: 2_070,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(tree?.items).toHaveLength(1_000);
+    expect(tree?.itemsOmitted).toBe(1_070);
+    expect(tree?.items.every((item) => item.node === 1)).toBe(true);
+    expect(tree?.items[0]?.at).toBe("2026-09-30T09:00:00.000Z");
+    expect(tree?.items[599]?.at).toBe("2026-09-30T09:00:00.000Z");
+    expect(tree?.items[600]?.at).toBe("2026-09-30T09:10:00.000Z");
+    expect(tree?.items[999]?.at).toBe("2026-09-30T09:10:00.000Z");
   });
 });
