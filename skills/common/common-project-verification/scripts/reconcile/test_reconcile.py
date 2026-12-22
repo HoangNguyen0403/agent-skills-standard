@@ -393,7 +393,7 @@ class ReconcileContractTest(unittest.TestCase):
             "Owner: unassigned; suggested role:",
             "Evidence and unknowns",
             "Technical Appendix",
-            "Passing Proof by Run",
+            "Scoped Observations by Run",
             "jest-a1-web.json",
             "Verdict: READY",
             "Technical closure: PASSED",
@@ -540,7 +540,7 @@ class ReconcileContractTest(unittest.TestCase):
         serialized_target = self.case_map(closure)["REL-101"]["tests"][0]["targets"][0]
         report = reconcile.render_report(closure)
         evidence = report.split("## Case Evidence", 1)[1].split(
-            "## Passing Proof by Run", 1
+            "## Scoped Observations by Run", 1
         )[0]
 
         self.assertEqual(verdict.attempts, ("a1",))
@@ -550,10 +550,8 @@ class ReconcileContractTest(unittest.TestCase):
             (("a1", "failed"), ("a2", "passed")),
         )
         self.assertNotIn("presentation_attempt_statuses", serialized_target)
-        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
-        self.assertIn("mapped result: failed", evidence)
-        self.assertIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
-        self.assertIn("mapped result: passed", evidence)
+        self.assertIn("| `jest-a1-web.json` | `a1` | `failed` |", evidence)
+        self.assertIn("| `jest-a2-web.json` | `a2` | `passed` |", evidence)
         self.assertNotIn(
             "stream diagnostics (not case proof): jest-a2-web.json",
             evidence,
@@ -1014,19 +1012,19 @@ class ReconcileContractTest(unittest.TestCase):
         closure = self.current([first, second, self.manual()], inventory)
         report = reconcile.render_report(closure)
         evidence = report.split("## Case Evidence", 1)[1].split(
-            "## Passing Proof by Run", 1
+            "## Scoped Observations by Run", 1
         )[0]
 
-        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
-        self.assertIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
-        self.assertNotIn("jest-a2-web.json (jest; attempt a2; cases: no mapped case result)", evidence)
+        self.assertIn("| `jest-a1-web.json` | `a1` | `failed` |", evidence)
+        self.assertIn("| `jest-a2-web.json` | `a2` | `passed` |", evidence)
+        self.assertNotIn("cases: no mapped case result", evidence)
         links = re.findall(r"\]\(#(case-evidence-\d{4})\)", report)
         anchors = re.findall(r'<a id="(case-evidence-\d{4})"></a>', report)
         self.assertTrue(links)
         self.assertTrue(set(links).issubset(anchors))
         self.assertIn("[`REL-101`](#case-evidence-0001)", report)
         self.assertNotIn("](#case-proof-0001)", report)
-        self.assertIn("jest-a2-web.json (jest; attempt a2;", evidence)
+        self.assertIn("| `jest-a2-web.json` | `a2` | `passed` |", evidence)
 
     def test_skipped_and_passed_attempts_keep_per_attempt_statuses(self):
         closure = self.current(
@@ -1045,17 +1043,15 @@ class ReconcileContractTest(unittest.TestCase):
         verdict = closure.cases[0].tests[0].targets[0]
         report = reconcile.render_report(closure)
         evidence = report.split("## Case Evidence", 1)[1].split(
-            "## Passing Proof by Run", 1
+            "## Scoped Observations by Run", 1
         )[0]
 
         self.assertEqual(verdict.status, "not_run")
         self.assertEqual(verdict.attempts, ("a1",))
         self.assertIn(("a1", "skipped"), verdict.presentation_attempt_statuses)
         self.assertIn(("a2", "passed"), verdict.presentation_attempt_statuses)
-        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
-        self.assertIn("mapped result: skipped", evidence)
-        self.assertIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
-        self.assertIn("mapped result: passed", evidence)
+        self.assertIn("| `jest-a1-web.json` | `a1` | `skipped` |", evidence)
+        self.assertIn("| `jest-a2-web.json` | `a2` | `passed` |", evidence)
         self.assertNotIn(
             "stream diagnostics (not case proof): jest-a2-web.json",
             evidence,
@@ -1606,6 +1602,69 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertNotIn("every required case passed", report)
         self.assertNotIn("all required cases passed", report)
 
+    def test_case_evidence_rows_disambiguate_suite_test_attempt_and_status(self):
+        first_test = "[REL-101] check alpha"
+        second_test = "[REL-101] check beta"
+        self.rewrite(
+            auto_case(names=[first_test, second_test]) + "\n" + manual_case()
+        )
+        closure = self.current(
+            [
+                self.jest(
+                    [(first_test, "failed")],
+                    attempt="a1",
+                ),
+                self.jest(
+                    [(second_test, "failed")],
+                    attempt="a2",
+                ),
+                self.jest(
+                    [(first_test, "passed")],
+                    complete=False,
+                    attempt="a3",
+                ),
+                self.manual(),
+            ]
+        )
+        report = reconcile.render_report(closure)
+        case_evidence = report.split("## Case Evidence", 1)[1].split(
+            "## Scoped Observations by Run", 1
+        )[0]
+        run_evidence = report.split("## Scoped Observations by Run", 1)[1].split(
+            "## Missing", 1
+        )[0]
+        rows = [
+            line
+            for line in case_evidence.splitlines()
+            if line.startswith("| `tests/profile.spec.ts")
+        ]
+
+        self.assertEqual(len(rows), 2)
+        self.assertIn(
+            "| `tests/profile.spec.ts / [REL-101] check alpha` | `web` | "
+            "`jest/jest` | `jest-a1-web.json` | `a1` | `failed` |",
+            rows[0],
+        )
+        self.assertIn(
+            "| `tests/profile.spec.ts / [REL-101] check beta` | `web` | "
+            "`jest/jest` | `jest-a2-web.json` | `a2` | `failed` |",
+            rows[1],
+        )
+        self.assertNotIn("a3", "\n".join(rows))
+        self.assertIn("Diagnostics (not case proof)", case_evidence)
+        self.assertIn("jest-a3-web.json", case_evidence)
+        self.assertIn("Aggregate case verdict: `failed`", case_evidence)
+        run_rows = [
+            line
+            for line in run_evidence.splitlines()
+            if "tests/profile.spec.ts" in line
+        ]
+        self.assertEqual(len(run_rows), 2)
+        self.assertIn("`jest-a1-web.json`", run_rows[0])
+        self.assertIn("`failed` | `failed`", run_rows[0])
+        self.assertIn("`jest-a2-web.json`", run_rows[1])
+        self.assertIn("`failed` | `failed`", run_rows[1])
+
     def test_passing_case_row_and_partial_stream_diagnostics_are_both_separate(self):
         closure = self.current(
             [
@@ -1626,12 +1685,10 @@ class ReconcileContractTest(unittest.TestCase):
             "## Missing", 1
         )[0]
 
-        self.assertIn("mapped case evidence: jest-a1-web.json (jest; attempt a1; sha256:", case_evidence)
-        self.assertIn(
-            "stream diagnostics (not case proof): jest-a2-web.json (jest; attempt a2; partial: incomplete stream)",
-            case_evidence,
-        )
-        self.assertIn("mapped result: passed", case_evidence)
+        self.assertIn("jest-a1-web.json", case_evidence)
+        self.assertIn("| `passed` |", case_evidence)
+        self.assertIn("Diagnostics (not case proof):", case_evidence)
+        self.assertIn("jest-a2-web.json", case_evidence)
         self.assertIn("partial: incomplete stream", case_evidence)
 
     def test_failed_manual_observation_requires_fresh_pinned_closure(self):
@@ -1668,11 +1725,13 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("`a2` (`jest web/jest`)", report)
         self.assertIn("cannot be erased", report)
         self.assertIn("failed in attempt a1", report)
-        passing = report.split("## Passing Proof by Run", 1)[1].split(
+        observations = report.split("## Scoped Observations by Run", 1)[1].split(
             "## Missing", 1
         )[0]
-        self.assertNotIn("jest-a1-web.json", passing)
-        self.assertNotIn("jest-a2-web.json", passing)
+        self.assertIn("jest-a1-web.json", observations)
+        self.assertIn("jest-a2-web.json", observations)
+        self.assertIn("| `failed` | `failed` |", observations)
+        self.assertIn("| `passed` | `failed` |", observations)
         self.assertIn("### Failed (1)", report)
         self.assertIn("fresh, independently pinned closure with a new manifest", report)
         self.assertIn("Same-manifest reruns cannot clear this failure", report)
@@ -1778,10 +1837,10 @@ class ReconcileContractTest(unittest.TestCase):
             "## Missing", 1
         )[0]
 
-        self.assertIn("jest-a1-web.json (jest; attempt a1; sha256:", evidence)
-        self.assertIn("stream diagnostics (not case proof):", evidence)
-        self.assertIn("jest-a2-web.json (jest; attempt a2; cases: no mapped case result)", evidence)
-        self.assertNotIn("jest-a2-web.json (jest; attempt a2; sha256:", evidence)
+        self.assertIn("jest-a1-web.json", evidence)
+        self.assertIn("Diagnostics (not case proof):", evidence)
+        self.assertIn("jest-a2-web.json", evidence)
+        self.assertNotIn("Scoped observations: none; no matching evidence stream.", evidence)
 
     def test_partial_and_complete_attempts_remain_diagnostics_when_incomplete(self):
         complete = self.jest(
@@ -1796,17 +1855,17 @@ class ReconcileContractTest(unittest.TestCase):
             self.current([complete, partial, self.manual()])
         )
         evidence = report.split("## Case Evidence", 1)[1].split(
-            "## Passing Proof by Run", 1
+            "## Scoped Observations by Run", 1
         )[0]
 
-        self.assertIn("mapped case evidence: jest-same-web.json", evidence)
-        self.assertIn("stream diagnostics (not case proof):", evidence)
-        self.assertNotIn("mapped case evidence: jest-partial-web.json", evidence)
-        passing = report.split("## Passing Proof by Run", 1)[1].split(
+        self.assertIn("jest-same-web.json", evidence)
+        self.assertIn("Diagnostics (not case proof):", evidence)
+        self.assertIn("jest-partial-web.json", evidence)
+        observations = report.split("## Scoped Observations by Run", 1)[1].split(
             "## Missing", 1
         )[0]
-        self.assertNotIn("jest-same-web.json", passing)
-        self.assertNotIn("jest-partial-web.json", passing)
+        self.assertIn("jest-same-web.json", observations)
+        self.assertNotIn("jest-partial-web.json", observations)
 
     def test_stream_diagnostics_are_not_presented_as_case_proof(self):
         unrelated = self.jest(
@@ -1824,10 +1883,10 @@ class ReconcileContractTest(unittest.TestCase):
             "## Missing", 1
         )[0]
 
-        self.assertIn("stream diagnostics (not case proof):", evidence)
+        self.assertIn("Diagnostics (not case proof):", evidence)
         self.assertIn("jest-a2-web.json", evidence)
         self.assertNotIn("- Evidence: `jest-a2-web.json (jest; attempt a2;", evidence)
-        passing = report.split("## Passing Proof by Run", 1)[1].split(
+        passing = report.split("## Scoped Observations by Run", 1)[1].split(
             "## Missing", 1
         )[0]
         self.assertNotIn("jest-a2-web.json", passing)
@@ -1848,10 +1907,10 @@ class ReconcileContractTest(unittest.TestCase):
         self.assertIn("nonqualifying: target not pinned", checklist)
         self.assertIn("Observed the validation message", checklist)
         evidence = report.split("## Case Evidence", 1)[1].split(
-            "## Passing Proof by Run", 1
+            "## Scoped Observations by Run", 1
         )[0]
         self.assertIn("not pinned", evidence)
-        self.assertNotIn("mapped case evidence: `manual-m1-web.json", evidence)
+        self.assertIn("Scoped observations: none; no matching evidence stream.", evidence)
 
     def test_case_evidence_shows_expected_actual_and_direct_references(self):
         closure = self.current(

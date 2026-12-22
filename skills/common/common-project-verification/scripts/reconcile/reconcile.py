@@ -1104,8 +1104,8 @@ def render_report(closure: Closure) -> str:
     )
     lines += _blocker_sections(groups, closure.cases)
     lines += _required_cases(closure.cases, streams)
-    lines += _case_evidence(closure.cases, streams)
-    lines += _passing_proof_by_run(closure)
+    lines += _case_evidence(closure, streams)
+    lines += _scoped_observations_by_run(closure)
     lines += _missing_section(closure.missing)
     lines += _uncatalogued_section(closure.uncatalogued)
     lines += _manual_checklist(closure.cases)
@@ -1505,23 +1505,81 @@ def _required_cases(cases, streams):
     return lines
 
 
-def _case_evidence(cases, streams):
+def _case_evidence_observations(case, case_index, case_streams, streams):
+    rows = []
+    if case.manual is not None:
+        pinned = set(dashboard.pinned_manual_records(case))
+        for record in case.manual.records:
+            if record in pinned:
+                rows.append(
+                    (
+                        f"Manual pair / {case.case_id}",
+                        record.target,
+                        "manual/manual",
+                        record.source,
+                        record.attempt,
+                        record.status,
+                    )
+                )
+    else:
+        for test, target, stream in case_streams.get(case_index, ()):
+            statuses = dashboard.attempt_result_statuses(target, stream.attempt)
+            if statuses:
+                rows.append(
+                    (
+                        f"{test.suite} / {test.name}",
+                        target.target or "unavailable",
+                        f"{test.runner}/{target.stream or 'unavailable'}",
+                        stream.source,
+                        stream.attempt,
+                        ", ".join(statuses),
+                    )
+                )
+    diagnostics = tuple(
+        ref.removeprefix("stream diagnostics (not case proof): ")
+        for ref in _evidence_refs(case, streams)
+        if ref.startswith("stream diagnostics (not case proof): ")
+    )
+    return tuple(dict.fromkeys(rows)), diagnostics
+
+
+def _case_evidence(closure, streams):
+    cases = closure.cases
     attention = [
         case for case in cases if case.status != STATUS_PASSED or case.manual is not None
     ]
     lines = ["## Case Evidence", ""]
     if not attention:
         return lines + ["None; no case-specific evidence rows to show.", ""]
+    case_streams, _ = dashboard.exact_stream_matches(closure)
     for index, case in enumerate(cases, start=1):
         if case not in attention:
             continue
+        observations, diagnostics = _case_evidence_observations(
+            case, index, case_streams, streams
+        )
         lines += [
             f'<a id="case-evidence-{index:04d}"></a>',
             f"### {_literal(case.case_id)} - {case.status}",
             f"- Expected: {_literal(case.expectation)}",
+            f"- Aggregate case verdict: {_literal(case.status)}",
             f"- Actual: {_literal(_actual(case))}",
-            f"- Evidence: {_literal(_evidence_text(case, streams))}",
         ]
+        if observations:
+            lines += [
+                "",
+                "| Suite / test | Target | Runner / stream | Source | Attempt | Actual status |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+            lines.extend(
+                "| " + " | ".join(_cell(value) for value in observation) + " |"
+                for observation in observations
+            )
+        else:
+            lines.append("- Scoped observations: none; no matching evidence stream.")
+        if diagnostics:
+            lines.append("- Diagnostics (not case proof):")
+            lines.extend(f"  - {_literal(detail)}" for detail in diagnostics)
         restart_note = dashboard._restart_scope_note(case)
         if restart_note:
             lines.append(f"- Restart scope: {_literal(restart_note)}")
@@ -1784,58 +1842,75 @@ def _provenance_section(closure):
     ]
 
 
-def _passing_proof_by_run(closure):
-    groups = {}
+def _scoped_observations_by_run(closure):
+    observations = []
     case_streams, _ = dashboard.exact_stream_matches(closure)
     for case_index, case in enumerate(closure.cases, start=1):
-        if case.status != STATUS_PASSED:
-            continue
         if case.manual is not None:
-            for record in dashboard.pinned_manual_records(case):
-                if dashboard.manual_record_is_passing(case, record):
-                    key = ("manual", record.target, "manual", record.attempt, record.source)
-                    groups.setdefault(key, set()).add(case.case_id)
-            continue
-        for _, target, stream in case_streams.get(case_index, ()):
-            if (
-                target.status != STATUS_PASSED
-                or results.STATUS_PASSED
-                not in dashboard.attempt_result_statuses(target, stream.attempt)
-            ):
-                continue
-            key = (
-                stream.kind,
-                stream.target,
-                stream.stream,
-                stream.attempt,
-                stream.source,
+            observations.extend(
+                (
+                    case_index,
+                    case.case_id,
+                    f"Manual pair / {case.case_id}",
+                    record.target,
+                    "manual/manual",
+                    record.source,
+                    record.attempt,
+                    record.status,
+                    case.status,
+                )
+                for record in dashboard.pinned_manual_records(case)
             )
-            groups.setdefault(key, set()).add(case.case_id)
-    lines = ["## Passing Proof by Run", ""]
-    if not groups:
-        return lines + ["No passing case proof recorded.", ""]
+            continue
+        for test, target, stream in case_streams.get(case_index, ()):
+            statuses = dashboard.attempt_result_statuses(target, stream.attempt)
+            if statuses:
+                observations.append(
+                    (
+                        case_index,
+                        case.case_id,
+                        f"{test.suite} / {test.name}",
+                        target.target or "unavailable",
+                        f"{test.runner}/{target.stream or 'unavailable'}",
+                        stream.source,
+                        stream.attempt,
+                        ", ".join(statuses),
+                        case.status,
+                    )
+                )
+    lines = ["## Scoped Observations by Run", ""]
+    if not observations:
+        return lines + ["No scoped observations recorded.", ""]
     lines += [
-        "| Source / attempt | Kind | Scope | Passing cases |",
-        "| --- | --- | --- | --- |",
+        "| Case | Suite / test | Target | Runner / stream | Source | Attempt | "
+        "Observed status | Aggregate case verdict |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    case_indices = {
-        case.case_id: index for index, case in enumerate(closure.cases, start=1)
-    }
     anchored_cases = set()
-    for key in sorted(groups):
-        kind, target, stream, attempt, source = key
-        case_cells = []
-        for case_id in sorted(groups[key]):
-            index = case_indices[case_id]
-            marker = ""
-            if case_id not in anchored_cases:
-                marker = f'<a id="case-proof-{index:04d}"></a>'
-                anchored_cases.add(case_id)
-            case_cells.append(marker + _literal(case_id))
-        cases = ", ".join(case_cells)
+    for observation in sorted(
+        observations,
+        key=lambda item: (item[5], item[6], item[2].casefold(), item[1].casefold()),
+    ):
+        case_index, case_id, suite_test, target, runner_stream, source, attempt, observed, aggregate = observation
+        marker = ""
+        if aggregate == STATUS_PASSED and case_id not in anchored_cases:
+            marker = f'<a id="case-proof-{case_index:04d}"></a>'
+            anchored_cases.add(case_id)
         lines.append(
-            f"| {_cell(source)} / {_cell(attempt)} | {_cell(kind)} | "
-            f"{_cell(target + '/' + stream)} | {cases} |"
+            "| "
+            + " | ".join(
+                (
+                    marker + _cell(case_id),
+                    _cell(suite_test),
+                    _cell(target),
+                    _cell(runner_stream),
+                    _cell(source),
+                    _cell(attempt),
+                    _cell(observed),
+                    _cell(aggregate),
+                )
+            )
+            + " |"
         )
     lines.append("")
     return lines
