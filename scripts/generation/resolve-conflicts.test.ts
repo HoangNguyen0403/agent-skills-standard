@@ -275,6 +275,35 @@ test("first-run and second-run generator failures restore index, files, and lock
   }
 });
 
+test("metadata conflict with unstaged hand-written line is refused without changes", async () => {
+  const fixture = await createRebaseFixture("metadata-hand-edit", {
+    mergeableMetadata: true,
+  });
+  const metadataPath = path.join(fixture.repo, "skills/metadata.json");
+  await fs.appendFile(metadataPath, '  "owners": ["manual edit"]\n');
+  const before = await captureFixtureState(fixture);
+  const messages: string[] = [];
+  const originalError = console.error;
+  console.error = (...values: unknown[]) => messages.push(values.join(" "));
+  try {
+    assert.equal(
+      await resolveConflicts(
+        fixture.repo,
+        generatorResultForbid,
+        async () => fixture.plan,
+      ),
+      1,
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert.match(
+    messages.join("\n"),
+    /Edited by hand: skills\/metadata\.json \(finish it and run git add first\)/,
+  );
+  assert.deepEqual(await captureFixtureState(fixture), before);
+});
+
 test("metadata clashes and hand-written conflicts are both reported without changes", async () => {
   const fixture = await createRebaseFixture("combined-refusal", {
     handConflict: true,
@@ -406,6 +435,7 @@ test(
     const conflictPaths = git(repo, ["diff", "--name-only", "--diff-filter=U"])
       .trim()
       .split("\n");
+    assert.ok(conflictPaths.includes("skills/metadata.json"));
     const conflictsBefore = new Map(
       await Promise.all(
         conflictPaths.map(
@@ -563,6 +593,7 @@ async function createRebaseFixture(
     lock?: boolean;
     handConflict?: boolean;
     divergentMetadata?: boolean;
+    mergeableMetadata?: boolean;
   } = {},
 ): Promise<RebaseFixture> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), `ags-${name}-`));
@@ -572,13 +603,13 @@ async function createRebaseFixture(
   git(repo, ["init", "-q"]);
   await fs.appendFile(path.join(repo, ".git/info/exclude"), "\nartifacts\n");
   configureRepo(repo);
-  const metadata = (version: string): string =>
+  const metadata = (version: string, lastUpdated = "2026-01-01"): string =>
     `${JSON.stringify(
       {
         categories: {
           common: {
             version,
-            last_updated: "2026-01-01",
+            last_updated: lastUpdated,
             token_metrics: { count: 1 },
           },
         },
@@ -603,7 +634,7 @@ async function createRebaseFixture(
   await fs.writeFile(path.join(repo, "generated.txt"), "onto-generated");
   await fs.writeFile(
     path.join(repo, "skills/metadata.json"),
-    metadata("2.0.0"),
+    metadata("2.0.0", options.mergeableMetadata ? "2026-02-01" : "2026-01-01"),
   );
   if (options.handConflict)
     await fs.writeFile(path.join(repo, "handwritten.md"), "onto-handwritten");
@@ -614,7 +645,10 @@ async function createRebaseFixture(
   await fs.writeFile(path.join(repo, "generated.txt"), "topic-generated");
   await fs.writeFile(
     path.join(repo, "skills/metadata.json"),
-    metadata(options.divergentMetadata ? "3.0.0" : "2.0.0"),
+    metadata(
+      options.divergentMetadata ? "3.0.0" : "2.0.0",
+      options.mergeableMetadata ? "2026-03-01" : "2026-01-01",
+    ),
   );
   if (options.handConflict)
     await fs.writeFile(path.join(repo, "handwritten.md"), "topic-handwritten");

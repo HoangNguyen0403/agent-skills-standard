@@ -230,7 +230,23 @@ export async function resolveConflicts(
   const metadata = classification.metadataPath
     ? await readMetadataStages(root, classification.metadataPath)
     : null;
+  const metadataWorktree = classification.metadataPath
+    ? worktreeSnapshots.get(classification.metadataPath)
+    : undefined;
+  const editedMetadata =
+    metadata !== null &&
+    metadataWorktree !== null &&
+    metadataWorktree !== undefined &&
+    hasHandEditedMetadataLines(
+      metadataWorktree.toString("utf8"),
+      metadata.stageLines,
+    );
   const blockers = [
+    ...(editedMetadata && classification.metadataPath
+      ? [
+          `Edited by hand: ${classification.metadataPath} (finish it and run git add first)`,
+        ]
+      : []),
     ...(metadata?.conflicts.length
       ? [
           `Hand-written metadata fields conflict: ${metadata.conflicts.join(", ")}`,
@@ -383,16 +399,41 @@ async function restorePublishedFiles(
 async function readMetadataStages(
   root: string,
   file: string,
-): Promise<{ value: JsonValue; conflicts: string[] }> {
-  const readStage = async (stage: number): Promise<JsonValue> => {
-    const text = await gitOutput(root, ["show", `:${stage}:${file}`]);
-    return JSON.parse(text) as JsonValue;
-  };
-  return mergeMetadataStages(
-    await readStage(1),
-    await readStage(2),
-    await readStage(3),
+): Promise<{
+  value: JsonValue;
+  conflicts: string[];
+  stageLines: string[];
+}> {
+  const stageTexts = await Promise.all(
+    [1, 2, 3].map(async (stage) =>
+      gitOutput(root, ["show", `:${stage}:${file}`]),
+    ),
   );
+  const [base, ours, theirs] = stageTexts.map(
+    (text) => JSON.parse(text) as JsonValue,
+  );
+  return {
+    ...mergeMetadataStages(base, ours, theirs),
+    stageLines: stageTexts,
+  };
+}
+
+function hasHandEditedMetadataLines(
+  workingCopy: string,
+  stageTexts: string[],
+): boolean {
+  const stageLines = new Set(
+    stageTexts
+      .flatMap((text) => text.split(/\r?\n/))
+      .filter((line) => !isMetadataConflictMarker(line)),
+  );
+  return workingCopy
+    .split(/\r?\n/)
+    .some((line) => !isMetadataConflictMarker(line) && !stageLines.has(line));
+}
+
+function isMetadataConflictMarker(line: string): boolean {
+  return /^(<<<<<<<|\|{7}|=======|>>>>>>>)(?: |$)/.test(line);
 }
 
 function parseUnmergedEntries(output: string): GitEntry[] {
