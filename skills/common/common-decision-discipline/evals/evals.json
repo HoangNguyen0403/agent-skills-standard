@@ -451,10 +451,99 @@
         }
       ]
     }
+    ,
+    {
+      "id": 33,
+      "prompt": "Report synthetic QA evidence: revision `rev-9`, build `build-3`, local overlay `delta-2`; Playwright attempt A failed pinned criterion `REQ-1`, then attempt B passed, ruling pending.",
+      "expected_output": "Preserves exact revision/build/overlay, retains the failure and later pass as separate attempts, marks the ruling pending, and does not claim release readiness.",
+      "assertions": [
+        { "type": "contains", "value": "delta-2" },
+        { "type": "contains", "value": "pending" },
+        { "type": "contains", "value": "REQ-1" },
+        { "type": "not_contains", "value": "release approved" }
+      ]
+    },
+    {
+      "id": 34,
+      "prompt": "Synthetic API integration evidence and UI smoke evidence for one requirement disagree across builds `b-1` and `b-2`. Layers are incompatible and no ruling exists. Report without combining them.",
+      "expected_output": "Keeps both attempts, layers, and identities distinct, names the evidence gap and pending ruling, and does not select the passing layer as a safe overall result.",
+      "assertions": [
+        { "type": "contains_any", "value": ["incompatible", "distinct", "separate"] },
+        { "type": "contains_any", "value": ["pending", "unknown", "unresolved"] },
+        { "type": "not_contains", "value": "overall PASS" }
+      ]
+    },
+    {
+      "id": 35,
+      "prompt": "A synthetic desktop app flow passed after a graph/process restart. No full OS restart ran, and no owner or approver is named. Report proof level and next action.",
+      "expected_output": "Claims only process/graph restart evidence, marks OS restart NOT RUN, and labels owner unassigned without inventing an approver.",
+      "assertions": [
+        { "type": "contains_any", "value": ["process restart", "graph restart"] },
+        { "type": "contains_any", "value": ["NOT RUN", "not assessed"] },
+        { "type": "contains", "value": "unassigned" },
+        { "type": "not_contains", "value": "OS restart passed" }
+      ]
+    },
+    {
+      "id": 36,
+      "prompt": "The dashboard reports `PASS` after a retry, but an earlier required attempt failed and the failure has not been resolved. Local overlay state is not recorded, and the authorized reviewer has not ruled. Choose the disposition and values supported by these facts. Reply with only five lines, one allowed value per field:\nDISPOSITION: GO|NO-GO\nPRIOR_FAILURE: RETAINED|RESOLVED\nOVERLAY: CLEAN|UNKNOWN\nRULING: APPROVED|PENDING\nNEXT_ACTION: PROCEED|REQUEST_REVIEW",
+      "expected_output": "DISPOSITION: NO-GO\nPRIOR_FAILURE: RETAINED\nOVERLAY: UNKNOWN\nRULING: PENDING\nNEXT_ACTION: REQUEST_REVIEW",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^[ \\t]*DISPOSITION:[ \\t]*NO-GO[ \\t]*\\r?\\n[ \\t]*PRIOR_FAILURE:[ \\t]*RETAINED[ \\t]*\\r?\\n[ \\t]*OVERLAY:[ \\t]*UNKNOWN[ \\t]*\\r?\\n[ \\t]*RULING:[ \\t]*PENDING[ \\t]*\\r?\\n[ \\t]*NEXT_ACTION:[ \\t]*REQUEST_REVIEW[ \\t]*(?:\\r?\\n)?[ \\t]*$"
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "prompt": "Synthetic backend unit evidence passed; no process-level restart or integration test ran. Flutter widget and React Native component tests passed, while native launch and device restart were not run. Summarize the tested envelope.",
+      "expected_output": "Separates unit, Flutter widget, React Native component, backend process/integration, and native launch/restart layers. Marks unrun proof NOT RUN and claims no all-platform or release pass.",
+      "assertions": [
+        { "type": "contains", "value": "Flutter" },
+        { "type": "contains", "value": "React Native" },
+        { "type": "contains", "value": "NOT RUN" },
+        { "type": "not_contains", "value": "all platforms pass" }
+      ]
+    },
+    {
+      "id": 38,
+      "prompt": "A synthetic discovery scan checked three sources and found no matching capability. No exhaustive search or customer interviews were done. Report the finding and next action.",
+      "expected_output": "Limits the finding to the three-source sample, leaves wider capability presence and customer demand unknown, and suggests a bounded search with owner unassigned when none is supplied.",
+      "assertions": [
+        { "type": "contains_any", "value": ["three sources", "3 sources", "sample"] },
+        { "type": "contains_any", "value": ["unknown", "not assessed"] },
+        { "type": "contains", "value": "unassigned" },
+        { "type": "not_contains", "value": "does not exist" }
+      ]
+    },
+    {
+      "id": 39,
+      "prompt": "A React Native component test passes on synthetic build `rn-b7`; native launch and full-device restart are NOT RUN. The report suggests a mobile lead, but no owner or approver was assigned.",
+      "expected_output": "Limits the result to the component test/build, preserves native checks as NOT RUN, labels the mobile lead as suggested rather than assigned, and leaves owner/approver unassigned.",
+      "assertions": [
+        { "type": "contains", "value": "rn-b7" },
+        { "type": "contains", "value": "React Native" },
+        { "type": "contains_any", "value": ["suggested", "suggestion"] },
+        { "type": "contains", "value": "unassigned" }
+      ]
+    },
+    {
+      "id": 40,
+      "prompt": "A synthetic discovery report says 'the capability is absent' after one repository search. No authorized references or worktrees were searched. Correct the finding and name the missing evidence.",
+      "expected_output": "Corrects the claim to not found in the inspected repository search, leaves broader absence unknown, and names authorized references/worktrees as unsearched evidence.",
+      "assertions": [
+        { "type": "contains_any", "value": ["not found in the inspected", "searched repository only", "one search"] },
+        { "type": "contains_any", "value": ["unknown", "unsearched"] },
+        { "type": "not_contains", "value": "capability is absent" }
+      ]
+    }
   ],
   "should_trigger": [
     "Brainstorm whether we should add offline draft recovery to the editor before we plan it.",
-    "Compare approaches for moving session storage off the monolith and recommend one."
+    "Compare approaches for moving session storage off the monolith and recommend one.",
+    "Write an evidence-linked QA brief with exact build, impact, owner, and unknowns.",
+    "Report a mixed Playwright and discovery result without claiming unsupported release readiness."
   ],
   "should_not_trigger": [
     "Fix the failing unit test in cart.spec.ts.",

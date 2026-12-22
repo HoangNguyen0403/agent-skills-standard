@@ -39,7 +39,7 @@ Goal: Prove every acceptance criterion has implementation and verification evide
 
 ## Runtime Contract
 - Use pre-release or handoff to prove requirement-to-evidence coverage.
-- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate. Use `references/reporting.md` only for the opt-in pilot presentation.
 - Required inputs: PRD/SRS with AC list plus implementation, test, and release artifacts to map against.
 - Return BLOCKED when no requirement or AC list exists to trace, when adopted-kit drift is blocking under Steps 2–4, or when a handoff-backed run lacks its trusted original invocation, expected run/attempt, provenance, or passed machine gate.
 ## Handoff Payload
@@ -51,7 +51,12 @@ Goal: Prove every acceptance criterion has implementation and verification evide
 
 ```md
 # Traceability Audit
-
+<!-- Optional pilot opening only when requested; otherwise omit and use this report unchanged. -->
+## Optional Traceability Pilot
+- Verdict / scope: mapping and verification dispositions; name unresolved ACs.
+- Assessed revision/build/delta: exact candidate identity or unknown; impact:
+- Decision / authority: [specific ruling and source | none]; next action / owner: [unassigned if unknown].
+- Evidence / unknowns: direct requirement, implementation, and test links; gaps.
 ## Summary
 
 ## Requirement Map
