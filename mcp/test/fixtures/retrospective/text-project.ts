@@ -26,6 +26,7 @@ type TextForm = {
   chosen?: number;
   typed?: string;
   cancelled?: boolean;
+  timedOut?: boolean;
 };
 
 export type TextProject = {
@@ -218,7 +219,18 @@ export async function createTextProject(
             toolCallId: callId,
             toolName: "ask",
             isError: form.cancelled ?? false,
-            details: {},
+            details:
+              form.timedOut === true
+                ? {
+                    answers: [
+                      {
+                        key: "choice",
+                        value: `option-${form.chosen ?? checked}`,
+                      },
+                    ],
+                    timedOut: true,
+                  }
+                : {},
             content: [
               {
                 type: "text",

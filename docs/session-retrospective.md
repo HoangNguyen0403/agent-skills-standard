@@ -152,9 +152,10 @@ question. Question text is stored in owner-only `ledger.json` and `report.html`;
 | Text exceeded a limit | Too long: the text was left out because of its size. | Nothing. The question is still counted. |
 | The record predates question text | Not recorded. | Preparing the session again adds the counts. Text stays out, because the session started before text was turned on. |
 
-A record also says "may have been sent automatically" when the chosen options match the preselected
-options and no answer was typed. For the older question layout it says "Preselected: not recorded".
-Truncated fields say "Shortened".
+A record shows "answered by the timer" when the host's timer sent the form, and says how many of the
+listed answers the timer sent. A typed value in such a form reads "Text in the field", not "Own answer".
+The line "may have been sent automatically" appears only when the host does not say who sent the answer;
+for an older layout it says "Preselected: not recorded". Truncated fields say "Shortened".
 
 Limits: 20 questions per form, 12 options per question, 2,000 characters per question or answer,
 300 characters per option, and 256 KiB of question text per record. Longer or unreadable text is

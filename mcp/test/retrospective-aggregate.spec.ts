@@ -6126,6 +6126,46 @@ describe("question form counting", () => {
     expect(tinyBudget.remainingBytes).toBeGreaterThan(0);
   });
 
+  it("reads who sent the answer without a row budget and keeps no answer", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m-timer-form",
+        timestamp: "2026-10-01T10:00:01.000Z",
+        calls: [askCall("timer-form", "ask", ASK_HTML)],
+      }),
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "timer-form",
+          toolName: "ask",
+          isError: false,
+          details: { answers: [{ value: "DETAIL-MARKER" }], timedOut: true },
+          content: [{ type: "text", text: "ANSWER-MARKER" }],
+        },
+      },
+    ];
+    const file = await writeJsonl(root, "rows-timer.jsonl", rows);
+    const source = { node: MAIN, format: "omp" as const, absolutePath: file };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      DEFAULT_LIMITS,
+      new AbortController().signal,
+    );
+    expect(result.questionRows).toBeUndefined();
+    expect(result.questionForms?.items[0]?.sentByTimer).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/ANSWER-MARKER|DETAIL-MARKER/);
+  });
+
   it("keeps the first arguments when a call ID is repeated", () => {
     const collector = createQuestionFormCollector({ remainingBytes: 10_000 });
     collector.recordCall("same", 100, { html: "first arguments" });

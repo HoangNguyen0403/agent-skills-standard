@@ -5567,6 +5567,48 @@ describe("questionForms in the ledger", () => {
     expect(JSON.stringify(rest)).toBe(JSON.stringify(baselineRest));
   });
 
+  it("stores and verifies who sent the answer, and still reads older records", () => {
+    const measured = {
+      ...measuredForms,
+      items: [
+        { ...measuredForms.items[0], sentByTimer: true as const },
+        measuredForms.items[1],
+        measuredForms.items[2],
+      ],
+    };
+    const input = {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ questionForms: measured }),
+    };
+    const ledger = buildLedger(input);
+    expect(ledger.questionForms?.items[0]?.sentByTimer).toBe(true);
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        questionForms: ledger.questionForms,
+        treeCoverage: ledger.treeCoverage,
+        activity: ledger.activity,
+        failureRuns: ledger.failureRuns,
+        time: ledger.time,
+        decisions: ledger.decisions,
+      }).success,
+    ).toBe(true);
+
+    const olderInput = inputWith();
+    const older = buildLedger(olderInput);
+    expect(older.questionForms?.items[0]).not.toHaveProperty("sentByTimer");
+    expect(verifyLedger(older, olderInput).ok).toBe(true);
+
+    const changed = structuredClone(ledger);
+    if (changed.questionForms !== undefined) {
+      changed.questionForms.items[0].sentByTimer = false;
+    }
+    expect(verifyLedger(changed, input)).toEqual({
+      ok: false,
+      problems: ["NUMBER_MISMATCH"],
+    });
+  });
+
   it("does not copy unknown in-memory form fields into the stored record", () => {
     const forms = {
       ...measuredForms,

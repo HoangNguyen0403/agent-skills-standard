@@ -32,7 +32,7 @@ Outcomes recorded through this server's record_outcome tool are stored in the pr
 Reports include decisions that agents recorded through this server's record_decision tool, with a short agent-written label. Secrets are removed from labels on a best-effort basis.
 Permission-request records include the requested command or title and its verdict. Command and label secret redaction is best-effort; unusual secrets can remain. Permission command text appears only in the ledger and HTML report, not in the summary or tool response.
 Reports also read commit and file counts from git in each session's working folder, which is outside the listed source roots. Commit messages, file names and file contents are not stored.
-Reports count the question forms agents show you through the host's question tool: how many you answered or cancelled, and how long each stayed open.
+Reports count the question forms agents show you through the host's question tool: how many you answered or cancelled, how long each stayed open, and whether the host's timer sent the answer.
 Question text is off. You can turn it on for one project with: ags retrospective text-on
 When it is on, the record and its HTML page get a copy of each question, its options, which option was preselected or recommended, its short field name, and your answer. The cross-session page shows the questions that came back in two or more sessions. Chat messages and the explanations around a question are not copied.
 While it counts, AGS loads whole lines of the session file and whole stored records into memory, also when question text is off. When it is off, no question or answer is taken out of them.

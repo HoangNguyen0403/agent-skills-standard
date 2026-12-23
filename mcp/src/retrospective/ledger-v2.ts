@@ -426,10 +426,19 @@ const storedQuestionFormItemSchema = z
     node: count,
     status: z.enum(["answered", "cancelled", "unreadable"]),
     openSeconds: count.nullable(),
+    // The host's timer state is stored only on a form that was answered.
+    sentByTimer: z.boolean().optional(),
     text: z.enum(FORM_TEXTS).optional(),
     questions: z.array(storedFormQuestionSchema).max(20).optional(),
   })
   .superRefine((item, context) => {
+    if (item.sentByTimer !== undefined && item.status !== "answered") {
+      context.addIssue({
+        code: "custom",
+        message: "sentByTimer is stored only on an answered form",
+        path: ["sentByTimer"],
+      });
+    }
     if ((item.text === "included") !== (item.questions !== undefined)) {
       context.addIssue({
         code: "custom",

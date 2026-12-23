@@ -125,6 +125,17 @@ describe("question-form storage fallbacks", () => {
     expect(accepts({ ...itemFields, questions: [question] })).toBe(false);
   });
 
+  it("keeps whether the timer sent an answered form when text is dropped", () => {
+    const timed = {
+      ...partWithText,
+      items: [{ ...listedForm, sentByTimer: true }, partWithText.items[1]],
+    };
+    const limited = dropQuestionFormText(timed);
+
+    expect(limited.items[0]?.sentByTimer).toBe(true);
+    expect(limited.items[1]).not.toHaveProperty("sentByTimer");
+  });
+
   it("drops the listed forms while preserving true counts and project identity", () => {
     const countsOnly = dropListedQuestionForms(partWithText);
 
@@ -137,5 +148,60 @@ describe("question-form storage fallbacks", () => {
       project: partWithText.project,
     });
     expect(partWithText.items).toHaveLength(2);
+  });
+});
+
+describe("who sent the answer in a stored record", () => {
+  const fields = {
+    treeCoverage: {
+      state: "complete",
+      agentsCreated: 1,
+      agentsRead: 1,
+      unlinked: 0,
+      task: { created: 1, read: 1 },
+      hostAgents: {
+        created: 0,
+        read: 0,
+        source: "call-count",
+        truncated: false,
+      },
+    },
+    activity: null,
+    failureRuns: null,
+    time: null,
+    decisions: null,
+  };
+  const item = {
+    at: null,
+    node: 0,
+    status: "answered",
+    openSeconds: null,
+  };
+  const accepts = (stored: Record<string, unknown>): boolean =>
+    storedLedgerV2FieldsSchema.safeParse({
+      ...fields,
+      questionForms: {
+        state: "measured",
+        sessionsNotMeasured: 0,
+        counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+        items: [stored],
+        itemsOmitted: 0,
+      },
+    }).success;
+
+  it("accepts an answered form with and without the field", () => {
+    expect(accepts(item)).toBe(true);
+    expect(accepts({ ...item, sentByTimer: true })).toBe(true);
+    expect(accepts({ ...item, sentByTimer: false })).toBe(true);
+  });
+
+  it("refuses the field on a cancelled or unreadable form", () => {
+    expect(accepts({ ...item, status: "cancelled", sentByTimer: true })).toBe(
+      false,
+    );
+    expect(
+      accepts({ ...item, status: "unreadable", sentByTimer: false }),
+    ).toBe(false);
+    expect(accepts({ ...item, status: "cancelled" })).toBe(true);
   });
 });

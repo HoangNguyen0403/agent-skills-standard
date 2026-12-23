@@ -1031,6 +1031,32 @@ describe("question text in a complete retrospective run", () => {
     await expectNoRunLeak(fixture, result, marker);
   });
 
+  it("keeps whether the timer sent an answer when text is off, and no text", async () => {
+    const fixture = await project();
+    const off = await fixture.cli(["text-off", "--project", fixture.clone]);
+    expect(off.code).toBe(0);
+    const marker = "timer-sent-marker";
+    const session = await fixture.writeSession({
+      startedMs: Date.now() + 60_000,
+      forms: [
+        {
+          question: `${marker}-question`,
+          options: [`${marker}-option`],
+          typed: `${marker}-answer`,
+          timedOut: true,
+        },
+      ],
+    });
+    const result = await fixture.prepare(session);
+    if (result.state !== "prepared")
+      throw new Error(`Expected prepared, got ${result.state}`);
+    const forms = await fixture.questionForms(result);
+    expectReason(forms, 0, "text-off");
+    expect(forms.items[0]?.sentByTimer).toBe(true);
+    expectNoQuestionText(forms, marker);
+    await expectNoRunLeak(fixture, result, marker);
+  });
+
   it("keeps text off when reports are on but the project has no text choice", async () => {
     const fixture = await project(false);
     const session = await fixture.writeSession({

@@ -1268,9 +1268,20 @@ function questionFormSessionLabel(node: number): string {
   return node === 0 ? "main" : `worker-${node}`;
 }
 
+/** One label for the table and the form heading; the timer is not a person. */
+function questionFormStatusText(item: {
+  status: QuestionFormStatus;
+  sentByTimer?: boolean;
+}): string {
+  return item.sentByTimer === true
+    ? "answered by the timer"
+    : QUESTION_FORM_STATUS_LABELS[item.status];
+}
+
 function renderQuestionAnswer(
   question: NonNullable<QuestionFormItem["questions"]>[number],
   status: QuestionFormStatus,
+  sentByTimer: boolean | undefined,
 ): string {
   const options = question.options
     .map((option) => {
@@ -1302,14 +1313,15 @@ function renderQuestionAnswer(
     notes.push('<p class="hint">Preselected: not recorded.</p>');
   }
   if (typed) {
+    const label = sentByTimer === true ? "Text in the field:" : "Own answer:";
     notes.push(
-      `<p>Own answer: <span class="q-text">${escapeHtml(
+      `<p>${label} <span class="q-text">${escapeHtml(
         question.typed ?? "",
       )}</span></p>`,
     );
   } else if (status === "answered" && chosenCount === 0) {
     notes.push('<p class="hint">No answer.</p>');
-  } else if (automatic) {
+  } else if (automatic && sentByTimer === undefined) {
     notes.push(
       '<p class="hint">This answer was preselected, so it may have been sent automatically.</p>',
     );
@@ -1333,13 +1345,19 @@ function renderQuestionFormDetail(
       : `open ${formatOpenSeconds(item.openSeconds)}`;
   const details =
     item.questions
-      ?.map((question) => renderQuestionAnswer(question, item.status))
+      ?.map((question) =>
+        renderQuestionAnswer(question, item.status, item.sentByTimer),
+      )
       .join("") ?? "";
+  const timer =
+    item.sentByTimer === true
+      ? "<p>This form was not finished in time, so the host's timer sent it with these values.</p>"
+      : "";
   return `<section class="qa"><h5>Form ${index + 1} · ${escapeHtml(
     questionFormSessionLabel(item.node),
-  )} · ${escapeHtml(QUESTION_FORM_STATUS_LABELS[item.status])} · ${escapeHtml(
+  )} · ${escapeHtml(questionFormStatusText(item))} · ${escapeHtml(
     openTime,
-  )} · ${escapeHtml(item.at ?? "time not measured")}</h5>${details}</section>`;
+  )} · ${escapeHtml(item.at ?? "time not measured")}</h5>${timer}${details}</section>`;
 }
 
 function renderQuestionForms(ledger: Ledger): RenderedSection {
@@ -1383,7 +1401,7 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
       return `<tr><td>${index + 1}</td><td>${escapeHtml(
         item.at ?? "not measured",
       )}</td><td>${escapeHtml(questionFormSessionLabel(item.node))}</td><td>${escapeHtml(
-        QUESTION_FORM_STATUS_LABELS[item.status],
+        questionFormStatusText(item),
       )}</td><td>${escapeHtml(formatOpenSeconds(item.openSeconds))}</td>${textCell}</tr>`;
     })
     .join("");
@@ -1425,8 +1443,17 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
   const summary = `${formatQuestionFormsTotal(part.counts)}${
     incomplete.length > 0 ? " (may be incomplete)" : ""
   }`;
+  const timerSent = part.items.filter(
+    (item) => item.sentByTimer === true,
+  ).length;
+  const timerSentence =
+    timerSent === 0
+      ? ""
+      : `<p>The host's timer sent ${
+          part.itemsOmitted > 0 ? "at least " : ""
+        }${timerSent} of the answers.</p>`;
   const body = `<p>${escapeHtml(formatQuestionFormsLine(part.counts))}.</p>
-<p>Answered means at least one result and none with an error. Cancelled means every result had an error. Not readable means no result, or results that disagree.</p>
+${timerSentence}<p>Answered means at least one result and none with an error. Cancelled means every result had an error. Not readable means no result, or results that disagree.</p>
 ${omitted}${incomplete}${questionText}${table}${reasonSentences}
 <p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>
 <p>${escapeHtml(included.length > 0 ? "The text above is copied from the session file. Known secrets are removed on a best-effort basis; unusual secrets can remain." : "This record keeps no question or answer text.")}</p>`;

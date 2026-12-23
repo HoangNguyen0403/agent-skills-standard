@@ -4397,6 +4397,252 @@ describe("question forms section", () => {
     expect(questionsSection(notRecorded)).toContain("Question forms leave out");
     expect(questionsSection(notRecorded)).not.toContain("0 answered");
   });
+
+  function formWith(
+    sentByTimer: boolean | undefined,
+    question = "Made-up question",
+    typed: string | null = null,
+  ) {
+    return {
+      at: "2026-10-01T10:00:00.000Z",
+      status: "answered" as const,
+      openSeconds: 5,
+      node: 0,
+      text: "included" as const,
+      ...(sentByTimer === undefined ? {} : { sentByTimer }),
+      questions: [
+        {
+          key: "choice",
+          question,
+          options: [
+            {
+              label: "Yes",
+              preselected: true,
+              recommended: false,
+              chosen: true,
+            },
+          ],
+          typed,
+          shortened: false,
+        },
+      ],
+    };
+  }
+
+  function timerSection(sentByTimer: boolean | undefined): string {
+    return questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+            items: [formWith(sentByTimer)],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+  }
+
+  it("marks the timer in the table and in the form heading, and above the questions", () => {
+    const section = timerSection(true);
+    expect(section).toContain("<td>answered by the timer</td>");
+    expect(section).toContain(
+      "Form 1 · main · answered by the timer · open 5 s · 2026-10-01T10:00:00.000Z",
+    );
+    const timerLine =
+      "This form was not finished in time, so the host's timer sent it with these values.";
+    expect(section).toContain(timerLine);
+    const formStart = section.indexOf('<section class="qa">');
+    const timerAt = section.indexOf(timerLine);
+    const questionAt = section.indexOf("<strong>Made-up question</strong>");
+    expect(formStart).toBeLessThan(timerAt);
+    expect(timerAt).toBeLessThan(questionAt);
+    expect(section).not.toContain(
+      "This answer was preselected, so it may have been sent automatically.",
+    );
+  });
+
+  it("shows a person's answer as answered, without the automatic hint", () => {
+    const section = timerSection(false);
+    expect(section).toContain("<td>answered</td>");
+    expect(section).toContain("Form 1 · main · answered · open 5 s");
+    expect(section).not.toContain("answered by the timer");
+    expect(section).not.toContain("was not finished in time");
+    expect(section).not.toContain(
+      "This answer was preselected, so it may have been sent automatically.",
+    );
+  });
+
+  it("keeps the automatic hint only when the host does not say", () => {
+    const section = timerSection(undefined);
+    expect(section).toContain("<td>answered</td>");
+    expect(section).toContain(
+      '<p class="hint">This answer was preselected, so it may have been sent automatically.</p>',
+    );
+    expect(section).not.toContain("was not finished in time");
+  });
+
+  it("never marks a form with no answers as sent by the timer", () => {
+    const section = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 2, answered: 2, cancelled: 0, unreadable: 0 },
+            items: [
+              {
+                at: "2026-10-01T10:00:00.000Z",
+                status: "answered",
+                openSeconds: 1,
+                node: 0,
+                text: "included",
+                questions: [
+                  {
+                    key: "choice",
+                    question: "Made-up question",
+                    options: [],
+                    typed: null,
+                    shortened: false,
+                  },
+                ],
+              },
+              {
+                at: "2026-10-01T10:01:00.000Z",
+                status: "answered",
+                openSeconds: 1,
+                node: 1,
+                text: "text-off",
+              },
+            ],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(section).toContain('<section class="qa">');
+    expect(section).toContain("<td>answered</td>");
+    expect(section).not.toContain("answered by the timer");
+    expect(section).not.toContain("was not finished in time");
+    expect(section).not.toContain("The host's timer sent");
+  });
+
+  it("calls a typed value an own answer only when a person sent it", () => {
+    const timerPart = {
+      state: "measured" as const,
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: [formWith(true, "Made-up question", "main")],
+      itemsOmitted: 0,
+    };
+    const timerSection = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: timerPart,
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(timerSection).toContain(
+      'Text in the field: <span class="q-text">main</span>',
+    );
+    expect(timerSection).not.toContain("Own answer:");
+
+    const personSection = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            ...timerPart,
+            items: [formWith(false, "Made-up question", "main")],
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(personSection).toContain(
+      'Own answer: <span class="q-text">main</span>',
+    );
+    expect(personSection).not.toContain("Text in the field:");
+  });
+
+  it("marks the timer in the table without question text", () => {
+    const section = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+            items: [
+              {
+                at: "2026-10-01T10:00:00.000Z",
+                status: "answered",
+                openSeconds: 5,
+                node: 0,
+                text: "text-off",
+                sentByTimer: true,
+              },
+            ],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(section).toContain("<td>answered by the timer</td>");
+    expect(section).not.toContain("was not finished in time");
+    expect(section).not.toContain("This answer was preselected");
+  });
+
+  it("counts the timer answers after the count sentence, with a lower bound when forms are not listed", () => {
+    const timed = formWith(true);
+    const person = formWith(false);
+    const listed = timerSection(true);
+    expect(listed).toContain("The host's timer sent 1 of the answers.");
+    expect(listed.indexOf("1 question form: 1 answered")).toBeLessThan(
+      listed.indexOf("The host's timer sent 1 of the answers."),
+    );
+
+    const two = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 3, answered: 3, cancelled: 0, unreadable: 0 },
+            items: [timed, { ...timed, node: 1 }, person],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(two).toContain("The host's timer sent 2 of the answers.");
+
+    const omitted = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 3, answered: 3, cancelled: 0, unreadable: 0 },
+            items: [timed, { ...timed, node: 1 }, person],
+            itemsOmitted: 7,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(omitted).toContain(
+      "The host's timer sent at least 2 of the answers.",
+    );
+
+    expect(timerSection(false)).not.toContain("The host's timer sent");
+  });
 });
 
 describe("open time rendering", () => {

@@ -53,7 +53,7 @@ The reader accepts only documented structural fields. New retrospective fields a
 | User-row attribution and steering | structured user-role rows | distinguish row categories | bounded attribution bucket and boolean; user-role rows are not inferred human turns |
 | Row ordering and timestamps | structured rows | failure streaks, durations, permission latency, and setting aside rows copied from an earlier session | timestamps and derived counts; missing timestamps are not zero |
 | Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
-| Question forms | the host's question tool (`ask`) calls and their results, from the session file: tool name, call ID, error flag and row time (the message time when the row has none); with question text on, arguments and the first result are also read and kept in memory for the run | count forms and, only for eligible sessions in a project with question text on, show cleaned question text in the report | status, call time, open time and session number always; raw arguments and first result stay in memory only; cleaned question, options, preselected/recommended marks, chosen options, own answer and short field name are saved only with text on |
+| Question forms | the host's question tool (`ask`) calls and their results, from the session file: tool name, call ID, error flag and row time (the message time when the row has none); with question text on, the arguments and the content of the first result are also read and kept in memory for the run; the first result's `details` are always looked at for the timer mark | count forms, say whether the host's timer sent each answer, and only for eligible sessions in a project with question text on, show cleaned question text in the report | status, call time, open time, session number and whether the host's timer sent the answer always; raw arguments and the content of the first result stay in memory only; no timer mark when the result lists no answer; cleaned question, options, preselected/recommended marks, chosen options, own answer and short field name are saved only with text on |
 | Structured host answers | each question-tool result's `details.answers` field | resolve the option labels or own answer for a question | bounded, cleaned answer values only when question text is on |
 | Project identity | the Git folder used by the session: real path, device number, file number and creation time | distinguish one clone and its registered worktrees from another | a hash of those identity values plus the clone folder name |
 | AGS start folder | the folder where AGS started: device number and file number | refuse text when a session folder is not the same folder | compared with the session folder; not stored |
@@ -250,8 +250,10 @@ When a person turns it on for a project, the one-record page can show the questi
 option was preselected or recommended, which options were chosen, an answer in the person's own words, and
 the short field name. Question text is stored only in `ledger.json` and `report.html`, both owner-only. It
 is never stored in `summary.md`, returned by a tool, or written to a log. Per form, the record also keeps
-status, call time, open time and session number; `sessionsNotMeasured` counts sessions whose host could not
-be measured. Counts can be incomplete when reading stopped early or skipped lines.
+status, call time, open time, session number, and whether the host's timer sent the answer; the last one is
+one boolean read from the first result's `details`, so it is kept also when question text is off. The timer
+mark holds no text and is never taken from the result's text. `sessionsNotMeasured` counts sessions whose
+host could not be measured. Counts can be incomplete when reading stopped early or skipped lines.
 
 The cross-session page shows only counts in this version. The consent text also covers showing questions
 that came back in two or more sessions; that part does not exist yet.

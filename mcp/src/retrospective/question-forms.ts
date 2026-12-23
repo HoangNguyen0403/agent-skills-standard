@@ -2,9 +2,10 @@
  * Question-form events for one retrospective record.
  *
  * A *form* is one call to the host question tool. Counting needs only the tool
- * name, the call ID, the error flag and the row time. Arguments and the first
- * result are kept only with a row budget; addQuestionText is the only function
- * that turns them into text.
+ * name, the call ID, the error flag and the row time. The first result also
+ * gives the timer state, kept as one boolean. Arguments and the first result
+ * are kept only with a row budget; addQuestionText is the only function that
+ * turns them into text.
  */
 
 import { readQuestionForm } from "./question-text";
@@ -45,6 +46,8 @@ export type SessionQuestionForm = {
   status: QuestionFormStatus;
   /** Time between the call and its first result; null when unknown. */
   openSeconds: number | null;
+  /** True when the host's timer sent a first result that holds answers; absent otherwise. */
+  sentByTimer?: boolean;
 };
 
 /** One listed form of a rolled-up tree; `node` is the session's index (0 = main). */
@@ -87,6 +90,8 @@ type PendingForm = {
   args?: Record<string, unknown>;
   argsSeen: boolean;
   result?: { content: unknown; details: { answers?: unknown } };
+  /** Whoever the first result says sent it; kept as a boolean only. */
+  sentByTimer?: boolean;
   /** Retained question-data bytes charged to the shared budget. */
   bytes: number;
   /** True once this form exceeds the remaining shared budget. */
@@ -275,7 +280,19 @@ export function createQuestionFormCollector(
   ): void => {
     const form = getForm(callId, null);
     const firstResult = form.results === 0;
-    if (firstResult) form.firstResultMs = recordableMs(atMs);
+    if (firstResult) {
+      form.firstResultMs = recordableMs(atMs);
+      const values = objectValue(result);
+      const details = values === null ? null : objectValue(values.details);
+      if (details !== null) {
+        const answers = details.answers;
+        // A result with no answer says nothing about who sent it: the timer
+        // can fire before a form is shown or while a field is still empty.
+        if (Array.isArray(answers) && answers.length > 0) {
+          form.sentByTimer = details.timedOut === true;
+        }
+      }
+    }
     form.results += 1;
     if (isError) form.errors += 1;
     if (!budget || !firstResult) return;
@@ -305,11 +322,18 @@ export function createQuestionFormCollector(
     return {
       forms: {
         counts,
-        items: listed.map((form) => ({
-          at: form.callMs === null ? null : new Date(form.callMs).toISOString(),
-          status: statusOf(form),
-          openSeconds: openSecondsOf(form),
-        })),
+        items: listed.map((form) => {
+          const status = statusOf(form);
+          return {
+            at:
+              form.callMs === null ? null : new Date(form.callMs).toISOString(),
+            status,
+            openSeconds: openSecondsOf(form),
+            ...(status === "answered" && form.sentByTimer !== undefined
+              ? { sentByTimer: form.sentByTimer }
+              : {}),
+          };
+        }),
       },
       rows: budget
         ? listed.map((form) =>
@@ -365,6 +389,9 @@ export function mergeQuestionForms(
         at: form.at,
         status: form.status,
         openSeconds: form.openSeconds,
+        ...(form.sentByTimer === undefined
+          ? {}
+          : { sentByTimer: form.sentByTimer }),
         node,
       });
     }

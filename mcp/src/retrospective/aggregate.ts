@@ -1177,7 +1177,9 @@ export async function aggregateSession(
 
     /**
      * Counting uses only the tool name, call ID, error flag, and time.
-     * Arguments and results are retained only with a row budget; row time takes precedence over message time.
+     * The first result also gives the timer state, kept as one boolean. Arguments
+     * and results are retained only with a row budget; row time takes precedence
+     * over message time.
      */
     const recordQuestionFormCall = (
       rawToolName: unknown,
@@ -1500,9 +1502,7 @@ export async function aggregateSession(
             msg.isError === true,
             row.timestamp,
             msg.timestamp,
-            source.questionRows
-              ? { content: msg.content, details: msg.details }
-              : undefined,
+            { content: msg.content, details: msg.details },
           );
           const resultMillis = toEpochMillis(msg.timestamp ?? row.timestamp);
           finishDecisionCall(

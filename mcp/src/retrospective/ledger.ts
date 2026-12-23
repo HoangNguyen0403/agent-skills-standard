@@ -3282,6 +3282,9 @@ export function buildLedger(input: LedgerInput): Ledger {
       node: item.node,
       status: item.status,
       openSeconds: item.openSeconds,
+      ...(item.sentByTimer === undefined
+        ? {}
+        : { sentByTimer: item.sentByTimer }),
       ...(item.text === undefined ? {} : { text: item.text }),
       ...(item.questions === undefined
         ? {}

@@ -9,6 +9,8 @@ import { redactCommand } from "../src/retrospective/permission-requests";
 import {
   addQuestionText,
   createQuestionFormCollector,
+  mergeQuestionForms,
+  type SessionQuestionForms,
 } from "../src/retrospective/question-forms";
 
 type Result = NonNullable<RawQuestionForm["result"]>;
@@ -2089,6 +2091,151 @@ describe("correction regressions", () => {
       );
     },
   );
+});
+
+describe("who sent the answer", () => {
+  const answerDetails = { answers: [{ key: "q", value: "yes" }] };
+  const timerDetails = {
+    answers: [{ key: "q", value: "yes" }],
+    timedOut: true,
+  };
+
+  it.each([
+    ["a person answered", false, answerDetails, false] as const,
+    [
+      "the host says it did not time out",
+      false,
+      { answers: [{ key: "q", value: "yes" }], timedOut: false },
+      false,
+    ] as const,
+    [
+      "the timer fired while a required field was still empty",
+      false,
+      { answers: [], timedOut: true },
+      undefined,
+    ] as const,
+    [
+      "the host refused the form before showing it",
+      false,
+      { answers: [] },
+      undefined,
+    ] as const,
+    ["the timer sent it", false, timerDetails, true] as const,
+    ["a person cancelled", true, {}, undefined] as const,
+    ["the older list layout", false, {}, undefined] as const,
+    ["a result without details", false, null, undefined] as const,
+  ])("%s, with and without a row budget", (_, isError, details, expected) => {
+    for (const budget of [undefined, { remainingBytes: 10_000 }]) {
+      const collector = createQuestionFormCollector(budget);
+      collector.recordCall("form", 1_000);
+      collector.recordResult("form", isError, 2_000, {
+        content: [{ type: "text", text: "User answers: {}" }],
+        details,
+      });
+      const item = collector.finish().forms.items[0];
+      expect(item?.status).toBe(isError ? "cancelled" : "answered");
+      if (expected === undefined) {
+        expect(item).not.toHaveProperty("sentByTimer");
+      } else {
+        expect(item?.sentByTimer).toBe(expected);
+      }
+    }
+  });
+
+  it("lets the first result decide", () => {
+    const answeredFirst = createQuestionFormCollector();
+    answeredFirst.recordCall("form", 1);
+    answeredFirst.recordResult("form", false, 2, {
+      content: "",
+      details: answerDetails,
+    });
+    answeredFirst.recordResult("form", false, 3, {
+      content: "",
+      details: timerDetails,
+    });
+    expect(answeredFirst.finish().forms.items[0]?.sentByTimer).toBe(false);
+
+    const timerFirst = createQuestionFormCollector();
+    timerFirst.recordCall("form", 1);
+    timerFirst.recordResult("form", false, 2, {
+      content: "",
+      details: timerDetails,
+    });
+    timerFirst.recordResult("form", false, 3, {
+      content: "",
+      details: answerDetails,
+    });
+    expect(timerFirst.finish().forms.items[0]?.sentByTimer).toBe(true);
+  });
+
+  it("never marks a cancelled or unreadable form", () => {
+    const cancelled = createQuestionFormCollector();
+    cancelled.recordCall("cancelled", 1);
+    cancelled.recordResult("cancelled", true, 2, {
+      content: "",
+      details: timerDetails,
+    });
+    const cancelledItem = cancelled.finish().forms.items[0];
+    expect(cancelledItem?.status).toBe("cancelled");
+    expect(cancelledItem).not.toHaveProperty("sentByTimer");
+
+    const unreadable = createQuestionFormCollector();
+    unreadable.recordCall("unreadable", 1);
+    unreadable.recordResult("unreadable", false, 2, {
+      content: "",
+      details: timerDetails,
+    });
+    unreadable.recordResult("unreadable", true, 3, {
+      content: "",
+      details: {},
+    });
+    const unreadableItem = unreadable.finish().forms.items[0];
+    expect(unreadableItem?.status).toBe("unreadable");
+    expect(unreadableItem).not.toHaveProperty("sentByTimer");
+
+    const noResult = createQuestionFormCollector();
+    noResult.recordCall("unfinished", 1);
+    const noResultItem = noResult.finish().forms.items[0];
+    expect(noResultItem?.status).toBe("unreadable");
+    expect(noResultItem).not.toHaveProperty("sentByTimer");
+  });
+
+  it("keeps only the boolean without a row budget", () => {
+    const collector = createQuestionFormCollector();
+    collector.recordCall("form", 1, { html: "QUESTION-MARKER" });
+    collector.recordResult("form", false, 2, {
+      content: "ANSWER-MARKER",
+      details: { answers: [{ value: "DETAIL-MARKER" }], timedOut: true },
+    });
+    const collected = collector.finish();
+    expect(collected.rows).toBeNull();
+    expect(collected.forms.items[0]?.sentByTimer).toBe(true);
+    expect(JSON.stringify(collected)).not.toMatch(
+      /QUESTION-MARKER|ANSWER-MARKER|DETAIL-MARKER/,
+    );
+  });
+
+  it("carries the state through the roll-up", () => {
+    const measured: SessionQuestionForms = {
+      counts: { total: 2, answered: 2, cancelled: 0, unreadable: 0 },
+      items: [
+        {
+          at: "2026-10-01T10:00:00.000Z",
+          status: "answered",
+          openSeconds: 1,
+          sentByTimer: true,
+        },
+        {
+          at: "2026-10-01T10:01:00.000Z",
+          status: "answered",
+          openSeconds: 1,
+        },
+      ],
+    };
+    const merged = mergeQuestionForms([measured]);
+    expect(merged.items[0]?.sentByTimer).toBe(true);
+    expect(merged.items[1]).not.toHaveProperty("sentByTimer");
+  });
 });
 
 describe("redactCommand keeps its old results", () => {
