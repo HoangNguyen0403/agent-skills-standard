@@ -41,7 +41,10 @@ export async function prepareV2(
   request: { root: string; main: NodeKey; checkpointId: string },
   content: V2Content,
   signal: AbortSignal,
-  options?: { labels?: { title?: string; project?: string } },
+  options?: {
+    labels?: { title?: string; project?: string };
+    guard?: () => Promise<void>;
+  },
 ): Promise<{ receipt: ArtifactReceipt; joined: boolean }> {
   signal.throwIfAborted();
   const key = [
@@ -114,6 +117,7 @@ export async function prepareV2(
         layout: "v2",
         schemaVersion: 2,
         ...(options?.labels === undefined ? {} : { labels: options.labels }),
+        ...(options?.guard === undefined ? {} : { guard: options.guard }),
       });
       published = true;
       return artifactReceiptSchema.parse({

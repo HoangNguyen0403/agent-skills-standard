@@ -14,11 +14,10 @@ import {
 } from "./platform-private";
 
 /**
- * Version 6 adds local agent-declared outcome records written by the
- * `record_outcome` tool. Older records still parse, then fail closed with
- * reason "version".
+ * Version 7 adds local prompt-signal counting to the accepted version-6 text.
+ * Version 6 remains readable but does not authorize prompt counting.
  */
-export const CONSENT_TEXT_VERSION = "6";
+export const CONSENT_TEXT_VERSION = "7";
 
 export const CONSENT_TEXT = `Retrospective collection runs entirely on your local machine.
 Zero model calls and zero network requests are made.
@@ -30,6 +29,7 @@ Outcomes recorded through this server's record_outcome tool are stored in the pr
 Reports include decisions that agents recorded through this server's record_decision tool, with a short agent-written label. Secrets are removed from labels on a best-effort basis.
 Permission-request records include the requested command or title and its verdict. Command and label secret redaction is best-effort; unusual secrets can remain. Permission command text appears only in the ledger and HTML report, not in the summary or tool response.
 Reports also read commit and file counts from git in each session's working folder, which is outside the listed source roots. Commit messages, file names and file contents are not stored.
+Messages that arrive in the main session are read on this machine to find the prompts you typed, and to count go-ahead prompts, corrections and finish-check results. From this, only the counts and the last finish-check result are stored, no message text.
 You can revoke this consent and remove the record at any time by running:
   ags retrospective disable`;
 
@@ -135,7 +135,10 @@ function parseConsentText(raw: string): ConsentRead {
     return { state: "disabled", reason: "invalid" };
   }
   const record = parsedResult.data;
-  if (record.consentTextVersion !== CONSENT_TEXT_VERSION) {
+  if (
+    record.consentTextVersion !== "6" &&
+    record.consentTextVersion !== CONSENT_TEXT_VERSION
+  ) {
     return { state: "disabled", reason: "version" };
   }
   return { state: "enabled", record };

@@ -300,6 +300,8 @@ export type PublishOptions = {
   publishedAt?: string;
   layout?: GenerationLayout;
   schemaVersion?: number;
+  /** Runs under the store lock, directly before anything is written. If it throws, nothing is published. */
+  guard?: () => Promise<void>;
 };
 
 export type PublishResult = {
@@ -1638,6 +1640,7 @@ export async function publishRun(
     if (measured.bytes + publicationReserve > STORE_LIMITS.bytes)
       throw new StoreError("STORE_BYTE_LIMIT");
     let published = false;
+    await options.guard?.();
     await createPrivateDirectory(stageDir);
     try {
       for (const artifact of prepared)
