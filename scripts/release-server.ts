@@ -4,10 +4,10 @@ import inquirer from 'inquirer';
 import path from 'path';
 import pc from 'picocolors';
 import {
-  getGitLogs,
-  getSmartChangelog,
-  updateChangelog,
-} from './release-utils';
+  loadReleaseChangeNotes,
+  writeReleaseChangeNotes,
+} from './release/changes';
+import { getGitLogs, getSmartChangelog } from './release-utils';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(ROOT_DIR, 'server');
@@ -18,6 +18,7 @@ const isDryRun = process.argv.includes('--dry-run');
 const noEdit = process.argv.includes('--no-edit');
 
 async function main() {
+  const changeNotes = await loadReleaseChangeNotes(ROOT_DIR, 'server');
   console.log(pc.bold(pc.blue('\n🚀 Agent Skills Server - Release Manager\n')));
 
   if (isDryRun) {
@@ -86,17 +87,19 @@ async function main() {
     ]);
 
     if (shouldUpdateChangelog) {
-      let defaultNotes = '### Added\n- ';
-      try {
-        const prevTag = `${tagPrefix}${currentVersion}`;
-        const logs = getGitLogs(prevTag, 'server/');
-        if (logs) {
-          defaultNotes = getSmartChangelog(logs);
-        } else {
-          defaultNotes = '### Initial Server Release';
+      let defaultNotes = changeNotes.notes || '### Added\n- ';
+      if (!changeNotes.notes) {
+        try {
+          const prevTag = `${tagPrefix}${currentVersion}`;
+          const logs = getGitLogs(prevTag, 'server/');
+          if (logs) {
+            defaultNotes = getSmartChangelog(logs);
+          } else {
+            defaultNotes = '### Initial Server Release';
+          }
+        } catch {
+          defaultNotes = '### Server Update';
         }
-      } catch {
-        defaultNotes = '### Server Update';
       }
 
       notes = defaultNotes;
@@ -148,7 +151,14 @@ async function main() {
 
     // 2. Update Changelog
     if (notes) {
-      await updateChangelog(CHANGELOG_PATH, tagName, 'Feedback Server', notes);
+      await writeReleaseChangeNotes(
+        ROOT_DIR,
+        CHANGELOG_PATH,
+        tagName,
+        'Feedback Server',
+        notes,
+        changeNotes,
+      );
     }
 
     // 3. Git operations
@@ -208,4 +218,7 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});
