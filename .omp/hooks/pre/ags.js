@@ -66,7 +66,7 @@ function isRuleLoaded(branch) {
     return typeof target === 'string' && /(?:SKILL\.md|skill:\/\/)/i.test(target);
   });
 }
-function relFile(root, target, skip = true) {
+function relFile(root, target) {
   try { root = fs.realpathSync(root); } catch {}
   const abs = path.resolve(root, target);
   let resolved = abs;
@@ -85,7 +85,6 @@ function relFile(root, target, skip = true) {
   }
   const rel = normalize(path.relative(root, resolved));
   if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
-  if (skip && (SKIP_FILES.has(path.basename(rel)) || SKIP_DIRS.some(d => rel === d || rel.startsWith(d + '/')))) return null;
   return rel;
 }
 function tokenize(input) {
@@ -122,7 +121,7 @@ function normalizeWords(input) {
     else break;
   }
   const firstWord = words.find(word => word !== '!');
-  if (firstWord && ['exit', 'exec', 'eval', 'trap', 'hash'].includes(firstWord)) return null;
+  if (firstWord && ['exit', 'exec', 'eval', 'trap', 'hash', 'pushd', 'popd'].includes(firstWord)) return null;
   return words.length ? words : null;
 }
 function stripShellComment(command) {
@@ -143,38 +142,46 @@ function commandParts(command) {
   if (typeof command !== 'string') return null;
   const uncommented = stripShellComment(command);
   if (uncommented === null) return null;
-  const normalized = uncommented.replace(/\\\r?\n[ \t]*/g, ' ').trim();
+  const normalized = uncommented.replace(/\\\n/g, '').trim();
   if (/[\r\n]/.test(normalized)) return null;
   const chunks = normalized.split(/\s*&&\s*/);
   if (!chunks.length) return null;
   const parts = chunks.map(normalizeWords);
   return parts.some(part => !part) ? null : parts;
 }
-function scriptCommand(words, packageJson) {
-  const at = words.findIndex(word => word === 'pnpm');
-  if (at < 0) return words;
-  const scriptAt = words[at + 1] === 'run' ? at + 2 : at + 1;
-  const script = words[scriptAt];
-  const body = script && packageJson?.scripts?.[script];
-  if (typeof body !== 'string') return words;
-  const expanded = normalizeWords(body);
-  return expanded ? words.slice(0, at).concat(expanded, words.slice(scriptAt + 1)) : null;
+// The words themselves, and for "pnpm <script>" also the one simple command behind it.
+function commandForms(words, packageJson) {
+  const own = words[0] === 'pnpm' && words[1] === 'run' ? ['pnpm', ...words.slice(2)] : words;
+  const script = own[0] === 'pnpm' ? packageJson?.scripts?.[own[1]] : null;
+  const body = typeof script === 'string' ? normalizeWords(script) : null;
+  return body ? [own, body.concat(own.slice(2))] : [own];
 }
-function commandMatches(declared, actualCommand, packageJson) {
-  if (typeof declared !== 'string' || typeof actualCommand !== 'string') return false;
-  const expectedWords = tokenize(declared);
-  const actualParts = commandParts(actualCommand);
-  if (!expectedWords || !actualParts) return false;
-  const expected = scriptCommand(expectedWords, packageJson);
-  return !!expected && actualParts.some(raw => {
-    const actual = scriptCommand(raw, packageJson);
-    return !!actual && actual.length >= expected.length && expected.every((word, i) => actual[i] === word);
-  });
+function isProjectFolder(folder, root) {
+  if (folder === root) return true;
+  try { return fs.realpathSync(folder) === root; } catch { return false; }
 }
-function checkPassed(command, result, packageJson) {
+function commandMatches(declared, actual, packageJson, root) {
+  if (typeof declared !== 'string' || typeof actual !== 'string') return false;
+  if (declared.trim() === actual.trim()) return true;
+  const declaredWords = normalizeWords(declared), parts = commandParts(actual);
+  if (!declaredWords || !parts) return false;
+  const expected = commandForms(declaredWords, packageJson);
+  let folder = root; // null: unknown
+  for (const words of parts) {
+    if (words[0] === 'cd') {
+      const target = words.length === 2 && !/^[-~]/.test(words[1]) ? words[1] : '';
+      folder = target && (folder || path.isAbsolute(target)) ? path.resolve(folder || root, target) : null;
+    } else if (isProjectFolder(folder, root)) {
+      const forms = commandForms(words, packageJson);
+      if (forms.some(form => expected.some(want => want.every((word, i) => form[i] === word)))) return true;
+    }
+  }
+  return false;
+}
+function checkPassed(command, result, packageJson, root) {
   if (!result || result.isError || result.async) return false;
   if (result.status !== undefined && result.status !== 'completed') return false;
-  return commandMatches(command, result.command, packageJson);
+  return commandMatches(command, result.command, packageJson, root);
 }
 function toolCalls(branch) {
   const calls = new Map();
@@ -186,12 +193,12 @@ function toolCalls(branch) {
   }
   return calls;
 }
-function changedPaths(details, root, toolName, isError = false, skip = true) {
+function changedPaths(details, root, toolName, isError = false) {
   const paths = [];
   if (!isError && typeof details?.path === 'string') paths.push(details.path);
   if (!isError && toolName === 'write' && typeof details?.resolvedPath === 'string') paths.push(details.resolvedPath);
   for (const result of details?.perFileResults || []) if (typeof result?.path === 'string') paths.push(result.path);
-  return [...new Set(paths.map(target => relFile(root, target, skip)).filter(Boolean))];
+  return [...new Set(paths.map(target => relFile(root, target)).filter(Boolean))];
 }
 function records(branch, root) {
   const calls = toolCalls(branch), edits = [], runs = [], pending = new Map();
@@ -201,7 +208,7 @@ function records(branch, root) {
       const call = calls.get(entry.message.toolCallId);
       if (!call) continue;
       if (call.name === 'edit' || call.name === 'write') {
-        for (const rel of changedPaths(entry.message.details, root, call.name, entry.message.isError, false)) edits.push({ at: i, path: rel });
+        for (const rel of changedPaths(entry.message.details, root, call.name, entry.message.isError)) edits.push({ at: i, path: rel });
       } else if (call.name === 'bash') {
         const details = entry.message.details || {};
         if (details.async?.state === 'running') pending.set(details.async.jobId, { at: call.at, command: call.args.command });
@@ -238,32 +245,45 @@ function projectPolicy(ctx) {
   }
   return { root, policy, error: null };
 }
+function reasonOf(rule) {
+  return typeof rule.reason === 'string' && rule.reason ? ' ' + rule.reason : '';
+}
+function covers(rule, file) {
+  return rule.when_changed.some(pattern => matches(pattern, file));
+}
 function matchingRules(doc, edits) {
+  const ids = new Set();
   return (doc?.rules || []).filter(rule => {
     try {
       if (rule?.kind !== 'required_check') return false;
+      if (typeof rule.id !== 'string' || ids.has(rule.id)) throw new Error('id must be a name that no other rule has');
+      ids.add(rule.id);
       if (!Array.isArray(rule.when_changed) || !rule.when_changed.every(pattern => typeof pattern === 'string')) throw new Error('when_changed must be an array of patterns');
       if (!Array.isArray(rule.checks) || !rule.checks.every(command => typeof command === 'string')) throw new Error('checks must be an array of commands');
-      return edits.some(edit => rule.when_changed.some(pattern => matches(pattern, edit.path)));
+      if (rule.action !== undefined && !['block', 'warn'].includes(rule.action)) throw new Error('action must be block or warn');
+      return edits.some(edit => covers(rule, edit.path));
     } catch (error) {
       throw new Error('.ags/policy.json rule ' + (rule?.id || '<unknown>') + ': ' + (error?.message || String(error)));
     }
   });
 }
-function checkPassedAfter(rule, command, edits, runs, packageJson) {
-  const relevant = edits.filter(e => rule.when_changed.some(p => matches(p, e.path)));
-  const lastEdit = Math.max(...relevant.map(e => e.at));
-  const latest = runs.filter(run => run.at > lastEdit && run.command && commandMatches(command, run.command, packageJson)).reduce((found, run) => !found || run.at >= found.at ? run : found, null);
-  return !!latest && checkPassed(command, { ...latest.result, command: latest.command }, packageJson);
+function lastEditAt(rules, edits) {
+  return edits.findLast(edit => rules.some(rule => covers(rule, edit.path)))?.at ?? -1;
 }
-function checked(rule, edits, runs, packageJson) {
-  return rule.checks.every(command => checkPassedAfter(rule, command, edits, runs, packageJson));
+function checkPassedAfter(rule, command, edits, runs, packageJson, root) {
+  const editAt = lastEditAt([rule], edits);
+  const latest = runs.filter(run => run.at > editAt && run.command && commandMatches(command, run.command, packageJson, root)).reduce((found, run) => !found || run.at >= found.at ? run : found, null);
+  return !!latest && checkPassed(command, { ...latest.result, command: latest.command }, packageJson, root);
 }
-function appendRecord(pi, branch, edits, result, rules) {
-  const lastEditAt = edits.at(-1)?.at ?? -1;
-  const previous = branch.findLast(e => e.customType === 'ags-finish-check' && e.data?.v === 1);
-  if (result !== 'reminded' && previous && branch.indexOf(previous) > lastEditAt && previous.data.result === result && JSON.stringify(previous.data.rules) === JSON.stringify(rules)) return;
-  pi.appendEntry('ags-finish-check', { v: 1, result, rules });
+// How things stand after this finish. Nothing new since the last record: no new record.
+function appendRecord(pi, branch, editAt, result, rules) {
+  const ids = [...new Set(rules.map(rule => rule.id))];
+  const last = branch.slice(editAt + 1).findLast(e => e.customType === 'ags-finish-check' && e.data?.v === 1)?.data;
+  if (result !== 'reminded' && last?.result === result && JSON.stringify(last.rules) === JSON.stringify(ids)) return;
+  pi.appendEntry('ags-finish-check', { v: 1, result, rules: ids });
+}
+function isLabelled(branch, editAt, rule) {
+  return branch.slice(editAt + 1).some(e => e.customType === 'ags-finish-check' && e.data?.result === 'not_verified' && e.data.rules?.includes(rule.id));
 }
 function lastAssistantMessage(branch) {
   for (let i = branch.length - 1; i >= 0; i--) if (branch[i].message?.role === 'assistant') return branch[i].message;
@@ -294,18 +314,18 @@ function hook(pi) {
       const { root, policy, error } = projectPolicy(ctx);
       if (error) await warn(pi, error);
       const branch = ctx.sessionManager.getBranch();
-      const changed = changedPaths(event.details, root, event.toolName, event.isError, false);
+      const changed = changedPaths(event.details, root, event.toolName, event.isError);
       if (!changed.length) return;
       const context = [];
       if (!/^(?:1|true)$/i.test(process.env.AGS_POLICY_BYPASS || '') && policy) {
         try {
           const rules = matchingRules(policy, changed.map(file => ({ path: file })));
           const alreadyHinted = new Set(branch.filter(e => e.customType === 'ags-check-hint').flatMap(e => e.data?.rules || []));
-          const fresh = rules.filter(rule => rule.id && !alreadyHinted.has(rule.id));
+          const fresh = rules.filter(rule => !alreadyHinted.has(rule.id));
           if (fresh.length) {
             pi.appendEntry('ags-check-hint', { v: 1, rules: fresh.map(rule => rule.id) });
             for (const rule of fresh) for (const command of rule.checks) {
-              context.push('When you are done, run ' + '\x60' + command + '\x60' + ' without a pipe before you finish. ' + (typeof rule.reason === 'string' ? rule.reason : ''));
+              context.push('When you are done, run ' + '\x60' + command + '\x60' + ' without a pipe before you finish.' + reasonOf(rule));
             }
           }
         } catch (error) { await warn(pi, error); }
@@ -330,31 +350,26 @@ function hook(pi) {
       const last = lastAssistantMessage(branch);
       if (last?.stopReason === 'aborted' || last?.stopReason === 'error') return;
       const pkg = readJson(path.join(root, 'package.json'));
-      const ids = rules.map(r => r.id);
       const missing = rules.flatMap(rule => rule.checks
-        .filter(command => !checkPassedAfter(rule, command, edits, runs, pkg))
+        .filter(command => !checkPassedAfter(rule, command, edits, runs, pkg, root))
         .map(command => ({ rule, command })));
-      if (!missing.length) { appendRecord(pi, branch, edits, 'passed', ids); return; }
-      const relevantEditAt = edits.filter(edit => missing.some(({ rule }) => rule.when_changed.some(pattern => matches(pattern, edit.path))))
-        .reduce((latest, edit) => Math.max(latest, edit.at), -1);
-      const marked = lastAssistantText(branch, relevantEditAt);
-      const outstanding = missing.filter(x => !hasNotVerified(marked, x.command));
-      if (!outstanding.length) { appendRecord(pi, branch, edits, 'not_verified', ids); return; }
-      const afterEdit = branch.slice(relevantEditAt + 1);
-      if (afterEdit.some(e => e.customType === 'ags-finish-check' && e.data?.result === 'not_verified')) return;
-      const prior = afterEdit.filter(e => e.customType === 'ags-finish-check' && e.data?.result === 'reminded').length;
-      const blocked = outstanding.filter(x => x.rule.action === 'block');
-      if (prior < 2 && blocked.length) {
+      const editAt = lastEditAt(rules, edits);
+      if (!missing.length) { appendRecord(pi, branch, editAt, 'passed', rules); return; }
+      const missingEditAt = lastEditAt(missing.map(({ rule }) => rule), edits);
+      const answer = lastAssistantText(branch, missingEditAt);
+      const open = missing.filter(({ rule, command }) => !isLabelled(branch, lastEditAt([rule], edits), rule) && !hasNotVerified(answer, command));
+      const blocked = open.filter(({ rule }) => rule.action === 'block');
+      const reminders = branch.slice(missingEditAt + 1).filter(e => e.customType === 'ags-finish-check' && e.data?.result === 'reminded').length;
+      if (blocked.length && reminders < 2) {
         const lines = blocked.map(({ rule, command }) => {
-          const changed = edits.filter(e => rule.when_changed.some(p => matches(p, e.path)));
-          const file = changed[changed.length - 1]?.path || 'the changed files';
-          return command + ' has not passed since you changed ' + file + '. Run it without a pipe. If you cannot, end with NOT VERIFIED: ' + command + ', because <reason>.';
+          const file = edits.findLast(edit => covers(rule, edit.path)).path;
+          return command + ' has not passed since you changed ' + file + '. Run it without a pipe.' + reasonOf(rule) + ' If you cannot, end with NOT VERIFIED: ' + command + ', because <reason>.';
         });
-        appendRecord(pi, branch, edits, 'reminded', ids);
+        appendRecord(pi, branch, editAt, 'reminded', blocked.map(({ rule }) => rule));
         return { continue: true, additionalContext: lines.join('\n') };
       }
-      await pi.sendMessage({ customType: 'ags-finish-check', content: outstanding.map(x => 'NOT VERIFIED: ' + x.command).join('\n'), display: true, excludeFromContext: true });
-      appendRecord(pi, branch, edits, 'not_verified', ids);
+      if (open.length) await pi.sendMessage({ customType: 'ags-finish-check', content: open.map(({ command }) => 'NOT VERIFIED: ' + command).join('\n'), display: true, excludeFromContext: true });
+      appendRecord(pi, branch, editAt, 'not_verified', missing.map(({ rule }) => rule));
     } catch (error) { await warn(pi, error); }
   });
 }
@@ -370,7 +385,7 @@ async function warn(pi, error) {
 module.exports = hook;
 module.exports.checkPassed = checkPassed;
 module.exports.matches = matches;
-module.exports.checked = checked;
+module.exports.checkPassedAfter = checkPassedAfter;
 module.exports.changedPaths = changedPaths;
 module.exports.records = records;
 module.exports.isRuleLoaded = isRuleLoaded;

@@ -47,9 +47,11 @@ When the agent is about to stop, the hook reads the session's own record and dec
 1. **Edits:** project files changed through OMP's edit and write tools.
 2. **Required checks:** `required_check` rules in `.ags/policy.json` whose `when_changed` matches one of those files. Every command listed in a rule must pass.
 3. **A check passed** when a shell command after the last matching edit starts with the declared command, succeeded, and shows its own exit code:
+   - Exactly the declared command always counts, whatever it contains.
    - Extra arguments are fine. A project declares `pnpm --filter ./cli exec vitest run`, and the agent adds the test files that cover its change.
-   - `pnpm <script>` counts as the command behind it in `package.json`, one level deep.
-   - Leading environment variables, `cd … &&`, `rtk`, `time` and `timeout` are ignored.
+   - `pnpm <script>` also counts as the command behind it in `package.json`, one level deep, if the script is one simple command.
+   - Leading environment variables, `rtk`, `time` and `timeout` are ignored. `cd … &&` is fine as long as the check still runs in the project folder. In another folder, the same words can mean another package's check.
+   - A check after `exit`, `exec`, `eval` or `trap` in the same line doesn't count, because it may never run.
    - A check followed by `|`, `||`, `;` or `&` doesn't count, because its own result is hidden.
    - Background checks count once OMP reports them as completed. The stop event waits for them.
 4. **Otherwise:**
@@ -57,12 +59,12 @@ When the agent is about to stop, the hook reads the session's own record and dec
 | Situation | What happens |
 | --- | --- |
 | No rule matches, no policy file, or the check passed | Nothing. No extra turn |
-| `block` rule, check missing or failed | The agent is sent back: "`<command>` has not passed since you changed `<file>`. Run it without a pipe. If you can't, end with `NOT VERIFIED: <command>`, because `<reason>`." At most twice until the next edit |
+| `block` rule, check missing or failed | The agent is sent back: "`<command>` has not passed since you changed `<file>`. Run it without a pipe. `<the rule's reason>` If you can't, end with `NOT VERIFIED: <command>`, because `<reason>`." At most twice until the next edit |
 | The agent's last message already has that label | Accepted at once |
 | Still missing after two reminders, or a `warn` rule | The hook adds the "NOT VERIFIED" line itself |
 | The person interrupted, or the model call failed | Nothing |
 
-The hook never runs a command, so normal approvals still apply. It stores one small record in the session: the result and the rule names, without paths or commands.
+The hook never runs a command, so normal approvals still apply. It stores one small record in the session: the result and the names of the rules it is about, without paths or commands. A rule that already has the label stays quiet until the next edit, but another check that fails later is still reported.
 
 **Not covered:** files changed by shell commands or scripts, and work by helper agents inside the same session, because OMP sends them no stop event. Agents started through Paseo have their own session and are covered.
 

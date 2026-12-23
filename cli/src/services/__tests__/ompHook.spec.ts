@@ -1,18 +1,24 @@
 import { createRequire } from 'node:module';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { renderOmpHook } from '../hooks/ompHook';
 
 type HookModule = ((pi: unknown) => void) & {
-  checkPassed: (check: string, run: unknown, pkg: unknown) => boolean;
-
-  checked: (
+  checkPassed: (
+    check: string,
+    run: unknown,
+    pkg: unknown,
+    root: string,
+  ) => boolean;
+  checkPassedAfter: (
     rule: unknown,
+    command: string,
     edits: unknown[],
     runs: unknown[],
     pkg: unknown,
+    root: string,
   ) => boolean;
   isRuleLoaded: (branch: unknown[]) => boolean;
   records: (
@@ -28,7 +34,6 @@ type HookModule = ((pi: unknown) => void) & {
     root: string,
     toolName: string,
     isError?: boolean,
-    skip?: boolean,
   ) => string[];
   hasNotVerified: (text: string, command: string) => boolean;
 };
@@ -59,20 +64,78 @@ const toolResult = (toolCallId: string, more: object = {}) => ({
   type: 'message',
   message: { role: 'toolResult', toolCallId, isError: false, ...more },
 });
+/** A project with these rules and a running session. The hook adds its entries to the session, as in OMP. */
+async function policySession(rules: unknown[]) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ags-omp-policy-'));
+  temporary.push(root);
+  for (const dir of ['.ags', 'src', 'docs']) await mkdir(path.join(root, dir));
+  await writeFile(
+    path.join(root, '.ags/policy.json'),
+    JSON.stringify({ schema_version: 1, rules }),
+  );
+  type Entry = { type: string; [key: string]: unknown };
+  const branch: Entry[] = [];
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  (await loadHook())({
+    on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+      handlers.set(name, handler),
+    appendEntry: (customType: string, data: unknown) =>
+      branch.push({ type: 'custom', customType, data }),
+    sendMessage: async (message: object) =>
+      branch.push({ type: 'custom_message', ...message }),
+  });
+  const addTool = (name: string, args: object, result: object) => {
+    const id = `call-${branch.length}`;
+    branch.push(toolCall(id, name, args), toolResult(id, result));
+  };
+  return {
+    root,
+    edit: (file: string) =>
+      addTool('edit', {}, { details: { path: path.join(root, file) } }),
+    run: (command: string, isError = false) =>
+      addTool('bash', { command }, { isError }),
+    stop: async (text = 'Done.') => {
+      const content = [{ type: 'text', text }];
+      branch.push({ type: 'message', message: { role: 'assistant', content } });
+      const sessionManager = { getBranch: () => branch };
+      return (await handlers.get('session_stop')?.(
+        {},
+        { cwd: root, sessionManager },
+      )) as { continue: boolean; additionalContext: string } | undefined;
+    },
+    records: () =>
+      branch
+        .filter((entry) => entry.type === 'custom')
+        .map((entry) => entry.data),
+    messages: () =>
+      branch
+        .filter((entry) => entry.type === 'custom_message')
+        .map((entry) => entry.content),
+  };
+}
+const rule = (id: string | undefined, check: string, action = 'block') => ({
+  id,
+  kind: 'required_check',
+  when_changed: ['src/**'],
+  checks: [check],
+  action,
+  reason: 'Add your test files.',
+});
 
 describe('OMP hook check matching', () => {
   // prettier-ignore
   it.each([
     ['extra args', 'pnpm --filter ./cli exec vitest run', 'pnpm --filter ./cli exec vitest run HookService', {}, true],
     ['script one level deep', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
+    ['declared script body matches a simple pnpm script', 'vitest run', 'pnpm validate', { scripts: { validate: 'vitest run' } }, true],
     ['leading environment', 'pnpm validate', 'CI=1 pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
-    ['cd and rtk', 'pnpm validate', 'cd cli && rtk pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
+    ['cd outside project does not count check', 'pnpm validate', 'cd cli && rtk pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, false],
     ['time and timeout', 'pnpm validate', 'time timeout 10 pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
     ['time portability option preserves check detection', 'pnpm validate', 'time -p pnpm validate', {}, true],
     ['time portability option does not hide exec', 'pnpm validate', 'time -p exec pnpm validate && pnpm validate', {}, false],
     ['command prefix preserves check detection', 'pnpm validate', 'command -v pnpm && pnpm validate', {}, true],
     ['source and set preserve check detection', 'pnpm validate', 'source .venv/bin/activate && set -e && pnpm validate', {}, true],
-    ['cd and test preserve check detection', 'pnpm validate', 'cd x && test -f a && pnpm validate', {}, true],
+    ['cd outside project hides later check', 'pnpm validate', 'cd x && test -f a && pnpm validate', {}, false],
     ['exit hides a later check', 'pnpm validate', 'exit 0 && pnpm validate', {}, false],
     ['exec hides a later check', 'pnpm validate', 'exec true && pnpm validate', {}, false],
     ['assignment and exec hide a later check', 'pnpm validate', 'X=1 exec true && pnpm validate', {}, false],
@@ -99,12 +162,28 @@ describe('OMP hook check matching', () => {
     ['quoted check', 'pnpm validate', 'echo "pnpm validate"', {}, false],
     ['commented check', 'pnpm validate', '# pnpm validate', {}, false],
     ['check hidden after inline comment', 'pnpm validate', 'true # x && pnpm validate', {}, false],
-    ['script hides result', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run || true' } }, false],
-    ['script pipes result', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run | cat' } }, false],
+    ['script hides result counts when declared by script name', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run || true' } }, true],
+    ['script hides result does not count when declaring its body', 'vitest run', 'pnpm validate', { scripts: { validate: 'vitest run || true' } }, false],
+    ['script pipes result counts when declared by script name', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run | cat' } }, true],
+    ['script pipes result does not count when declaring its body', 'vitest run', 'pnpm validate', { scripts: { validate: 'vitest run | cat' } }, false],
+    ['declared combined script', 'pnpm test', 'pnpm test', { scripts: { test: 'tsc && vitest run' } }, true],
+    ['declared combined script with pnpm run', 'pnpm test', 'pnpm run test', { scripts: { test: 'tsc && vitest run' } }, true],
+    ['declared combined script with extra argument', 'pnpm test', 'pnpm test --coverage', { scripts: { test: 'tsc && vitest run' } }, true],
+    ['script body command does not match combined script', 'vitest run', 'pnpm test', { scripts: { test: 'tsc && vitest run' } }, false],
+    ['cd in target project', 'pnpm validate', 'cd . && pnpm validate', {}, true],
+    ['cd to project root by absolute path', 'pnpm validate', 'cd "/project" && pnpm validate', {}, true],
+    ['return to project root', 'pnpm validate', 'cd docs && cd .. && pnpm validate', {}, true],
+    ['cd with missing path makes folder unknown', 'pnpm validate', 'cd && cd . && pnpm validate', {}, false],
+    ['cd outside project', 'pnpm validate', 'cd docs && pnpm validate', {}, false],
+    ['pushd makes command ambiguous', 'pnpm validate', 'pushd docs && pnpm validate', {}, false],
+    ['joined line does not add a space', 'node --test', 'node --test\\' + '\n-reporter=spec', {}, false],
+    ['joined line keeps existing space', 'node --test', 'node --test \\' + '\n-reporter=spec', {}, true],
+    ['CRLF is not a joined line', 'node --test', 'node --test\\' + '\r\n-reporter=spec', {}, false],
+    ['declared command can include cd backend', 'cd backend && pytest', 'cd backend && pytest', {}, true],
     ['node reporter is not node test', 'node --test', 'node --test-reporter=tap', {}, false],
   ])('%s', async (_name, check, command, pkg, expected, isError = false) => {
     const hook = await loadHook();
-    expect(hook.checkPassed(check, { command, isError }, pkg)).toBe(expected);
+    expect(hook.checkPassed(check, { command, isError }, pkg, '/project')).toBe(expected);
   });
 
   // prettier-ignore
@@ -131,6 +210,7 @@ describe('OMP hook check matching', () => {
           async: { state: 'running', jobId: 'job-1', type: 'bash' },
         },
         {},
+        '/project',
       ),
     ).toBe(false);
   });
@@ -162,7 +242,9 @@ describe('OMP hook check matching', () => {
         result: { jobId: 'job-1', status: 'completed' },
       },
     ]);
-    expect(hook.checked(rule, edits, runs, {})).toBe(false);
+    expect(
+      hook.checkPassedAfter(rule, rule.checks[0], edits, runs, {}, '/project'),
+    ).toBe(false);
   });
 
   it('counts only successful loader tool calls as rule loading', async () => {
@@ -288,38 +370,46 @@ describe('OMP hook check matching', () => {
     const pkg = { scripts: { validate: 'node scripts/validate.js' } };
     const edits = [{ at: 4, path: 'skills/a/SKILL.md' }];
     expect(
-      hook.checked(
+      hook.checkPassedAfter(
         rule,
+        rule.checks[0],
         edits,
         [{ at: 2, command: 'pnpm validate', result: { isError: false } }],
         pkg,
+        '/project',
       ),
     ).toBe(false);
     expect(
-      hook.checked(
+      hook.checkPassedAfter(
         rule,
+        rule.checks[0],
         edits,
         [{ at: 5, command: 'pnpm validate', result: { isError: false } }],
         pkg,
+        '/project',
       ),
     ).toBe(true);
     expect(
-      hook.checked(
+      hook.checkPassedAfter(
         rule,
+        rule.checks[0],
         [...edits, { at: 6, path: 'skills/a/SKILL.md' }],
         [{ at: 5, command: 'pnpm validate', result: { isError: false } }],
         pkg,
+        '/project',
       ),
     ).toBe(false);
     expect(
-      hook.checked(
+      hook.checkPassedAfter(
         rule,
+        rule.checks[0],
         edits,
         [
           { at: 5, command: 'pnpm validate', result: { isError: false } },
           { at: 7, command: 'pnpm validate', result: { isError: true } },
         ],
         pkg,
+        '/project',
       ),
     ).toBe(false);
   });
@@ -372,7 +462,6 @@ describe('OMP hook check matching', () => {
         { path: path.join(root, 'skills/a/SKILL.md') },
         root,
         'edit',
-        false,
         false,
       ),
     ).toEqual(['skills/a/SKILL.md']);
@@ -430,9 +519,7 @@ describe('OMP hook check matching', () => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'ags-omp-stop-'));
       temporary.push(root);
       if (policy !== undefined) {
-        await (
-          await import('node:fs/promises')
-        ).mkdir(path.join(root, '.ags'), { recursive: true });
+        await mkdir(path.join(root, '.ags'), { recursive: true });
         await writeFile(path.join(root, '.ags/policy.json'), policy);
       }
       const handlers = new Map<string, (event: never, ctx: never) => unknown>();
@@ -472,5 +559,83 @@ describe('OMP hook check matching', () => {
       (await runStop(JSON.stringify({ schema_version: 1, rules: [] }), true))
         .warnings,
     ).toHaveLength(1);
+  });
+
+  it('records how things stand once, and names only the check that failed since', async () => {
+    const session = await policySession([
+      rule('tests', 'pnpm test'),
+      rule('lint', 'pnpm lint'),
+    ]);
+    const lintOpen = { v: 1, result: 'not_verified', rules: ['lint'] };
+    session.edit('src/a.ts');
+    session.run('pnpm test');
+    expect(
+      await session.stop('NOT VERIFIED: pnpm lint, because it is slow'),
+    ).toBeUndefined();
+    expect(await session.stop()).toBeUndefined();
+    expect(session.records()).toEqual([lintOpen]);
+
+    session.run('pnpm test', true);
+    const sentBack = await session.stop();
+    expect(sentBack?.continue).toBe(true);
+    expect(sentBack?.additionalContext).toContain('pnpm test');
+    expect(sentBack?.additionalContext).toContain('Add your test files.');
+    expect(sentBack?.additionalContext).not.toContain('pnpm lint');
+
+    session.run('pnpm test');
+    expect(await session.stop()).toBeUndefined();
+    expect(session.records()).toEqual([
+      lintOpen,
+      { v: 1, result: 'reminded', rules: ['tests'] },
+      lintOpen,
+    ]);
+    expect(session.messages()).toEqual([]);
+  });
+
+  it('records a passed check once until a covered file changes again', async () => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    const passed = { v: 1, result: 'passed', rules: ['tests'] };
+    session.edit('src/a.ts');
+    session.run('pnpm test');
+    await session.stop();
+    session.edit('docs/a.md');
+    await session.stop();
+    expect(session.records()).toEqual([passed]);
+
+    session.edit('src/a.ts');
+    session.run('pnpm test');
+    await session.stop();
+    expect(session.records()).toEqual([passed, passed]);
+  });
+
+  it.each([
+    ['a wrong action', [rule('r', 'pnpm test', 'blok')]],
+    ['no id', [rule(undefined, 'pnpm test')]],
+    [
+      'the id of another rule',
+      [rule('r', 'pnpm test'), rule('r', 'pnpm lint')],
+    ],
+  ])('warns once about a rule with %s', async (_name, rules) => {
+    const session = await policySession(rules);
+    session.edit('src/a.ts');
+    expect(await session.stop()).toBeUndefined();
+    await session.stop();
+    expect(session.messages()).toEqual([
+      expect.stringContaining('.ags/policy.json'),
+    ]);
+  });
+
+  it.each([
+    ['cd docs/up && cd .. && pnpm test', 'reminded'],
+    ['cd link && cd .. && pnpm test', 'passed'],
+  ])('follows a link the way the shell does: %s', async (command, result) => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    const at = (name: string) => path.join(session.root, name);
+    await symlink(at('src'), at('docs/up'), 'junction');
+    await symlink(at('docs'), at('link'), 'junction');
+    session.edit('src/a.ts');
+    session.run(command);
+    await session.stop();
+    expect(session.records()).toEqual([{ v: 1, result, rules: ['tests'] }]);
   });
 });
