@@ -838,6 +838,74 @@ describe("renderReportHtml", () => {
     expect(html).not.toContain("<b>Evidence coverage:</b> complete");
   });
 
+  it("states each coverage gap once in plain words", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 0,
+            agentsCreated: 22,
+            agentsRead: 17,
+          }),
+        ],
+        inventory: {
+          provenance: "declared-user",
+          known: false,
+          expected: 22,
+          linked: 17,
+          read: 17,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+        evidenceCoverage: {
+          root: "unverified-root",
+          confidence: "partial",
+          provenance: "observed-native",
+          known: true,
+          state: "partial",
+          descendants: {
+            created: 22,
+            read: 17,
+            gapped: 0,
+            unlinked: 0,
+            restricted: 0,
+            unavailable: 0,
+            missing: 0,
+            remote: 0,
+          },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            gapped: 0,
+            source: "call-count",
+            truncated: false,
+          },
+          partialReasons: ["inventory-gap"],
+          captureFailures: {
+            restrictedActors: 0,
+            unavailableActors: 0,
+            missingActors: 0,
+            remoteActors: 0,
+            unlinkedActors: 0,
+            truncatedHostInventory: false,
+            skippedLines: 0,
+          },
+        },
+      }),
+    );
+    expect(html).toContain(
+      "<b>Evidence coverage:</b> partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. Also: 17 of 22 agents read, 5 not linked; worker list not verified.",
+    );
+    expect(html).not.toContain("ledger coverage");
+  });
+
   it("links repeated permission requests to friction, not the request section", () => {
     const html = renderReportHtml(
       createLedgerFixture({

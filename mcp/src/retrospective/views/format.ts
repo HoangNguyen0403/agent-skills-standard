@@ -26,19 +26,6 @@ export function errorStopExposureCount(
   return numericClaimValue(claim?.values, "errorStops");
 }
 
-function treeCoverageGap(ledger: Ledger): string | null {
-  const tree = ledger.treeCoverage;
-  const hasCountGap =
-    tree.agentsRead < tree.agentsCreated ||
-    tree.unlinked > 0 ||
-    tree.task.read < tree.task.created ||
-    tree.hostAgents.read < tree.hostAgents.created ||
-    tree.hostAgents.truncated;
-  if (tree.state === "complete" && !hasCountGap) return null;
-  if (tree.state === "not-measured") return "tree counts not measured";
-  return `tree gap: ${tree.agentsRead} of ${tree.agentsCreated} observed agents read; ${tree.unlinked} unlinked`;
-}
-
 /** Non-zero roster gap counts, worded identically in the warning and the summary. */
 export function rosterGapDetails(inventory: CoverageInventory): string[] {
   const details: string[] = [];
@@ -53,23 +40,49 @@ export function rosterGapDetails(inventory: CoverageInventory): string[] {
   return details;
 }
 
-export function formatRosterCoverage(inventory: CoverageInventory): string {
-  const details = rosterGapDetails(inventory);
-  const detailText = details.length > 0 ? ` (${details.join(", ")})` : "";
-  return `${inventory.read} of ${plural(inventory.expected, "declared actor")} opened${detailText}`;
+function treeCoverageFact(ledger: Ledger): string | null {
+  const tree = ledger.treeCoverage;
+  const hasCountGap =
+    tree.agentsRead < tree.agentsCreated ||
+    tree.unlinked > 0 ||
+    tree.task.read < tree.task.created ||
+    tree.hostAgents.read < tree.hostAgents.created ||
+    tree.hostAgents.truncated;
+  if (tree.state === "complete" && !hasCountGap) return null;
+  if (tree.state === "not-measured") return "some evidence could not be read";
+  const parts = [`${tree.agentsRead} of ${tree.agentsCreated} agents read`];
+  if (tree.unlinked > 0) parts.push(`${tree.unlinked} not linked`);
+  return parts.join(", ");
 }
 
-function rosterCoverageGap(ledger: Ledger): string | null {
+function rosterFact(ledger: Ledger): string | null {
   const inventory = ledger.inventory;
-  if (inventory == null) return "worker inventory not measured";
-  if (!inventory.known) return "worker inventory unverified";
+  if (inventory == null) return "worker list not measured";
+  if (!inventory.known) return "worker list not verified";
+  const details = rosterGapDetails(inventory);
+  const hasLinkedGap = inventory.linked < inventory.expected;
   if (
     inventory.read >= inventory.expected &&
-    rosterGapDetails(inventory).length === 0
-  ) {
+    details.length === 0 &&
+    !hasLinkedGap
+  )
     return null;
+  const parts = [
+    `${inventory.read} of ${plural(inventory.expected, "worker")} read`,
+  ];
+  if (hasLinkedGap) {
+    parts.push(
+      `${inventory.linked} of ${plural(inventory.expected, "worker")} linked`,
+    );
   }
-  return formatRosterCoverage(inventory);
+  if (inventory.missing > 0) parts.push(`${inventory.missing} missing`);
+  if (inventory.restricted > 0)
+    parts.push(`${inventory.restricted} restricted`);
+  if (inventory.unavailable > 0)
+    parts.push(`${inventory.unavailable} unavailable`);
+  if (inventory.remote > 0) parts.push(`${inventory.remote} remote`);
+  if (inventory.unlinked > 0) parts.push(`${inventory.unlinked} not linked`);
+  return parts.join(", ");
 }
 
 function nativeEvidenceHasGap(
@@ -118,13 +131,20 @@ function nativeEvidenceHasGap(
   );
 }
 
-function nativeEvidenceGap(ledger: Ledger): string | null {
+function nativeEvidenceFact(ledger: Ledger, facts: string[]): string | null {
   const coverage = ledger.evidenceCoverage;
   if (coverage === undefined || coverage.state === "not-measured") {
-    return "native evidence counts not measured";
+    return "some evidence could not be read";
   }
   if (!nativeEvidenceHasGap(coverage)) return null;
-  return `native evidence ${coverage.state}: ${coverage.descendants.read} of ${coverage.descendants.created} descendants read; ${coverage.descendants.gapped} gapped`;
+  const descendants = coverage.descendants;
+  if (descendants.created > 0) {
+    const prefix = `${descendants.read} of ${descendants.created} `;
+    return facts.some((fact) => fact.startsWith(prefix))
+      ? null
+      : `${descendants.read} of ${descendants.created} agent records read`;
+  }
+  return "some evidence could not be read";
 }
 
 export function formatEvidenceCoverageSummary(
@@ -135,20 +155,25 @@ export function formatEvidenceCoverageSummary(
   const sessions = numericClaimValue(sessionValues, "sessions");
   const fullyRead = numericClaimValue(sessionValues, "fullyRead");
   const skippedLines = numericClaimValue(sessionValues, "skippedLines");
-  const gaps = [
-    ledger.coverage === "partial" ? "ledger coverage partial" : null,
-    sessions === null || fullyRead === null || skippedLines === null
-      ? "session-file counts not measured"
-      : fullyRead !== sessions || skippedLines > 0
-        ? `${fullyRead} of ${sessions} ${sessions === 1 ? "session file" : "session files"} fully read; ${plural(skippedLines, "line")} skipped`
-        : null,
-    treeCoverageGap(ledger),
-    rosterCoverageGap(ledger),
-    nativeEvidenceGap(ledger),
-  ].filter((gap): gap is string => gap !== null);
-  const state = gaps.length === 0 ? "complete" : "partial";
+  const sessionComplete =
+    sessions !== null &&
+    fullyRead !== null &&
+    skippedLines !== null &&
+    fullyRead === sessions &&
+    skippedLines === 0;
+  const facts: string[] = [];
+  const tree = treeCoverageFact(ledger);
+  if (tree !== null) facts.push(tree);
+  const roster = rosterFact(ledger);
+  if (roster !== null) facts.push(roster);
+  const native = nativeEvidenceFact(ledger, facts);
+  if (native !== null && !facts.includes(native)) facts.push(native);
+  if (facts.length === 0 && ledger.coverage === "partial") {
+    facts.push("some evidence could not be read");
+  }
+  const state = facts.length === 0 && sessionComplete ? "complete" : "partial";
   const sessionDetail = formatSessionReadCoverage(sessionValues);
-  return `${state} — ${sessionDetail}${gaps.length > 0 ? ` Coverage gaps: ${gaps.join("; ")}.` : ""}`;
+  return `${state} — ${sessionDetail}${facts.length > 0 ? ` Also: ${facts.join("; ")}.` : ""}`;
 }
 
 const STATIC_ACTION_EVIDENCE: Readonly<Record<string, string>> = {

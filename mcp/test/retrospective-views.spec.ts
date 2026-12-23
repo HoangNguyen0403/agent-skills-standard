@@ -468,7 +468,74 @@ describe("retrospective summary view v3", () => {
     expect(summary).not.toContain("Evidence coverage: complete");
   });
 
-  it("uses singular session-file wording in coverage gaps", () => {
+  it("states each coverage gap once in plain words", () => {
+    const summary = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: {
+          sessions: 18,
+          fullyRead: 17,
+          skippedLines: 0,
+          agentsCreated: 22,
+          agentsRead: 17,
+          unlinkedAgents: 5,
+        },
+        inventory: {
+          provenance: "declared-user",
+          known: false,
+          expected: 22,
+          linked: 17,
+          read: 17,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+        evidenceCoverage: {
+          root: "unverified-root",
+          confidence: "partial",
+          provenance: "observed-native",
+          known: true,
+          state: "partial",
+          descendants: {
+            created: 22,
+            read: 17,
+            gapped: 0,
+            unlinked: 0,
+            restricted: 0,
+            unavailable: 0,
+            missing: 0,
+            remote: 0,
+          },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            gapped: 0,
+            source: "call-count",
+            truncated: false,
+          },
+          partialReasons: ["inventory-gap"],
+          captureFailures: {
+            restrictedActors: 0,
+            unavailableActors: 0,
+            missingActors: 0,
+            remoteActors: 0,
+            unlinkedActors: 0,
+            truncatedHostInventory: false,
+            skippedLines: 0,
+          },
+        },
+      }),
+    );
+    expect(summary).toContain(
+      "Evidence coverage: partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. Also: 17 of 22 agents read, 5 not linked; worker list not verified.",
+    );
+    expect(summary).not.toContain("ledger coverage");
+  });
+
+  it("keeps a session-read gap without repeating it in the facts", () => {
     const summary = renderSummary(
       viewLedger({
         coverage: "partial",
@@ -482,10 +549,8 @@ describe("retrospective summary view v3", () => {
         },
       }),
     );
-    expect(summary).toContain(
-      "1 of 1 session file fully read; 5 lines skipped",
-    );
-    expect(summary).not.toContain("1 sessions file");
+    expect(summary).toContain("1 of 1 session fully read; 5 lines skipped.");
+    expect(summary).not.toContain("session files fully read");
   });
 
   it("keeps unguarded-edits action without an evidence link", () => {
@@ -1231,7 +1296,7 @@ describe("retrospective summary view v3", () => {
       "Evidence coverage: partial — 17 of 18 sessions fully read",
     );
     expect(partialRoster).toContain(
-      "17 of 18 session files fully read; 0 lines skipped",
+      "Also: 2 of 3 agents read, 1 not linked; 17 of 22 workers read, 5 missing",
     );
     expect(
       renderSummary(
