@@ -419,6 +419,47 @@ describe("finished session sweep", () => {
     expect(left).toEqual([3, 2, 1, 0]);
   });
 
+  it("reports a changed session before re-checking one whose report is only older than the consent", async () => {
+    const fixture = await makeFixture("ags-finished-changed-first-");
+    const grantedAt = iso(Date.now() - 6 * HOUR);
+    const consent = await enableConsent(fixture, { grantedAt });
+    const grantedMs = Date.parse(grantedAt);
+    const recheckAt = Date.now() - 10 * HOUR;
+    const changedAt = Date.now() - 4 * HOUR;
+    await writeFinishedSession(fixture, {
+      id: "session-recheck",
+      mtimeMs: recheckAt,
+    });
+    await writeFinishedSession(fixture, {
+      id: "session-changed",
+      mtimeMs: changedAt,
+    });
+    const listPrepared = async (): Promise<ReadonlyMap<string, string>> =>
+      new Map([
+        // Older than the consent: it only needs a re-check, and the engine
+        // will confirm that without a new report.
+        [storeKey("session-recheck"), iso(grantedMs - 1_000)],
+        // Newer than the consent, but made a second after the last change, so
+        // it can miss a part of the session.
+        [storeKey("session-changed"), iso(changedAt + 1_000)],
+      ]);
+    const runSession = vi.fn(realRunner(fixture));
+
+    const result = await sweep({
+      fixture,
+      consent,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { maxReports: 1, listPrepared, runSession },
+    });
+    expect(result).toMatchObject({
+      state: "done",
+      counts: { prepared: 1, alreadyPrepared: 0, left: 1 },
+    });
+    expect(runSession.mock.calls[0]?.[0]).toBe(
+      path.join(fixture.sessions, sessionFileName("session-changed")),
+    );
+  });
+
   it("treats a stored report newer than the file as prepared without running the engine", async () => {
     const fixture = await makeFixture("ags-finished-second-");
     const consent = await enableConsent(fixture, {
@@ -452,6 +493,63 @@ describe("finished session sweep", () => {
         skipped: { active: 0, worker: 0, tooLarge: 0, unreadable: 0 },
         left: 0,
       },
+    });
+    expect(runSession).not.toHaveBeenCalled();
+  });
+
+  it("asks the engine again when the report is not at least two hours younger than the file", async () => {
+    const fixture = await makeFixture("ags-finished-just-after-");
+    const consent = await enableConsent(fixture, {
+      grantedAt: iso(Date.now() - 6 * HOUR),
+    });
+    const changedAt = Date.now() - 4 * HOUR;
+    const filePath = await writeFinishedSession(fixture, {
+      id: "session-one",
+      mtimeMs: changedAt,
+    });
+    // A report made right after a change can miss the part that came in while
+    // it was made; being younger than the file does not make it up to date.
+    const listPrepared = async (): Promise<ReadonlyMap<string, string>> =>
+      new Map([[storeKey("session-one"), iso(changedAt + 1_000)]]);
+    const runSession = vi.fn(realRunner(fixture));
+
+    const result = await sweep({
+      fixture,
+      consent,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { listPrepared, runSession },
+    });
+    expect(result).toMatchObject({
+      state: "done",
+      counts: { prepared: 1, alreadyPrepared: 0, left: 0 },
+    });
+    expect(runSession).toHaveBeenCalledTimes(1);
+    expect(runSession.mock.calls[0]?.[0]).toBe(filePath);
+  });
+
+  it("treats a report stored more than two hours after the change as up to date", async () => {
+    const fixture = await makeFixture("ags-finished-quiet-");
+    const consent = await enableConsent(fixture, {
+      grantedAt: iso(Date.now() - 8 * HOUR),
+    });
+    const changedAt = Date.now() - 6 * HOUR;
+    await writeFinishedSession(fixture, {
+      id: "session-one",
+      mtimeMs: changedAt,
+    });
+    const listPrepared = async (): Promise<ReadonlyMap<string, string>> =>
+      new Map([[storeKey("session-one"), iso(changedAt + 2 * HOUR + 1_000)]]);
+    const runSession = vi.fn(realRunner(fixture));
+
+    const result = await sweep({
+      fixture,
+      consent,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { listPrepared, runSession },
+    });
+    expect(result).toMatchObject({
+      state: "done",
+      counts: { prepared: 0, alreadyPrepared: 1, left: 0 },
     });
     expect(runSession).not.toHaveBeenCalled();
   });

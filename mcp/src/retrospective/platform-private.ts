@@ -397,7 +397,8 @@ export async function writePrivateFileExclusive(
  * and, on Windows, its owner are set under a draft name; a hard link then
  * gives the finished file its real name, and fails if that name is taken. A
  * process that is killed or suspended on the way leaves only a draft, and
- * nobody ever reads a draft.
+ * nobody ever reads a draft. A filesystem that cannot link cannot host the
+ * store: creating the file directly would bring back the half-written files.
  */
 export async function installPrivateFileExclusive(
   target: string,
@@ -422,9 +423,12 @@ export async function installPrivateFileExclusive(
           "FILE_EXISTS",
           "Refusing to overwrite an existing file.",
         );
-      // No hard links on this filesystem. The direct creation reports a real
-      // folder problem; the file is complete only once it is written.
-      await writePrivateFileExclusive(target, data, options);
+      const refused = new StoreError(
+        "STORE_LINK_FAILED",
+        "The report store needs a disk that supports hard links.",
+      );
+      refused.cause = error;
+      throw refused;
     }
   } finally {
     await fsp.rm(draft, { force: true }).catch(() => undefined);

@@ -913,7 +913,7 @@ describe("retrospective CLI consent commands", () => {
     });
   });
 
-  it("disable removes the consent at once but waits for a report that is being written", async () => {
+  it("disable deletes the consent only once no report is being written", async () => {
     const { storeDir, sourceDir, targetConsentPath, createIo } =
       await setupHarness();
     const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
@@ -942,19 +942,16 @@ describe("retrospective CLI consent commands", () => {
         .access(targetConsentPath)
         .then(() => false)
         .catch(() => true);
-    for (let wait = 0; wait < 100 && !(await consentGone()); wait += 1) {
-      const tick = Promise.withResolvers<void>();
-      setTimeout(tick.resolve, 20);
-      await tick.promise;
-    }
-    expect(await consentGone()).toBe(true);
     const timeout = Promise.withResolvers<string>();
-    setTimeout(() => timeout.resolve("waiting"), 200);
+    setTimeout(() => timeout.resolve("waiting"), 500);
     const early = await Promise.race([
       disabling.then(() => "answered"),
       timeout.promise,
     ]);
     expect(early).toBe("waiting");
+    // The consent stays while the lock is held, so a second disable cannot
+    // answer before the report in progress has finished.
+    expect(await consentGone()).toBe(false);
 
     await fs.rm(lockPath, { force: true });
     const outcome = await disabling;
@@ -964,7 +961,42 @@ describe("retrospective CLI consent commands", () => {
       enabled: false,
       removed: true,
     });
+    expect(await consentGone()).toBe(true);
   });
+
+  it("disable ends with the consent gone when the store lock is never released", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    const locks = path.join(storeDir, "locks");
+    await fs.mkdir(locks, { recursive: true, mode: 0o700 });
+    await fs.writeFile(
+      path.join(locks, "root-mutation.lock"),
+      JSON.stringify({
+        schemaVersion: 1,
+        token: "a".repeat(32),
+        pid: process.pid,
+        at: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+
+    const outcome = await runRetrospectiveCli(
+      ["disable"],
+      createIo({ isTTY: false }).io,
+    );
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  }, 30_000);
 
   it("disable answers at once and creates nothing when the store folder is missing", async () => {
     const { storeDir, sourceDir, createIo } = await setupHarness();

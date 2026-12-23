@@ -25,7 +25,7 @@ import {
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
 import { DEFAULT_LIMITS } from "./retrospective/contracts";
-import { StoreError, waitForRunningPublication } from "./retrospective/store";
+import { StoreError, whileNobodyPublishes } from "./retrospective/store";
 import { runRetrospective } from "./retrospective/run";
 import {
   BUSY_NOTICE,
@@ -600,16 +600,24 @@ async function runDisable(
   io: CliIo,
 ): Promise<{ schemaVersion: 1; enabled: false; removed: boolean }> {
   const targetPath = consentFilePath(io.env, io.platform, io.home);
-  // Read first for the store root, delete next: whoever gets the store lock
-  // after the deletion finds no consent and refuses. The answer is final only
-  // once a publication that already passed its consent check has finished.
   const consent = await readConsent(targetPath);
-  const removed = await removeConsent(targetPath);
+  // The deletion happens under the store lock: a publication checks the
+  // consent and saves its report under the same lock, so afterwards "no
+  // consent" always means nothing more will appear.
+  let removed = false;
   if (consent.state === "enabled") {
-    // The consent is gone either way, so a wait that fails changes nothing.
-    await waitForRunningPublication(consent.record.storeRoot).catch(
-      () => undefined,
-    );
+    try {
+      await whileNobodyPublishes(consent.record.storeRoot, async () => {
+        removed = await removeConsent(targetPath);
+      });
+    } catch {
+      // The store cannot be waited for. Deleting without the lock still ends
+      // with the consent gone, and the answer keeps saying whether it was
+      // there; a task that already deleted it leaves `removed` true.
+      removed = removed || (await removeConsent(targetPath));
+    }
+  } else {
+    removed = await removeConsent(targetPath);
   }
   return { schemaVersion: 1, enabled: false, removed };
 }

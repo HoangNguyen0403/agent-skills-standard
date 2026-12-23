@@ -1790,7 +1790,7 @@ describe("private store claims and publication", () => {
     expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 
-  it("still gives everybody a turn when the filesystem has no hard links", async () => {
+  it("refuses a disk without hard links instead of writing a lock directly", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);
     const link = vi.spyOn(fs, "link").mockImplementation(async () => {
@@ -1799,29 +1799,16 @@ describe("private store claims and publication", () => {
       });
     });
 
-    let inside = 0;
-    let mostInside = 0;
-    let turns = 0;
+    const task = vi.fn(async () => undefined);
     try {
-      await Promise.all(
-        Array.from(
-          { length: 5 },
-          async () =>
-            await withSessionLock(root, MAIN, async () => {
-              inside += 1;
-              mostInside = Math.max(mostInside, inside);
-              await delay(5);
-              turns += 1;
-              inside -= 1;
-            }),
-        ),
-      );
+      await expect(withSessionLock(root, MAIN, task)).rejects.toMatchObject({
+        code: "STORE_LINK_FAILED",
+      });
     } finally {
       link.mockRestore();
     }
 
-    expect(turns).toBe(5);
-    expect(mostInside).toBe(1);
+    expect(task).not.toHaveBeenCalled();
     expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 

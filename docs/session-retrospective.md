@@ -621,13 +621,19 @@ Chrome screenshots cropped against macOS minimum window width).
   again.
 ### Disabling and storage
 
-`ags retrospective disable` turns collection off immediately. If a report is being saved at that
-moment, the command waits up to 5 seconds for it, so that nothing new appears afterwards. It prints
+`ags retrospective disable` turns collection off. If a report is just being saved, the command first
+waits for it, at most 5 seconds, so that nothing new appears afterwards. It prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
 consent record existed to delete. It needs no terminal, but a human runs it; no agent tool can.
 
 Nothing is deleted automatically. Earlier reports remain in the store unless you delete them;
 deleting the store directory removes stored reports.
+
+The store needs a local disk that supports hard links, as APFS, NTFS and the usual Linux file systems
+do. On any other disk, no report is written (`STORE_LINK_FAILED`).
+
+If commands keep answering that the store is busy although none is running, delete the files in its
+`locks` folder. An older version can leave such a file behind when it is killed.
 
 Reports published before a disable are not deleted. A server restart resets the in-memory tracker.
 For native session sources, an unchanged evidence checkpoint is not published as a duplicate;

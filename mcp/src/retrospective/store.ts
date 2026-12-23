@@ -506,9 +506,9 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
 
 /**
  * A lock record that cannot name its owner is abandoned only after this long.
- * A process that creates its locks through a hard link never leaves such a
- * file: only a draft can be cut off, and drafts are never read. This stays for
- * stores written by older versions and for filesystems without hard links.
+ * Current code never leaves such a file: locks are complete before their name
+ * exists, and a draft is never read. This stays for stores written by older
+ * versions.
  */
 const LOCK_ABANDONED_MS = 60_000;
 /** A token becomes part of a file name, so only this shape is ever used. */
@@ -517,9 +517,8 @@ const LOCK_TOKEN = /^[0-9a-f]{32}$/;
 /**
  * A name for what a dead process left here, or null while its owner may still
  * be working (or the file is gone). A file without a usable record has no
- * owner to ask, so only there the age decides; a lock created through a hard
- * link never looks like that, only one left by an older version or by a
- * filesystem without hard links.
+ * owner to ask, so only there the age decides. A lock is complete before its
+ * name exists now, so only a store written by an older version holds one.
  */
 async function abandonedName(filePath: string): Promise<string | null> {
   const buffer = await readPrivateFileOptional(filePath, MAX_RECORD_BYTES);
@@ -574,7 +573,7 @@ async function abandonedName(filePath: string): Promise<string | null> {
  * walked past stays where it is, so the next caller meets the same chain and
  * stops at its newest link. Once the lock is gone its name never comes back,
  * so a late right for it deletes nothing. Age never decides, except for a
- * file that was cut off while being written.
+ * file written by an older version.
  *
  * Returns true when a lock may have been removed, so the caller competes again.
  */
@@ -739,17 +738,20 @@ async function withFileLock<T>(
 }
 
 /**
- * Return once nobody is writing to the store any more. A publication checks the
- * consent under this lock and then writes, so a consent removed meanwhile would
- * otherwise report "disabled" while its report still appears. Creates nothing:
- * a store without a locks folder has no writer, and on Windows, verifying a
+ * Run a task while no publication is running. A publication checks the consent
+ * and saves its report under this lock, so a consent deleted inside the task
+ * cannot have a report between the check and the write. Creates nothing: a
+ * store without a locks folder has no writer, and on Windows, verifying a
  * missing root would create it, so the look comes first.
  */
-export async function waitForRunningPublication(root: string): Promise<void> {
+export async function whileNobodyPublishes<T>(
+  root: string,
+  task: () => Promise<T>,
+): Promise<T> {
   const locks = await lstatOrNull(storeLayout(root).locksDir);
-  if (!locks?.isDirectory()) return;
+  if (!locks?.isDirectory()) return await task();
   const layout = storeLayout(await verifyPrivateRoot(root));
-  await withFileLock(layout.locksDir, "root-mutation", async () => undefined);
+  return await withFileLock(layout.locksDir, "root-mutation", task);
 }
 
 /**

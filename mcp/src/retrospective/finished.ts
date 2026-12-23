@@ -426,9 +426,10 @@ export async function prepareFinishedSessions(
   let reports = 0;
 
   // First pass: settle what the listing and the store already show, without
-  // opening anything. The rest waits in one of two lists.
+  // opening anything. The rest waits in one of three lists.
   const missing: SessionFile[] = [];
-  const outdated: SessionFile[] = [];
+  const changed: SessionFile[] = [];
+  const recheck: SessionFile[] = [];
   for (const file of inRange) {
     if (clock().getTime() - file.mtimeMs < finishedAfterMs) {
       counts.skipped.active += 1;
@@ -449,20 +450,25 @@ export async function prepareFinishedSessions(
       continue;
     }
     const storedMs = Date.parse(storedAt);
-    if (storedMs > file.mtimeMs && storedMs > grantedAtMs) {
-      counts.alreadyPrepared += 1;
-      continue;
-    }
-    outdated.push(file);
+    // Making a report takes up to two minutes. If the session goes on in that
+    // time, the report misses the new part and is still younger than the file.
+    // So only a report that is `finishedAfterMs` younger surely covers the
+    // whole file. One made by this command always is, because the session was
+    // quiet that long before.
+    const coversFile = storedMs > file.mtimeMs + finishedAfterMs;
+    if (!coversFile) changed.push(file);
+    else if (storedMs <= grantedAtMs) recheck.push(file);
+    else counts.alreadyPrepared += 1;
   }
 
-  // Sessions without a report go first. After a person accepts a new consent
-  // text every stored report is older than it, so a single oldest-first order
-  // would spend every run on the same old sessions and never reach a new one.
-  // A session that is only outdated is confirmed by the engine as
-  // `already-prepared` without a new report and is looked at again next run;
-  // that is fine, because it leaves the 7-day range within a week.
-  const work = [...missing, ...outdated];
+  // Sessions without a report go first, then the ones that went on after
+  // their report, and only then the ones whose report is merely older than
+  // the consent: re-checking hundreds of those must not block a report that
+  // is actually missing a part. Each list is oldest first. A session that only
+  // needs a re-check is confirmed by the engine as `already-prepared` without
+  // a new report and is looked at again next run; that is fine, because it
+  // leaves the 7-day range within a week.
+  const work = [...missing, ...changed, ...recheck];
 
   for (let index = 0; index < work.length; index += 1) {
     const file = work[index];
