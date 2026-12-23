@@ -1813,23 +1813,25 @@ describe("private store claims and publication", () => {
     expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 
-  it("waits for the very first publication, even if it starts while the task runs", async () => {
-    // No store yet, so there is nothing to lock when the call begins.
+  it("holds back the very first publication until the task is done", async () => {
+    // There is no store yet when the task starts.
     const root = await privateFixtureRoot();
-    const lock = path.join(root, "locks", "root-mutation.lock");
-    let answered = false;
-    const answer = whileNobodyPublishes(root, async () => {
-      await prepareStore(root);
-      await writeRecord(lock, RIGHT_A, process.pid);
-      return "done";
-    }).finally(() => {
-      answered = true;
+    const started = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
+    const task = whileNobodyPublishes(root, async () => {
+      started.resolve();
+      await goOn.promise;
+    });
+    await started.promise;
+    let published = false;
+    const publication = withSessionLock(root, MAIN, async () => {
+      published = true;
     });
     await delay(300);
-    expect(answered).toBe(false);
-    await fs.rm(lock);
-    expect(await answer).toBe("done");
-    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+    expect(published).toBe(false);
+    goOn.resolve();
+    await Promise.all([task, publication]);
+    expect(published).toBe(true);
   });
 
   it("never lets two callers inside when the right changes hands at once", async () => {

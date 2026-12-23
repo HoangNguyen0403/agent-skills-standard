@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -17,6 +18,7 @@ import {
   consentFilePath,
   writeConsent,
 } from "../src/retrospective/consent";
+import { withSessionLock } from "../src/retrospective/store";
 /**
  * Behavioral tests for the packaged retrospective CLI.
  *
@@ -998,8 +1000,50 @@ describe("retrospective CLI consent commands", () => {
     await expect(fs.access(targetConsentPath)).rejects.toThrow();
   }, 30_000);
 
-  it("disable answers at once and creates nothing when the store folder is missing", async () => {
-    const { storeDir, sourceDir, createIo } = await setupHarness();
+  it("two disables at once both wait for the very first report", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    // The very first report sets up the store. It has checked the consent and
+    // is being saved.
+    const saving = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const report = withSessionLock(
+      storeDir,
+      { hostId: "local", sessionId: "first" },
+      async () => {
+        saving.resolve();
+        await saved.promise;
+      },
+    );
+    await saving.promise;
+
+    const answers = [1, 2].map(
+      async () =>
+        await runRetrospectiveCli(["disable"], createIo({ isTTY: false }).io),
+    );
+    const early = await Promise.race([
+      Promise.race(answers).then(() => "answered"),
+      delay(500).then(() => "waiting"),
+    ]);
+    expect(early).toBe("waiting");
+    saved.resolve();
+    await report;
+    const outcomes = await Promise.all(answers);
+    expect(outcomes.map((outcome) => outcome.code)).toEqual([0, 0]);
+    expect(
+      outcomes.map((outcome) => JSON.parse(outcome.stdout).removed).sort(),
+    ).toEqual([false, true]);
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  });
+
+  it("disable also works when the store folder is missing", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
     const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
     await runRetrospectiveCli(
       ["enable", "--store-root", storeDir, "--source-root", sourceDir],
@@ -1007,7 +1051,6 @@ describe("retrospective CLI consent commands", () => {
     );
     await fs.rm(storeDir, { recursive: true, force: true });
 
-    const started = Date.now();
     const outcome = await runRetrospectiveCli(
       ["disable"],
       createIo({ isTTY: false }).io,
@@ -1018,8 +1061,7 @@ describe("retrospective CLI consent commands", () => {
       enabled: false,
       removed: true,
     });
-    expect(Date.now() - started).toBeLessThan(2_000);
-    await expect(fs.access(storeDir)).rejects.toThrow();
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
   });
 
   it("consent-status with no file -> code 0, state: disabled", async () => {

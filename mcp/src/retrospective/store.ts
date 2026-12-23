@@ -740,25 +740,16 @@ async function withFileLock<T>(
 /**
  * Run a task while no publication is running. A publication checks the consent
  * and saves its report under this lock, so a consent deleted inside the task
- * cannot have a report between the check and the write. Creates nothing: a
- * store without a locks folder has no writer, and on Windows, verifying a
- * missing root would create it, so the look comes first.
+ * cannot have a report between the check and the save. This sets up a store
+ * that doesn't exist yet: without its lock, nobody could wait for the very
+ * first publication.
  */
 export async function whileNobodyPublishes<T>(
   root: string,
   task: () => Promise<T>,
 ): Promise<T> {
-  const storeExists = async (): Promise<boolean> =>
-    (await lstatOrNull(storeLayout(root).locksDir))?.isDirectory() ?? false;
-  const locked = async (run: () => Promise<T>): Promise<T> => {
-    const layout = storeLayout(await verifyPrivateRoot(root));
-    return await withFileLock(layout.locksDir, "root-mutation", run);
-  };
-  if (await storeExists()) return await locked(task);
-  const result = await task();
-  // The very first publication may have created the store meanwhile, and may
-  // have checked the consent before the task ran. Wait for that one as well.
-  return (await storeExists()) ? await locked(async () => result) : result;
+  const layout = await prepareStore(root);
+  return await withFileLock(layout.locksDir, "root-mutation", task);
 }
 
 /**
