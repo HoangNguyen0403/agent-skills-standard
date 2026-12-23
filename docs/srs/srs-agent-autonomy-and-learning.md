@@ -1,10 +1,10 @@
 # Technical design: agents that finish the job (slices 1, 2, 3 and 5)
 
-**Status:** Draft, waiting for one approval | **Source:** [approved plan](../prd/prd-agent-autonomy-and-learning.md), REQ-001, REQ-002, REQ-003, REQ-005 | **Last updated:** 2026-12-22
+**Status:** Approved for delivery, 2026-12-23 | **Source:** [approved plan](../prd/prd-agent-autonomy-and-learning.md), REQ-001, REQ-002, REQ-003, REQ-005 | **Last updated:** 2026-12-23
 
-## Decision for the owner
+## Decision
 
-**Approve four small changes.** Each one can be undone by reverting its pull request.
+**Four small changes.** Each one can be undone by reverting its pull request.
 
 | Slice | Change |
 | --- | --- |
@@ -12,7 +12,7 @@
 | 3 | An approved plan carries an agent on to a pull request that is ready for review. The exact new text is below. |
 | 5 | Reports count typed prompts, "continue" prompts and corrections, only for people who accept a new consent text. |
 
-**Four points differ from the approved plan.** Approving this design approves them too:
+**Four points differ from the plan as first approved.** The approval of this design covers them, and the plan has been updated:
 
 1. **No warning for a missing policy file.** Most projects won't have one, so a warning in every session would be noise. `ags hooks status` shows it instead. An invalid file still warns once. (Changes AC-002.)
 2. **`warn` and `block` mean different things.** A check marked `block` sends the agent back, at most twice. A check marked `warn` only adds the "NOT VERIFIED" label. (Narrows AC-003 and AC-005 to `block`.)
@@ -132,5 +132,5 @@ Finish checks for Claude Code and Codex, automatic reports (slice 6), and any ch
 
 ## Approval
 
-- **Sought:** SRS-001 to SRS-004, including the four differences above. It covers building them up to pull requests that are ready for review, not a merge or release.
-- **State:** pending.
+- **Scope:** SRS-001 to SRS-004, including the four differences above. It covers building them up to pull requests that are ready for review, not a merge or release.
+- **State:** approved (requesting maintainer, 2026-12-23): "approve", in reply to a request to approve this design with the four differences.
