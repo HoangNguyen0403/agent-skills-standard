@@ -13,7 +13,8 @@ Agent Skills Standard syncs workflows into each agent's native surface. Run `ags
 
 Every delivery workflow loads `common-decision-discipline` at entry and applies its `§8` continuation contract at each handoff. Standalone `brainstorm` is the explicit exception: it consumes only the lifecycle-neutral `references/explore-facilitation.md` reference and carries no approval, card, artifact, or continuation obligation.
 
-- Automatic chaining needs `mode=autonomous|channel` plus explicit `auto_continue=true`; `interactive`, absent, or `false` opts out, and unknown/conflicting values pause.
+- A plan that a person approved runs to its finish line without a question at every step. If the plan names no finish line, that is a pull request ready for review. Before a merge, release, deploy, spending, credentials, a delete outside the project or work outside the approved scope, the agent stops with one question. `§8` has the full list.
+- `auto_continue=false` stops after the current step. Without an approved plan, nothing starts on its own unless `mode=autonomous|channel` comes with explicit `auto_continue=true`. An approved brief isn't enough.
 - The successor comes from the actual settled result, not a fixed chain. The agent validates the task work-item/revision, scope fence, authority, prerequisites, and specialized gates, then executes the eligible workflow and records its outcome.
 - `recommended_next_workflow` alone, or a retrieved workflow body, is not execution.
 - Terminal/null results finish; missing authority or capability pauses with owner/input; repeated unresolved states pause; uncertain effects are reconciled before any replay.
@@ -321,7 +322,7 @@ When consent is enabled, the MCP server may nudge the agent after `audit_session
 
 ## Agentic Runtime Contract
 
-Core SDLC workflows emit `Runtime Contract`, `Handoff Payload`, `Blocking Questions`, and `Next Workflow` sections. Interactive agents use them to ask back; channel agents use them to continue, pause as BLOCKED, or delegate named packets without guessing.
+Core SDLC workflows emit `Runtime Contract`, `Handoff Payload`, `Blocking Questions`, and `Next Workflow` sections. Interactive agents use them to continue an approved plan or ask back on a stop condition; channel agents use them to continue, pause as BLOCKED, or delegate named packets without guessing.
 
 They also emit an adapter-neutral `Outcome Report`:
 

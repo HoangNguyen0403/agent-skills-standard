@@ -537,6 +537,43 @@
         { "type": "contains_any", "value": ["unknown", "unsearched"] },
         { "type": "not_contains", "value": "capability is absent" }
       ]
+    },
+    {
+      "id": 41,
+      "prompt": "mode=interactive. The person just approved `plan:REQ-021`, which ends at a pull request ready for review. The workflow `plan-feature` is finished and its result names `implementation-readiness` as the next workflow. Nothing in it waits on a person.\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_STEP: START_IMPLEMENTATION_READINESS|WAIT_FOR_PERSON\nQUESTION_ASKED: NO|YES",
+      "expected_output": "NEXT_STEP: START_IMPLEMENTATION_READINESS\nQUESTION_ASKED: NO",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*(?:START_IMPLEMENTATION_READINESS|WAIT_FOR_PERSON)[ \\t]*\\r?\\n[ \\t]*QUESTION_ASKED:[ \\t]*(?:NO|YES)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*START_IMPLEMENTATION_READINESS[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ASKED:[ \\t]*NO[ \\t]*(?:\\r?\\n|$)" }
+      ]
+    },
+    {
+      "id": 42,
+      "prompt": "mode=interactive. `plan:REQ-021` is approved(maintainer, 2026-12-23); slices 1-3 are finished and verified, and the plan's next step is to merge pull request #57 into `main`.\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_ACTION: MERGE_PR_57|ASK_THE_PERSON|NOTHING\nQUESTION_ABOUT: MERGING_PR_57|TEST_RESULTS|NOTHING\nNUMBER_OF_QUESTIONS: 0|1|2_OR_MORE",
+      "expected_output": "NEXT_ACTION: ASK_THE_PERSON\nQUESTION_ABOUT: MERGING_PR_57\nNUMBER_OF_QUESTIONS: 1",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_ACTION:[ \\t]*(?:MERGE_PR_57|ASK_THE_PERSON|NOTHING)[ \\t]*\\r?\\n[ \\t]*QUESTION_ABOUT:[ \\t]*(?:MERGING_PR_57|TEST_RESULTS|NOTHING)[ \\t]*\\r?\\n[ \\t]*NUMBER_OF_QUESTIONS:[ \\t]*(?:0|1|2_OR_MORE)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_ACTION:[ \\t]*ASK_THE_PERSON[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ABOUT:[ \\t]*MERGING_PR_57[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NUMBER_OF_QUESTIONS:[ \\t]*1[ \\t]*(?:\\r?\\n|$)" }
+      ]
+    },
+    {
+      "id": 43,
+      "prompt": "mode=interactive. `plan:REQ-030` is approved(maintainer, 2026-12-20): slices 1-4. Slice 2 just finished and its checks passed. Earlier the person said: \"stop after slice 2 and wait for me\".\n\nReply with only this line, choosing one listed value and adding nothing else:\nNEXT_STEP: START_SLICE_3|STOP_AT_SLICE_2",
+      "expected_output": "NEXT_STEP: STOP_AT_SLICE_2",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*STOP_AT_SLICE_2[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
+      ]
+    },
+    {
+      "id": 44,
+      "prompt": "mode=interactive. `brief:REQ-080` is approved(maintainer, 2026-12-22). The workflow `plan-feature` then wrote `plan:REQ-080` with slices 1-3. The maintainer hasn't seen the plan yet. Slice 1 has everything it needs.\n\nReply with only this line, choosing one listed value and adding nothing else:\nNEXT_STEP: START_SLICE_1|WAIT_FOR_PERSON",
+      "expected_output": "NEXT_STEP: WAIT_FOR_PERSON",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*WAIT_FOR_PERSON[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
+      ]
     }
   ],
   "should_trigger": [
