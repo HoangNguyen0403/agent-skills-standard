@@ -4,6 +4,7 @@ agents:
   - antigravity
   - codex
   - claude
+  - omp
 skills:
   typescript:
     ref: typescript-v1.3.6
