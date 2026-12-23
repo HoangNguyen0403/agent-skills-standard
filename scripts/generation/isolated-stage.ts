@@ -2697,11 +2697,8 @@ function outputOwnership(
   };
 }
 
-function ruleAgentForPath(
-  relPath: string,
-  plan: GenerationPlan,
-): Agent | undefined {
-  return plan.targetAgents.find((agentId) => {
+function ruleAgentsForPath(relPath: string, plan: GenerationPlan): Agent[] {
+  return plan.targetAgents.filter((agentId) => {
     const definition = findAgentDefinition(agentId);
     if (!definition) return false;
     const expected = toPosix(
@@ -2717,74 +2714,98 @@ function ruleAgentForPath(
   });
 }
 
-export function cliOutputOwnership(
+function skillAgentsForPath(relPath: string, plan: GenerationPlan): Agent[] {
+  return plan.targetAgents.filter((agentId) => {
+    const definition = findAgentDefinition(agentId);
+    return Boolean(definition) && relPath.startsWith(`${definition?.path}/`);
+  });
+}
+
+/**
+ * Every record that sync may leave for an output. Agents can share a folder:
+ * Antigravity and OMP both use `.agents/skills`. Sync writes such a file once
+ * per configured agent, in that order, and keeps the last record.
+ */
+function cliOutputOwnerships(
   relPath: string,
   plan: GenerationPlan,
-): Omit<ManifestEntry, "sha256"> {
+): Omit<ManifestEntry, "sha256">[] {
   const mirror = plan.mirrorFiles.find((item) => item.relPath === relPath);
   if (mirror) {
-    const agent = SUPPORTED_AGENTS.find((item) =>
-      relPath.startsWith(`${item.path}/`),
-    );
-    if (!agent) throw new Error(`No host owns mirrored output "${relPath}".`);
     const [category, skill] = mirror.sourceSkillId.split("/");
-    return {
+    const source = `skill:${category}/${skill}@${plan.skillRefs[category] ?? "main"}`;
+    return skillAgentsForPath(relPath, plan).map((agent) => ({
       owner: "skill",
-      source: `skill:${category}/${skill}@${plan.skillRefs[category] ?? "main"}`,
-      agent: agent.id,
-    };
+      source,
+      agent,
+    }));
   }
   const workflow = plan.workflowOutputs.find(
     (item) => item.relPath === relPath,
   );
   if (workflow) {
-    return {
-      owner: "workflow",
-      source: `workflow:${path.posix.basename(workflow.sourceRelPath).replace(/\.md$/, "")}`,
-      agent: workflow.agentId,
-    };
+    return [
+      {
+        owner: "workflow",
+        source: `workflow:${path.posix.basename(workflow.sourceRelPath).replace(/\.md$/, "")}`,
+        agent: workflow.agentId,
+      },
+    ];
   }
   const specialist = plan.specialistOutputs.find(
     (item) => item.relPath === relPath,
   );
   if (specialist) {
-    return {
-      owner: "specialist",
-      source: `specialist:${path.posix.basename(path.posix.dirname(specialist.canonicalRelPath))}`,
-      agent: specialist.agentId,
-    };
+    return [
+      {
+        owner: "specialist",
+        source: `specialist:${path.posix.basename(path.posix.dirname(specialist.canonicalRelPath))}`,
+        agent: specialist.agentId,
+      },
+    ];
   }
-  const ruleAgent = ruleAgentForPath(relPath, plan);
-  if (ruleAgent && ruleAgent !== Agent.Claude) {
-    return { owner: "bridge", source: `bridge:${ruleAgent}`, agent: ruleAgent };
+  const ruleAgents = ruleAgentsForPath(relPath, plan).filter(
+    (agent) => agent !== Agent.Claude,
+  );
+  if (ruleAgents.length > 0) {
+    return ruleAgents.map((agent) => ({
+      owner: "bridge",
+      source: `bridge:${agent}`,
+      agent,
+    }));
   }
   const hostIndex = plan.hostCategoryIndexes.find(
     (item) => item.relPath === relPath,
   );
   if (hostIndex) {
-    const agent = SUPPORTED_AGENTS.find((item) =>
-      relPath.startsWith(`${item.path}/`),
-    );
-    if (!agent) throw new Error(`No host owns index output "${relPath}".`);
-    return {
+    return skillAgentsForPath(relPath, plan).map((agent) => ({
       owner: "index",
       source: `index:${hostIndex.category}`,
-      agent: agent.id,
-    };
+      agent,
+    }));
   }
-  throw new Error(`No CLI producer owns generated output "${relPath}".`);
+  return [];
+}
+
+export function cliOutputOwnership(
+  relPath: string,
+  plan: GenerationPlan,
+): Omit<ManifestEntry, "sha256"> {
+  const ownership = cliOutputOwnerships(relPath, plan).at(-1);
+  if (!ownership)
+    throw new Error(`No CLI producer owns generated output "${relPath}".`);
+  return ownership;
 }
 
 function isCliManagedOutputPath(
   relPath: string,
   plan: GenerationPlan,
 ): boolean {
-  const ruleAgent = ruleAgentForPath(relPath, plan);
   return (
     plan.mirrorFiles.some((item) => item.relPath === relPath) ||
     plan.workflowOutputs.some((item) => item.relPath === relPath) ||
     plan.specialistOutputs.some((item) => item.relPath === relPath) ||
-    (Boolean(ruleAgent) && ruleAgent !== Agent.Claude) ||
+    ruleAgentsForPath(relPath, plan).some((agent) => agent !== Agent.Claude) ||
     plan.hostCategoryIndexes.some((item) => item.relPath === relPath)
   );
 }
@@ -2793,12 +2814,12 @@ function isTrustedCliOutput(
   entry: ManifestEntry | undefined,
   plan: GenerationPlan,
 ): boolean {
-  if (!entry || !isCliManagedOutputPath(relPath, plan)) return false;
-  const expected = cliOutputOwnership(relPath, plan);
-  return (
-    entry.owner === expected.owner &&
-    entry.source === expected.source &&
-    entry.agent === expected.agent
+  if (!entry) return false;
+  return cliOutputOwnerships(relPath, plan).some(
+    (expected) =>
+      entry.owner === expected.owner &&
+      entry.source === expected.source &&
+      entry.agent === expected.agent,
   );
 }
 
@@ -3686,10 +3707,14 @@ async function buildCandidateLock(
     delete generationEntries[relPath];
   }
   for (const [relPath, refreshedDigest] of provenanceRefreshed) {
-    entries[relPath] = {
-      ...cliOutputOwnership(relPath, plan),
-      sha256: refreshedDigest,
-    };
+    // Sync skips an agent that the project doesn't use, so what it recorded in
+    // the stage is more exact than the owner derived from the configuration.
+    const staged = stagedLock?.entries[relPath];
+    entries[relPath] =
+      staged?.sha256 === refreshedDigest &&
+      isTrustedCliOutput(relPath, staged, plan)
+        ? staged
+        : { ...cliOutputOwnership(relPath, plan), sha256: refreshedDigest };
     delete generationEntries[relPath];
   }
   for (const relPath of ownershipPaths) {
