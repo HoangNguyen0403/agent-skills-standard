@@ -540,8 +540,14 @@ async function abandonedName(filePath: string): Promise<string | null> {
       return null;
     } catch (error) {
       // `EPERM` means the process exists but belongs to somebody else.
-      return (error as NodeJS.ErrnoException).code === "ESRCH" ? token : null;
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return null;
     }
+    // Between the read above and this question the creator may have deleted
+    // its right and ended, which frees the file for a new holder. A file that
+    // still holds the same content after its creator has ended cannot be taken
+    // back by it any more, so only then may its token name a new right.
+    const again = await readPrivateFileOptional(filePath, MAX_RECORD_BYTES);
+    return again?.equals(buffer) ? token : null;
   }
   // Cut off while being written, or a record that cannot name its owner.
   const stats = await lstatOrNull(filePath);

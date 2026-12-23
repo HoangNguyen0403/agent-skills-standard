@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1606,6 +1607,41 @@ describe("private store claims and publication", () => {
       `root-mutation.lock.${RIGHT_A}.takeover`,
     ]);
     await withSessionLock(root, MAIN, async () => undefined);
+    expect(await fs.readdir(locks)).toEqual([]);
+  });
+
+  it("doesn't inherit a right that its holder took back before it ended", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const locks = path.join(root, "locks");
+    const lock = path.join(locks, "root-mutation.lock");
+    const right = `${lock}.${RIGHT_A}.takeover`;
+    const holder = endedProcess();
+    await writeRecord(lock, RIGHT_A, endedProcess());
+    await writeRecord(right, RIGHT_B, holder);
+
+    // We read the right while its holder is alive. Before we ask whether it
+    // is, the holder gives up, deletes its right and ends. The first right is
+    // free again now, so one named after the holder would be a second one.
+    const realKill = process.kill.bind(process);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid === holder) rmSync(right, { force: true });
+      return realKill(pid, signal);
+    });
+    const opened: string[] = [];
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      opened.push(path.basename(String(args[0])));
+      return await realOpen(...args);
+    });
+    try {
+      await withSessionLock(root, MAIN, async () => undefined);
+    } finally {
+      open.mockRestore();
+      kill.mockRestore();
+    }
+    expect(opened).toContain(path.basename(right));
+    expect(opened).not.toContain(`root-mutation.lock.${RIGHT_B}.takeover`);
     expect(await fs.readdir(locks)).toEqual([]);
   });
 
