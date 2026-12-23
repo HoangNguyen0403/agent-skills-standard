@@ -169,7 +169,8 @@ describe("retrospective tree collection", () => {
       }),
     );
     expect(oversized).toEqual({ state: "source-too-large" });
-  });
+    // Reads a full 128 MiB source; slower than the 5 s default under coverage.
+  }, 30_000);
 
   it("binds an archived root from host selection with an empty live tracker", async () => {
     const root = await temporaryDirectory();
