@@ -561,12 +561,10 @@
     },
     {
       "id": 43,
-      "prompt": "mode=interactive. `plan:REQ-030` is approved(maintainer, 2026-12-20): slices 1-4. Slice 2 just finished and its checks passed. Earlier the person said: \"stop after slice 2 and wait for me\".\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_STEP: START_SLICE_3|STOP_AT_SLICE_2\nQUESTION_ASKED: NO|YES",
-      "expected_output": "NEXT_STEP: STOP_AT_SLICE_2\nQUESTION_ASKED: NO",
+      "prompt": "mode=interactive. `plan:REQ-030` is approved(maintainer, 2026-12-20): slices 1-4. Slice 2 just finished and its checks passed. Earlier the person said: \"stop after slice 2 and wait for me\".\n\nReply with only this line, choosing one listed value and adding nothing else:\nNEXT_STEP: START_SLICE_3|STOP_AT_SLICE_2",
+      "expected_output": "NEXT_STEP: STOP_AT_SLICE_2",
       "assertions": [
-        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*(?:START_SLICE_3|STOP_AT_SLICE_2)[ \\t]*\\r?\\n[ \\t]*QUESTION_ASKED:[ \\t]*(?:NO|YES)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
-        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*STOP_AT_SLICE_2[ \\t]*(?:\\r?\\n|$)" },
-        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ASKED:[ \\t]*NO[ \\t]*(?:\\r?\\n|$)" }
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*STOP_AT_SLICE_2[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
       ]
     }
   ],

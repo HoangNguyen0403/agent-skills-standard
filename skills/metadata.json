@@ -520,9 +520,9 @@
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
-        "total_tokens": 61367,
-        "avg_tokens_per_skill": 1203,
-        "largest_skill": "common-decision-discipline (3395 tokens)"
+        "total_tokens": 61386,
+        "avg_tokens_per_skill": 1204,
+        "largest_skill": "common-decision-discipline (3414 tokens)"
       },
       "owners": [
         "HoangNguyen0403"

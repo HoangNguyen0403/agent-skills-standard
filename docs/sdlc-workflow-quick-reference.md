@@ -13,7 +13,7 @@ Agent Skills Standard syncs workflows into each agent's native surface. Run `ags
 
 Every delivery workflow loads `common-decision-discipline` at entry and applies its `§8` continuation contract at each handoff. Standalone `brainstorm` is the explicit exception: it consumes only the lifecycle-neutral `references/explore-facilitation.md` reference and carries no approval, card, artifact, or continuation obligation.
 
-- An approved plan runs to its finish line without a question at every step. If the plan names no finish line, that is a pull request ready for review. Before a merge, release, deploy, spending, credentials, a delete outside the project or work outside the approved scope, the agent stops with one question. `§8` has the full list.
+- A plan that a person approved runs to its finish line without a question at every step. If the plan names no finish line, that is a pull request ready for review. Before a merge, release, deploy, spending, credentials, a delete outside the project or work outside the approved scope, the agent stops with one question. `§8` has the full list.
 - `auto_continue=false` stops after the current step. Without an approved plan, nothing starts on its own unless `mode=autonomous|channel` comes with explicit `auto_continue=true`.
 - The successor comes from the actual settled result, not a fixed chain. The agent validates the task work-item/revision, scope fence, authority, prerequisites, and specialized gates, then executes the eligible workflow and records its outcome.
 - `recommended_next_workflow` alone, or a retrieved workflow body, is not execution.
