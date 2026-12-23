@@ -199,21 +199,17 @@ export function isGoAheadPrompt(text: string): boolean {
   const normalized = normalizePrompt(text);
   if (normalized.length === 0 || normalized.split(/\s+/).length > 12)
     return false;
-  if (
-    normalized.endsWith("?") &&
-    /\b(?:what's\s+next|what\s+next|what's\s+(?:(?:the|our|my)\s+)?next\s+steps?|what\s+(?:is|are)\s+(?:(?:the|our|my)\s+)?next\s+steps?)\s*\?$/i.test(
+
+  const isQuestion =
+    normalized.endsWith("?") ||
+    /^(?:how|why|what|when|where|who|which|does|did|is|are|should)\b/i.test(
       normalized,
-    )
-  ) {
-    return true;
-  }
-  if (
-    !normalized.endsWith("?") &&
-    /\b(?:what's next|what next|next step)\b/i.test(normalized)
-  ) {
-    return true;
-  }
-  if (/^(?:how|why|when|where|who|which)\b/i.test(normalized)) return false;
+    );
+  const nextStepQuestion =
+    /\b(?:what's\s+next|what\s+next|what's\s+(?:(?:the|our|my)\s+)?next\s+steps?|what\s+(?:is|are)\s+(?:(?:the|our|my)\s+)?next\s+steps?)\s*\??$/i.test(
+      normalized,
+    ) || /^(?:\S+\s+){0,2}next\s+steps?\s*\??$/i.test(normalized);
+  if (isQuestion && nextStepQuestion) return true;
   if (/^(?:can|could|would) you (?:please )?/i.test(normalized)) {
     const request = normalized
       .replace(/^(?:can|could|would) you (?:please )?/i, "")
@@ -228,7 +224,7 @@ export function isGoAheadPrompt(text: string): boolean {
       /^(?:do|as|like)\b.{0,40}\b(?:suggested|recommended)\b/i.test(request)
     );
   }
-  if (normalized.endsWith("?")) return false;
+  if (isQuestion) return false;
   if (matchesGoAheadPhrase(normalized)) return true;
   const words = normalized
     .replace(/[.!?,]+/g, " ")

@@ -29,7 +29,7 @@ Outcomes recorded through this server's record_outcome tool are stored in the pr
 Reports include decisions that agents recorded through this server's record_decision tool, with a short agent-written label. Secrets are removed from labels on a best-effort basis.
 Permission-request records include the requested command or title and its verdict. Command and label secret redaction is best-effort; unusual secrets can remain. Permission command text appears only in the ledger and HTML report, not in the summary or tool response.
 Reports also read commit and file counts from git in each session's working folder, which is outside the listed source roots. Commit messages, file names and file contents are not stored.
-Messages that arrive in the main session are read on this machine to find the prompts you typed, and to count go-ahead prompts, corrections and finish-check results. Only these counts and the last finish-check result are stored, never message text.
+Messages that arrive in the main session are read on this machine to find the prompts you typed, and to count go-ahead prompts, corrections and finish-check results. From this, only the counts and the last finish-check result are stored, no message text.
 You can revoke this consent and remove the record at any time by running:
   ags retrospective disable`;
 

@@ -41,7 +41,10 @@ export async function prepareV2(
   request: { root: string; main: NodeKey; checkpointId: string },
   content: V2Content,
   signal: AbortSignal,
-  options?: { labels?: { title?: string; project?: string } },
+  options?: {
+    labels?: { title?: string; project?: string };
+    guard?: () => Promise<void>;
+  },
 ): Promise<{ receipt: ArtifactReceipt; joined: boolean }> {
   signal.throwIfAborted();
   const key = [
@@ -109,6 +112,7 @@ export async function prepareV2(
         { artifactId: ledgerId, kind: "ledger", content: content.ledger },
         { artifactId: htmlId, kind: "html", content: content.reportHtml },
       ];
+      await options?.guard?.();
       const result = await publishRun(claim, artifacts, {
         status: content.status,
         layout: "v2",

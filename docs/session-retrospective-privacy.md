@@ -86,7 +86,7 @@ Permission request commands are read only from structured permission records and
 
 Git outcome metrics read repository activity from the session folder outside the listed source roots, as disclosed at consent. Safe bounded `execFile` calls collect counts only; commit messages, file names, hashes and contents are never stored or reported.
 
-With consent version 7, the messages that arrived in the main session are read on your machine to find the prompts you typed and to count them. Their text, words, lengths and hashes are never stored. As before, a report's id can include a fingerprint of the whole session file, which only shows whether the file has changed. All other message text, reasoning, system/developer prompts, arbitrary tool arguments, tool output and raw file contents remain unread.
+With consent version 7, the messages that arrived in the main session are read on your machine to find the prompts you typed and to count them. This counting stores numbers only: no text, words, lengths or hashes of messages. The commands in permission requests are stored as described above. As before, a fingerprint of the whole session file can be one part of a report's id; it can't be turned back into text. All other message text, reasoning, system/developer prompts, arbitrary tool arguments, tool output and raw file contents remain unread.
 
 **What the tool returns.** `prepare_retrospective` returns fixed receipt fields and artifact paths,
 never transcript text, a claim sentence, report body, decision label or agent-record path.

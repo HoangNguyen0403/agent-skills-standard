@@ -15,6 +15,7 @@ import { resolveManifestNodes } from "../src/retrospective/manifest-ingress";
 import { RetrospectiveError } from "../src/retrospective/errors";
 import { discoverSession } from "../src/retrospective/discovery";
 import { prepareV2 } from "../src/retrospective/prepare";
+import * as preparationStore from "../src/retrospective/store";
 import {
   evidenceCheckpointId,
   loadCommittedLedger,
@@ -56,6 +57,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -425,6 +427,48 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       .then(() => true)
       .catch(() => false);
     expect(storeExists).toBe(false);
+  });
+
+  it("withdrawn consent during store acquisition prevents report publication", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-revoked-during-prepare-",
+      "sess-revoked-during-prepare",
+    );
+    const acquirePreparation = preparationStore.acquirePreparation;
+    let resolveAcquireStarted: () => void = () => {};
+    const acquireStarted = new Promise<void>((resolve) => {
+      resolveAcquireStarted = resolve;
+    });
+    let continueAcquire: () => void = () => {};
+    const acquireGate = new Promise<void>((resolve) => {
+      continueAcquire = resolve;
+    });
+    vi.spyOn(preparationStore, "acquirePreparation").mockImplementation(
+      async (...args) => {
+        resolveAcquireStarted();
+        await acquireGate;
+        return await acquirePreparation(...args);
+      },
+    );
+
+    const runPromise = runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+    await acquireStarted;
+    await removeConsent(fx.consentPath);
+    continueAcquire();
+
+    expect(await runPromise).toEqual({ resultVersion: 1, state: "disabled" });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(storeFiles.some((file) => path.basename(file) === "report.html")).toBe(
+      false,
+    );
   });
 
   it("zero tracker events without a binding returns unavailable-session with no store write", async () => {

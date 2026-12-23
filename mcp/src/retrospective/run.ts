@@ -1314,6 +1314,7 @@ async function runManifestPreparation(
       status: ledger.coverage,
     },
     signal,
+    { guard },
   );
 
   return await publishResult({
@@ -1497,6 +1498,7 @@ export async function runRetrospective(
           status: "partial",
         },
         signal,
+        { guard: grantGuard },
       );
 
       return await publishResult({
@@ -1820,6 +1822,7 @@ export async function runRetrospective(
         status: ledger.coverage,
       },
       signal,
+      { guard: grantGuard },
     );
 
     return await publishResult({
