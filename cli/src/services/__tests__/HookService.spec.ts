@@ -8,6 +8,7 @@ import { Agent } from '../../constants';
 import {
   HookService,
   KIRO_HOOK_MD,
+  OMP_HOOK_TEMPLATE_REVISION,
   UNIVERSAL_SKILL_LOADER_JS,
 } from '../HookService';
 import { matchesPattern as policyMatchesPattern } from '../policy/match';
@@ -23,6 +24,68 @@ describe('HookService', () => {
 
   afterEach(async () => {
     await fs.remove(root);
+  });
+
+  describe('OMP hook ownership', () => {
+    const hookPath = '.omp/hooks/pre/ags.js';
+
+    it('leaves an unmarked file byte-for-byte intact during install and uninstall', async () => {
+      const userBytes = '// user-owned hook\nmodule.exports = {}\n';
+      await fs.outputFile(path.join(root, hookPath), userBytes);
+
+      const installed = await service.install({
+        rootDir: root,
+        agents: [Agent.Omp],
+      });
+      expect(installed.writes).toContainEqual({
+        agent: Agent.Omp,
+        file: hookPath,
+        action: 'skipped-unrecognized',
+      });
+      expect(
+        (await service.status({ rootDir: root, agents: [Agent.Omp] }))[0],
+      ).toMatchObject({
+        installed: false,
+        note: 'another file is there; ags leaves it alone',
+      });
+
+      const result = await service.uninstall({
+        rootDir: root,
+        agents: [Agent.Omp],
+      });
+      expect(result.kept).toEqual([{ agent: Agent.Omp, file: hookPath }]);
+      expect(await fs.readFile(path.join(root, hookPath), 'utf8')).toBe(
+        userBytes,
+      );
+    });
+
+    it('refreshes and removes an older ags hook', async () => {
+      await fs.outputFile(
+        path.join(root, hookPath),
+        '// ags-hook-version: 0.0.0+omp-session.0\nmodule.exports = {}\n',
+      );
+
+      const installed = await service.install({
+        rootDir: root,
+        agents: [Agent.Omp],
+      });
+      expect(installed.writes).toContainEqual({
+        agent: Agent.Omp,
+        file: hookPath,
+        action: 'updated',
+      });
+      expect(await fs.readFile(path.join(root, hookPath), 'utf8')).toContain(
+        `+${OMP_HOOK_TEMPLATE_REVISION}`,
+      );
+
+      const result = await service.uninstall({
+        rootDir: root,
+        agents: [Agent.Omp],
+      });
+      expect(result.removed).toEqual([{ agent: Agent.Omp, file: hookPath }]);
+      expect(result.kept).toEqual([]);
+      expect(await fs.pathExists(path.join(root, hookPath))).toBe(false);
+    });
   });
 
   describe('embedded hook script sync', () => {

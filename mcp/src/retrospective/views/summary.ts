@@ -12,6 +12,7 @@ import {
   formatMoney,
   formatRate,
   formatSessionReadCoverage,
+  formatSessionSignals,
   formatTokensK,
   plural,
 } from "./format";
@@ -743,6 +744,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     renderCandidatesLine(ledger.candidates, ledger.evidenceCoverage?.state),
   );
   lines.push(renderOutcomeEvidenceLine(ledger.outcomeEvidence));
+  lines.push(formatSessionSignals(ledger.signals));
   if (ledger.outcomeStoreHealth != null) {
     lines.push(
       `Local store health at preparation time: ${ledger.outcomeStoreHealth.corruptLines} corrupt lines.`,

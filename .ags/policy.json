@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "cli-tests",
+      "kind": "required_check",
+      "when_changed": ["cli/src/**"],
+      "checks": ["pnpm --filter ./cli exec vitest run"],
+      "action": "block",
+      "reason": "Add the test files that cover your change.",
+      "source": { "origin": "declared" }
+    },
+    {
+      "id": "mcp-tests",
+      "kind": "required_check",
+      "when_changed": ["mcp/src/**"],
+      "checks": ["pnpm --filter ./mcp exec vitest run"],
+      "action": "block",
+      "reason": "Add the test files that cover your change.",
+      "source": { "origin": "declared" }
+    },
+    {
+      "id": "script-tests",
+      "kind": "required_check",
+      "when_changed": ["scripts/**"],
+      "checks": ["node --import tsx --test"],
+      "action": "block",
+      "reason": "Add the test files that cover your change.",
+      "source": { "origin": "declared" }
+    },
+    {
+      "id": "skill-validate",
+      "kind": "required_check",
+      "when_changed": ["skills/**"],
+      "checks": ["pnpm validate"],
+      "action": "block",
+      "reason": "Skills must stay valid.",
+      "source": { "origin": "declared" }
+    }
+  ]
+}

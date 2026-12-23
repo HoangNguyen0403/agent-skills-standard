@@ -32,7 +32,7 @@ roots; commit messages, file names, and hashes are never stored); the full table
 > `ags retrospective prepare --manifest` is unreleased source using the same consent, store and verifier.
 > The automatic completion-preparation extension through `get_session_cost` is a separate
 > unreleased source capability tracked in PR #295.
-> This diagnostic-signals plan is also **unreleased source work**: consent version 6,
+> This diagnostic-signals plan is also **unreleased source work**: consent version 7,
 > agent-record flags, local `record_outcome` records, ledger version 2, new diagnostic signals, `record_decision`, and the
 > native secure-ingress package/CI candidate are not part of the released 0.8.1 capability.
 > Darwin arm64/x64 and GNU/Linux glibc arm64/x64 are planned artifact targets; configuration or
@@ -105,7 +105,7 @@ The record is `retrospective-consent.json`: POSIX
 and absolute, else `~/.config/agent-skills-standard/retrospective-consent.json`; on Windows
 `%APPDATA%\agent-skills-standard\retrospective-consent.json`.
 
-Consent text is version `6`. Version 6 permits optional Paseo agent-record roots, records four
+Consent text version 7 adds prompt-signal counting to version 6. Version 6 remains valid for existing collection but shows prompt and finish signals as not measured; run `ags retrospective enable` to accept the new text. Version 7 permits optional Paseo agent-record roots, records four
 agent fields only (`id`, `provider`, `persistence.sessionId`, and
 `labels["paseo.parent-agent-id"]`), and permits local agent-declared outcome records written through
 `record_outcome`. Outcome records keep hashed session, check and attempt references plus a
@@ -193,14 +193,13 @@ An explicit or host-selected source that is absent or cannot be opened returns
 exceed their candidate or remaining source-byte limits remain partial gaps; conflicting identities,
 multiple matches or a truncated ID search return
 `ambiguous-session`. Automatic preparation with no selector evidence returns `no-native-evidence`; failed explicit
-or host selection keeps its selector result. Current version-6 consent is required; earlier consent versions fail closed
-and require interactive re-consent.
+or host selection keeps its selector result. Version 6 remains valid for existing collection but prompt signals require version 7; older consent versions fail closed and require interactive re-consent.
 
 | State | What it tells the operator |
 | --- | --- |
 | `prepared` | A new generation was published; the result carries coverage, counts, artifact id, and paths. Manual preparation without native selection may be explicitly labelled `tracker-only` when tracker activity is substantive. |
 | `already-prepared` | A committed ledger already existed for this session; the result reports those published numbers instead of publishing again. |
-| `disabled` | Consent is missing, outdated or unreadable (fail-closed); current version-6 consent requires interactive `ags retrospective enable`. |
+| `disabled` | Consent is missing, unsupported or unreadable (fail-closed). Version-6 consent remains enabled for existing collection and marks prompt signals not measured. |
 | `unavailable-session` | The selected source was absent, could not be opened, or failed candidate validation; manual preparation also returns this when there is no selector and no substantive tracker activity. Nothing is published. |
 | `ambiguous-session` | Conflicting identities, multiple matches, or a truncated ID search prevented unique selection. Nothing is published. |
 | `child-session` | The caller's session file belongs to a nested worker; nothing is published, because this tool is orchestrator-only. |
@@ -239,6 +238,19 @@ Each published generation in the v2 store produces **three local artifacts**:
    workflow or model; no workflow calls `prepare_retrospective`). It uses inline CSS, no script,
    no external URLs, strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), and escapes all
    dynamic text. Note: rendering has been checked structurally only, not visually.
+
+#### Session signals
+
+The report shows four numbers for the main OMP session:
+
+- **Typed prompts:** messages that a person typed. Messages from other agents, schedules and the system are left out.
+- **Go-ahead prompts:** short messages that only say to go on, such as "continue" or "yes, do it".
+- **Corrections:** messages that reject or repeat something, such as "that's wrong" or "I said …".
+- **Finish checks:** how often the session ended with a passed check, a reminder, or `NOT VERIFIED`. This needs the AGS hook for OMP.
+
+Go-ahead prompts and corrections are estimates based on English word lists. The prompts are read on your machine to count them, and only the numbers are stored.
+
+These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, everything else works as before and they show "not measured". So do sessions that started before 30 November 2026, because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
 
 #### How to read the counts
 

@@ -134,7 +134,7 @@ export class UninstallCommand {
       }
     }
 
-    const { removed, backupId } = await this.service.apply(
+    const { removed, backupId, kept } = await this.service.apply(
       process.cwd(),
       config,
       plan,
@@ -144,6 +144,13 @@ export class UninstallCommand {
       console.log(
         pc.gray(
           `   Backup: .ags/backups/${backupId} (undo with ags restore ${backupId})`,
+        ),
+      );
+    }
+    if (kept?.length) {
+      console.log(
+        pc.yellow(
+          `Kept hook files without an ags version marker; ags leaves them alone: ${kept.join(', ')}`,
         ),
       );
     }
