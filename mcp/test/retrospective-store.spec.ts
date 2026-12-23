@@ -1422,6 +1422,47 @@ describe("private store claims and publication", () => {
     expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 
+  it("never deletes the lock of a new owner who was faster", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const finished = spawnSync(process.execPath, ["-e", ""], {
+      encoding: "utf8",
+    });
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    const writeLock = async (token: string, pid: number): Promise<void> =>
+      await fs.writeFile(
+        lock,
+        JSON.stringify({
+          schemaVersion: 1,
+          token,
+          pid,
+          at: new Date().toISOString(),
+        }),
+        { mode: 0o600 },
+      );
+    await writeLock("dead-owner", finished.pid);
+
+    // Between our look at the dead lock and our takeover, another process
+    // has already taken it over.
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      if (String(args[0]).endsWith(".takeover"))
+        await writeLock("new-owner", process.pid);
+      return await realOpen(...args);
+    });
+    try {
+      await expect(
+        withSessionLock(root, MAIN, async () => undefined, {
+          signal: new AbortController().signal,
+          deadline: performance.now() + 300,
+        }),
+      ).rejects.toMatchObject({ code: "DEADLINE_EXCEEDED" });
+    } finally {
+      open.mockRestore();
+    }
+    expect(await fs.readFile(lock, "utf8")).toContain("new-owner");
+  });
+
   it("keeps ten waiting callers to one writer at a time after an abandoned lock", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);
