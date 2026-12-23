@@ -565,14 +565,19 @@ export function deriveImprovements(
   if (lookupsClaim) {
     const calls = getNumber(lookupsClaim.values, "calls");
     const noMatchCalls = getNumber(lookupsClaim.values, "noMatchCalls");
+    const unrecordedCalls = getNumber(lookupsClaim.values, "unrecordedCalls");
+    const recordedCalls = Math.max(0, calls - unrecordedCalls);
     if (
-      calls >= IMPROVEMENT_THRESHOLDS.LOOKUP_MISSES_MIN_CALLS &&
+      recordedCalls >= IMPROVEMENT_THRESHOLDS.LOOKUP_MISSES_MIN_CALLS &&
       noMatchCalls * IMPROVEMENT_THRESHOLDS.LOOKUP_MISSES_NO_MATCH_MULTIPLIER >=
-        calls
+        recordedCalls
     ) {
       const filesNoMatch = getNumber(lookupsClaim.values, "filesNoMatch");
       const keywordsNoMatch = getNumber(lookupsClaim.values, "keywordsNoMatch");
-      const percent = calls > 0 ? Math.round((noMatchCalls * 100) / calls) : 0;
+      const percent =
+        recordedCalls > 0
+          ? Math.round((noMatchCalls * 100) / recordedCalls)
+          : 0;
 
       managerImprovements.push({
         rule: "lookup-misses",
@@ -587,6 +592,7 @@ export function deriveImprovements(
         values: {
           calls,
           noMatchCalls,
+          unrecordedCalls,
           percent,
           filesNoMatch,
           keywordsNoMatch,
