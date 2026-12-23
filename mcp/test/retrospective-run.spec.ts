@@ -529,7 +529,8 @@ ${lineJson({
     const summaryContent = await fsp.readFile(result.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
     expect(firstLine).toContain("tracker only (no session files read)");
-    expect(firstLine).toContain("partial");
+    expect(firstLine).toContain("Session files: not read");
+    expect(firstLine).not.toContain("Session files: partial");
     expect(firstLine).toContain("Tree: not measured");
     const ledgerContent = await fsp.readFile(result.viewPaths.ledger, "utf8");
     const parsedLedger = JSON.parse(ledgerContent);
@@ -645,7 +646,7 @@ ${lineJson({
 
     const summaryContent = await fsp.readFile(res1.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
-    expect(firstLine).toContain("Coverage:");
+    expect(firstLine).toContain("Session files:");
     const ledgerContent = await fsp.readFile(res1.viewPaths.ledger, "utf8");
     expect(() => JSON.parse(ledgerContent)).not.toThrow();
 
@@ -1756,8 +1757,8 @@ ${lineJson({
 
     expect(res.coverage).toBe("partial");
     const summaryText = await fsp.readFile(res.viewPaths.summary, "utf8");
-    expect(summaryText.split("\n")[0]).toContain("Coverage: partial");
-    expect(summaryText.split("\n")[0]).not.toContain("Coverage: complete");
+    expect(summaryText.split("\n")[0]).toContain("Session files: partial");
+    expect(summaryText.split("\n")[0]).not.toContain("Session files: complete");
   });
 
   it("commits host skill reads and returns already-prepared with the same numbers", async () => {
@@ -3239,7 +3240,8 @@ describe("explicit manifest preparation ingress", () => {
     ).toBe(true);
 
     const summary = await fsp.readFile(payload.views.summary, "utf8");
-    expect(summary.split("\n")[0]).toContain("Coverage: partial");
+    expect(summary.split("\n")[0]).toContain("Session files: partial");
+    expect(summary.split("\n")[0]).not.toContain("Session files: complete");
     expect(summary).toContain("Warning: evidence coverage is partial");
     expect(summary).toContain("## Delegation");
     expect(summary).toContain("Reviewer (parent main): read");
@@ -4466,7 +4468,7 @@ describe("explicit manifest preparation ingress", () => {
 
     const historicalLedger = historical as unknown as typeof ledger;
     const summary = renderSummary(historicalLedger);
-    expect(summary.split("\n")[0]).toContain("Coverage:");
+    expect(summary.split("\n")[0]).toContain("Session files:");
     expect(summary).not.toContain("undefined");
     const html = renderReportHtml(historicalLedger, { previous: [] });
     expect(html).toContain("default-src 'none'; style-src 'unsafe-inline'");

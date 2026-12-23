@@ -279,7 +279,7 @@ describe("retrospective vertical slice — real server over stdio", () => {
     const summaryFirstLine = (await fs.readFile(summaryPath, "utf8")).split(
       "\n",
     )[0];
-    expect(summaryFirstLine.toLowerCase()).toContain("coverage");
+    expect(summaryFirstLine.toLowerCase()).toContain("session files");
 
     // The ledger parses
     const ledgerJson = await fs.readFile(ledgerPath, "utf8");

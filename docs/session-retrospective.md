@@ -306,7 +306,7 @@ ledger fields.
 
 #### `summary.md` structure
 
-Summary header reports evidence coverage, tree coverage, evidence mode, root status, delegation coverage, and cutoff. Tree coverage counts observed task calls and host-agent records or create_agent call attempts; calls may fail and do not prove successful creation. Delegation coverage uses declared worker inventory when known and labels fallback counts as estimates.
+Summary header reports `Session files:` coverage (session files only, not the worker roster), tree coverage, evidence mode, root status, delegation coverage, and cutoff. Tree coverage counts observed task calls and host-agent records or create_agent call attempts; calls may fail and do not prove successful creation. Delegation coverage uses declared worker inventory when known and labels fallback counts as estimates.
 
 The ledger distinguishes measured zero from not measured. User-role rows may include host
 notifications and are not human-turn counts. Recorded decisions are agent-declared and unverified.
@@ -315,15 +315,27 @@ observed task-call attempts; host counts use the descendant record graph when th
 otherwise observed `create_agent` call attempts.
 
 When coverage is partial or a declared actor is unread, the next block names how many declared
-actors were read and how many are missing, restricted, unavailable, remote or unlinked. Unknown
+actors were opened and how many are missing, restricted, unavailable, remote or unlinked. Unknown
 inventory never certifies completeness; fallback worker linkage is labeled as an estimate. With a
 declared roster, `## Delegation` lists every actor, its declared parent, its read state, and its
 turns (`unknown`, never zero, when unread).
 
+The first screen is ordered as a short `## Summary` followed immediately by `## Do next`.
+Summary starts with an `Evidence coverage:` line whose state is `partial` whenever the agent tree,
+the declared worker roster, native evidence coverage, or the session-read counts have a gap, or when
+those counts are unknown; it names each gap and keeps sessions opened distinct from session files
+fully read. It then shows measured failed-tool-call and error-stop signals, “Impact: not assessed,”
+and up to three manager actions with owner `unassigned`; missing signal measurements are written as
+`not measured`. Totals for error stops come from the `error-stop-exposure` claim, never from the sum
+of displayed per-day cells, because the stored cell list is capped. When there are no actions, it
+uses the existing no-actions wording. The remainder keeps the evidence, scorecards, and caveats.
+
 Then fixed second-level sections:
 
-- `## Bottom line` — observed worker count and main cost, recorded response attempts, and AGS lookups.
+- `## Summary` — evidence coverage state with named gaps, session signals (not product or test
+  failures), unassessed impact, and up to three manager actions.
 - `## Do next` — prioritized, actionable next steps for the operator or manager.
+- `## Bottom line` — observed worker count and main cost, recorded response attempts, and AGS lookups.
 - `## For the maintainer` — declared inventory gaps or worker-linkage lower bounds when inventory is
   known; estimated linkage and tracker-binding limitations otherwise, if present.
 - `## Limits` — fixed caveats: counts show where to look, not why; cost is an estimate from a price
@@ -341,8 +353,8 @@ The HTML report is structured for quick human review without external dependenci
 preserving strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), zero `<script>` tags, zero
 external URLs, and full HTML escaping:
 
-- **Top navigation bar (`<nav class="top-nav">`)** — rendered above the header when a back-link or
-  section jump pills exist:
+- **Top navigation bar (`<nav class="top-nav">`)** — rendered after Summary and Do next (before
+  detailed metadata) when a back-link or section jump pills exist:
   - *`← All sessions` back-link* — rendered when generated in store layout (`indexHref` set to
     `../../../../index.html` by `runRetrospective` and validated by `sanitizeSafeRelativeHref`,
     allowing only safe relative store paths with no scheme, query/fragment, control characters, or
@@ -351,20 +363,28 @@ external URLs, and full HTML escaping:
     (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
     `Lookups`, `Trend`, `Agents`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
     `Tool failures`, `Error stops`, and unresolved-friction pills carry alert styling. Clicking a pill
-    jumps to `<details id="sec-...">` and applies a `:target` outline highlight.
-- **Header and Summary Tiles** — displays folder label `{name, parent}` (taken from the session header
-  `cwd`; no raw absolute path is stored or shown), branch at report time, session id, time window,
-  coverage, delegation, and cutoff instant, followed by top-level summary metric tiles. A partial
-  coverage warning is rendered first, immediately under `<h1>`.
-- **Decisions for you** — high-level decision guidance based on verified findings.
-- **Do next (ACT / WATCH cards)** — each card details:
+    jumps to a fragment target inside the matching `<details>` body; browsers open a
+  collapsed section when its content is targeted.
+- **Header, Summary, and detailed metadata** — the title and coverage warning precede Summary so the
+  coverage state and first action appear before navigation and verbose metadata. Detailed metadata follows
+  the navigation: folder label `{name, parent}` (taken from the session header `cwd`; no raw absolute
+  path is stored or shown), branch at report time, session id, time window, coverage, delegation, and
+  cutoff instant.
+- **Do next (ACT / WATCH cards)** — follows Summary and precedes the metric tiles. Any decision
+  question appears inside its matching card. Each card details:
   - *Saw*: the observed condition.
   - *Change*: recommended action with its owner (e.g. permission setup, orchestration config).
   - *Next time*: the concrete measure to watch.
   - *Unknown*: what the data cannot establish.
-  These cards remain open.
+  These cards remain open. An action links to a rendered evidence section only when that section
+  exists and shows the action's number: repeated permission requests point at permission friction,
+  while `guardrail-answers` and `agent-error-concentration` link only when the permission or
+  error-stop section displays the same count; rules such as `unguarded-edits` and
+  `human-intervention` keep their card and count without a link. Evidence targets sit inside native
+  `<details>` content so fragment navigation opens collapsed sections without JavaScript.
 - **Native `<details>` Sections with Smart Auto-Expand** — all subsequent sections are wrapped in
-  native `<details class="sec" id="sec-...">` elements, each showing a headline summary number in its
+  native `<details class="sec">` elements with an in-body `id="sec-..."` fragment target, each
+  showing a headline summary number in its
   title row and wrapping data tables in responsive `.table-wrap` horizontal-scroll containers
   (`.table-wrap.nowrap-first` for date/verdict first columns). Sections backing active findings expand
   automatically (`<details open>`); secondary or clean sections stay collapsed by default:
@@ -391,9 +411,11 @@ external URLs, and full HTML escaping:
   - *Tool failures* (`#sec-tools`; headline: e.g. `X of Y tool calls failed`) — **expanded by
     default** when tool failures > 0 and at least one `act`-level improvement is present; collapsed
     otherwise. Calls and error counts per tool.
-  - *Error stops* (`#sec-errors`; headline: e.g. `X error stops`) — **expanded by default** when
-    total error stops > 0 or the `agent-error-concentration` improvement has `level === "act"`;
-    collapsed otherwise. Error stops broken down by day and model.
+  - *Error stops* (`#sec-errors`; headline and navigation badge: e.g. `X error stops`) — **expanded
+    by default** when total error stops > 0 or the `agent-error-concentration` improvement has
+    `level === "act"`; collapsed otherwise. The total comes from the `error-stop-exposure` claim
+    (`not measured` when absent, `0` for a measured zero), while the table lists per-day cells from
+    the capped cell list; per-row values are unchanged.
   - *AGS lookups* (`#sec-lookups`; headline: e.g. `X lookups, Y matched nothing`) — **expanded by
     default** when `unguarded-edits` or `lookup-misses` improvement has `level === "act"`; collapsed
     otherwise. Routing breakdown for `load_skills_for_files`, `load_skills_for_keywords`,
@@ -422,7 +444,8 @@ external URLs, and full HTML escaping:
     Maintainer notices on unlinked agents (~313 of 342 unlinked in pilot data) and process-scoped
     tracker limits.
   A one-line hint notes that flagged sections expand automatically and readers can jump via the top
-  bar or click any title to expand or collapse. There is no script-based "expand all".
+  bar or click any title to expand or collapse. Print output exposes collapsed section content,
+  including maintainer notices and limits. There is no script-based "expand all".
 
 #### `ledger.json` claims and evidence
 
