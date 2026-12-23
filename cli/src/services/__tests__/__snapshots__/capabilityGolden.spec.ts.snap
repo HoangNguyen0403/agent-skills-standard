@@ -49,6 +49,12 @@ exports[`capability config golden > hook install file sets 1`] = `
       ".kiro/hooks/ags-skill-loader.md:added",
     ],
   },
+  "omp": {
+    "unsupported": [],
+    "writes": [
+      ".omp/hooks/pre/ags.js:added",
+    ],
+  },
   "opencode": {
     "unsupported": [
       "opencode",
@@ -132,6 +138,13 @@ exports[`capability config golden > mcp targets on darwin 1`] = `
     "projectFile": ".kiro/settings/mcp.json",
     "shape": "map",
     "userFile": "/home/u/.kiro/settings/mcp.json",
+  },
+  "omp": {
+    "agent": "omp",
+    "key": "mcpServers",
+    "projectFile": ".omp/mcp.json",
+    "shape": "map",
+    "userFile": "/home/u/.omp/agent/mcp.json",
   },
   "opencode": {
     "agent": "opencode",
@@ -220,6 +233,13 @@ exports[`capability config golden > mcp targets on linux 1`] = `
     "shape": "map",
     "userFile": "/home/u/.kiro/settings/mcp.json",
   },
+  "omp": {
+    "agent": "omp",
+    "key": "mcpServers",
+    "projectFile": ".omp/mcp.json",
+    "shape": "map",
+    "userFile": "/home/u/.omp/agent/mcp.json",
+  },
   "opencode": {
     "agent": "opencode",
     "key": "mcpServers",
@@ -306,6 +326,13 @@ exports[`capability config golden > mcp targets on win32 1`] = `
     "projectFile": ".kiro/settings/mcp.json",
     "shape": "map",
     "userFile": "/home/u/AppData/Roaming/Kiro/settings/mcp.json",
+  },
+  "omp": {
+    "agent": "omp",
+    "key": "mcpServers",
+    "projectFile": ".omp/mcp.json",
+    "shape": "map",
+    "userFile": "/home/u/.omp/agent/mcp.json",
   },
   "opencode": {
     "agent": "opencode",

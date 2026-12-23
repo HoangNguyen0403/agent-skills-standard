@@ -2,6 +2,10 @@ import fs from 'fs-extra';
 import path from 'path';
 import pkg from '../../package.json';
 import { Agent, getAgentDefinition } from '../constants';
+import { renderOmpHook } from './hooks/ompHook';
+import { parsePolicy } from './policy/schema';
+
+export { OMP_HOOK_JS } from './hooks/ompHook';
 
 // ── Embedded hook templates ───────────────────────────────────────────────────
 
@@ -23,7 +27,9 @@ import { Agent, getAgentDefinition } from '../constants';
  * installs. The refresh comparison stays exact string equality.
  */
 export const HOOK_TEMPLATE_REVISION = 'native-pointer.3';
+export const OMP_HOOK_TEMPLATE_REVISION = 'omp-session.1';
 const HOOK_SCRIPT_VERSION = `${pkg.version}+${HOOK_TEMPLATE_REVISION}`;
+const OMP_HOOK_SCRIPT_VERSION = `${pkg.version}+${OMP_HOOK_TEMPLATE_REVISION}`;
 const HOOK_VERSION_MARKER_RE = /^\/\/ ags-hook-version: (\S+)$/m;
 
 /**
@@ -605,6 +611,7 @@ instructions: |
 
 export const CLAUDE_MCP_PERMISSION = 'mcp__agent-skills-standard__*';
 const KIRO_HOOK_REL = '.kiro/hooks/ags-skill-loader.md';
+const OMP_HOOK_REL = '.omp/hooks/pre/ags.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -612,7 +619,7 @@ export interface HookWriteReport {
   writes: Array<{
     agent: Agent;
     file: string;
-    action: 'added' | 'updated' | 'skipped-existing';
+    action: 'added' | 'updated' | 'skipped-existing' | 'skipped-unrecognized';
   }>;
   /** Agents with no hook system — skills delivered via rules files only. */
   unsupported: Agent[];
@@ -622,6 +629,8 @@ export interface HookStatusRow {
   agent: Agent;
   installed: boolean;
   files: string[];
+  note?: string;
+  policy?: 'missing' | 'invalid' | `required:${number}`;
 }
 
 // ── Service ───────────────────────────────────────────────────────────────────
@@ -683,6 +692,10 @@ export class HookService {
 
     for (const agent of opts.agents) {
       const def = getAgentDefinition(agent);
+      if (def.hookKind === 'omp-module') {
+        await this.installOmpHook(opts.rootDir, report);
+        continue;
+      }
       if (def.hookKind === 'kiro-md') {
         await this.installKiroHook(opts.rootDir, report);
         continue;
@@ -715,14 +728,28 @@ export class HookService {
     return report;
   }
 
-  async uninstall(opts: {
-    rootDir: string;
-    agents: Agent[];
-  }): Promise<{ removed: Array<{ agent: Agent; file: string }> }> {
+  async uninstall(opts: { rootDir: string; agents: Agent[] }): Promise<{
+    removed: Array<{ agent: Agent; file: string }>;
+    kept: Array<{ agent: Agent; file: string }>;
+  }> {
     const removed: Array<{ agent: Agent; file: string }> = [];
+    const kept: Array<{ agent: Agent; file: string }> = [];
 
     for (const agent of opts.agents) {
       const def = getAgentDefinition(agent);
+      if (def.hookKind === 'omp-module') {
+        const abs = path.join(opts.rootDir, OMP_HOOK_REL);
+        if (await fs.pathExists(abs)) {
+          const content = await fs.readFile(abs, 'utf8');
+          if (content.match(HOOK_VERSION_MARKER_RE)) {
+            await fs.remove(abs);
+            removed.push({ agent, file: OMP_HOOK_REL });
+          } else {
+            kept.push({ agent, file: OMP_HOOK_REL });
+          }
+        }
+        continue;
+      }
       if (def.hookKind === 'kiro-md') {
         const abs = path.join(opts.rootDir, KIRO_HOOK_REL);
         if (await fs.pathExists(abs)) {
@@ -741,7 +768,7 @@ export class HookService {
       }
     }
 
-    return { removed };
+    return { removed, kept };
   }
 
   async status(opts: {
@@ -752,6 +779,39 @@ export class HookService {
 
     for (const agent of opts.agents) {
       const def = getAgentDefinition(agent);
+      if (def.hookKind === 'omp-module') {
+        const policyPath = path.join(opts.rootDir, '.ags/policy.json');
+        const exists = await fs.pathExists(policyPath);
+        const result = exists
+          ? parsePolicy(await this.readJson(policyPath))
+          : null;
+        const requiredCount = result?.ok
+          ? result.doc.rules.filter((rule) => rule.kind === 'required_check')
+              .length
+          : 0;
+        const hookPath = path.join(opts.rootDir, OMP_HOOK_REL);
+        const hookExists = await fs.pathExists(hookPath);
+        const hookIsOurs =
+          hookExists &&
+          Boolean(
+            (await fs.readFile(hookPath, 'utf8')).match(HOOK_VERSION_MARKER_RE),
+          );
+        rows.push({
+          agent,
+          installed: hookIsOurs,
+          files: [OMP_HOOK_REL],
+          note:
+            hookExists && !hookIsOurs
+              ? 'another file is there; ags leaves it alone'
+              : undefined,
+          policy: !exists
+            ? 'missing'
+            : result?.ok
+              ? `required:${requiredCount}`
+              : 'invalid',
+        });
+        continue;
+      }
       if (def.hookKind === 'kiro-md') {
         const exists = await fs.pathExists(
           path.join(opts.rootDir, KIRO_HOOK_REL),
@@ -777,6 +837,31 @@ export class HookService {
     }
 
     return rows;
+  }
+
+  private async installOmpHook(
+    rootDir: string,
+    report: HookWriteReport,
+  ): Promise<void> {
+    const abs = path.join(rootDir, OMP_HOOK_REL);
+    await fs.ensureDir(path.dirname(abs));
+    const source = renderOmpHook(pkg.version, OMP_HOOK_TEMPLATE_REVISION);
+    let action:
+      'added' | 'updated' | 'skipped-existing' | 'skipped-unrecognized';
+    if (!(await fs.pathExists(abs))) {
+      await fs.writeFile(abs, source);
+      action = 'added';
+    } else {
+      const current = await fs.readFile(abs, 'utf8');
+      const marker = current.match(HOOK_VERSION_MARKER_RE)?.[1];
+      if (marker && marker !== OMP_HOOK_SCRIPT_VERSION) {
+        await fs.writeFile(abs, source);
+        action = 'updated';
+      } else {
+        action = marker ? 'skipped-existing' : 'skipped-unrecognized';
+      }
+    }
+    report.writes.push({ agent: Agent.Omp, file: OMP_HOOK_REL, action });
   }
 
   // ── Standard Python/JSON Hook System (Claude, Codex, Copilot) ────────────────

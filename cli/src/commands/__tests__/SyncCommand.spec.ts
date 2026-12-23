@@ -1,5 +1,7 @@
-import path from 'node:path';
+import fs from 'fs-extra';
 import inquirer from 'inquirer';
+import os from 'node:os';
+import path from 'node:path';
 import {
   afterEach,
   beforeEach,
@@ -140,7 +142,7 @@ describe('SyncCommand', () => {
     } as unknown as Mocked<DetectionService>;
     mockHookService = {
       install: vi.fn().mockResolvedValue({ writes: [], unsupported: [] }),
-      uninstall: vi.fn().mockResolvedValue({ removed: [] }),
+      uninstall: vi.fn().mockResolvedValue({ removed: [], kept: [] }),
       status: vi.fn().mockResolvedValue([]),
     } as unknown as Mocked<HookService>;
 
@@ -159,6 +161,35 @@ describe('SyncCommand', () => {
 
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  it('keeps an unmarked OMP hook when MCP integration is disabled', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ags-sync-hook-'));
+    const hookPath = path.join(root, '.omp/hooks/pre/ags.js');
+    const userBytes = '// user-owned hook\nmodule.exports = {}\n';
+    await fs.outputFile(hookPath, userBytes);
+    const hookService = new HookService();
+    const realCommand = new SyncCommand(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      hookService,
+    );
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    try {
+      await (
+        realCommand as unknown as {
+          runHookPhase(config: SkillConfig): Promise<void>;
+        }
+      ).runHookPhase({
+        agents: [Agent.Omp],
+        mcp: { enabled: false, scope: 'disabled' },
+      } as SkillConfig);
+      expect(await fs.readFile(hookPath, 'utf8')).toBe(userBytes);
+    } finally {
+      cwd.mockRestore();
+      await fs.remove(root);
+    }
   });
 
   it('should finalize sync with a post-prune index refresh', async () => {

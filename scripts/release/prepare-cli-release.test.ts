@@ -5,11 +5,14 @@ import path from "node:path";
 import test from "node:test";
 import {
   HOOK_TEMPLATE_REVISION,
+  OMP_HOOK_JS,
+  OMP_HOOK_TEMPLATE_REVISION,
   UNIVERSAL_SKILL_LOADER_JS,
 } from "../../cli/src/services/HookService";
 import { prepareCliReleaseVersion } from "./prepare-cli-release";
 import {
   GENERATED_HOOK_PATHS,
+  GENERATED_OMP_HOOK_PATH,
   renderHookTemplate,
   syncGeneratedHooks,
 } from "./sync-generated-hooks";
@@ -58,6 +61,16 @@ function seedRepo(root: string): string {
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
     fs.writeFileSync(absPath, installed);
   }
+  const ompPath = path.join(root, GENERATED_OMP_HOOK_PATH);
+  fs.mkdirSync(path.dirname(ompPath), { recursive: true });
+  fs.writeFileSync(
+    ompPath,
+    renderHookTemplate(
+      OMP_HOOK_JS,
+      PRE_BUMP_VERSION,
+      OMP_HOOK_TEMPLATE_REVISION,
+    ),
+  );
   return installed;
 }
 
@@ -67,7 +80,10 @@ test("preparing a version bump rewrites every generated hook copy from the canon
 
     const result = await prepareCliReleaseVersion(root, NEXT_VERSION);
 
-    assertSamePathSet(result.written, GENERATED_HOOK_PATHS);
+    assertSamePathSet(result.written, [
+      ...GENERATED_HOOK_PATHS,
+      GENERATED_OMP_HOOK_PATH,
+    ]);
     assert.deepEqual(result.unchanged, []);
 
     const expectedBytes = renderHookTemplate(
@@ -91,6 +107,10 @@ test("preparing a version bump rewrites every generated hook copy from the canon
         ),
       );
     }
+    assert.equal(
+      fs.readFileSync(path.join(root, GENERATED_OMP_HOOK_PATH), "utf8"),
+      renderHookTemplate(OMP_HOOK_JS, NEXT_VERSION, OMP_HOOK_TEMPLATE_REVISION),
+    );
 
     const pkg = JSON.parse(
       fs.readFileSync(path.join(root, "cli/package.json"), "utf8"),
@@ -137,7 +157,9 @@ test("preparation replaces drifted hook bodies, not only the version marker", as
   await withTempRepo(async (root) => {
     seedRepo(root);
     const driftedPath = path.join(root, GENERATED_HOOK_PATHS[1]);
+    const driftedOmpPath = path.join(root, GENERATED_OMP_HOOK_PATH);
     fs.appendFileSync(driftedPath, "\n// stale body drift\n");
+    fs.appendFileSync(driftedOmpPath, "\n// stale body drift\n");
 
     await prepareCliReleaseVersion(root, NEXT_VERSION);
 
@@ -149,6 +171,10 @@ test("preparation replaces drifted hook bodies, not only the version marker", as
         HOOK_TEMPLATE_REVISION,
       ),
     );
+    assert.equal(
+      fs.readFileSync(driftedOmpPath, "utf8"),
+      renderHookTemplate(OMP_HOOK_JS, NEXT_VERSION, OMP_HOOK_TEMPLATE_REVISION),
+    );
   });
 });
 
@@ -156,16 +182,17 @@ test("repeat preparation of the same version leaves hook bytes untouched", async
   await withTempRepo(async (root) => {
     seedRepo(root);
     await prepareCliReleaseVersion(root, NEXT_VERSION);
-    const firstPass = GENERATED_HOOK_PATHS.map((relPath) =>
+    const allPaths = [...GENERATED_HOOK_PATHS, GENERATED_OMP_HOOK_PATH];
+    const firstPass = allPaths.map((relPath) =>
       fs.readFileSync(path.join(root, relPath), "utf8"),
     );
 
     const secondPass = await prepareCliReleaseVersion(root, NEXT_VERSION);
 
     assert.deepEqual(secondPass.written, []);
-    assertSamePathSet(secondPass.unchanged, GENERATED_HOOK_PATHS);
+    assertSamePathSet(secondPass.unchanged, allPaths);
     assert.deepEqual(
-      GENERATED_HOOK_PATHS.map((relPath) =>
+      allPaths.map((relPath) =>
         fs.readFileSync(path.join(root, relPath), "utf8"),
       ),
       firstPass,
