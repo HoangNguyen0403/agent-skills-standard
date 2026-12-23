@@ -260,6 +260,8 @@ ags retrospective status
 ags retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]
 ```
 
+With consent text version 7, reports also count the prompts you typed, how many only say to go on, how many reject something, and how finish checks ended. Prompts are read on your machine, and only the numbers are stored. If you accepted version 6, run `ags retrospective enable` again to switch this on; until then these numbers show "not measured".
+
 `enable` prints `{"schemaVersion":1,"enabled":true}`. `disable` needs no terminal and prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. `status` (forwarded as `consent-status` in the package) prints
 `{"schemaVersion":1,"state":"enabled","storeRoot":<path>,"allowedSourceRoots":[...]}` or
