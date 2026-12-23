@@ -191,7 +191,7 @@ Declare your checks in `.ags/policy.json`. Without this file, there is no finish
 }
 ```
 
-With `"action": "warn"`, the agent isn't sent back, and the answer only gets the label. A check counts when it succeeds after the last change and nothing hides its result, such as `| tail` or `|| true`.
+With `"action": "warn"`, the agent isn't sent back, and the answer only gets the label. A check counts when it succeeds after the last change and nothing hides its result, such as `| tail` or `|| true`. The agent must run it the way you wrote it, in the project folder. Extra arguments are fine, so it can run only the tests it needs.
 
 `ags hooks uninstall` removes the file. A file with the same name that `ags` didn't write is never changed or deleted.
 

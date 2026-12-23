@@ -128,6 +128,7 @@ describe('OMP hook check matching', () => {
     ['leading environment', 'pnpm validate', 'CI=1 pnpm validate', true],
     ['cd outside project does not count check', 'pnpm validate', 'cd cli && rtk pnpm validate', false],
     ['time and timeout', 'pnpm validate', 'time timeout 10 pnpm validate', true],
+    ['timeout help never runs the check', 'pnpm validate', 'timeout --help pnpm validate', false],
     ['time portability option preserves check detection', 'pnpm validate', 'time -p pnpm validate', true],
     ['time portability option does not hide exec', 'pnpm validate', 'time -p exec pnpm validate && pnpm validate', false],
     ['command prefix preserves check detection', 'pnpm validate', 'command -v pnpm && pnpm validate', true],

@@ -117,7 +117,7 @@ function normalizeWords(input) {
   while (words.length) {
     if (words[0] === 'time' && words[1] === '-p') words.splice(0, 2);
     else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'rtk' || words[0] === 'time' || words[0] === 'command' || words[0] === 'builtin') words.shift();
-    else if (words[0] === 'timeout' && words.length >= 3) words.splice(0, 2);
+    else if (words[0] === 'timeout' && /^\d/.test(words[1])) words.splice(0, 2);
     else break;
   }
   const firstWord = words.find(word => word !== '!');
