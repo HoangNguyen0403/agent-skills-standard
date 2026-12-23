@@ -248,7 +248,7 @@ The report shows four numbers for the main OMP session:
 
 Go-ahead prompts and corrections are estimates based on English word lists. The prompts are read on your machine to count them, and only the numbers are stored.
 
-These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, they show "not measured", and `prepare --finished` refuses to run; everything else works as before. So do sessions that started before 30 November 2026, because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
+These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, they show "not measured" and `prepare --finished` refuses to run; everything else works as before. Sessions that started before 30 November 2026 also show "not measured", because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
 
 #### How to read the counts
 
