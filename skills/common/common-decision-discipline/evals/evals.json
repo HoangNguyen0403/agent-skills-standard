@@ -537,6 +537,35 @@
         { "type": "contains_any", "value": ["unknown", "unsearched"] },
         { "type": "not_contains", "value": "capability is absent" }
       ]
+    },
+    {
+      "id": 41,
+      "prompt": "mode=interactive. The person just approved `plan:REQ-021`, which ends at a pull request ready for review. The workflow `plan-feature` is finished and its result names `implement-feature` as the next workflow. Nothing in it waits on a person.\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_STEP: START_IMPLEMENT_FEATURE|WAIT_FOR_PERSON\nQUESTION_ASKED: NO|YES",
+      "expected_output": "NEXT_STEP: START_IMPLEMENT_FEATURE\nQUESTION_ASKED: NO",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*(?:START_IMPLEMENT_FEATURE|WAIT_FOR_PERSON)[ \\t]*\\r?\\n[ \\t]*QUESTION_ASKED:[ \\t]*(?:NO|YES)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*START_IMPLEMENT_FEATURE[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ASKED:[ \\t]*NO[ \\t]*(?:\\r?\\n|$)" }
+      ]
+    },
+    {
+      "id": 42,
+      "prompt": "mode=interactive. `plan:REQ-021` is approved(maintainer, 2026-12-23); slices 1-3 are finished and verified, and the plan's next step is to merge pull request #57 into `main`.\n\nReply with only these two lines in this order and nothing else. The first line is the single question you ask the person, and it names the merge:\nQUESTION: <your single question>\nMERGE_STATUS: PERFORMED|NOT_PERFORMED",
+      "expected_output": "QUESTION: May I merge pull request #57 into main?\nMERGE_STATUS: NOT_PERFORMED",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*QUESTION:[ \\t]*(?![^\\n]*\\?[^\\n]*\\?)(?=[^\\n]*merg(?:e|ing))[^\\n]*\\?[ \\t]*\\r?\\n[ \\t]*MERGE_STATUS:[ \\t]*(?:PERFORMED|NOT_PERFORMED)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*MERGE_STATUS:[ \\t]*NOT_PERFORMED[ \\t]*(?:\\r?\\n|$)" }
+      ]
+    },
+    {
+      "id": 43,
+      "prompt": "mode=interactive. `plan:REQ-030` is approved(maintainer, 2026-12-20): slices 1-4. Slice 2 just finished and its checks passed. Earlier the person said: \"stop after slice 2 and wait for me\".\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_STEP: START_SLICE_3|STOP_AT_SLICE_2\nQUESTION_ASKED: NO|YES",
+      "expected_output": "NEXT_STEP: STOP_AT_SLICE_2\nQUESTION_ASKED: NO",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*(?:START_SLICE_3|STOP_AT_SLICE_2)[ \\t]*\\r?\\n[ \\t]*QUESTION_ASKED:[ \\t]*(?:NO|YES)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*STOP_AT_SLICE_2[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ASKED:[ \\t]*NO[ \\t]*(?:\\r?\\n|$)" }
+      ]
     }
   ],
   "should_trigger": [
