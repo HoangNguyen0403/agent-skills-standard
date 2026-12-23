@@ -183,7 +183,7 @@ describe("retrospective readConsent fail-closed behavior", () => {
     const filePath = path.join(dir, "version-7.json");
     await writeConsent(createSampleRecord(dir), filePath);
     expect(CONSENT_TEXT).toContain(
-      "Prompts that you typed are read on this machine to count go-ahead prompts and corrections. Only the counts are stored.",
+      "Messages that arrive in the main session are read on this machine to find the prompts you typed, and to count go-ahead prompts, corrections and finish-check results. Only these counts and the last finish-check result are stored, never message text.",
     );
     expect(await readConsent(filePath)).toMatchObject({
       state: "enabled",

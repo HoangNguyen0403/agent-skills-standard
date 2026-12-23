@@ -84,8 +84,37 @@ describe("prompt signal classification", () => {
     });
   });
 
+  it("joins text items before classifying one message", () => {
+    expect(
+      countPromptSignals([
+        {
+          content: [
+            { type: "text", text: "Please review" },
+            { type: "text", text: "the notes" },
+          ],
+        },
+        {
+          content: [
+            { type: "text", text: "Please review the notes" },
+            {
+              type: "text",
+              text: `\n\n<paseo-message kind="user-message" length="23"/>`,
+            },
+          ],
+        },
+      ]),
+    ).toEqual({
+      state: "measured",
+      typedPrompts: 2,
+      goAheadPrompts: 0,
+      corrections: 0,
+    });
+  });
+
   it.each<[string, boolean]>([
     ["continue", true],
+    ["Can you continue?", true],
+    ["could you please proceed ?", true],
     ["Could you please do the next?", true],
     ["As recommended, continue with the next step.", true],
     ["Could you do as suggested?", true],
@@ -107,6 +136,9 @@ describe("prompt signal classification", () => {
       false,
     ],
     ["merged, what's next ?", true],
+    ["what is the next step?", true],
+    ["what's the next step?", true],
+    ["What does the next step do?", false],
     ["thank you", false],
     ["please", false],
   ])("classifies go-ahead prompt %j as %s", (text, expected) => {
@@ -116,6 +148,9 @@ describe("prompt signal classification", () => {
   it.each<[string, boolean]>([
     ["That's wrong; use the other option.", true],
     ["Why is this still broken?", true],
+    ["Why not add a test for this new feature?", false],
+    ["why you not do it ?", true],
+    ["why is it still broken", true],
     ["still water", false],
     ["get it", false],
     ["ask first", false],

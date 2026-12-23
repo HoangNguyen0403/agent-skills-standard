@@ -132,7 +132,7 @@ const CORRECTION_PATTERNS = [
   /\bstill\s+(?:not|broken|failing|get|ask)\b/i,
   /\bdoesn['’]t work\b/i,
   /\bnot working\b/i,
-  /\bwhy\b.{0,80}\b(?:not|still)\b/i,
+  /\bwhy\b(?!\s+not\b).{0,80}\b(?:not|still)\b/i,
   /\bi said\b/i,
   /\bas i said\b/i,
   /\bi already asked\b/i,
@@ -199,8 +199,20 @@ export function isGoAheadPrompt(text: string): boolean {
   const normalized = normalizePrompt(text);
   if (normalized.length === 0 || normalized.split(/\s+/).length > 12)
     return false;
-  if (/\b(?:what['’]s next|what next|next step)\b/i.test(normalized))
+  if (
+    normalized.endsWith("?") &&
+    /\b(?:what's\s+next|what\s+next|what's\s+(?:(?:the|our|my)\s+)?next\s+steps?|what\s+(?:is|are)\s+(?:(?:the|our|my)\s+)?next\s+steps?)\s*\?$/i.test(
+      normalized,
+    )
+  ) {
     return true;
+  }
+  if (
+    !normalized.endsWith("?") &&
+    /\b(?:what's next|what next|next step)\b/i.test(normalized)
+  ) {
+    return true;
+  }
   if (/^(?:how|why|when|where|who|which)\b/i.test(normalized)) return false;
   if (/^(?:can|could|would) you (?:please )?/i.test(normalized)) {
     const request = normalized
@@ -311,17 +323,18 @@ function classifyMessage(message: unknown): PromptCounts {
   let typedPrompts = 0;
   let goAheadPrompts = 0;
   let corrections = 0;
-  for (const text of texts) {
-    if (!TERMINAL_PART_TAG.test(text)) {
-      if (SYSTEM_PREFIXES.some((prefix) => text.startsWith(prefix))) continue;
-      if (/^<[a-z]+-[a-z-]+\b/i.test(text))
-        return notMeasuredPromptCounts("unknown-notice");
-      if (AGENT_PREFIXES.some((prefix) => text.startsWith(prefix))) continue;
-      typedPrompts += 1;
-      if (isGoAheadPrompt(text)) goAheadPrompts += 1;
-      if (isCorrectionPrompt(text)) corrections += 1;
-      continue;
-    }
+  const text = texts.join("");
+  if (!TERMINAL_PART_TAG.test(text)) {
+    if (SYSTEM_PREFIXES.some((prefix) => text.startsWith(prefix)))
+      return { state: "measured", typedPrompts, goAheadPrompts, corrections };
+    if (/^<[a-z]+-[a-z-]+\b/i.test(text))
+      return notMeasuredPromptCounts("unknown-notice");
+    if (AGENT_PREFIXES.some((prefix) => text.startsWith(prefix)))
+      return { state: "measured", typedPrompts, goAheadPrompts, corrections };
+    typedPrompts += 1;
+    if (isGoAheadPrompt(text)) goAheadPrompts += 1;
+    if (isCorrectionPrompt(text)) corrections += 1;
+  } else {
     const parts = parseTaggedParts(text);
     if (
       parts === null ||
