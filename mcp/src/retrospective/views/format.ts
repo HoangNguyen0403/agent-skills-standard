@@ -288,6 +288,23 @@ export function formatSessionReadCoverage(
   return `${fullyRead} of ${plural(sessions, "session")} fully read; ${skipped}.${reason}`;
 }
 
+export function formatSessionSignals(signals: Ledger["signals"]): string {
+  if (signals === undefined) {
+    return "Prompt and finish signals: not measured (legacy ledger).";
+  }
+  const prompts = signals.prompts;
+  const finish = signals.finishChecks;
+  const promptText =
+    prompts.state === "measured"
+      ? `${prompts.typedPrompts} typed, ${prompts.goAheadPrompts} go-ahead, ${prompts.corrections} corrections`
+      : `not measured (${prompts.reason === "needs-consent" ? "needs the new consent text; run ags retrospective enable" : prompts.reason.replaceAll("-", " ")})`;
+  const finishText =
+    finish.state === "measured"
+      ? `${finish.passed} passed, ${finish.reminded} reminded, ${finish.notVerified} not verified; last ${finish.last}`
+      : `not measured (${finish.reason.replaceAll("-", " ")})`;
+  return `Prompt estimates: ${promptText}. Finish checks: ${finishText}.`;
+}
+
 /** Fixed labels for the bounded candidate rule enum; never raw source text. */
 export const CANDIDATE_RULE_LABELS: Readonly<Record<string, string>> =
   Object.freeze({

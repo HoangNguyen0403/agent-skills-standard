@@ -22,7 +22,7 @@ export type SpecialistFormat =
   | 'kiro-md'
   | 'codex-toml';
 
-export type HookKind = 'js-pretooluse' | 'kiro-md';
+export type HookKind = 'js-pretooluse' | 'kiro-md' | 'omp-module';
 
 /**
  * Canonical delegation operations from SRS D3. Names are shared with the
@@ -215,6 +215,28 @@ export interface AgentDefinition {
 }
 
 export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
+  [Agent.Omp]: {
+    id: Agent.Omp,
+    delegation: { kind: 'none', surface: null },
+    name: 'OMP',
+    path: '.agents/skills',
+    ruleFile: '.agents/rules',
+    ruleExtension: '.md',
+    frontmatterStyle: 'cursor',
+    detectionFiles: ['.omp'],
+    workflowFormat: 'native',
+    workflowPath: '.agents/workflows',
+    specialistFormat: null,
+    hookKind: 'omp-module',
+    hookScriptPath: '.omp/hooks/pre/ags.js',
+    mcp: {
+      projectFile: '.omp/mcp.json',
+      userFile: (home) => path.join(home, '.omp', 'agent', 'mcp.json'),
+      key: 'mcpServers',
+      shape: 'map',
+    },
+    limits: { skillBodyBytes: null },
+  },
   [Agent.Cursor]: {
     id: Agent.Cursor,
     delegation: { kind: 'instruction-only', surface: null },

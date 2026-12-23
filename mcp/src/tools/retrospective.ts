@@ -295,7 +295,7 @@ export async function getRetrospectiveStatus(
         content: [
           {
             type: "text",
-            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.`,
+            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.${consent.record.consentTextVersion === "6" ? " Prompt signal counts require the new consent text; run ags retrospective enable." : ""}`,
           },
         ],
       };

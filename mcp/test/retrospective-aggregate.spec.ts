@@ -123,12 +123,14 @@ async function aggregateRows(
   rows: unknown[],
   format: "omp" | "codex" = "omp",
   node: NodeKey = format === "omp" ? MAIN : CODEX_NODE,
+  promptSignalsEnabled = false,
 ): Promise<AggregatedSessionResult> {
   const filePath = await writeJsonl(root, filename, rows);
   const source = {
     node,
     format,
     absolutePath: filePath,
+    promptSignalsEnabled,
   };
   const snapshot = await captureSnapshot(source, 10_000_000);
   return aggregateSession(
@@ -227,6 +229,103 @@ afterEach(async () => {
 });
 
 describe("retrospective aggregate pass", () => {
+  it("does not count prompts without the new consent gate", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "no-consent.jsonl",
+      [
+        { type: "session", timestamp: "2026-12-01T10:00:00.000Z" },
+        { type: "message", message: { role: "user", content: [{ type: "text", text: "PRIVATE_PROMPT_MARKER_99" }] } },
+      ],
+    );
+    expect(result.promptSignals).toBeUndefined();
+  });
+
+  it("counts multiple typed parts and finish-check results without retaining text", async () => {
+    const root = await temporaryRoot();
+    const part = (body: string, kind: string) =>
+      `${body}\n\n<paseo-message kind="${kind}" length="${body.length}"/>`;
+    const rows = [
+      { type: "session", timestamp: "2026-12-01T10:00:00.000Z" },
+      {
+        type: "message",
+        message: {
+          role: "user",
+          content: [{
+            type: "text",
+            text: [
+              part('Quoted <paseo-message kind="user-message" length="2"/> 🙌 FINISH_PRIVATE_MARKER_88', "agent-message"),
+              part("Go ahead", "user-message"),
+              part("That's wrong PRIVATE_PROMPT_MARKER_47", "user-message"),
+              part("Can you explain how continue works in a for loop here?", "user-message"),
+            ].join("\n\n"),
+          }],
+        },
+      },
+      { type: "custom", customType: "ags-finish-check", data: { v: 1, result: "passed", rules: ["FINISH_RULE_TEXT_MARKER"] } },
+      { type: "custom", customType: "ags-finish-check", data: { v: 1, result: "not_verified", rules: ["private"] } },
+      { type: "custom", customType: "ags-finish-check", data: { v: 2, result: "reminded", rules: ["ignored"] } },
+    ];
+    const result = await aggregateRows(root, "prompt-signals.jsonl", rows, "omp", MAIN, true);
+    expect(result.promptSignals).toEqual({
+      prompts: { state: "measured", typedPrompts: 3, goAheadPrompts: 1, corrections: 1 },
+      finishChecks: { state: "measured", passed: 1, reminded: 0, notVerified: 1, last: "not_verified" },
+    });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_PROMPT_MARKER_47");
+    expect(JSON.stringify(result)).not.toContain("FINISH_PRIVATE_MARKER_88");
+    expect(JSON.stringify(result)).not.toContain("FINISH_RULE_TEXT_MARKER");
+  });
+
+  it("measures finish checks separately when prompts are too old or absent", async () => {
+    const root = await temporaryRoot();
+    const oldSession = await aggregateRows(
+      root,
+      "old-signals.jsonl",
+      [
+        { type: "session", timestamp: "2026-11-29T23:59:59.000Z" },
+        { type: "message", message: { role: "user", content: [{ type: "text", text: "private text" }] } },
+        { type: "custom", customType: "ags-finish-check", data: { v: 1, result: "passed", rules: [] } },
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(oldSession.promptSignals?.prompts).toEqual({
+      state: "not-measured",
+      reason: "started-before-30-november",
+      typedPrompts: null,
+      goAheadPrompts: null,
+      corrections: null,
+    });
+    expect(oldSession.promptSignals?.finishChecks).toMatchObject({
+      state: "measured",
+      passed: 1,
+      last: "passed",
+    });
+  });
+
+  it("keeps a missing finish check as not measured while prompts remain measured", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "no-finish.jsonl",
+      [{ type: "session", timestamp: "2026-12-01T10:00:00.000Z" }],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(result.promptSignals?.prompts.state).toBe("measured");
+    expect(result.promptSignals?.finishChecks).toEqual({
+      state: "not-measured",
+      reason: "no-records",
+      passed: null,
+      reminded: null,
+      notVerified: null,
+      last: null,
+    });
+  });
+
   it("keeps both passes on the approved inode after its path is replaced", async () => {
     const root = await temporaryRoot();
     const approvedPath = path.join(root, "session.jsonl");

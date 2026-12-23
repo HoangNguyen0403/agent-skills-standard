@@ -11,6 +11,7 @@ export const GENERATED_HOOK_PATHS = [
   ".github/hooks/preedit-skill-loader.js",
   ".codex/hooks/preedit-skill-loader.js",
 ] as const;
+export const GENERATED_OMP_HOOK_PATH = ".omp/hooks/pre/ags.js";
 
 export interface HookSyncResult {
   written: string[];
@@ -39,6 +40,13 @@ export async function loadCanonicalHookTemplate(): Promise<CanonicalHookTemplate
   return {
     template: mod.UNIVERSAL_SKILL_LOADER_JS,
     revision: mod.HOOK_TEMPLATE_REVISION,
+  };
+}
+export async function loadCanonicalOmpHookTemplate(): Promise<CanonicalHookTemplate> {
+  const mod = await import("../../cli/src/services/HookService");
+  return {
+    template: mod.OMP_HOOK_JS,
+    revision: mod.OMP_HOOK_TEMPLATE_REVISION,
   };
 }
 
@@ -114,6 +122,27 @@ export async function syncGeneratedHooks(opts: {
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
     fs.writeFileSync(absPath, rendered, "utf8");
     result.written.push(relPath);
+  }
+
+  const omp = await loadCanonicalOmpHookTemplate();
+  const ompRendered = renderHookTemplate(
+    omp.template,
+    opts.version,
+    omp.revision,
+  );
+  const ompPath = path.join(opts.rootDir, GENERATED_OMP_HOOK_PATH);
+  let currentOmp: string | undefined;
+  try {
+    currentOmp = fs.readFileSync(ompPath, "utf8");
+  } catch {
+    currentOmp = undefined;
+  }
+  if (currentOmp === ompRendered)
+    result.unchanged.push(GENERATED_OMP_HOOK_PATH);
+  else {
+    fs.mkdirSync(path.dirname(ompPath), { recursive: true });
+    fs.writeFileSync(ompPath, ompRendered, "utf8");
+    result.written.push(GENERATED_OMP_HOOK_PATH);
   }
 
   return result;

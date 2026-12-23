@@ -14,6 +14,7 @@ import {
   type SourceSnapshot,
 } from "./aggregate";
 import { readConsent, type ConsentRecord } from "./consent";
+import { notMeasuredPromptSignals } from "./prompt-signals";
 import type {
   ActorState,
   ArtifactReceipt,
@@ -771,6 +772,7 @@ async function consentStillValid(
   const originalAgentRoots = original.allowedAgentRecordRoots ?? [];
   const nextAgentRoots = next.allowedAgentRecordRoots ?? [];
   if (
+    next.consentTextVersion !== original.consentTextVersion ||
     next.grantedAt !== original.grantedAt ||
     next.storeRoot !== original.storeRoot ||
     next.allowedSourceRoots.length !== original.allowedSourceRoots.length ||
@@ -1146,6 +1148,7 @@ async function runManifestPreparation(
       {
         node: node.key,
         format: node.sourceFormat,
+        promptSignalsEnabled: consent.consentTextVersion === "7" && index === 0,
         handle: sourceHandle,
       },
       snapshot,
@@ -1189,6 +1192,10 @@ async function runManifestPreparation(
     .update(JSON.stringify(outcomeEvidence))
     .digest("hex")
     .slice(0, 32);
+  const signals =
+    consent.consentTextVersion === "7"
+      ? (aggregates[0]?.promptSignals ?? notMeasuredPromptSignals("no-records"))
+      : undefined;
   const checkpointId = evidenceCheckpointId({
     mode: "manifest",
     nodes: preparation.nodes.map((node) => ({
@@ -1213,6 +1220,7 @@ async function runManifestPreparation(
         parser: snapshot.parserVersion,
       })),
       outcomeDigest,
+      ...(signals === undefined ? {} : { signals }),
     },
     unlinked: 0,
     declaredCheckpoint: manifest.checkpointId,
@@ -1271,6 +1279,7 @@ async function runManifestPreparation(
     inventory,
     outcomeEvidence,
     outcomeStoreHealth,
+    promptSignals: signals ?? notMeasuredPromptSignals("needs-consent"),
     versions: { server: pkg.version },
   };
   let ledger = buildLedger(ledgerInput);
@@ -1305,6 +1314,7 @@ async function runManifestPreparation(
       status: ledger.coverage,
     },
     signal,
+    { guard },
   );
 
   return await publishResult({
@@ -1452,6 +1462,10 @@ export async function runRetrospective(
         trackerSince: skillUsage !== null ? skillUsageSnapshot.since : null,
         label: sanitizeLabel(deps.title),
         outcome: { source: "unavailable", reason: "not-measured" },
+        promptSignals:
+          consent.record.consentTextVersion !== "7"
+            ? notMeasuredPromptSignals("needs-consent")
+            : notMeasuredPromptSignals("no-records"),
         versions: { server: pkg.version },
       };
 
@@ -1487,6 +1501,7 @@ export async function runRetrospective(
           status: "partial",
         },
         signal,
+        { guard: grantGuard },
       );
 
       return await publishResult({
@@ -1609,6 +1624,10 @@ export async function runRetrospective(
       const source = {
         node: nf.node,
         format: "omp" as const,
+        promptSignalsEnabled:
+          consent.record.consentTextVersion === "7" &&
+          nf.node.sessionId === discovery.manifest.main.sessionId &&
+          nf.node.hostId === discovery.manifest.main.hostId,
         handle: nf.handle,
         expectedSessionId: nf.expectedSessionId,
       };
@@ -1657,6 +1676,14 @@ export async function runRetrospective(
       .update(JSON.stringify(outcomeEvidence))
       .digest("hex")
       .slice(0, 32);
+    const signals =
+      originalConsent.consentTextVersion === "7"
+        ? (aggregates.find(
+            (item) =>
+              item.node.sessionId === mainKey.sessionId &&
+              item.node.hostId === mainKey.hostId,
+          )?.promptSignals ?? notMeasuredPromptSignals("no-records"))
+        : undefined;
     const checkpointId = evidenceCheckpointId({
       mode: "native",
       nodes: discovery.nodes.map((node) => ({
@@ -1679,6 +1706,7 @@ export async function runRetrospective(
           mtimeMs: child.mtimeMs,
         })),
         outcomeDigest,
+        ...(signals === undefined ? {} : { signals }),
         enumeration: {
           coverage: discovery.coverage,
           taskAgentsCreated: discovery.taskAgentsCreatedCount,
@@ -1750,6 +1778,7 @@ export async function runRetrospective(
       collectionCoverage: discovery.coverage,
       outcomeEvidence,
       outcomeStoreHealth,
+      promptSignals: signals ?? notMeasuredPromptSignals("needs-consent"),
       versions: { server: pkg.version },
     };
     let ledger = buildLedger(ledgerInput);
@@ -1796,6 +1825,7 @@ export async function runRetrospective(
         status: ledger.coverage,
       },
       signal,
+      { guard: grantGuard },
     );
 
     return await publishResult({

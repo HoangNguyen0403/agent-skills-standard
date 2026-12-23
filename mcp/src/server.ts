@@ -520,7 +520,7 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
 <important_notes>
 - Orchestrator or unassigned agent only. Workers holding an assignment packet must not call this.
 - Pass \`title\` = one line saying what this session was for; it is shown as agent-supplied and unverified.
-- Requires current version-6 consent via \`ags retrospective enable\`; older consent versions fail closed and require interactive re-consent.
+- Requires consent version 7 via \`ags retrospective enable\` for prompt and finish signals; version 6 remains valid for existing collection but shows these signals as not measured, and older versions fail closed.
 - MCP native selection uses trusted host metadata (\`PI_SESSION_FILE\`, \`PI_SESSION_ID\`) or a consented Paseo agent record. The CLI's \`--session <absolute path>\` selection is CLI-only; this MCP tool does not accept it. Timestamps, titles and workspace folders never establish identity.
 - Selector refusals (\`unavailable-session\`, \`ambiguous-session\`, \`child-session\`) are returned before fallback.
 - An explicit or host-selected source that is absent, cannot be opened, or otherwise fails candidate validation returns \`unavailable-session\`; conflicting identities, multiple matches, or a truncated ID search return \`ambiguous-session\`.

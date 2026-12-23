@@ -9,6 +9,7 @@ import {
   type TreeAggregate,
 } from "./aggregate";
 import { MAX_COMMAND_CHARS } from "./permission-requests";
+import type { PromptSignals } from "./prompt-signals";
 
 export { LOOKUP_TOOLS, type LookupToolName };
 import type { NodeKey } from "./contracts";
@@ -367,6 +368,8 @@ export type LedgerInput = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Frozen Task 1 collection coverage for native discovery. */
   collectionCoverage?: CollectionCoverage | null;
+  /** Local prompt/finish counts; never contains transcript-derived text. */
+  promptSignals?: PromptSignals;
 };
 
 export type LedgerCounts = {
@@ -459,6 +462,8 @@ export type Ledger = {
   versions?: LedgerVersions;
   /** Optional: absent means typed outcome evidence was not measured. */
   outcomeEvidence?: LedgerOutcomeEvidence;
+  /** Optional additive counts-only session signals. */
+  signals?: PromptSignals;
   /** Optional local store health, not part of tree-scoped outcome evidence. */
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Optional: redacted learning candidates, never adopted by preparation. */
@@ -3547,6 +3552,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     evidenceCoverage,
     versions,
     outcomeEvidence: ledgerOutcomeEvidence,
+    ...(input.promptSignals === undefined ? {} : { signals: input.promptSignals }),
     ...(input.outcomeStoreHealth === undefined
       ? {}
       : { outcomeStoreHealth: input.outcomeStoreHealth }),
@@ -3958,6 +3964,7 @@ export function verifyLedger(
     JSON.stringify(ledger.versions) !== JSON.stringify(expected.versions) ||
     JSON.stringify(ledger.outcomeEvidence) !==
       JSON.stringify(expected.outcomeEvidence) ||
+    JSON.stringify(ledger.signals) !== JSON.stringify(expected.signals) ||
     JSON.stringify(ledger.candidates) !== JSON.stringify(expected.candidates)
   ) {
     problems.add("NUMBER_MISMATCH");

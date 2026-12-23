@@ -19,6 +19,7 @@ import {
   formatMoney,
   formatRate,
   formatSessionReadCoverage,
+  formatSessionSignals,
   formatTokensK,
   plural,
   rosterGapDetails,
@@ -1346,6 +1347,9 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
   } else {
     sections.push("<h4>Time and waits</h4><p>Not measured.</p>");
   }
+  sections.push(
+    `<h4>Prompt and finish signals</h4><p>${escapeHtml(formatSessionSignals(ledger.signals))}</p>`,
+  );
   if (sections.length === 0) return null;
   return {
     html: wrapCollapsed(

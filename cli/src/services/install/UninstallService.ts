@@ -44,7 +44,10 @@ export interface UninstallPlan {
 
 export interface UninstallDeps {
   mcpUninstall(rootDir: string, agents: Agent[]): Promise<void>;
-  hooksUninstall(rootDir: string, agents: Agent[]): Promise<void>;
+  hooksUninstall(
+    rootDir: string,
+    agents: Agent[],
+  ): Promise<void | { kept: Array<{ agent: Agent; file: string }> }>;
   clearAgentsIndex(rootDir: string): Promise<void>;
 }
 
@@ -93,7 +96,8 @@ export class UninstallService {
         });
       },
       hooksUninstall: async (rootDir, agents) => {
-        await new HookService().uninstall({ rootDir, agents });
+        const { kept } = await new HookService().uninstall({ rootDir, agents });
+        return { kept };
       },
       clearAgentsIndex: async (rootDir) => {
         await MarkdownUtils.injectIndex(rootDir, ['AGENTS.md'], '');
@@ -294,7 +298,7 @@ export class UninstallService {
     rootDir: string,
     config: SkillConfig,
     plan: UninstallPlan,
-  ): Promise<{ removed: string[]; backupId: string | null }> {
+  ): Promise<{ removed: string[]; backupId: string | null; kept?: string[] }> {
     // Uninstall removes installed files, so it is a writer of the same state
     // the routing candidate describes. Taking the shared lock serializes it
     // with sync/apply and bumps the install epoch on release.
@@ -310,7 +314,7 @@ export class UninstallService {
     rootDir: string,
     config: SkillConfig,
     plan: UninstallPlan,
-  ): Promise<{ removed: string[]; backupId: string | null }> {
+  ): Promise<{ removed: string[]; backupId: string | null; kept?: string[] }> {
     const { lock: currentLock } = await this.lockfile.load(
       rootDir,
       config.agents || [],
@@ -333,6 +337,7 @@ export class UninstallService {
     await withdrawRoutingManifest(rootDir);
 
     let backupId: string | null = null;
+    const keptHooks: string[] = [];
     const needsBackup = plan.remove.length > 0 || plan.deleteLock;
     let session: BackupSession | null = null;
 
@@ -356,7 +361,13 @@ export class UninstallService {
       await this.deps.mcpUninstall(rootDir, plan.integrations.mcpAgents);
     }
     if (plan.integrations.hookAgents.length > 0) {
-      await this.deps.hooksUninstall(rootDir, plan.integrations.hookAgents);
+      const result = await this.deps.hooksUninstall(
+        rootDir,
+        plan.integrations.hookAgents,
+      );
+      if (result && 'kept' in result) {
+        keptHooks.push(...result.kept.map(({ file }) => file));
+      }
     }
     if (plan.integrations.clearAgentsIndex) {
       await this.deps.clearAgentsIndex(rootDir);
@@ -438,6 +449,10 @@ export class UninstallService {
       backupId = await session.commit();
     }
 
-    return { removed: plan.remove, backupId };
+    return {
+      removed: plan.remove,
+      backupId,
+      ...(keptHooks.length > 0 ? { kept: keptHooks } : {}),
+    };
   }
 }

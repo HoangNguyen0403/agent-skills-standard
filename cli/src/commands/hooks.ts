@@ -73,6 +73,18 @@ export class HooksCommand {
       for (const f of row.files) {
         console.log(`               ${pc.gray(f)}`);
       }
+      if (row.note) console.log(`               ${pc.yellow(row.note)}`);
+      if (row.policy) {
+        const value =
+          row.policy === 'missing'
+            ? pc.gray('no .ags/policy.json, so no finish check')
+            : row.policy === 'invalid'
+              ? pc.red('invalid .ags/policy.json, run: ags policy validate')
+              : pc.gray(
+                  `${row.policy.slice('required:'.length)} required checks in .ags/policy.json`,
+                );
+        console.log(`               ${value}`);
+      }
     }
   }
 
@@ -81,7 +93,7 @@ export class HooksCommand {
     agents: Agent[],
     enforce: boolean,
   ): Promise<void> {
-    console.log(pc.cyan('\n🪝 Installing skill-loader hooks...'));
+    console.log(pc.cyan('\n🪝 Installing lifecycle hooks...'));
     if (enforce) {
       console.log(
         pc.yellow(
@@ -98,17 +110,28 @@ export class HooksCommand {
   }
 
   private async actionUninstall(cwd: string, agents: Agent[]): Promise<void> {
-    const { removed } = await this.hookService.uninstall({
+    const { removed, kept } = await this.hookService.uninstall({
       rootDir: cwd,
       agents,
     });
-    if (removed.length === 0) {
+    if (removed.length === 0 && kept.length === 0) {
       console.log(pc.gray('Nothing to remove.'));
       return;
     }
-    console.log(pc.green('✅ Removed hook files:'));
-    for (const r of removed) {
-      console.log(`   - ${pc.cyan(r.agent)} → ${pc.gray(r.file)}`);
+    if (removed.length > 0) {
+      console.log(pc.green('✅ Removed hook files:'));
+      for (const r of removed) {
+        console.log(`   - ${pc.cyan(r.agent)} → ${pc.gray(r.file)}`);
+      }
+    }
+    if (kept.length > 0) {
+      console.log(
+        pc.yellow(
+          'Kept files without an ags version marker; ags leaves them alone:',
+        ),
+      );
+      for (const r of kept)
+        console.log(`   - ${pc.cyan(r.agent)} → ${pc.gray(r.file)}`);
     }
   }
 
@@ -121,8 +144,14 @@ export class HooksCommand {
           ? pc.green('+ added   ')
           : w.action === 'updated'
             ? pc.cyan('~ updated ')
-            : pc.gray('= up-to-date');
-      console.log(`  ${tag} ${w.agent.padEnd(12)} ${pc.gray(w.file)}`);
+            : w.action === 'skipped-unrecognized'
+              ? pc.yellow('! kept    ')
+              : pc.gray('= up-to-date');
+      const note =
+        w.action === 'skipped-unrecognized'
+          ? ' — another file is there; ags leaves it alone'
+          : '';
+      console.log(`  ${tag} ${w.agent.padEnd(12)} ${pc.gray(w.file)}${note}`);
     }
     if (report.unsupported.length > 0) {
       console.log(
@@ -131,14 +160,21 @@ export class HooksCommand {
         ),
       );
     }
-    const added = report.writes.filter((w) => w.action !== 'skipped-existing');
+    const added = report.writes.filter(
+      (w) => w.action === 'added' || w.action === 'updated',
+    );
     if (added.length > 0) {
       console.log(pc.green('\n✅ Hooks installed.'));
       console.log(
-        pc.gray(
-          '   Hooks fire before every Edit/Write — Claude will be reminded to load skills.',
-        ),
+        pc.gray("   Agents are now reminded to load your project's skills."),
       );
+      if (report.writes.some((write) => write.agent === Agent.Omp)) {
+        console.log(
+          pc.gray(
+            '   In OMP, the checks in .ags/policy.json must also pass before an agent finishes.',
+          ),
+        );
+      }
     }
   }
 }
