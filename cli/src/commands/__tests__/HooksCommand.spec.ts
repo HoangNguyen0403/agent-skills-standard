@@ -19,7 +19,7 @@ describe('HooksCommand', () => {
     } as unknown as ConfigService;
     hookService = {
       install: vi.fn().mockResolvedValue({ writes: [], unsupported: [] }),
-      uninstall: vi.fn().mockResolvedValue({ removed: [] }),
+      uninstall: vi.fn().mockResolvedValue({ removed: [], kept: [] }),
       status: vi.fn().mockResolvedValue([]),
     } as unknown as HookService;
     command = new HooksCommand(configService, hookService);
@@ -99,11 +99,46 @@ describe('HooksCommand', () => {
       expect(logged).toContain('✗ not installed');
       expect(logged).toContain('.claude/hooks/preedit-skill-loader.js');
     });
+    it('explains that an unmarked OMP file belongs to someone else', async () => {
+      vi.mocked(hookService.status).mockResolvedValue([
+        {
+          agent: Agent.Omp,
+          installed: false,
+          files: ['.omp/hooks/pre/ags.js'],
+          note: 'another file is there; ags leaves it alone',
+          policy: 'missing',
+        },
+      ]);
+
+      await command.run('status');
+
+      const logged = vi.mocked(console.log).mock.calls.flat().join('\\n');
+      expect(logged).toContain('another file is there; ags leaves it alone');
+      expect(logged).toContain('no .ags/policy.json, so no finish check');
+    });
+
+    it('states required-check counts and invalid policy recovery', async () => {
+      vi.mocked(hookService.status).mockResolvedValue([
+        { agent: Agent.Omp, installed: true, files: [], policy: 'required:4' },
+        { agent: Agent.Omp, installed: true, files: [], policy: 'invalid' },
+      ]);
+
+      await command.run('status');
+
+      const logged = vi.mocked(console.log).mock.calls.flat().join('\\n');
+      expect(logged).toContain('4 required checks in .ags/policy.json');
+      expect(logged).toContain(
+        'invalid .ags/policy.json, run: ags policy validate',
+      );
+    });
   });
 
   describe('uninstall', () => {
     it('prints "Nothing to remove" when nothing was removed', async () => {
-      vi.mocked(hookService.uninstall).mockResolvedValue({ removed: [] });
+      vi.mocked(hookService.uninstall).mockResolvedValue({
+        removed: [],
+        kept: [],
+      });
 
       await command.run('uninstall');
 
@@ -118,6 +153,7 @@ describe('HooksCommand', () => {
           { agent: Agent.Claude, file: '.claude/settings.json' },
           { agent: Agent.Cursor, file: '.cursor/hooks.json' },
         ],
+        kept: [],
       });
 
       await command.run('uninstall');
@@ -126,6 +162,18 @@ describe('HooksCommand', () => {
       expect(logged).toContain('Removed hook files');
       expect(logged).toContain('.claude/settings.json');
       expect(logged).toContain('.cursor/hooks.json');
+    });
+    it('reports unmarked OMP files that were kept', async () => {
+      vi.mocked(hookService.uninstall).mockResolvedValue({
+        removed: [],
+        kept: [{ agent: Agent.Omp, file: '.omp/hooks/pre/ags.js' }],
+      });
+
+      await command.run('uninstall');
+
+      const logged = vi.mocked(console.log).mock.calls.flat().join('\\n');
+      expect(logged).toContain('Kept files without an ags version marker');
+      expect(logged).toContain('.omp/hooks/pre/ags.js');
     });
   });
 
@@ -144,6 +192,11 @@ describe('HooksCommand', () => {
           { agent: Agent.Claude, file: 'a', action: 'added' },
           { agent: Agent.Cursor, file: 'b', action: 'updated' },
           { agent: Agent.Codex, file: 'c', action: 'skipped-existing' },
+          {
+            agent: Agent.Omp,
+            file: '.omp/hooks/pre/ags.js',
+            action: 'skipped-unrecognized',
+          },
         ],
         unsupported: [Agent.Antigravity],
       });
@@ -154,8 +207,29 @@ describe('HooksCommand', () => {
       expect(logged).toContain('+ added');
       expect(logged).toContain('~ updated');
       expect(logged).toContain('= up-to-date');
+      expect(logged).toContain('another file is there; ags leaves it alone');
       expect(logged).toContain('no hook support: antigravity');
       expect(logged).toContain('Hooks installed');
+    });
+
+    it('does not call an unmarked OMP file up-to-date', async () => {
+      vi.mocked(hookService.install).mockResolvedValue({
+        writes: [
+          {
+            agent: Agent.Omp,
+            file: '.omp/hooks/pre/ags.js',
+            action: 'skipped-unrecognized',
+          },
+        ],
+        unsupported: [],
+      });
+
+      await command.run('install');
+
+      const logged = vi.mocked(console.log).mock.calls.flat().join('\\n');
+      expect(logged).toContain('another file is there; ags leaves it alone');
+      expect(logged).not.toContain('up-to-date');
+      expect(logged).not.toContain('Hooks installed');
     });
 
     it('does not print the unsupported line or the "Hooks installed" summary when nothing changed', async () => {
@@ -168,7 +242,7 @@ describe('HooksCommand', () => {
 
       await command.run('install');
 
-      const logged = vi.mocked(console.log).mock.calls.flat().join('\n');
+      const logged = vi.mocked(console.log).mock.calls.flat().join('\\n');
       expect(logged).not.toContain('no hook support');
       expect(logged).not.toContain('Hooks installed');
     });

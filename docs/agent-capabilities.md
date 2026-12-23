@@ -17,3 +17,4 @@
 | Roo Code | `.roo/skills` | command → `.roo/commands` | — | `.roo/rules/*.md` | — | json → `.roo/mcp_config.json` | — | — | — | specialists, hooks |
 | Windsurf | `.windsurf/skills` | native → `.windsurf/workflows` | — | `.windsurf/rules/*.md` | js-pretooluse → `.windsurf/hooks/preedit-skill-loader.js` | json → `.codeium/windsurf/mcp_config.json` | — | — | — | specialists |
 | Kiro | `.kiro/skills` | native → `.agents/workflows` | kiro-md → `.kiro/agents` | `.kiro/rules/*.md` | kiro-md → `.kiro/hooks/ags-skill-loader.md` | json → `.kiro/settings/mcp.json` | — | instruction-only | unsupported | — |
+| OMP | `.agents/skills` | native → `.agents/workflows` | — | `.agents/rules/*.md` | omp-module → `.omp/hooks/pre/ags.js` | json → `.omp/mcp.json` | — | — | — | specialists |

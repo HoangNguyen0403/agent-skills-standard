@@ -841,6 +841,38 @@ describe('UninstallService', () => {
   });
 
   // Test intent: instantiates with default constructor and performs uninstallation
+  it('keeps an unmarked OMP hook during full uninstall', async () => {
+    const hookPath = '.omp/hooks/pre/ags.js';
+    const userBytes = '// user-owned hook\nmodule.exports = {}\n';
+    await fs.outputFile(path.join(tempDir, hookPath), userBytes);
+    const config: SkillConfig = {
+      registry: 'https://github.com/owner/repo',
+      agents: [Agent.Omp],
+      skills: {},
+    };
+    const plan = {
+      remove: [],
+      keepEdited: [],
+      missing: [],
+      sharedKept: [],
+      removedAgents: [],
+      integrations: {
+        mcpAgents: [],
+        hookAgents: [Agent.Omp],
+        clearAgentsIndex: false,
+      },
+      deleteLock: false,
+    };
+
+    const svc = new UninstallService(undefined, lockfileService, backupService);
+    const result = await svc.apply(tempDir, config, plan);
+
+    expect(result.kept).toEqual([hookPath]);
+    expect(await fs.readFile(path.join(tempDir, hookPath), 'utf8')).toBe(
+      userBytes,
+    );
+  });
+
   it('instantiates and operates with default dependencies', async () => {
     const svc = new UninstallService();
     const config: SkillConfig = {

@@ -85,6 +85,7 @@ Each capability entry also declares a delegation surface kind — `native-agent`
 | **Roo Code**        | **MCP + Rule Persistence** | `.clinerules` / `.roo/mcp_config.json`   | Project      |
 | **Claude Code**     | **Bash Interception**      | `.mcp.json` / `~/.claude/`               | User/Project |
 | **Gemini CLI**      | **BeforeTool Middleware**  | `.gemini/settings.json`                  | User/Project |
+| **OMP**             | **Session Hook**           | `.omp/hooks/pre/ags.js`                  | Project      |
 
 ## 3. SDLC Standards Layer
 

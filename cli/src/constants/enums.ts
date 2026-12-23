@@ -10,6 +10,7 @@ export enum Agent {
   Roo = 'roo',
   Windsurf = 'windsurf',
   Kiro = 'kiro',
+  Omp = 'omp',
 }
 
 export enum Framework {
