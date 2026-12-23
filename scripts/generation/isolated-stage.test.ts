@@ -3658,6 +3658,41 @@ test("missing lock with committed bytes heals during isolated generation", async
   });
 });
 
+test("a changed skill is regenerated when two agents share its folder", async () => {
+  await withFixture({}, async (root) => {
+    const configPath = path.join(root, ".skillsrc");
+    const config = await fs.readFile(configPath, "utf8");
+    const source = path.join(root, "skills/common/common-alpha/SKILL.md");
+    const copy = ".agents/skills/common/common-alpha/SKILL.md";
+    const ruleFile = path.join(
+      root,
+      ".agents/rules/agent-skill-standard-rule.md",
+    );
+    const generate = async (
+      agents: string,
+      description: string,
+    ): Promise<string[]> => {
+      await fs.writeFile(configPath, config.replace("  - copilot", agents));
+      await fs.writeFile(source, SKILL_ALPHA.replace("Alpha skill", description));
+      await fs.remove(ruleFile);
+      const result = await runIsolatedGeneration({ repoRoot: root });
+      assert.equal(result.success, true, result.error ?? "");
+      assert.equal(
+        await fs.readFile(path.join(root, copy), "utf8"),
+        await fs.readFile(source, "utf8"),
+      );
+      assert.equal(await fs.pathExists(ruleFile), true);
+      return result.copiedBackFiles;
+    };
+
+    await generate("  - antigravity", "One agent");
+    // OMP joins later, so the ownership records still name Antigravity.
+    const both = "  - antigravity\n  - omp";
+    assert.ok((await generate(both, "Two agents")).includes(copy));
+    assert.ok((await generate(both, "Two agents, again")).includes(copy));
+  });
+});
+
 test("uncommitted edit differing from HEAD and stage refuses publication", async () => {
   await withFixture({}, async (root) => {
     const applied = await runIsolatedGeneration({ repoRoot: root });
