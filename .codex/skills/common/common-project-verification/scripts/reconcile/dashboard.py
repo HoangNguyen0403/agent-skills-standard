@@ -273,10 +273,66 @@ def _failed_scope_actions(case):
 
 
 def _restart_scope_note(case):
-    obligation = case.expectation.casefold()
-    if "graph" in obligation and ("restart" in obligation or "reboot" in obligation):
-        return " For this obligation, a graph reopen alone does not prove an OS restart."
+    obligation = " ".join(case.expectation.casefold().split())
+    if any(term in obligation for term in (
+        "graph", "session", "restart", "reboot", "relaunch", "reopen"
+    )):
+        return (
+            "Without an explicit structured scope, a graph reopen in the same session "
+            "does not establish an app relaunch; an app relaunch does not establish a "
+            "device reboot."
+        )
     return ""
+
+
+def _manual_short_scope(case):
+    pairs = (
+        tuple(pair for pair in case.manual.pairs if pair.status != "passed")
+        if case.manual is not None
+        else ()
+    )
+    if not pairs and case.manual is not None:
+        pairs = case.manual.pairs
+    scopes = []
+    for pair in pairs:
+        verifier = pair.verifier or "unassigned"
+        target = pair.target or "not pinned"
+        scopes.append(f"target {target}, verifier {verifier}")
+    return "; ".join(scopes) or "target and verifier not pinned"
+
+
+def _has_retained_pass(case):
+    if any(
+        "passed" in target.result_statuses
+        for test in case.tests
+        for target in test.targets
+    ):
+        return True
+    return case.manual is not None and any(
+        record.status == "passed" for record in pinned_manual_records(case)
+    )
+
+
+def _short_action(case):
+    if case.status == "failed":
+        action = (
+            "Resolve the defect and verify under comparable conditions."
+            if case.verify != "manual"
+            else f"Resolve the failure; {_manual_short_scope(case)} must recheck manually."
+        )
+        if _has_retained_pass(case):
+            action += " Review the retained pass; it does not clear the failure."
+        return action
+    if case.status == "not_run" and case.verify == "manual":
+        return f"Complete the pinned manual check: {_manual_short_scope(case)}."
+    if case.status == "unresolved":
+        return (
+            f"Resolve the documented authority; {_manual_short_scope(case)} "
+            "completes the pinned check."
+            if case.verify == "manual"
+            else "Resolve the documented authority."
+        )
+    return "Supply complete proof."
 
 
 def _failed_action(case):
@@ -289,14 +345,16 @@ def _failed_action(case):
         "evidence under comparable conditions at the required proof level "
         "(unknown if not declared in this closure). Obtain a fresh, independently "
         "pinned closure with a new manifest. Same-manifest reruns cannot clear this "
-        f"failure.{_restart_scope_note(case)}"
+        "failure."
     )
 
 
 def _case_role(case):
     if case.status == "passed":
         return "none for this case"
-    if case.verify == "manual" and case.status in ("failed", "not_run"):
+    if case.verify == "manual" and case.status == "failed":
+        return "named manual verifier / QA owner; test-loop / dev-fix for recorded failure"
+    if case.verify == "manual" and case.status in ("not_run", "unresolved"):
         return "QA owner / named manual verifier"
     if case.status == "failed":
         return "test-loop / dev-fix"
@@ -320,6 +378,8 @@ def case_action(case):
             f"{case.case_id}: resolve the documented unresolved authority in the catalog, "
             "then reconcile evidence for the resolved expectation."
         )
+        if case.verify == "manual":
+            action += " The named verifier must complete the pinned manual check."
     elif case.verify == "manual":
         action = f"{case.case_id}: {_manual_next_action(case)}"
     elif _blocked_scope_problem(case):
@@ -333,6 +393,7 @@ def case_action(case):
             f"{_suite_scope(case)}; skipped, partial, aggregate-only, or build-only "
             "results cannot close the case."
         )
+
     return {
         "case_id": case.case_id,
         "next_action": action,
@@ -353,27 +414,70 @@ def missing_action(feature=None, case_id=None):
     )
 
 
-def decision_brief(closure):
-    """Build the structured decision brief shared by Markdown and HTML renderers."""
-    counts = _counts(closure.cases)
-    case_actions = tuple(
-        case_action(case) for _, case in _action_cases(closure)
-    )
-    missing_actions = tuple(
-        {
-            "case_id": case_id,
-            "next_action": missing_action(feature=feature, case_id=case_id),
+def _brief_actions(closure):
+    actions = []
+    for index, case in enumerate(closure.cases, start=1):
+        if case.status == "passed":
+            continue
+        actions.append({
+            **case_action(case),
+            "expectation": _brief_expectation(case.expectation),
+            "anchor": f"evidence-{index:04d}",
+            "markdown_anchor": f"case-evidence-{index:04d}",
+            "short_action": _short_action(case),
+            "severity": (
+                f"failed / {case.priority.casefold()}"
+                if case.status == "failed"
+                else f"{case.status} / {case.priority.casefold()}"
+            ),
+            "sort": (
+                0 if case.status == "failed" else 2,
+                _PRIORITY_ORDER.get(case.priority.casefold(), 4),
+                case.case_id.casefold(),
+            ),
+        })
+
+    for ordinal, feature in enumerate(sorted(closure.missing["features"], key=str.casefold), start=1):
+        actions.append({
+            "case_id": feature,
+            "expectation": "Expected behavior unavailable; feature is missing from the catalog.",
+            "next_action": missing_action(feature=feature),
+            "short_action": "Add the missing feature to the opted-in catalog or correct the inventory.",
             "suggested_role": "evidence owner",
             "owner": "unassigned",
-        }
-        for feature, case_id in (
-            [(feature, None) for feature in closure.missing["features"]]
-            + [(None, case_id) for case_id in closure.missing["cases"]]
-        )
-    )
-    actions = case_actions + missing_actions
+            "anchor": f"missing-feature-{ordinal:04d}",
+            "markdown_anchor": f"missing-feature-{ordinal:04d}",
+            "severity": "blocking missing inventory",
+            "sort": (1, 0, feature.casefold()),
+        })
+    for ordinal, case_id in enumerate(sorted(closure.missing["cases"], key=str.casefold), start=1):
+        actions.append({
+            "case_id": case_id,
+            "expectation": "Expected behavior unavailable; case is missing from the catalog.",
+            "next_action": missing_action(case_id=case_id),
+            "short_action": "Add the missing case to the opted-in catalog or correct the inventory.",
+            "suggested_role": "evidence owner",
+            "owner": "unassigned",
+            "anchor": f"missing-case-{ordinal:04d}",
+            "markdown_anchor": f"missing-case-{ordinal:04d}",
+            "severity": "blocking missing inventory",
+            "sort": (1, 0, case_id.casefold()),
+        })
+    return tuple(sorted(actions, key=lambda action: action["sort"]))
+
+
+def _brief_expectation(expectation):
+    words = " ".join(str(expectation).split()).split()
+    if len(words) <= 20:
+        return " ".join(words)
+    return " ".join(words[:20]).rstrip(",;:") + "…"
+
+
+def decision_brief(closure):
+    """Build the structured decision brief shared by Markdown and HTML renderers."""
+    actions = _brief_actions(closure)
     if actions:
-        next_action = actions[0]["next_action"]
+        next_action = actions[0]["short_action"]
         suggested_role = actions[0]["suggested_role"]
     elif closure.technical_closure:
         next_action = "No technical follow-up; UAT and release authorization remain separate."
@@ -381,34 +485,48 @@ def decision_brief(closure):
     else:
         next_action = "Review blocking reasons and identify the required evidence."
         suggested_role = "evidence owner"
+    first = actions[0] if actions else None
+    case = (
+        next((item for item in closure.cases if item.case_id == first["case_id"]), None)
+        if first and first["anchor"].startswith("evidence-")
+        else None
+    )
     impact = (
-        f'{len(closure.blocking_reasons)} blocking reason(s); {counts["failed"]} failed, '
-        f'{counts["not_run"]} not run, {counts["unresolved"]} unresolved; '
-        f'{len(closure.missing["features"])} missing feature(s), '
-        f'{len(closure.missing["cases"])} missing case(s).'
+        f"At risk: {_brief_expectation(case.expectation)}"
+        if case is not None
+        else "At risk: required feature behavior cannot be verified until it is cataloged."
+        if first and first["anchor"].startswith("missing-feature-")
+        else "At risk: a required case cannot be verified until it is cataloged."
+        if first
+        else "At risk: none; all declared checks passed."
     )
     candidate = closure.candidate
     return {
         "verdict_scope": (
-            f'{"READY" if closure.verdict == _READY else "BLOCKED"}; '
-            "candidate-bound technical closure only."
+            "READY · technical closure only"
+            if closure.verdict == _READY
+            else "BLOCKED · technical closure only"
         ),
         "assessed_version": (
-            f"app={candidate.app} revision={candidate.revision} build={candidate.build}; "
-            "separate worktree state: unknown; immutable recheck required if local changes may exist."
+            f"Candidate {candidate.app} {candidate.revision} {candidate.build}. "
+            + (
+                "Local state: clean."
+                if candidate.local_delta == "clean"
+                else f"Local delta SHA-256: {candidate.local_delta}."
+                if candidate.local_delta is not None
+                else "Local state: unknown."
+            )
         ),
         "impact": impact,
         "decision_needed": (
-            "None for technical closure; UAT signoff and release authorization remain separate."
+            "No technical blocker; UAT and release authorization remain separate."
             if closure.technical_closure
-            else "Resolve blockers; this report does not authorize release."
+            else "Resolve blockers; release authorization remains separate."
         ),
         "next_action": next_action,
         "suggested_role": suggested_role,
         "owner": f"unassigned; suggested role: {suggested_role}",
-        "evidence_unknowns": (
-            "Pinned evidence is detailed in the appendix; attempt ordering is not inferred."
-        ),
+        "evidence_unknowns": "Evidence is candidate-pinned; attempt ordering is not inferred.",
         "actions": actions,
     }
 
@@ -459,11 +577,19 @@ code, pre {{ overflow-wrap:anywhere; white-space:pre-wrap; }}
   td::before, tbody th::before {{ content:attr(data-label); font-weight:650; color:var(--muted); }}
   section {{ padding:.8rem; }}
 }}
+.print-summary {{ display:none; }}
 @media print {{
+  @page {{ margin:8mm; }}
   body {{ background:white; }}
-  header,nav,main > section:not([aria-labelledby="decision-brief"]) {{ display:none !important; }}
-  main {{ max-width:none; padding:0; }}
-  main > section[aria-labelledby="decision-brief"] {{ display:block; break-inside:avoid; margin:0; border:0; padding:0; }}
+  body > header, body > nav, main > section {{ display:none !important; }}
+  main {{ max-width:none; margin:0; padding:0; }}
+  main > section.print-summary {{ display:block !important; margin:0; padding:0; border:0; }}
+  .print-summary h2 {{ margin:0 0 .35rem; }}
+  .print-summary p {{ margin:.2rem 0 .6rem; }}
+  .print-actions {{ list-style:none; padding:0; margin:0; }}
+  .print-actions li {{ display:block; margin:0; padding:.35rem 0; border-top:1px solid #aaa; break-inside:avoid; overflow-wrap:normal; word-break:normal; hyphens:none; }}
+  .print-id {{ display:inline-block; white-space:nowrap; overflow-wrap:normal; }}
+  .print-proof {{ display:block; font-size:.88em; color:#333; overflow-wrap:anywhere; }}
 }}
 @media (forced-colors:active) {{ .pill,section,.metric {{ border:1px solid CanvasText; }} }}
 </style>
@@ -487,22 +613,18 @@ def _overview(closure, counts):
     brief = decision_brief(closure)
     missing_features = closure.missing["features"]
     missing_cases = closure.missing["cases"]
-    actions = _action_cases(closure)
+    actions = brief["actions"]
     items = [
-        f'<li><a href="#evidence-{index:04d}">{_text(case.case_id)}</a> — '
-        f'{_text(case_action(case)["next_action"])}</li>'
-        for index, case in actions[:5]
+        f'<li><strong>{_text(item["severity"])}</strong> · '
+        f'<a href="#{_text(item["anchor"])}">{_text(item["case_id"])}</a> — '
+        f'{_text(item["short_action"])}</li>'
+        for item in actions[:5]
     ]
-    items.extend(
-        f'<li><a href="#actions">Missing required feature:</a> {_text(feature)} — '
-        f'{_text(missing_action(feature=feature))}</li>'
-        for feature in missing_features
-    )
-    items.extend(
-        f'<li><a href="#actions">Missing required case:</a> {_text(case_id)} — '
-        f'{_text(missing_action(case_id=case_id))}</li>'
-        for case_id in missing_cases
-    )
+    if len(actions) > 5:
+        items.append(
+            f'<li><a href="#actions">+{len(actions) - 5} more outstanding action(s) '
+            "in the full Actions list</a></li>"
+        )
     if not items:
         items.append(
             "<li>No blocking case action recorded.</li>"
@@ -513,17 +635,87 @@ def _overview(closure, counts):
         f'<div class="metric"><span>{_text(label)}</span><strong>{counts[status]}</strong></div>'
         for status, label in _STATUS_LABELS
     )
+    first_action = brief["actions"][0] if brief["actions"] else None
+    next_action = (
+        f'{_text(brief["next_action"])} <a href="#{_text(first_action["anchor"])}">'
+        f'{"See item" if first_action["anchor"].startswith(("missing-feature-", "missing-case-")) else "See evidence"}'
+        "</a>"
+        if first_action else _text(brief["next_action"])
+    )
     brief_markup = f'''<section aria-labelledby="decision-brief"><h2 id="decision-brief">Decision brief</h2>
-<p><strong>Verdict and scope:</strong> {_text(brief["verdict_scope"])}</p>
-<p><strong>Assessed version:</strong> {_text(brief["assessed_version"])}</p>
-<p><strong>Impact:</strong> {_text(brief["impact"])}</p>
-<p><strong>Decision needed:</strong> {_text(brief["decision_needed"])}</p>
-<p><strong>Next action:</strong> {_text(brief["next_action"])}</p>
+<p><strong>Verdict:</strong> {_text(brief["verdict_scope"])}</p>
+<p>{_text(brief["assessed_version"])}</p>
+<p><strong>{_text(brief["impact"])}</strong></p>
+<p><strong>Decision:</strong> {_text(brief["decision_needed"])}</p>
+<p><strong>Next:</strong> {next_action}</p>
 <p><strong>Owner:</strong> {_text(brief["owner"])}</p>
-<p><strong>Evidence and unknowns:</strong> {_text(brief["evidence_unknowns"])}</p></section>'''
+<p>{_text(brief["evidence_unknowns"])}</p></section>'''
+    proof_by_case, _ = exact_stream_matches(closure)
+    by_id = {
+        case.case_id: (index, case)
+        for index, case in enumerate(closure.cases, start=1)
+    }
+    print_items = []
+    for item in actions:
+        case_row = (
+            None if item["anchor"].startswith("missing-")
+            else by_id.get(item["case_id"])
+        )
+        proof_refs = (
+            _print_proof_refs(case_row[0], case_row[1], proof_by_case)
+            if case_row else ()
+        )
+        expected = _text(item["expectation"])
+        proof_markup = "<br>".join(_text(reference) for reference in proof_refs)
+        if not proof_markup:
+            proof_markup = "No qualifying proof is recorded."
+        print_items.append(
+            f'<li><strong>{_text(item["severity"])}</strong> · '
+            f'<span class="print-id">{_text(item["case_id"])}</span> — '
+            f'<span class="print-expected">Expected: {expected}</span> · '
+            f'{_text(item["short_action"])}'
+            f'<span class="print-proof">Proof:<br>{proof_markup}</span></li>'
+        )
+    print_actions = "".join(print_items) or "<li>No open action.</li>"
+    print_summary = (
+        f'<section class="print-summary" aria-label="Printed decision">'
+        f'<h2>Decision: {_text(brief["verdict_scope"])}</h2>'
+        f'<p>{_text(brief["assessed_version"])} · {_text(brief["impact"])} '
+        f'{_text(brief["decision_needed"])}</p>'
+        f'<h3>Open actions</h3><ol class="print-actions">{print_actions}</ol></section>'
+    )
     return f'''{brief_markup}<section aria-labelledby="overview"><h2 id="overview">Overview</h2>
 <div class="metrics">{metrics}<div class="metric"><span>Missing features</span><strong>{len(missing_features)}</strong></div><div class="metric"><span>Missing cases</span><strong>{len(missing_cases)}</strong></div></div>
-<h3>Action inbox</h3><ol class="actions">{"".join(items)}</ol></section>'''
+<h3>Action inbox</h3><ol class="actions">{"".join(items)}</ol></section>{print_summary}'''
+
+
+def _print_proof_refs(case_index, case, case_streams):
+    refs = []
+    if case.manual is not None:
+        for record in pinned_manual_records(case):
+            pair = next(
+                (
+                    item
+                    for item in case.manual.pairs
+                    if item.target == record.target
+                ),
+                None,
+            )
+            pair_status = pair.status if pair else "unresolved"
+            refs.append(
+                f"{record.source} · attempt {record.attempt} · target {record.target} · "
+                f"verifier {record.verifier} · pair status {pair_status} · "
+                f"observation status {record.status}"
+            )
+    else:
+        for test, target, stream in case_streams.get(case_index, ()):
+            statuses = attempt_result_statuses(target, stream.attempt)
+            refs.append(
+                f"{stream.source} · attempt {stream.attempt} · "
+                f"{stream.target}/{stream.stream} · suite {test.suite} · "
+                f"test {test.name} · status {', '.join(statuses) or 'unavailable'}"
+            )
+    return tuple(dict.fromkeys(refs))
 
 
 def _feature_section(closure):
@@ -546,31 +738,60 @@ def _feature_section(closure):
 
 
 def _journey_section(closure):
-    rows = []
+    grouped = {}
     for index, case in enumerate(closure.cases, start=1):
-        declared_steps = case.steps
-        journey = "<ol>" + "".join(f"<li>{_text(step)}</li>" for step in declared_steps) + "</ol>" if declared_steps else '<p class="muted">Declared steps unavailable.</p>'
-        proof = "Human verification" if case.verify == "manual" else "Declared automated case identity"
-        rows.append(f'<article id="journey-{index:04d}"><h3><a href="#{_case_anchor(index)}">{_text(case.case_id)}</a></h3><p>{proof}; status: <span class="pill">{_text(case.status)}</span></p>{journey}</article>')
+        grouped.setdefault(case.feature_path, []).append((index, case))
+    rows = []
+    for feature_path in sorted(grouped):
+        members = grouped[feature_path]
+        counts = _counts([case for _, case in members])
+        status = (
+            "failed" if counts["failed"]
+            else "not_run" if counts["not_run"]
+            else "unresolved" if counts["unresolved"]
+            else "passed"
+        )
+        cases = []
+        for index, case in members:
+            declared_steps = case.steps
+            steps = (
+                "<ol>" + "".join(f"<li>{_text(step)}</li>" for step in declared_steps) + "</ol>"
+                if declared_steps else '<p class="muted">Declared steps unavailable.</p>'
+            )
+            proof = "Human verification" if case.verify == "manual" else "Declared case identity"
+            cases.append(
+                f'<article id="journey-{index:04d}"><h4><a href="#{_case_anchor(index)}">'
+                f'{_text(case.case_id)}</a> — expected: {_text(case.expectation)}</h4>'
+                f'<p>{proof}; case status: <span class="pill">{_text(case.status)}</span></p>'
+                f'{steps}</article>'
+            )
+        rows.append(
+            f'<details><summary>{_text(feature_path)} — mapped checks: {_text(status)} '
+            f'({len(members)} declared case(s); not an E2E result)</summary>{"".join(cases)}</details>'
+        )
+    if closure.missing["features"]:
+        missing_features = "".join(
+            f'<li><a href="#missing-feature-{ordinal:04d}">{_text(feature_path)}</a> — '
+            'required feature missing from catalog; mapped checks: not_run</li>'
+            for ordinal, feature_path in enumerate(
+                sorted(closure.missing["features"], key=str.casefold), start=1
+            )
+        )
+        rows.append('<h3>Missing feature inventory</h3><ul>' + missing_features + '</ul>')
+    if closure.missing["cases"]:
+        missing = "".join(
+            f'<li><a href="#missing-case-{ordinal:04d}">{_text(case_id)}</a> — '
+            'required case missing from the opted-in catalog</li>'
+            for ordinal, case_id in enumerate(
+                sorted(closure.missing["cases"], key=str.casefold), start=1
+            )
+        )
+        rows.append(
+            '<h3>Missing case inventory</h3><ul>' + missing + '</ul>'
+        )
     if not rows:
         rows.append('<p>No declared journeys are present.</p>')
-    return '<section aria-labelledby="journeys"><h2 id="journeys">Journeys</h2>' + "".join(rows) + "</section>"
-
-
-def _action_cases(closure):
-    attention = [
-        (index, case)
-        for index, case in enumerate(closure.cases, start=1)
-        if case.status != "passed"
-    ]
-    return sorted(
-        attention,
-        key=lambda item: (
-            _PRIORITY_ORDER.get(item[1].priority.casefold(), 4),
-            item[0],
-            item[1].case_id,
-        ),
-    )
+    return '<section aria-labelledby="journeys"><h2 id="journeys">Journeys by feature</h2>' + "".join(rows) + "</section>"
 
 
 def _actions(closure):
@@ -579,47 +800,60 @@ def _actions(closure):
         _stream_key(stream): _run_anchor(index)
         for index, stream in enumerate(closure.streams, start=1)
     }
-    ordered = sorted(
-        enumerate(closure.cases, start=1),
-        key=lambda item: (
-            0 if item[1].status != "passed" else 1,
-            _PRIORITY_ORDER.get(item[1].priority.casefold(), 4),
-            item[1].case_id,
-        ),
+    by_id = {case.case_id: (index, case) for index, case in enumerate(closure.cases, start=1)}
+    actions = list(decision_brief(closure)["actions"])
+    actions.extend(
+        {
+            "case_id": case.case_id,
+            "anchor": f"case-{index:04d}",
+            "severity": case.priority.casefold(),
+            "suggested_role": "none for this case",
+            "next_action": "No further proof requested.",
+        }
+        for index, case in enumerate(closure.cases, start=1)
+        if case.status == "passed"
     )
-    if not ordered:
+    if not actions:
         body = "<p>No cataloged actions.</p>"
     else:
         rows = []
-        for index, case in ordered:
-            action = case_action(case)
+        for action in actions:
+            case_row = (
+                None if action["anchor"].startswith("missing-")
+                else by_id.get(action["case_id"])
+            )
+            case = case_row[1] if case_row else None
+            status = case.status if case is not None else "missing inventory"
             role = f'{action["suggested_role"]} (suggested; unassigned)'
-            links = _action_case_links(index, case, case_streams, run_anchors)
+            if case is not None and case.status == "passed":
+                links = _action_case_links(case_row[0], case, case_streams, run_anchors)
+            else:
+                links = f'<a href="#{_text(action["anchor"])}">{_text(action["case_id"])}</a>'
+            row_id = f' id="{_case_anchor(case_row[0])}"' if case_row else ""
             rows.append(
-                f'<tr id="{_case_anchor(index)}">'
-                f'<th scope="row" data-label="Case">{links}</th>'
-                f'<td data-label="Priority">{_text(case.priority)}</td>'
-                f'<td data-label="Status">{_text(case.status)}</td>'
+                f'<tr{row_id}><th scope="row" data-label="Case">{links}</th>'
+                f'<td data-label="Priority">{_text(action["severity"])}</td>'
+                f'<td data-label="Status">{_text(status)}</td>'
                 f'<td data-label="Suggested role (unassigned)">{_text(role)}</td>'
                 f'<td data-label="Next action">{_text(action["next_action"])}</td></tr>'
             )
-        body = '<table><thead><tr><th scope="col">Case</th><th scope="col">Priority</th><th scope="col">Status</th><th scope="col">Suggested role (unassigned)</th><th scope="col">Next action</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>"
+        body = '<table><thead><tr><th scope="col">Case</th><th scope="col">Priority / severity</th><th scope="col">Status</th><th scope="col">Suggested role (unassigned)</th><th scope="col">Next action</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>"
     missing = [
-        f'<li>{_text(missing_action(feature=item))} '
+        f'<li id="missing-feature-{ordinal:04d}">{_text(missing_action(feature=item))} '
         '(suggested role: evidence owner; owner unassigned)</li>'
-        for item in closure.missing["features"]
+        for ordinal, item in enumerate(sorted(closure.missing["features"], key=str.casefold), start=1)
     ]
     missing += [
-        f'<li>{_text(missing_action(case_id=item))} '
+        f'<li id="missing-case-{ordinal:04d}">{_text(missing_action(case_id=item))} '
         '(suggested role: evidence owner; owner unassigned)</li>'
-        for item in closure.missing["cases"]
+        for ordinal, item in enumerate(sorted(closure.missing["cases"], key=str.casefold), start=1)
     ]
     missing_markup = "<ul>" + "".join(missing) + "</ul>" if missing else "<p>None.</p>"
     return f'<section aria-labelledby="actions"><h2 id="actions">Actions</h2>{body}<h3>Missing obligations</h3>{missing_markup}</section>'
 
 
 def _action_case_links(index, case, case_streams, run_anchors):
-    if case.status != "passed" or case.manual is not None:
+    if case.manual is not None:
         return f'<a href="#evidence-{index:04d}">{_text(case.case_id)}</a>'
     seen = set()
     links = []
@@ -709,6 +943,10 @@ def _evidence(closure):
             if case.manual is not None
             else "Case evidence"
         )
+        restart_note = _restart_scope_note(case)
+        restart_markup = (
+            f'<p>Restart scope: {_text(restart_note)}</p>' if restart_note else ""
+        )
         expanded = " open" if case.status != "passed" else ""
         case_sections.append(
             f'<details id="evidence-{index:04d}"{expanded}>'
@@ -718,6 +956,7 @@ def _evidence(closure):
             f'from stream diagnostics; raw logs are not included.</p>'
             f'<ul>{"".join(details)}</ul>'
             f'<p>Recorded reasons: {_text("; ".join(case.reasons) or "No recorded reasons.")}</p>'
+            f'{restart_markup}'
             f'<p>Next action: {_text(case_action(case)["next_action"])}</p>'
             f'</details>'
         )
@@ -731,18 +970,31 @@ def _evidence(closure):
             stream.source,
         )
         case_results = stream_cases.get(key, {})
-        links = ", ".join(
-            f'<a href="#{_case_anchor(case_index)}">'
-            f'{_text(closure.cases[case_index - 1].case_id)}</a> '
-            f'({_text(", ".join(case_results[case_index]))})'
-            for case_index in sorted(case_results)
-        ) or "No case-level match recorded."
+        if case_results:
+            observations = ", ".join(
+                f'<a href="#{_case_anchor(case_index)}">'
+                f'{_text(closure.cases[case_index - 1].case_id)}</a> — '
+                f'observed status in this attempt: '
+                f'{_text(", ".join(case_results[case_index]))}'
+                for case_index in sorted(case_results)
+            )
+            aggregates = ", ".join(
+                f'<a href="#{_case_anchor(case_index)}">'
+                f'{_text(closure.cases[case_index - 1].case_id)}</a> — '
+                f'{_text(closure.cases[case_index - 1].status)}'
+                for case_index in sorted(case_results)
+            )
+        else:
+            observations = "No mapped scoped observation in this stream."
+            aggregates = "Not applicable; no case observation is mapped to this stream."
         grouped.append(
             f'<details id="{_run_anchor(run_index)}"><summary>{_text(stream.kind)} · {_text(stream.target)}/'
             f'{_text(stream.stream)} · attempt {_text(stream.attempt)} · '
             f'{_text(stream.outcome)}</summary><p>Source: {_text(stream.source)}; '
             f'complete: {_text("yes" if stream.complete else "no")}; '
-            f'normalized results: {stream.result_count}; cases: {links}</p></details>'
+            f'normalized results: {stream.result_count}.</p>'
+            f'<p>Scoped observations: {observations}</p>'
+            f'<p>Aggregate case verdicts: {aggregates}</p></details>'
         )
     if not case_sections:
         case_sections.append("<p>No failure or manual evidence details.</p>")

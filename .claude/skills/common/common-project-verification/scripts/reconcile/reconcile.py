@@ -341,12 +341,7 @@ def parse_pin(value: Any, source: str = "<pin>") -> Pin:
     inventory = _digest_value(value.get("inventory"), "inventory", source)
     semantic = {
         "schema": PIN_SCHEMA,
-        "candidate": {
-            "app": candidate.app,
-            "revision": candidate.revision,
-            "build": candidate.build,
-            "catalog": candidate.catalog,
-        },
+        "candidate": results.candidate_mapping(candidate),
         "inventory": inventory,
     }
     return Pin(candidate=candidate, inventory=inventory, sha256=_sha256_json(semantic))
@@ -937,12 +932,7 @@ def _provenance(pin, manifest, candidate, catalog_value, inventory, evidence_key
     payload = {
         "pin": pin.sha256,
         "manifest": manifest.sha256,
-        "candidate": {
-            "app": candidate.app,
-            "revision": candidate.revision,
-            "build": candidate.build,
-            "catalog": candidate.catalog,
-        },
+        "candidate": results.candidate_mapping(candidate),
         "catalog": catalog_value,
         "inventory": inventory.sha256,
         "evidence": evidence,
@@ -959,12 +949,7 @@ def closure_mapping(closure: Closure) -> Mapping[str, Any]:
     """Machine-readable closure contract consumed by downstream workflows."""
     return {
         "schema": CLOSURE_SCHEMA,
-        "candidate": {
-            "app": closure.candidate.app,
-            "revision": closure.candidate.revision,
-            "build": closure.candidate.build,
-            "catalog": closure.candidate.catalog,
-        },
+        "candidate": results.candidate_mapping(closure.candidate),
         "catalog": closure.catalog,
         "inventory": closure.inventory,
         "pin": closure.pin,
@@ -1066,6 +1051,8 @@ def closure_mapping(closure: Closure) -> Mapping[str, Any]:
     }
 
 
+_CASE_PRIORITY_ORDER = {"critical": 0, "high": 1, "normal": 2, "low": 3}
+
 _STATUS_LABELS = (
     (STATUS_PASSED, "Passed"),
     (STATUS_FAILED, "Failed"),
@@ -1088,13 +1075,13 @@ def render_report(closure: Closure) -> str:
         "",
         "## Decision Brief",
         "",
-        f"- Verdict and scope: {_literal(brief['verdict_scope'])}",
-        f"- Assessed version: {_literal(brief['assessed_version'])}",
-        f"- Impact: {_literal(brief['impact'])}",
-        f"- Decision needed: {_literal(brief['decision_needed'])}",
-        f"- Next action: {_literal(brief['next_action'])}",
-        f"- Owner: unassigned; suggested role: {_literal(brief['suggested_role'])}",
-        f"- Evidence and unknowns: {_literal(brief['evidence_unknowns'])}",
+        f"- Verdict and scope: {_markdown_prose(brief['verdict_scope'])}",
+        f"- Assessed version: {_markdown_prose(brief['assessed_version'])}",
+        f"- {_markdown_prose(brief['impact'])}",
+        f"- Decision: {_markdown_prose(brief['decision_needed'])}",
+        f"- Next: {_brief_next_action(brief)}",
+        f"- Owner: unassigned; suggested role: {_markdown_prose(brief['suggested_role'])}",
+        f"- Evidence and unknowns: {_markdown_prose(brief['evidence_unknowns'])}",
         "",
         "## Technical Appendix",
         "",
@@ -1109,13 +1096,16 @@ def render_report(closure: Closure) -> str:
         "authorized host action.",
         "",
     ]
-    lines += _decision_section(closure, counts, groups)
+    lines += _decision_section(closure, counts, groups, brief)
     lines += _summary_section(counts, len(closure.blocking_reasons))
     lines += _feature_section(closure.cases)
+    lines += _journey_section(
+        closure.cases, closure.missing["features"], closure.missing["cases"]
+    )
     lines += _blocker_sections(groups, closure.cases)
     lines += _required_cases(closure.cases, streams)
-    lines += _case_evidence(closure.cases, streams)
-    lines += _passing_proof_by_run(closure)
+    lines += _case_evidence(closure, streams)
+    lines += _scoped_observations_by_run(closure)
     lines += _missing_section(closure.missing)
     lines += _uncatalogued_section(closure.uncatalogued)
     lines += _manual_checklist(closure.cases)
@@ -1124,6 +1114,47 @@ def render_report(closure: Closure) -> str:
     lines += _provenance_section(closure)
     lines += _blocking_reasons_section(closure.blocking_reasons)
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _markdown_prose(value):
+    text = " ".join(str(value).split())
+    punctuation = frozenset(r"""!"#$%'()*+,-./:;=?@[\\]^_`{|}~""")
+    escaped = []
+    for char in text:
+        if char == "&":
+            escaped.append("&amp;")
+        elif char == "<":
+            escaped.append("&lt;")
+        elif char == ">":
+            escaped.append("&gt;")
+        else:
+            if char in punctuation:
+                escaped.append("\\")
+            escaped.append(char)
+    return "".join(escaped)
+
+
+def _brief_action_link(action):
+    label = _markdown_prose(action["case_id"])
+    anchor = action.get("markdown_anchor", action["anchor"])
+    return f"[{label}](#{anchor})"
+
+
+def _brief_next_action(brief):
+    if not brief["actions"]:
+        return _markdown_prose(brief["next_action"])
+    action = brief["actions"][0]
+    link_label = (
+        "See item"
+        if action["anchor"].startswith(("missing-feature-", "missing-case-"))
+        else "See evidence"
+    )
+    return (
+        _markdown_prose(brief["next_action"])
+        + f" [{link_label}](#"
+        + action.get("markdown_anchor", action["anchor"])
+        + ")"
+    )
 
 
 def _literal(value):
@@ -1149,28 +1180,38 @@ def _status_counts(cases):
 
 
 def _blocker_groups(closure):
-    failed = tuple(case for case in closure.cases if case.status == STATUS_FAILED)
-    blocked = tuple(
-        case
-        for case in closure.cases
-        if case.status == STATUS_UNRESOLVED
-        or (case.status == STATUS_NOT_RUN and case.verify != "manual")
-    )
-    manual = tuple(
-        case
-        for case in closure.cases
-        if case.status == STATUS_NOT_RUN and case.verify == "manual"
-    )
+    def by_risk(case):
+        return (_CASE_PRIORITY_ORDER.get(case.priority.casefold(), 4), case.case_id.casefold())
+
+    failed = tuple(sorted(
+        (case for case in closure.cases if case.status == STATUS_FAILED),
+        key=by_risk,
+    ))
+    blocked = tuple(sorted(
+        (
+            case for case in closure.cases
+            if case.status == STATUS_UNRESOLVED
+            or (case.status == STATUS_NOT_RUN and case.verify != "manual")
+        ),
+        key=by_risk,
+    ))
+    manual = tuple(sorted(
+        (
+            case for case in closure.cases
+            if case.status == STATUS_NOT_RUN and case.verify == "manual"
+        ),
+        key=by_risk,
+    ))
     return {
         "failed": failed,
-        "missing_features": closure.missing["features"],
-        "missing_cases": closure.missing["cases"],
+        "missing_features": tuple(sorted(closure.missing["features"], key=str.casefold)),
+        "missing_cases": tuple(sorted(closure.missing["cases"], key=str.casefold)),
         "blocked": blocked,
         "manual": manual,
     }
 
 
-def _decision_section(closure, counts, groups):
+def _decision_section(closure, counts, groups, brief):
     failed = len(groups["failed"])
     missing = len(groups["missing_features"]) + len(groups["missing_cases"])
     blocked = len(groups["blocked"])
@@ -1201,6 +1242,18 @@ def _decision_section(closure, counts, groups):
             '- Next proof: resolve the items under "What Blocks Release"; each row '
             "names evidence requirements and a suggested, unassigned role.",
         ]
+    if brief["actions"]:
+        lines += ["", "Top outstanding actions:"]
+        for action in brief["actions"][:5]:
+            lines.append(
+                f"- {action['severity']}: {_brief_action_link(action)} — "
+                f"{_markdown_prose(action['short_action'])}"
+            )
+        if len(brief["actions"]) > 5:
+            lines.append(
+                f"- {len(brief['actions']) - 5} more outstanding action(s); "
+                "see [What Blocks Release](#what-blocks-release) and [Missing](#missing)."
+            )
     lines += [
         "- Suggested roles only; no person or team assignment is recorded. "
         "Test-loop/dev-fix may address failures; an evidence owner may supply "
@@ -1226,6 +1279,60 @@ def _summary_section(counts, blocking_count):
         f"| Blocking reasons | {blocking_count} |",
         "",
     ]
+
+
+def _journey_section(cases, missing_features=(), missing_cases=()):
+    grouped = {}
+    for index, case in enumerate(cases, start=1):
+        grouped.setdefault(case.feature_path, []).append((index, case))
+    lines = ["## Journeys by Feature", ""]
+    all_missing_features = sorted(set(missing_features), key=str.casefold)
+    if not grouped and not all_missing_features and not missing_cases:
+        return lines + ["No declared feature journeys.", ""]
+    for feature_path in sorted(grouped):
+        members = grouped[feature_path]
+        counts = _status_counts([case for _, case in members])
+        status = (
+            STATUS_FAILED if counts[STATUS_FAILED]
+            else STATUS_NOT_RUN if counts[STATUS_NOT_RUN]
+            else STATUS_UNRESOLVED if counts[STATUS_UNRESOLVED]
+            else STATUS_PASSED
+        )
+        lines += [
+            f"### {_literal(feature_path)} — mapped checks: {status} "
+            f"({len(members)} declared case(s); not an E2E result)",
+            "",
+        ]
+        for index, case in members:
+            proof_anchor = (
+                f"case-proof-{index:04d}"
+                if case.status == STATUS_PASSED and case.manual is None
+                else f"case-evidence-{index:04d}"
+            )
+            lines.append(
+                f"- [{_markdown_prose(case.case_id)}](#{proof_anchor}) — "
+                f"expected: {_literal(case.expectation)}; mapped check status: {case.status}."
+            )
+        lines.append("")
+    if all_missing_features:
+        lines += ["### Missing feature inventory", ""]
+        for ordinal, feature_path in enumerate(all_missing_features, start=1):
+            lines.append(
+                f"- [{_markdown_prose(feature_path)}](#missing-feature-{ordinal:04d}) — "
+                f"required feature missing from catalog; mapped checks: {STATUS_NOT_RUN}."
+            )
+        lines.append("")
+    if missing_cases:
+        lines += ["### Missing case inventory", ""]
+        for ordinal, case_id in enumerate(
+            sorted(missing_cases, key=str.casefold), start=1
+        ):
+            lines.append(
+                f"- [{_markdown_prose(case_id)}](#missing-case-{ordinal:04d}) — "
+                "required case missing from the opted-in catalog."
+            )
+        lines.append("")
+    return lines
 
 
 def _feature_section(cases):
@@ -1398,22 +1505,85 @@ def _required_cases(cases, streams):
     return lines
 
 
-def _case_evidence(cases, streams):
+def _case_evidence_observations(case, case_index, case_streams, streams):
+    rows = []
+    if case.manual is not None:
+        pinned = set(dashboard.pinned_manual_records(case))
+        for record in case.manual.records:
+            if record in pinned:
+                rows.append(
+                    (
+                        f"Manual pair / {case.case_id}",
+                        record.target,
+                        "manual/manual",
+                        record.source,
+                        record.attempt,
+                        record.status,
+                    )
+                )
+    else:
+        for test, target, stream in case_streams.get(case_index, ()):
+            statuses = dashboard.attempt_result_statuses(target, stream.attempt)
+            if statuses:
+                rows.append(
+                    (
+                        f"{test.suite} / {test.name}",
+                        target.target or "unavailable",
+                        f"{test.runner}/{target.stream or 'unavailable'}",
+                        stream.source,
+                        stream.attempt,
+                        ", ".join(statuses),
+                    )
+                )
+    diagnostics = tuple(
+        ref.removeprefix("stream diagnostics (not case proof): ")
+        for ref in _evidence_refs(case, streams)
+        if ref.startswith("stream diagnostics (not case proof): ")
+    )
+    return tuple(dict.fromkeys(rows)), diagnostics
+
+
+def _case_evidence(closure, streams):
+    cases = closure.cases
     attention = [
         case for case in cases if case.status != STATUS_PASSED or case.manual is not None
     ]
     lines = ["## Case Evidence", ""]
     if not attention:
         return lines + ["None; no case-specific evidence rows to show.", ""]
+    case_streams, _ = dashboard.exact_stream_matches(closure)
     for index, case in enumerate(cases, start=1):
         if case not in attention:
             continue
+        observations, diagnostics = _case_evidence_observations(
+            case, index, case_streams, streams
+        )
         lines += [
             f'<a id="case-evidence-{index:04d}"></a>',
             f"### {_literal(case.case_id)} - {case.status}",
             f"- Expected: {_literal(case.expectation)}",
+            f"- Aggregate case verdict: {_literal(case.status)}",
             f"- Actual: {_literal(_actual(case))}",
-            f"- Evidence: {_literal(_evidence_text(case, streams))}",
+        ]
+        if observations:
+            lines += [
+                "",
+                "| Suite / test | Target | Runner / stream | Source | Attempt | Actual status |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+            lines.extend(
+                "| " + " | ".join(_cell(value) for value in observation) + " |"
+                for observation in observations
+            )
+        else:
+            lines.append("- Scoped observations: none; no matching evidence stream.")
+        if diagnostics:
+            lines.append("- Diagnostics (not case proof):")
+            lines.extend(f"  - {_literal(detail)}" for detail in diagnostics)
+        restart_note = dashboard._restart_scope_note(case)
+        if restart_note:
+            lines.append(f"- Restart scope: {_literal(restart_note)}")
+        lines += [
             f"- Next proof: {_literal(dashboard.case_action(case)['next_action'])}",
             f"- Suggested role (unassigned): {_literal(dashboard.case_action(case)['suggested_role'])}",
             "",
@@ -1552,8 +1722,14 @@ def _evidence_text(case, index):
 
 
 def _missing_section(missing):
-    rows = [f"- Required feature: {_literal(item)}" for item in missing["features"]]
-    rows += [f"- Required case: {_literal(item)}" for item in missing["cases"]]
+    rows = [
+        f'<a id="missing-feature-{ordinal:04d}"></a> - Required feature: {_literal(item)}'
+        for ordinal, item in enumerate(sorted(missing["features"], key=str.casefold), start=1)
+    ]
+    rows += [
+        f'<a id="missing-case-{ordinal:04d}"></a> - Required case: {_literal(item)}'
+        for ordinal, item in enumerate(sorted(missing["cases"], key=str.casefold), start=1)
+    ]
     return ["## Missing", ""] + (rows or ["None."]) + [""]
 
 
@@ -1666,46 +1842,75 @@ def _provenance_section(closure):
     ]
 
 
-def _passing_proof_by_run(closure):
-    groups = {}
+def _scoped_observations_by_run(closure):
+    observations = []
     case_streams, _ = dashboard.exact_stream_matches(closure)
     for case_index, case in enumerate(closure.cases, start=1):
-        if case.status != STATUS_PASSED:
-            continue
         if case.manual is not None:
-            for record in dashboard.pinned_manual_records(case):
-                if dashboard.manual_record_is_passing(case, record):
-                    key = ("manual", record.target, "manual", record.attempt, record.source)
-                    groups.setdefault(key, set()).add(case.case_id)
-            continue
-        for _, target, stream in case_streams.get(case_index, ()):
-            if (
-                target.status != STATUS_PASSED
-                or results.STATUS_PASSED
-                not in dashboard.attempt_result_statuses(target, stream.attempt)
-            ):
-                continue
-            key = (
-                stream.kind,
-                stream.target,
-                stream.stream,
-                stream.attempt,
-                stream.source,
+            observations.extend(
+                (
+                    case_index,
+                    case.case_id,
+                    f"Manual pair / {case.case_id}",
+                    record.target,
+                    "manual/manual",
+                    record.source,
+                    record.attempt,
+                    record.status,
+                    case.status,
+                )
+                for record in dashboard.pinned_manual_records(case)
             )
-            groups.setdefault(key, set()).add(case.case_id)
-    lines = ["## Passing Proof by Run", ""]
-    if not groups:
-        return lines + ["No passing case proof recorded.", ""]
+            continue
+        for test, target, stream in case_streams.get(case_index, ()):
+            statuses = dashboard.attempt_result_statuses(target, stream.attempt)
+            if statuses:
+                observations.append(
+                    (
+                        case_index,
+                        case.case_id,
+                        f"{test.suite} / {test.name}",
+                        target.target or "unavailable",
+                        f"{test.runner}/{target.stream or 'unavailable'}",
+                        stream.source,
+                        stream.attempt,
+                        ", ".join(statuses),
+                        case.status,
+                    )
+                )
+    lines = ["## Scoped Observations by Run", ""]
+    if not observations:
+        return lines + ["No scoped observations recorded.", ""]
     lines += [
-        "| Source / attempt | Kind | Scope | Passing cases |",
-        "| --- | --- | --- | --- |",
+        "| Case | Suite / test | Target | Runner / stream | Source | Attempt | "
+        "Observed status | Aggregate case verdict |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    for key in sorted(groups):
-        kind, target, stream, attempt, source = key
-        cases = ", ".join(_literal(case_id) for case_id in sorted(groups[key]))
+    anchored_cases = set()
+    for observation in sorted(
+        observations,
+        key=lambda item: (item[5], item[6], item[2].casefold(), item[1].casefold()),
+    ):
+        case_index, case_id, suite_test, target, runner_stream, source, attempt, observed, aggregate = observation
+        marker = ""
+        if aggregate == STATUS_PASSED and case_id not in anchored_cases:
+            marker = f'<a id="case-proof-{case_index:04d}"></a>'
+            anchored_cases.add(case_id)
         lines.append(
-            f"| {_cell(source)} / {_cell(attempt)} | {_cell(kind)} | "
-            f"{_cell(target + '/' + stream)} | {cases} |"
+            "| "
+            + " | ".join(
+                (
+                    marker + _cell(case_id),
+                    _cell(suite_test),
+                    _cell(target),
+                    _cell(runner_stream),
+                    _cell(source),
+                    _cell(attempt),
+                    _cell(observed),
+                    _cell(aggregate),
+                )
+            )
+            + " |"
         )
     lines.append("")
     return lines
@@ -1876,8 +2081,10 @@ def _read_json(path, label):
     except OSError as error:
         raise ReconcileError(f"{label}: cannot read {Path(path).name}: {error}") from error
     try:
-        return json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return json.loads(
+            raw.decode("utf-8-sig"), object_pairs_hook=results.unique_json_object
+        )
+    except (UnicodeDecodeError, ValueError) as error:
         raise ReconcileError(f"{label}: invalid JSON: {error}") from error
 
 

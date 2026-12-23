@@ -8,6 +8,7 @@ image-build shapes, and manual observations that name their verifier.
 
 import json
 import sys
+import tempfile
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -70,6 +71,44 @@ class CandidateTest(unittest.TestCase):
                 results.parse_candidate(value)
         with self.assertRaises(results.EvidenceError):
             results.parse_candidate([])
+    def test_candidate_local_delta_is_optional_but_canonical_when_present(self):
+        legacy = results.parse_candidate(dict(CANDIDATE))
+        self.assertIsNone(legacy.local_delta)
+        self.assertEqual(results.candidate_mapping(legacy), CANDIDATE)
+
+        for value in ("clean", "a" * 64):
+            candidate = results.parse_candidate({**CANDIDATE, "local_delta": value})
+            self.assertEqual(candidate.local_delta, value)
+            self.assertEqual(
+                results.candidate_mapping(candidate),
+                {**CANDIDATE, "local_delta": value},
+            )
+
+    def test_candidate_rejects_invalid_local_delta_and_unknown_fields(self):
+        for value in (None, "", "CLEAN", "a" * 63, "A" * 64, "g" * 64):
+            with self.subTest(value=value):
+                with self.assertRaises(results.EvidenceError):
+                    results.parse_candidate({**CANDIDATE, "local_delta": value})
+
+        with self.assertRaises(results.EvidenceError):
+            results.parse_candidate({**CANDIDATE, "unexpected": "value"})
+
+    def test_duplicate_json_keys_are_rejected_on_evidence_file_ingress(self):
+        for duplicate_fields in (
+            '"local_delta":"clean","local_delta":null',
+            '"local_delta":null,"local_delta":"' + "a" * 64 + '"',
+        ):
+            raw = '{"candidate":{' + duplicate_fields + '}}'
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "evidence.json"
+                path.write_text(raw, encoding="utf-8")
+                with self.subTest(duplicate_fields=duplicate_fields):
+                    with self.assertRaises(results.EvidenceError):
+                        results.load_evidence_file(path)
+
+    def test_unique_json_object_rejects_duplicate_keys(self):
+        with self.assertRaises(ValueError):
+            results.unique_json_object([("same", 1), ("same", 2)])
 
 
 class JestAdapterTest(unittest.TestCase):
