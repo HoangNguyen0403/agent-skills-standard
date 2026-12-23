@@ -630,7 +630,7 @@ Nothing is deleted automatically. Earlier reports remain in the store unless you
 deleting the store directory removes stored reports.
 
 The store needs a local disk that supports hard links, as APFS, NTFS and the usual Linux file systems
-do. On any other disk, no report is written (`STORE_LINK_FAILED`).
+do. On any other disk, no report is written (`STORE_LINK_FAILED`), and `prepare --finished` says so.
 
 If commands keep answering that the store is busy although none is running, delete the files in its
 `locks` folder. An older version can leave such a file behind when it is killed.

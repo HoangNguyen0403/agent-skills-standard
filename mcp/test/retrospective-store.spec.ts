@@ -43,6 +43,7 @@ import {
   resolvePublishedPreparation,
   sessionToken,
   waitForPublishedPreparation,
+  whileNobodyPublishes,
   withSessionLock,
   type PublishArtifact,
   type StoreLayout,
@@ -1809,6 +1810,25 @@ describe("private store claims and publication", () => {
     }
 
     expect(task).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+  });
+
+  it("waits for the very first publication, even if it starts while the task runs", async () => {
+    // No store yet, so there is nothing to lock when the call begins.
+    const root = await privateFixtureRoot();
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    let answered = false;
+    const answer = whileNobodyPublishes(root, async () => {
+      await prepareStore(root);
+      await writeRecord(lock, RIGHT_A, process.pid);
+      return "done";
+    }).finally(() => {
+      answered = true;
+    });
+    await delay(300);
+    expect(answered).toBe(false);
+    await fs.rm(lock);
+    expect(await answer).toBe("done");
     expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 

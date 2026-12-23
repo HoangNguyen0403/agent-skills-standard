@@ -12,6 +12,7 @@ import {
 import { DEFAULT_LIMITS } from "../src/retrospective/contracts";
 import {
   CONSENT_TEXT_NOTICE,
+  UNSUITABLE_DISK_NOTICE,
   prepareFinishedSessions,
   type FinishedDeps,
   type FinishedOutcome,
@@ -1407,6 +1408,29 @@ describe("prepare --finished through the CLI", () => {
       "Another process is writing to the report store",
     );
   }, 30_000);
+
+  it("says in one line that the disk is unsuitable and exits 1", async () => {
+    const fixture = await makeFixture("ags-finished-no-links-");
+    await enableConsent(fixture, { grantedAt: iso(Date.now() - 6 * HOUR) });
+    for (const id of ["session-one", "session-two"])
+      await writeFinishedSession(fixture, {
+        id,
+        mtimeMs: Date.now() - 4 * HOUR,
+      });
+    const link = vi.spyOn(fsp, "link").mockImplementation(async () => {
+      throw Object.assign(new Error("not supported"), { code: "ENOTSUP" });
+    });
+
+    const result = await runRetrospectiveCli(
+      ["prepare", "--finished"],
+      cliIo(fixture),
+    );
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trimEnd()).toBe(UNSUITABLE_DISK_NOTICE);
+    // The first session showed it; the second one would only repeat it.
+    expect(link).toHaveBeenCalledTimes(1);
+  });
 
   it("refuses a --since date before sessions record who wrote a message", async () => {
     const fixture = await makeFixture("ags-finished-since-");

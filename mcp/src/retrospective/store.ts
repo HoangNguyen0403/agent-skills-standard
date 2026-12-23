@@ -748,10 +748,17 @@ export async function whileNobodyPublishes<T>(
   root: string,
   task: () => Promise<T>,
 ): Promise<T> {
-  const locks = await lstatOrNull(storeLayout(root).locksDir);
-  if (!locks?.isDirectory()) return await task();
-  const layout = storeLayout(await verifyPrivateRoot(root));
-  return await withFileLock(layout.locksDir, "root-mutation", task);
+  const storeExists = async (): Promise<boolean> =>
+    (await lstatOrNull(storeLayout(root).locksDir))?.isDirectory() ?? false;
+  const locked = async (run: () => Promise<T>): Promise<T> => {
+    const layout = storeLayout(await verifyPrivateRoot(root));
+    return await withFileLock(layout.locksDir, "root-mutation", run);
+  };
+  if (await storeExists()) return await locked(task);
+  const result = await task();
+  // The very first publication may have created the store meanwhile, and may
+  // have checked the consent before the task ran. Wait for that one as well.
+  return (await storeExists()) ? await locked(async () => result) : result;
 }
 
 /**

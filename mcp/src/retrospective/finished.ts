@@ -74,6 +74,8 @@ export const CONSENT_TEXT_NOTICE =
   "This command reads the first prompt of each session, and your consent doesn't cover that yet. Run `ags retrospective enable` in an interactive terminal to accept the current text.";
 export const BUSY_NOTICE =
   "Another process is writing to the report store. Run this command again later.";
+export const UNSUITABLE_DISK_NOTICE =
+  "The report store needs a local disk that supports hard links, and this one doesn't. Choose another folder with `ags retrospective enable --store-root <folder>`.";
 
 export type FinishedSkipReason =
   "active" | "worker" | "tooLarge" | "unreadable";
@@ -92,6 +94,7 @@ export type FinishedOutcome =
   | { state: "disabled" }
   | { state: "needs-consent" }
   | { state: "busy" }
+  | { state: "unsuitable-disk" }
   | { state: "store-full"; storeRoot: string }
   | { state: "done"; counts: FinishedCounts };
 
@@ -513,17 +516,11 @@ export async function prepareFinishedSessions(
       );
     } catch (error) {
       signal.throwIfAborted();
-      const code = error instanceof StoreError ? error.code : null;
-      if (code !== null && Object.hasOwn(STORE_FULL_CODES, code)) {
-        return { state: "store-full", storeRoot: request.consent.storeRoot };
-      }
-      if (code === "STORE_BUSY") return { state: "busy" };
-      if (code !== null && Object.hasOwn(ACTIVE_CODES, code)) {
-        counts.skipped.active += 1;
-        continue;
-      }
-      counts.skipped.unreadable += 1;
-      continue;
+      result = {
+        resultVersion: 1,
+        state: "failed",
+        code: error instanceof StoreError ? error.code : "INTERNAL_ERROR",
+      };
     }
     if (result.state === "prepared") {
       reports += 1;
@@ -534,22 +531,16 @@ export async function prepareFinishedSessions(
       counts.skipped.worker += 1;
     } else if (result.state === "disabled") {
       return stoppedByConsent(counts, work.length - index);
-    } else if (result.state === "failed" && result.code === "STORE_BUSY") {
-      return { state: "busy" };
-    } else if (
-      result.state === "failed" &&
-      result.code !== undefined &&
-      Object.hasOwn(ACTIVE_CODES, result.code)
-    ) {
-      counts.skipped.active += 1;
-    } else if (
-      result.state === "failed" &&
-      result.code !== undefined &&
-      Object.hasOwn(STORE_FULL_CODES, result.code)
-    ) {
-      return { state: "store-full", storeRoot: request.consent.storeRoot };
     } else {
-      counts.skipped.unreadable += 1;
+      // The first three concern the whole store, so every further session
+      // would only fail in the same way.
+      const code = (result.state === "failed" && result.code) || "";
+      if (code === "STORE_BUSY") return { state: "busy" };
+      if (code === "STORE_LINK_FAILED") return { state: "unsuitable-disk" };
+      if (Object.hasOwn(STORE_FULL_CODES, code))
+        return { state: "store-full", storeRoot: request.consent.storeRoot };
+      if (Object.hasOwn(ACTIVE_CODES, code)) counts.skipped.active += 1;
+      else counts.skipped.unreadable += 1;
     }
   }
   counts.left = 0;

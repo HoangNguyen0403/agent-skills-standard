@@ -32,6 +32,7 @@ import {
   CONSENT_TEXT_NOTICE,
   DISABLED_NOTICE,
   FINISHED_DEFAULT_WINDOW_MS,
+  UNSUITABLE_DISK_NOTICE,
   prepareFinishedSessions,
   type FinishedOutcome,
 } from "./retrospective/finished";
@@ -727,6 +728,8 @@ async function runFinishedPrepare(io: CliIo, values: Values): Promise<unknown> {
   if (outcome.state === "needs-consent")
     throw new NoticeRefusal(CONSENT_TEXT_NOTICE);
   if (outcome.state === "busy") throw new NoticeRefusal(BUSY_NOTICE);
+  if (outcome.state === "unsuitable-disk")
+    throw new NoticeRefusal(UNSUITABLE_DISK_NOTICE);
   if (outcome.state === "store-full") {
     throw new NoticeRefusal(
       `The retrospective store is full. Move or delete the folder ${outcome.storeRoot}, then run this command again.`,
