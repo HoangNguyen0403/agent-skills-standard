@@ -523,7 +523,8 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
 - Requires current version-6 consent via \`ags retrospective enable\`; older consent versions fail closed and require interactive re-consent.
 - MCP native selection uses trusted host metadata (\`PI_SESSION_FILE\`, \`PI_SESSION_ID\`) or a consented Paseo agent record. The CLI's \`--session <absolute path>\` selection is CLI-only; this MCP tool does not accept it. Timestamps, titles and workspace folders never establish identity.
 - Selector refusals (\`unavailable-session\`, \`ambiguous-session\`, \`child-session\`) are returned before fallback.
-- An explicit or host-selected source that is absent, cannot be opened, or exceeds candidate limits returns \`unavailable-session\`; conflicting identities, multiple matches, or a truncated ID search return \`ambiguous-session\`.
+- An explicit or host-selected source that is absent, cannot be opened, or otherwise fails candidate validation returns \`unavailable-session\`; conflicting identities, multiple matches, or a truncated ID search return \`ambiguous-session\`.
+- A selected main source over the 128 MiB native discovery byte budget fails with \`SOURCE_TOO_LARGE\`; it is not treated as \`unavailable-session\` or replaced by tracker-only evidence.
 - Manual preparation without a trusted native selector publishes an explicitly labelled tracker-only report only when tracker activity is substantive; with no activity it returns \`unavailable-session\`.
 - Automatic preparation with no selector evidence returns \`no-native-evidence\`; failed explicit or host selection keeps its selector result. An empty tracker does not block trusted host metadata from selecting an archived session.
 - Zero model calls, zero outbound network requests.

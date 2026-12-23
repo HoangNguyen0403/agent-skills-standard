@@ -423,6 +423,52 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(storeExists).toBe(false);
   });
 
+  it("oversized selected native main returns a coded failure without publishing", async () => {
+    const root = await makeTempDir("ags-run-source-too-large-");
+    const storeRoot = path.join(root, "store");
+    const sessions = path.join(root, "sessions");
+    const sessionPath = path.join(sessions, "large-0001.jsonl");
+    const workspace = path.join(root, "workspace");
+    const sizeLimit = 128 * 1024 * 1024;
+    await fsp.mkdir(sessions, { recursive: true });
+    const handle = await fsp.open(sessionPath, "w");
+    try {
+      await handle.writeFile(
+        `${sessionHeader({ id: "large-0001", cwd: workspace })}
+${lineJson({
+  type: "message",
+  id: "turn-large",
+  timestamp: "2026-11-01T12:01:00.000Z",
+  message: { role: "assistant", content: "work" },
+})}`,
+      );
+      await handle.truncate(sizeLimit + 1);
+    } finally {
+      await handle.close();
+    }
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(createConsentRecord(storeRoot, [sessions]), consentPath);
+
+    const result = await runRetrospective(
+      {
+        tracker: new SessionTracker(),
+        workspace,
+        consentPath,
+        sessionPath,
+      },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "SOURCE_TOO_LARGE",
+    });
+    await expect(fsp.lstat(storeRoot)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("zero tracker events without a binding returns unavailable-session with no store write", async () => {
     const root = await makeTempDir("ags-run-not-substantive-");
     const storeRoot = path.join(root, "store");
@@ -527,7 +573,10 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       ].join(""),
       { mode: 0o600 },
     );
-    await writeConsent(createConsentRecord(storeRoot, [sessionsDir]), consentPath);
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentPath,
+    );
 
     const result = await runRetrospective(
       {
@@ -993,9 +1042,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     const { evidence: checkpointOutcome } = await loadOutcomeEvidence({
       storeRoot: fx.storeRoot,
       treeRef: outcomeTreeRef("sess-outcome-evidence"),
-      boundSessions: [
-        { hostId: "local", sessionId: "sess-outcome-evidence" },
-      ],
+      boundSessions: [{ hostId: "local", sessionId: "sess-outcome-evidence" }],
       cutoff: null,
     });
     expect(checkpointOutcome.treeRef).toBe(
@@ -3333,9 +3380,9 @@ describe("explicit manifest preparation ingress", () => {
     expect(replayPayload.state).toBe("already-prepared");
     expect(replayPayload.artifactId).toBe(firstPayload.artifactId);
     expect(replayPayload.counts).toEqual(firstPayload.counts);
-    expect(
-      await fsp.readFile(replayPayload.views.ledger, "utf8"),
-    ).toBe(firstLedgerText);
+    expect(await fsp.readFile(replayPayload.views.ledger, "utf8")).toBe(
+      firstLedgerText,
+    );
   });
 
   it("excludes typed outcome evidence for a known but unread manifest member", async () => {
