@@ -471,6 +471,36 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     );
   });
 
+  it("rechecks consent under the store lock before publishing", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-revoked-before-publish-",
+      "sess-revoked-before-publish",
+    );
+    const publishRun = preparationStore.publishRun;
+    vi.spyOn(preparationStore, "publishRun").mockImplementation(
+      async (...args) => {
+        await removeConsent(fx.consentPath);
+        return await publishRun(...args);
+      },
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({ resultVersion: 1, state: "disabled" });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(storeFiles.some((file) => path.basename(file) === "report.html")).toBe(
+      false,
+    );
+  });
+
   it("zero tracker events without a binding returns unavailable-session with no store write", async () => {
     const root = await makeTempDir("ags-run-not-substantive-");
     const storeRoot = path.join(root, "store");

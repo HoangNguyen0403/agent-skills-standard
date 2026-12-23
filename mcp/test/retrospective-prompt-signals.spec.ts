@@ -140,6 +140,8 @@ describe("prompt signal classification", () => {
     ["what's the next step?", true],
     ["Next step?", true],
     ["so next step ?", true],
+    ["and the next steps?", true],
+    ["Skip the next step?", false],
     ["What does the next step do", false],
     ["what's next", true],
     ["do the next step", true],

@@ -208,7 +208,10 @@ export function isGoAheadPrompt(text: string): boolean {
   const nextStepQuestion =
     /\b(?:what's\s+next|what\s+next|what's\s+(?:(?:the|our|my)\s+)?next\s+steps?|what\s+(?:is|are)\s+(?:(?:the|our|my)\s+)?next\s+steps?)\s*\??$/i.test(
       normalized,
-    ) || /^(?:\S+\s+){0,2}next\s+steps?\s*\??$/i.test(normalized);
+    ) ||
+    /^(?:(?:so|and|ok|okay|then|now|the|our|my)\s+){0,2}next\s+steps?\s*\??$/i.test(
+      normalized,
+    );
   if (isQuestion && nextStepQuestion) return true;
   if (/^(?:can|could|would) you (?:please )?/i.test(normalized)) {
     const request = normalized

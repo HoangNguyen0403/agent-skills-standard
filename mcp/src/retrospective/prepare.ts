@@ -112,12 +112,12 @@ export async function prepareV2(
         { artifactId: ledgerId, kind: "ledger", content: content.ledger },
         { artifactId: htmlId, kind: "html", content: content.reportHtml },
       ];
-      await options?.guard?.();
       const result = await publishRun(claim, artifacts, {
         status: content.status,
         layout: "v2",
         schemaVersion: 2,
         ...(options?.labels === undefined ? {} : { labels: options.labels }),
+        ...(options?.guard === undefined ? {} : { guard: options.guard }),
       });
       published = true;
       return artifactReceiptSchema.parse({
