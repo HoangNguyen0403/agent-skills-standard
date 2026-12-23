@@ -6,6 +6,7 @@ import {
 } from "./project-identity";
 import type { FolderIdentity, ProjectIdentity } from "./project-identity";
 import type { TextChoice } from "./consent";
+import { isSameOrigin } from "./session-origin";
 import type { SessionOrigin } from "./session-origin";
 
 export type TextRefusal =
@@ -19,6 +20,27 @@ export type SessionTextRule = {
   readonly text: "allowed" | TextRefusal;
   /** Choice applied, or null if absent or a refusal was propagated. */
   readonly choice: TextChoice | null;
+};
+
+/** What a person confirmed at a terminal. Only the local command sets it; no tool passes it on. */
+export type ConfirmedSessions = {
+  /** The "on" period of the project that was shown. A later change of the choice makes the confirmation void. */
+  readonly choiceId: string;
+  /** First-row facts of each confirmed file, as they were listed. */
+  readonly sessions: ReadonlyArray<{
+    /** The absolute path as the run reads it; one file, not one session ID. */
+    readonly file: string;
+    readonly sessionId: string;
+    readonly origin: SessionOrigin;
+  }>;
+};
+
+/** One file's identity as it is read now, for a confirmation to be checked against. */
+export type ChosenSessionFacts = {
+  readonly file: string;
+  readonly sessionId: string;
+  /** Null for a source whose first row names no origin (Codex, or not readable). */
+  readonly origin: SessionOrigin | null;
 };
 
 function denied(text: TextRefusal, choice: TextChoice | null): SessionTextRule {
@@ -163,6 +185,56 @@ export async function decideQuestionText(
   return rules;
 }
 
-export function rulesForChosenSessions(count: number): SessionTextRule[] {
-  return Array.from({ length: count }, () => denied("project-unknown", null));
+/**
+ * The text rule for files a person chose on the command line.
+ *
+ * Nothing confirmed leaves every file at "project-unknown". A confirmation is
+ * tied to one "on" period and to each file's first row: a choice that is no
+ * longer on refuses the whole run, and a file whose identity changed refuses it
+ * too. A confirmed file is otherwise allowed whatever its age or folder; the
+ * person has decided.
+ */
+export function rulesForChosenSessions(
+  sessions: readonly ChosenSessionFacts[],
+  confirmed: ConfirmedSessions | undefined,
+  choices: readonly TextChoice[],
+): SessionTextRule[] {
+  if (confirmed === undefined || confirmed.sessions.length === 0) {
+    return sessions.map(() => denied("project-unknown", null));
+  }
+  const choice =
+    choices.find(
+      (candidate) =>
+        candidate.choiceId === confirmed.choiceId && candidate.text === "on",
+    ) ?? null;
+  if (choice === null) {
+    throw new RetrospectiveError(
+      "CONSENT_CHANGED",
+      "The text choice a person confirmed is no longer on",
+    );
+  }
+  // A confirmation names one file, never one session ID: two files can hold the
+  // same session under different host IDs, and only the confirmed one may keep text.
+  const readNow = new Map(sessions.map((session) => [session.file, session]));
+  const allowed = new Set<string>();
+  for (const entry of confirmed.sessions) {
+    const session = readNow.get(entry.file);
+    if (
+      session === undefined ||
+      session.sessionId !== entry.sessionId ||
+      session.origin === null ||
+      !isSameOrigin(entry.origin, session.origin)
+    ) {
+      throw new RetrospectiveError(
+        "SOURCE_CHANGED",
+        "A confirmed session file changed before it was read",
+      );
+    }
+    allowed.add(entry.file);
+  }
+  return sessions.map((session) =>
+    allowed.has(session.file)
+      ? { text: "allowed", choice }
+      : denied("project-unknown", null),
+  );
 }

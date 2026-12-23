@@ -66,6 +66,10 @@ afterEach(async () => {
   tempDirs.length = 0;
 });
 
+// These start real Git and Node processes, so the global 5 s default is too
+// tight on shared CI runners.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe("identifyProject", () => {
   it("gives a different ID after a clone is deleted and created again at the same path", async () => {
     const root = await createTempDir();

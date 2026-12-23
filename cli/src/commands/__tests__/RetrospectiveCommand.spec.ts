@@ -289,6 +289,157 @@ describe('RetrospectiveCommand', () => {
     });
   });
 
+  describe('prepare', () => {
+    const command = (): RetrospectiveCommand => {
+      return new RetrospectiveCommand({
+        spawnFn: mockSpawn,
+        platform: 'linux',
+        env: { AGS_MCP_PACKAGE_SPEC: 'pkg@test' },
+      });
+    };
+
+    it('forwards every session file in order, as repeated --session', async () => {
+      await command().run('prepare', {
+        session: ['/tmp/one.jsonl', '/tmp/two.jsonl'],
+      });
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'npx',
+        [
+          '-y',
+          '--prefer-offline',
+          'pkg@test',
+          'retrospective',
+          'prepare',
+          '--session',
+          '/tmp/one.jsonl',
+          '--session',
+          '/tmp/two.jsonl',
+        ],
+        { stdio: 'inherit' },
+      );
+      expect(process.exitCode).toBe(0);
+    });
+
+    it('accepts a single session file given as a string', async () => {
+      await command().run('prepare', { session: '/tmp/one.jsonl' });
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'npx',
+        [
+          '-y',
+          '--prefer-offline',
+          'pkg@test',
+          'retrospective',
+          'prepare',
+          '--session',
+          '/tmp/one.jsonl',
+        ],
+        { stdio: 'inherit' },
+      );
+    });
+
+    it('forwards a manifest as --manifest', async () => {
+      await command().run('prepare', { manifest: '/tmp/sessions.json' });
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'npx',
+        [
+          '-y',
+          '--prefer-offline',
+          'pkg@test',
+          'retrospective',
+          'prepare',
+          '--manifest',
+          '/tmp/sessions.json',
+        ],
+        { stdio: 'inherit' },
+      );
+    });
+
+    it('refuses both inputs with exit 2 without spawning', async () => {
+      await command().run('prepare', {
+        session: '/tmp/one.jsonl',
+        manifest: '/tmp/sessions.json',
+      });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toBe(
+        'Give exactly one of --session <file> (one or more) or --manifest <file>.',
+      );
+    });
+
+    it('refuses with neither input with exit 2 without spawning', async () => {
+      await command().run('prepare');
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toBe(
+        'Give exactly one of --session <file> (one or more) or --manifest <file>.',
+      );
+    });
+
+    it('refuses a session together with --since with exit 2 without spawning', async () => {
+      await command().run('prepare', {
+        session: '/tmp/one.jsonl',
+        since: '2026-12-01',
+      });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toContain(
+        'Unexpected option or argument for action "prepare".',
+      );
+    });
+
+    it('refuses an empty session path among real ones without spawning', async () => {
+      await command().run('prepare', {
+        session: ['/tmp/one.jsonl', ''],
+      });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toBe('A --session or --manifest path is empty.');
+    });
+
+    it('refuses a single session path that is only blanks', async () => {
+      await command().run('prepare', { session: '   ' });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toBe('A --session or --manifest path is empty.');
+    });
+
+    it('refuses an empty manifest path without spawning', async () => {
+      await command().run('prepare', { manifest: '' });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toBe('A --session or --manifest path is empty.');
+    });
+
+    it('treats an empty session list as absent', async () => {
+      await command().run('prepare', { session: [] });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+    });
+
+    it('refuses an option that prepare does not take', async () => {
+      await command().run('prepare', {
+        session: '/tmp/one.jsonl',
+        folder: 'x',
+      });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toContain(
+        'Unexpected option or argument for action "prepare"',
+      );
+    });
+  });
+
   describe('unknown action', () => {
     it('exits 2 without spawn when action is unknown and echoes safe action', async () => {
       const command = new RetrospectiveCommand({
@@ -302,7 +453,7 @@ describe('RetrospectiveCommand', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action "unknown-act". Use: enable | disable | status | index | text-on | text-off',
+        'Unknown action "unknown-act". Use: enable | disable | status | index | text-on | text-off | prepare',
       );
     });
 
@@ -318,7 +469,7 @@ describe('RetrospectiveCommand', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action. Use: enable | disable | status | index | text-on | text-off',
+        'Unknown action. Use: enable | disable | status | index | text-on | text-off | prepare',
       );
     });
   });
@@ -636,7 +787,7 @@ describe('RetrospectiveCommand', () => {
 
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action. Use: enable | disable | status | index | text-on | text-off',
+        'Unknown action. Use: enable | disable | status | index | text-on | text-off | prepare',
       );
     });
   });

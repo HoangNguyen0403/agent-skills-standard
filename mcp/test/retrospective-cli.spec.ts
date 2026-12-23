@@ -2118,6 +2118,79 @@ describe("explicit local session selection", () => {
     expect(payload.evidenceMode).toBe("native-files");
     expect(payload.sessions).toBe(1);
   });
+
+  it("names the real reason for a refused chosen session", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const store = path.join(root, "store");
+    const config = path.join(root, "config");
+    await fs.mkdir(sessions, { recursive: true });
+    await fs.mkdir(config, { recursive: true });
+    const env = { XDG_CONFIG_HOME: config };
+    const platform: NodeJS.Platform = "linux";
+    await writeConsent(
+      {
+        schemaVersion: 1,
+        consentTextVersion: CONSENT_TEXT_VERSION,
+        grantId: "b".repeat(32),
+        grantedAt: "2026-11-01T12:00:00.000Z",
+        storeRoot: store,
+        allowedSourceRoots: [sessions],
+        allowedAgentRecordRoots: [],
+        storageRiskAcknowledged: true,
+      },
+      consentFilePath(env, platform, root),
+    );
+    const broken = path.join(sessions, "broken.jsonl");
+    await fs.writeFile(broken, "no json\n", { mode: 0o600 });
+    const child = path.join(sessions, "child.jsonl");
+    await fs.writeFile(
+      child,
+      `${JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "child-0001",
+        timestamp: "2026-11-01T12:00:00.000Z",
+        cwd: path.join(root, "workspace"),
+        parentSession: "parent-0001",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const cases = [
+      {
+        file: broken,
+        code: "UNAVAILABLE_SESSION",
+        sentence: "AGS cannot read this file.",
+      },
+      {
+        file: child,
+        code: "CHILD_SESSION",
+        sentence: "This session came from another one:",
+      },
+    ];
+    for (const testCase of cases) {
+      let written = "";
+      const outcome = await runRetrospectiveCli(
+        ["prepare", "--session", testCase.file],
+        {
+          isTTY: false,
+          ask: async () => "",
+          write: (text) => {
+            written += text;
+          },
+          env,
+          platform,
+          home: root,
+        },
+      );
+      expect(outcome.code, testCase.code).toBe(1);
+      expect(JSON.parse(outcome.stderr), testCase.code).toEqual({
+        schemaVersion: 1,
+        error: { code: testCase.code },
+      });
+      expect(written, testCase.code).toContain(testCase.sentence);
+    }
+  });
 });
 
 describe("retrospective consent lock with built processes", () => {

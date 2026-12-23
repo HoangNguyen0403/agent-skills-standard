@@ -328,6 +328,10 @@ async function publishTestLedger(
   });
 }
 
+// These save many records with real disk writes, so the global 5 s default is
+// too tight on shared CI runners.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe("parseIndexQuery", () => {
   const fixedNow = new Date("2026-10-15T12:00:00.000Z");
 

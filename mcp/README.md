@@ -262,7 +262,13 @@ ags retrospective status
 ags retrospective text-on [--project <folder>]
 ags retrospective text-off [--project <folder> | --id <id> | --all]
 ags retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]
+ags retrospective prepare --session <file> [--session <file>]...
+ags retrospective prepare --manifest <file>
 ```
+
+`prepare` names one to 50 session files, or a manifest. At a terminal it asks which project the
+files belong to and which of them may keep question text; a file a person did not confirm keeps
+counts only. It lists the files, so the question is for a human; an agent must never answer it.
 
 `enable` prints `{"schemaVersion":1,"enabled":true}`. `disable` needs no terminal and prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, `disable`

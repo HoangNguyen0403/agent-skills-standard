@@ -830,6 +830,50 @@ describe("loadPreviousReports", () => {
     expect(reports.map((r) => r.session)).toEqual(["sess-b", "sess-c"]);
   });
 
+  it("keeps the later record when two of a session end at the same time", async () => {
+    const root = await newRoot();
+    const earlier = makeSampleLedger(
+      "sess-tie",
+      TARGET_FOLDER,
+      "2026-10-04T10:00:00Z",
+      {
+        turnsMain: 3,
+        turnsOthers: 3,
+      },
+    );
+    const later = makeSampleLedger(
+      "sess-tie",
+      TARGET_FOLDER,
+      "2026-10-04T10:00:00Z",
+      {
+        turnsMain: 9,
+        turnsOthers: 9,
+      },
+    );
+    await publishTestLedger(
+      root,
+      "sess-tie",
+      "cp-earlier",
+      JSON.stringify(earlier),
+    );
+    await publishTestLedger(
+      root,
+      "sess-tie",
+      "cp-later",
+      JSON.stringify(later),
+    );
+
+    const reports = await loadPreviousReports(
+      root,
+      TARGET_FOLDER,
+      "sess-current",
+      10,
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.to).toBe("2026-10-04T10:00:00Z");
+    expect(reports[0]?.turns).toBe(18);
+  });
+
   it("deduplicates reports by session keeping only the newest", async () => {
     const root = await newRoot();
     const olderRepeat = makeSampleLedger(

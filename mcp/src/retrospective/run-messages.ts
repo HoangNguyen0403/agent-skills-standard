@@ -21,6 +21,14 @@ export function preparationRunMessage(
       return `Nothing was stored: ${busyMessage(consentPath)}`;
     case "RUN_ACTIVE":
       return RUN_ACTIVE_MESSAGE;
+    case "CHILD_SESSION":
+      return "This session came from another one: a worker or a fork. Prepare the session it came from.";
+    case "UNAVAILABLE_SESSION":
+      return 'AGS cannot read this file. It must be an OMP session file of at most 32 MiB, inside a folder that you allowed with "enable".';
+    case "AMBIGUOUS_SESSION":
+      return "More than one session fits this file, so AGS did not choose one.";
+    case "SOURCE_CHANGED":
+      return "The file changed while AGS was working. Please try again.";
     default:
       return null;
   }

@@ -56,6 +56,7 @@ import { RetrospectiveError } from "./errors";
 import {
   decideQuestionText,
   rulesForChosenSessions,
+  type ConfirmedSessions,
   type SessionTextRule,
 } from "./question-text-rule";
 import type { RawQuestionForm } from "./question-text";
@@ -99,6 +100,8 @@ export type RunDeps = {
   requireNativeMain?: boolean;
   /** Explicit human selection from the local CLI; never supplied by a model. */
   sessionPath?: string;
+  /** What a person confirmed at a terminal. Only the local command sets it; no tool passes it on. */
+  confirmed?: ConfirmedSessions;
   /** Host environment used only to select a root; reads stay consent-bound. */
   hostEnv?: NodeJS.ProcessEnv;
   /** Identity of the process working folder captured at stdio startup; absent means no session text is allowed. */
@@ -947,6 +950,16 @@ async function assertSameGrant(
   }
 }
 
+/** The project of a record built from confirmed files; their folder may be gone, so the choice decides. */
+function chosenProjectOf(
+  rules: ReadonlyArray<SessionTextRule>,
+): { id: string; name: string } | null {
+  const choice =
+    rules.find((rule) => rule.text === "allowed" && rule.choice !== null)
+      ?.choice ?? null;
+  return choice === null ? null : { id: choice.projectId, name: choice.name };
+}
+
 function textRulesForEvidence(rules: ReadonlyArray<SessionTextRule>): Array<{
   text: SessionTextRule["text"];
   projectId: string | null;
@@ -1268,7 +1281,16 @@ async function runManifestPreparation(
     mainNode as ResolvedManifestNode & { absolutePath: string },
     ...readable.filter((node) => node !== mainNode),
   ];
-  const questionTextRules = rulesForChosenSessions(ordered.length);
+  const questionTextRules = rulesForChosenSessions(
+    ordered.map((node) => ({
+      file: node.absolutePath,
+      sessionId: node.key.sessionId,
+      origin: node.origin,
+    })),
+    deps.confirmed,
+    consent.textChoices ?? [],
+  );
+  const rowBudget = { remainingBytes: MAX_QUESTION_ROW_BYTES };
 
   const effectiveLimits: AggregateLimits = {
     maxBytes: deps.limits?.maxBytes ?? DEFAULT_AGGREGATE_LIMITS.maxBytes,
@@ -1322,11 +1344,21 @@ async function runManifestPreparation(
         "Validated manifest source handle is missing",
       );
     }
+    const rule = questionTextRules[index];
     const aggregate = await aggregateSession(
       {
         node: node.key,
         format: node.sourceFormat,
         handle: sourceHandle,
+        ...(rule?.text === "allowed" &&
+        node.sourceFormat === "omp" &&
+        node.origin !== null
+          ? {
+              expectedSessionId: node.key.sessionId,
+              expectedOrigin: node.origin,
+              questionRows: rowBudget,
+            }
+          : {}),
       },
       snapshot,
       {
@@ -1463,8 +1495,11 @@ async function runManifestPreparation(
     checkpointId,
     ledgerInput,
     text: {
-      sessions: questionTextRules.map(({ text }) => ({ text, rows: [] })),
-      project: null,
+      sessions: questionTextRules.map(({ text }, index) => ({
+        text,
+        rows: aggregates[index]?.questionRows ?? [],
+      })),
+      project: chosenProjectOf(questionTextRules),
     },
     previous: [],
     evidenceMode: "native-files",
@@ -1668,12 +1703,14 @@ export async function runRetrospective(
     const nodeFiles: Array<{
       node: NodeKey;
       handle: ReadSource;
+      file: string;
       expectedSessionId: string;
       origin: SessionOrigin;
     }> = [
       {
         node: mainNode.key,
         handle: mainHandle,
+        file: mainPath,
         expectedSessionId: mainNode.key.sessionId,
         origin: discovery.mainOrigin,
       },
@@ -1699,13 +1736,26 @@ export async function runRetrospective(
       nodeFiles.push({
         node: childNode.key,
         handle,
+        file: resolvedPath,
         expectedSessionId: childNode.key.sessionId,
         origin: child.origin,
       });
     }
 
-    const questionTextRules =
+    const chosenTextRules =
       selection?.kind === "host"
+        ? null
+        : rulesForChosenSessions(
+            nodeFiles.map((nodeFile) => ({
+              file: nodeFile.file,
+              sessionId: nodeFile.expectedSessionId,
+              origin: nodeFile.origin,
+            })),
+            deps.confirmed,
+            originalConsent.textChoices ?? [],
+          );
+    const questionTextRules =
+      chosenTextRules === null
         ? await decideQuestionText(
             {
               sessions: nodeFiles.map((nodeFile) => nodeFile.origin),
@@ -1714,7 +1764,15 @@ export async function runRetrospective(
             },
             signal,
           )
-        : rulesForChosenSessions(nodeFiles.length);
+        : [
+            chosenTextRules[0] ?? { text: "project-unknown", choice: null },
+            // Only the main session can be confirmed here; a helper always needs
+            // its own place in a manifest.
+            ...nodeFiles.slice(1).map(() => ({
+              text: "project-unknown" as const,
+              choice: null,
+            })),
+          ];
     const rowBudget = { remainingBytes: MAX_QUESTION_ROW_BYTES };
 
     // Consent can be revoked or re-scoped while discovery runs: re-check before

@@ -382,13 +382,26 @@ async function publishManualGeneration(
     },
     unlinked: discovery.unlinkedAgents,
     grantId: fixture.consentRecord.grantId,
-    textRules: rulesForChosenSessions(discovery.childSessions.length + 1).map(
-      (rule) => ({
-        text: rule.text,
-        projectId: rule.choice?.projectId ?? null,
-        choiceId: rule.choice?.choiceId ?? null,
-      }),
-    ),
+    textRules: rulesForChosenSessions(
+      [
+        {
+          file: "main.jsonl",
+          sessionId: discovery.manifest.main.sessionId,
+          origin: null,
+        },
+        ...discovery.childSessions.map((child) => ({
+          file: child.absolutePath,
+          sessionId: child.sessionId,
+          origin: child.origin,
+        })),
+      ],
+      undefined,
+      [],
+    ).map((rule) => ({
+      text: rule.text,
+      projectId: rule.choice?.projectId ?? null,
+      choiceId: rule.choice?.choiceId ?? null,
+    })),
   });
   await prepareV2(
     {

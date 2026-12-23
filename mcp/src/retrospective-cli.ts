@@ -31,7 +31,14 @@ import {
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
 import { StoreError } from "./retrospective/store";
-import { runRetrospective } from "./retrospective/run";
+import { runRetrospective, type RunResult } from "./retrospective/run";
+import {
+  MAX_CHOSEN_SESSIONS,
+  askChosenSessions,
+  confirmationFor,
+  listChosenFiles,
+} from "./retrospective/chosen-sessions";
+import type { ConfirmedSessions } from "./retrospective/question-text-rule";
 import { SessionTracker } from "./services/SessionTracker";
 import {
   ensurePrivateRoot,
@@ -51,7 +58,8 @@ const EXIT_OK = 0;
 const EXIT_REFUSED = 1;
 const EXIT_USAGE = 2;
 
-const MAX_ARGV = 24;
+/** The command plus two arguments for each allowed `--session`, with small headroom. */
+const MAX_ARGV = 2 * MAX_CHOSEN_SESSIONS + 4;
 const MAX_ARG_CHARS = 4_096;
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -70,10 +78,13 @@ export const USAGE = [
   "  agent-skills-standard-mcp retrospective text-on [--project <folder>]",
   "  agent-skills-standard-mcp retrospective text-off [--project <folder> | --id <id> | --all]",
   "  agent-skills-standard-mcp retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]",
-  "  agent-skills-standard-mcp retrospective prepare --session <absolute>",
-  "    Selects one native session file inside a consented source root and follows",
-  "    its evidenced descendants. A worker session is refused, never promoted.",
-  "  agent-skills-standard-mcp retrospective prepare --manifest <absolute>",
+  "  agent-skills-standard-mcp retrospective prepare --session <file> [--session <file>]...",
+  "    Selects one to 50 native session files inside consented source roots and",
+  "    publishes one record each. Relative paths are resolved against the working",
+  "    folder. At a terminal, AGS can ask which project they belong to and which",
+  "    of them to keep question text for; only the confirmed files keep text. A",
+  "    worker session is refused, never promoted.",
+  "  agent-skills-standard-mcp retrospective prepare --manifest <file>",
   "    Reads exactly the declared manifest nodes that resolve inside a consented",
   "    source root, then publishes a local summary, ledger and HTML report. A",
   "    declared actor that is missing, restricted or unavailable stays a visible",
@@ -118,7 +129,7 @@ const OPTIONS = {
   until: { type: "string" },
   folder: { type: "string" },
   manifest: { type: "string" },
-  session: { type: "string" },
+  session: { type: "string", multiple: true },
   project: { type: "string" },
   id: { type: "string" },
   all: { type: "boolean" },
@@ -849,67 +860,179 @@ async function runIndex(values: Values, io: CliIo): Promise<unknown> {
   };
 }
 
+type PreparedRun = Extract<
+  RunResult,
+  { state: "prepared" | "already-prepared" }
+>;
+
+/** A several-session answer with at least one failure still prints its JSON. */
+class ChosenFailure {
+  constructor(readonly payload: unknown) {}
+}
+
+function preparedEntry(result: PreparedRun): Record<string, unknown> {
+  return {
+    state: result.state,
+    evidenceMode: result.evidenceMode,
+    artifactId: result.artifactId,
+    coverage: result.coverage,
+    fullyRead: result.fullyRead,
+    sessions: result.sessions,
+    counts: result.counts,
+    views: {
+      summary: result.viewPaths.summary,
+      ledger: result.viewPaths.ledger,
+      html: result.viewPaths.reportHtml,
+    },
+  };
+}
+
+function failureCodeOf(result: RunResult): string {
+  switch (result.state) {
+    case "child-session":
+      return "CHILD_SESSION";
+    case "unavailable-session":
+      return "UNAVAILABLE_SESSION";
+    case "ambiguous-session":
+      return "AMBIGUOUS_SESSION";
+    case "disabled":
+      return "CONSENT_REQUIRED";
+    case "failed":
+      return result.code ?? "PREPARATION_FAILED";
+    default:
+      return "PREPARATION_FAILED";
+  }
+}
+
 async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
-  const manifest = values.manifest;
-  const session = values.session;
-  if (manifest !== undefined && session !== undefined) {
+  const rawManifest = values.manifest;
+  const rawSessions = values.session;
+  const sessionArgs: unknown[] =
+    rawSessions === undefined
+      ? []
+      : Array.isArray(rawSessions)
+        ? rawSessions
+        : [rawSessions];
+  const badPath =
+    (rawManifest !== undefined && typeof rawManifest !== "string") ||
+    (typeof rawManifest === "string" && rawManifest.length === 0) ||
+    sessionArgs.some(
+      (value) => typeof value !== "string" || value.length === 0,
+    );
+  if (badPath) {
+    throw new UsageError("--manifest or --session requires a path.");
+  }
+  if (rawManifest !== undefined && sessionArgs.length > 0) {
     throw new UsageError("--manifest and --session are mutually exclusive.");
   }
-  if (manifest === undefined && session === undefined) {
-    throw new UsageError("--manifest or --session requires an absolute path.");
+  if (rawManifest === undefined && sessionArgs.length === 0) {
+    throw new UsageError("--manifest or --session requires a path.");
   }
-  if (
-    (manifest !== undefined && typeof manifest !== "string") ||
-    (session !== undefined && typeof session !== "string") ||
-    (typeof manifest === "string" && manifest.length === 0) ||
-    (typeof session === "string" && session.length === 0)
-  ) {
-    throw new UsageError("--manifest or --session requires an absolute path.");
+  if (sessionArgs.length > MAX_CHOSEN_SESSIONS) {
+    throw new UsageError(
+      `At most ${MAX_CHOSEN_SESSIONS} --session paths are allowed.`,
+    );
   }
+  const sessions = [
+    ...new Set(
+      (sessionArgs as string[]).map((value) =>
+        path.resolve(process.cwd(), value),
+      ),
+    ),
+  ];
+  const manifest =
+    typeof rawManifest === "string"
+      ? path.resolve(process.cwd(), rawManifest)
+      : null;
 
   const targetPath = consentFilePath(io.env, io.platform, io.home);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120_000);
-  try {
-    const result = await runRetrospective(
-      {
-        tracker: new SessionTracker(),
-        workspace: process.cwd(),
-        consentPath: targetPath,
-        ...(typeof manifest === "string"
-          ? { manifestPath: manifest }
-          : { sessionPath: session as string }),
-      },
-      controller.signal,
-    );
-    if (result.state === "prepared" || result.state === "already-prepared") {
-      return {
-        schemaVersion: 1,
-        state: result.state,
-        evidenceMode: result.evidenceMode,
-        artifactId: result.artifactId,
-        coverage: result.coverage,
-        fullyRead: result.fullyRead,
-        sessions: result.sessions,
-        counts: result.counts,
-        views: {
-          summary: result.viewPaths.summary,
-          ledger: result.viewPaths.ledger,
-          html: result.viewPaths.reportHtml,
+  const consent = await readConsent(targetPath);
+  if (consent.state !== "enabled") throw new Refusal("CONSENT_REQUIRED");
+
+  const files = await listChosenFiles({
+    manifest,
+    sessions,
+    consent: consent.record,
+    platform: io.platform ?? process.platform,
+  });
+  const answer = await askChosenSessions({
+    files,
+    choices: consent.record.textChoices ?? [],
+    io,
+    home: io.home ?? os.homedir(),
+  });
+
+  const confirmedFor = (
+    numbers: ReadonlySet<number> | undefined,
+  ): ConfirmedSessions | undefined => confirmationFor(files, answer, numbers);
+  const run = async (request: {
+    sessionPath?: string;
+    manifestPath?: string;
+    confirmed?: ConfirmedSessions;
+  }): Promise<RunResult> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 120_000);
+    try {
+      return await runRetrospective(
+        {
+          tracker: new SessionTracker(),
+          workspace: process.cwd(),
+          consentPath: targetPath,
+          ...request,
         },
-      };
+        controller.signal,
+      );
+    } finally {
+      clearTimeout(timeoutId);
     }
-    if (result.state === "disabled") {
-      throw new Refusal("CONSENT_REQUIRED");
+  };
+
+  if (manifest !== null || files.length <= 1) {
+    const file = files[0];
+    const confirmed =
+      manifest !== null
+        ? confirmedFor(undefined)
+        : confirmedFor(file === undefined ? new Set() : new Set([file.number]));
+    const result = await run({
+      ...(manifest !== null
+        ? { manifestPath: manifest }
+        : { sessionPath: file?.file ?? sessions[0] ?? "" }),
+      ...(confirmed === undefined ? {} : { confirmed }),
+    });
+    if (result.state === "prepared" || result.state === "already-prepared") {
+      return { schemaVersion: 1, ...preparedEntry(result) };
     }
-    throw new Refusal(
-      "code" in result && typeof result.code === "string"
-        ? result.code
-        : "PREPARATION_FAILED",
-    );
-  } finally {
-    clearTimeout(timeoutId);
+    throw new Refusal(failureCodeOf(result));
   }
+
+  const entries: Array<Record<string, unknown>> = [];
+  let failed = false;
+  for (const file of files) {
+    const confirmed = confirmedFor(new Set([file.number]));
+    const result = await run({
+      sessionPath: file.file,
+      ...(confirmed === undefined ? {} : { confirmed }),
+    });
+    if (result.state === "prepared" || result.state === "already-prepared") {
+      entries.push({ session: file.number, ...preparedEntry(result) });
+      if (io.isTTY) {
+        io.write(
+          `${file.number} of ${files.length}: ${result.state === "already-prepared" ? "already prepared" : "prepared"}\n`,
+        );
+      }
+      continue;
+    }
+    const code = failureCodeOf(result);
+    entries.push({ session: file.number, state: "failed", code });
+    failed = true;
+    if (io.isTTY) {
+      io.write(
+        `${file.number} of ${files.length}: not prepared, ${preparationRunMessage(code, targetPath) ?? code}\n`,
+      );
+    }
+  }
+  const payload = { schemaVersion: 1, sessions: entries };
+  return failed ? new ChosenFailure(payload) : payload;
 }
 
 async function dispatch(invocation: Invocation, io: CliIo): Promise<unknown> {
@@ -944,20 +1067,21 @@ function refusalMessage(
       ? consentCommandMessage(code, consentPath)
       : preparationRunMessage(code, consentPath);
   }
-  if (
-    (command === "prepare" || command === "index") &&
-    code === "CONSENT_CHANGED"
-  ) {
+  if (command === "prepare" && code === "CONSENT_DECLINED") {
+    return 'Nothing was prepared: the question was closed without an answer. To prepare the sessions without text, answer "none".';
+  }
+  if (command === "index" && code === "CONSENT_CHANGED") {
     return preparationRunMessage(
       code,
       consentFilePath(io.env, io.platform, io.home),
     );
   }
-  if (code === "RUN_ACTIVE" && command === "prepare") {
-    return preparationRunMessage(
+  if (command === "prepare") {
+    const failure = preparationRunMessage(
       code,
       consentFilePath(io.env, io.platform, io.home),
     );
+    if (failure !== null) return failure;
   }
   if (
     command !== "text-on" &&
@@ -999,6 +1123,20 @@ function refusalCode(error: unknown): string {
   return code !== null && SAFE_CODE.test(code) ? code : "FAILED";
 }
 
+/**
+ * Questions are written to stderr, so every stream must be a terminal: with
+ * `2>/dev/null` the question is invisible and an answer would still count.
+ */
+function streamsAreTerminals(streams: {
+  readonly stdin: { readonly isTTY?: boolean };
+  readonly stdout: { readonly isTTY?: boolean };
+  readonly stderr: { readonly isTTY?: boolean };
+}): boolean {
+  return Boolean(
+    streams.stdin.isTTY && streams.stdout.isTTY && streams.stderr.isTTY,
+  );
+}
+
 function usageOutcome(message?: string): CliOutcome {
   const prefix = message === undefined ? "" : `${message}\n\n`;
   return { code: EXIT_USAGE, stdout: "", stderr: `${prefix}${USAGE}\n` };
@@ -1013,7 +1151,7 @@ export async function runRetrospectiveCli(
   io?: CliIo,
 ): Promise<CliOutcome> {
   const effectiveIo: CliIo = {
-    isTTY: io?.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    isTTY: io?.isTTY ?? streamsAreTerminals(process),
     ask: io?.ask ?? (async () => ""),
     write: io?.write ?? (() => {}),
     env: io?.env ?? process.env,
@@ -1033,8 +1171,10 @@ export async function runRetrospectiveCli(
   try {
     const payload = await dispatch(invocation, effectiveIo);
     return {
-      code: EXIT_OK,
-      stdout: `${JSON.stringify(payload)}\n`,
+      code: payload instanceof ChosenFailure ? EXIT_REFUSED : EXIT_OK,
+      stdout: `${JSON.stringify(
+        payload instanceof ChosenFailure ? payload.payload : payload,
+      )}\n`,
       stderr: "",
     };
   } catch (error) {
@@ -1064,7 +1204,7 @@ export async function runRetrospectiveCliFromProcess(
     input: process.stdin,
   });
   const io: CliIo = {
-    isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    isTTY: streamsAreTerminals(process),
     ask: (question: string) =>
       new Promise<string>((resolve, reject) => {
         let answered = false;

@@ -46,6 +46,10 @@ function checkpoint(extra: Partial<ConsentEvidence> = {}): string {
   >[0]);
 }
 
+// These start real Git and Node processes, so the global 5 s default is too
+// tight on shared CI runners.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe("question-text consent evidence", () => {
   it("changes when the consent grant changes", () => {
     expect(checkpoint({ grantId: "grant-a" })).not.toBe(

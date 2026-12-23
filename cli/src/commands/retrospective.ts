@@ -13,6 +13,8 @@ export interface RetrospectiveOptions {
   since?: string;
   until?: string;
   folder?: string;
+  session?: string | string[];
+  manifest?: string;
   [key: string]: unknown;
 }
 
@@ -86,6 +88,9 @@ export function defaultSpawn(
   });
 }
 
+const ACTION_LIST =
+  'enable | disable | status | index | text-on | text-off | prepare';
+
 const VALID_ACTIONS: Record<string, true> = {
   enable: true,
   disable: true,
@@ -93,6 +98,7 @@ const VALID_ACTIONS: Record<string, true> = {
   index: true,
   'text-on': true,
   'text-off': true,
+  prepare: true,
 };
 const ACTION_PATTERN = /^[A-Za-z0-9-]{1,30}$/;
 const WINDOWS_ARG_PATTERN = /^[A-Za-z0-9._:/\\@~=+ -]{1,260}$/;
@@ -109,7 +115,17 @@ const ALLOWED_OPTIONS: Record<string, Record<string, true>> = {
   status: {},
   'text-on': { project: true },
   'text-off': { project: true, id: true, all: true },
+  prepare: { session: true, manifest: true },
 };
+
+const OPTIONS_HINT =
+  'Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; for "prepare": --session, --manifest; "disable" and "status" take no options.';
+
+const PREPARE_INPUT_HINT =
+  'Give exactly one of --session <file> (one or more) or --manifest <file>.';
+
+const EMPTY_PREPARE_PATH =
+  'A --session or --manifest path is empty.';
 
 export class RetrospectiveCommand {
   private spawnFn: SpawnFn;
@@ -142,11 +158,9 @@ export class RetrospectiveCommand {
   ): Promise<void> {
     if (typeof action !== 'string' || !VALID_ACTIONS[action]) {
       if (typeof action === 'string' && ACTION_PATTERN.test(action)) {
-        this.log(
-          `Unknown action "${action}". Use: enable | disable | status | index | text-on | text-off`,
-        );
+        this.log(`Unknown action "${action}". Use: ${ACTION_LIST}`);
       } else {
-        this.log("Unknown action. Use: enable | disable | status | index | text-on | text-off");
+        this.log(`Unknown action. Use: ${ACTION_LIST}`);
       }
       this.exit(2);
       return;
@@ -154,7 +168,7 @@ export class RetrospectiveCommand {
 
     if (extraArgs && extraArgs.length > 0) {
       this.log(
-        `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; "disable" and "status" take no options.`,
+        `Unexpected option or argument for action "${action}". ${OPTIONS_HINT}`,
       );
       this.exit(2);
       return;
@@ -170,11 +184,43 @@ export class RetrospectiveCommand {
       }
       if (!allowed[key]) {
         this.log(
-          `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; "disable" and "status" take no options.`,
+          `Unexpected option or argument for action "${action}". ${OPTIONS_HINT}`,
         );
         this.exit(2);
         return;
       }
+    }
+
+    // `prepare` takes session files or a manifest, never both: the server's
+    // command decides everything else about them. A blank path is an input
+    // error, because dropping it would prepare less than the person asked for.
+    const sessionFiles = Array.isArray(options.session)
+      ? options.session
+      : options.session === undefined
+        ? []
+        : [options.session];
+    const manifest =
+      typeof options.manifest === 'string' ? options.manifest.trim() : '';
+    if (
+      action === 'prepare' &&
+      (sessionFiles.some(
+        (value) => typeof value !== 'string' || value.trim().length === 0,
+      ) ||
+        (options.manifest !== undefined &&
+          (typeof options.manifest !== 'string' ||
+            options.manifest.trim().length === 0)))
+    ) {
+      this.log(EMPTY_PREPARE_PATH);
+      this.exit(2);
+      return;
+    }
+    if (
+      action === 'prepare' &&
+      (sessionFiles.length > 0) === (manifest.length > 0)
+    ) {
+      this.log(PREPARE_INPUT_HINT);
+      this.exit(2);
+      return;
     }
 
     const envSpec = this.env.AGS_MCP_PACKAGE_SPEC;
@@ -234,6 +280,11 @@ export class RetrospectiveCommand {
       if (typeof options.folder === 'string' && options.folder.length > 0) {
         forwarded.push('--folder', options.folder);
       }
+    } else if (action === 'prepare') {
+      for (const file of sessionFiles) {
+        forwarded.push('--session', file);
+      }
+      if (manifest.length > 0) forwarded.push('--manifest', manifest);
     } else if (action === 'text-on' || action === 'text-off') {
       if (typeof options.project === 'string' && options.project.length > 0) {
         forwarded.push('--project', options.project);

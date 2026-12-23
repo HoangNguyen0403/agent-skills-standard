@@ -455,20 +455,19 @@ export async function loadPreviousReports(
       return 0;
     });
 
-    const seenSessions = new Set<string | null>();
-    const results: SessionRates[] = [];
+    // One rate per session, newest end time first. Records with the same end
+    // time keep the store's order, so the later record is the one the index
+    // page shows: it replaces the earlier one instead of being dropped.
+    const bySession = new Map<string | null, SessionRates>();
     for (const rate of candidates) {
-      if (seenSessions.has(rate.session)) {
+      const kept = bySession.get(rate.session);
+      if (kept !== undefined && kept.to !== rate.to) {
         continue;
       }
-      seenSessions.add(rate.session);
-      results.push(rate);
-      if (results.length >= limit) {
-        break;
-      }
+      bySession.set(rate.session, rate);
     }
 
-    return results;
+    return [...bySession.values()].slice(0, limit);
   } catch {
     return [];
   }

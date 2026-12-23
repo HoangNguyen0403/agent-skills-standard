@@ -93,7 +93,7 @@ host can contribute to the analysis; Provider coverage above does that.
 
 | Surface | Invocation | Status |
 | --- | --- | --- |
-| Terminal / CLI | `ags retrospective enable`, `disable`, `status`, `index` and (source) `prepare --manifest` after a source build or local tarball install | source build or local tarball; macOS-only verification |
+| Terminal / CLI | `ags retrospective enable`, `disable`, `status`, `index` and (source) `prepare --session <file>` / `prepare --manifest` after a source build or local tarball install | source build or local tarball; macOS-only verification |
 | MCP-capable host (including OMP, Paseo) | `prepare_retrospective`, `get_retrospective_status`, `prepare_retrospective_index` via local stdio server | unreleased source; local stdio only |
 
 There are no host adapter packages. A host uses the MCP-native route over a local stdio
@@ -163,7 +163,7 @@ tools, and an empty nudge leaves the output byte-identical to the output without
 - A manual call with no trusted native selector publishes an explicitly labelled tracker-only report only when the current process tracker has substantive calls; with no calls, it returns `unavailable-session`.
 - An empty tracker does not block host selection: trusted host metadata may still bind an archived session for native evidence.
 - Automatic preparation without selector evidence returns `no-native-evidence`; failed explicit or host selection keeps its selector result.
-- An explicit \`--session <absolute path>\` is CLI-only and is not an argument to the MCP tool.
+- `--session <file>` (one or more) and `--manifest <file>` are CLI options only; the MCP tool takes no path. A chosen file keeps question text only after a person confirms it at a terminal in that run.
 - Restart alone does not create a duplicate generation. Identical evidence resolves to the same
   checkpoint and is not published again; changed evidence may produce a new generation. Existing
   artifacts are retained and never rewritten or deleted by preparation.

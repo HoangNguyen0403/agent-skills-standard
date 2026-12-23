@@ -46,6 +46,10 @@ function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+// These start real Git and Node processes, so the global 5 s default is too
+// tight on shared CI runners.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe("retrospective consent lock and stored question text", () => {
   it.each(["text-off", "disable"] as const)(
     "%s waits for a running section and prevents text in a later record",

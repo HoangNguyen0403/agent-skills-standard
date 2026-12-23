@@ -1107,7 +1107,10 @@ export async function acquirePreparation(
         (entry.layout ?? "v1") === targetLayout &&
         isCurrentGeneration(entry, fence),
     );
-    if (previous) return { role: "join", runId: previous.runId };
+    if (previous) {
+      await promoteJoinedRun(layout, token, previous.runId);
+      return { role: "join", runId: previous.runId };
+    }
 
     const existing = await readClaimRecord(layout, token);
     if (existing) {
@@ -1167,6 +1170,43 @@ export async function acquirePreparation(
       JSON.stringify(record),
     );
     return { role: "owner", claim: toPublicClaim(record, layout.root) };
+  });
+}
+
+/**
+ * The pages show the record saved last. A join hands back an older record, so
+ * when a later record of the same session stands above it in the list, this
+ * moves the joined run's entries to the end: same entries, same order among
+ * themselves, one new list generation. Nothing is written when the joined run
+ * is already the last of its session.
+ */
+async function promoteJoinedRun(
+  layout: StoreLayout,
+  token: string,
+  runId: string,
+): Promise<void> {
+  const index = await readIndex(layout);
+  if (!index) return;
+  const own = index.entries.filter((entry) => entry.runId === runId);
+  let lastOwn = -1;
+  index.entries.forEach((entry, position) => {
+    if (entry.runId === runId) lastOwn = position;
+  });
+  if (lastOwn < 0) return;
+  const later = index.entries
+    .slice(lastOwn + 1)
+    .some((entry) => entry.sessionToken === token);
+  if (!later) return;
+  const entries = [
+    ...index.entries.filter((entry) => entry.runId !== runId),
+    ...own,
+  ];
+  await writeIndexGeneration(layout, {
+    schemaVersion: 1,
+    generation: index.generation + 1,
+    updatedAt: new Date().toISOString(),
+    counts: countEntries(entries),
+    entries,
   });
 }
 

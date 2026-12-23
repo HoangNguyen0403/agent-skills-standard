@@ -186,10 +186,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 }
 
 function rethrowConsentRevoked(error: unknown): void {
-  if (
-    error instanceof RetrospectiveError &&
-    error.code === "CONSENT_REVOKED"
-  ) {
+  if (error instanceof RetrospectiveError && error.code === "CONSENT_REVOKED") {
     throw error;
   }
 }
@@ -996,7 +993,6 @@ async function findAgentSessionFiles(
     for (const sessionId of sessionIds) ambiguousIds.add(sessionId);
   }
   return { files, ambiguousIds, truncated };
-
 }
 
 const MAX_SESSION_HEADER_BYTES = 65_536;
@@ -1086,6 +1082,166 @@ function isSafeSelectionPath(
   );
 }
 
+type OpenedChosenFile = {
+  readonly filePath: string;
+  readonly handle: ReadSource;
+  readonly stat: Stats;
+};
+
+/**
+ * Opens one explicitly named file with the checks an explicit selection gets:
+ * inside an allowed root, no link at the last component, a regular file. Null
+ * means "not usable"; on success the caller owns the handle.
+ */
+async function openChosenFile(
+  tree: NativeTree,
+  file: string,
+  allowedRoots: readonly string[],
+  isWin: boolean,
+): Promise<OpenedChosenFile | null> {
+  if (!isSafeSelectionPath(file, allowedRoots, isWin)) return null;
+  const filePath = path.resolve(file);
+  const handle = await tree.openFile(filePath).catch((error) => {
+    rethrowConsentRevoked(error);
+    return null;
+  });
+  if (handle === null) return null;
+  try {
+    const stat = await handle.stat().catch((error) => {
+      rethrowConsentRevoked(error);
+      return null;
+    });
+    if (stat === null || !stat.isFile()) {
+      await handle.close().catch(() => undefined);
+      return null;
+    }
+    return { filePath, handle, stat };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * A session is somebody's worker when any of these holds: its first row names a
+ * parent session, it sits in a session's folder, or an allowed agent record
+ * names a parent agent for it.
+ *
+ * The run refuses each of these three facts on its own, at the moment it learns
+ * it; this function is for the list, which knows all three before it asks.
+ */
+export function belongsToAnotherSession(input: {
+  readonly parentSession: string | null;
+  readonly nestedLocation: boolean;
+  readonly parentAgentId: string | null;
+}): boolean {
+  return (
+    input.parentSession !== null ||
+    input.nestedLocation ||
+    input.parentAgentId !== null
+  );
+}
+
+/**
+ * The parent agent of every session an allowed agent record names, or null when
+ * the record names none. Read once with the run's own limits, so the list sees
+ * what the run will refuse.
+ */
+export async function readAgentParentBySession(
+  consent: ConsentRecord,
+  signal?: AbortSignal,
+): Promise<ReadonlyMap<string, string | null>> {
+  const roots = consent.allowedAgentRecordRoots ?? [];
+  const parents = new Map<string, string | null>();
+  if (roots.length === 0) return parents;
+  const read = await readAgentRecords(roots, {
+    ...(signal === undefined ? {} : { signal }),
+    maxDirectories: MAX_AGENT_RECORD_DIRECTORIES,
+    maxRecords: MAX_AGENT_RECORDS,
+    maxRecordBytes: 65_536,
+  });
+  for (const record of read.records) {
+    // A session named twice is ambiguous for the run; keep the mark if any of
+    // its records has a parent, so the list never promises what the run refuses.
+    if (record.parentAgentId !== null || !parents.has(record.sessionId)) {
+      parents.set(record.sessionId, record.parentAgentId);
+    }
+  }
+  return parents;
+}
+
+export type ChosenSessionHeader = {
+  readonly sessionId: string;
+  readonly origin: SessionOrigin;
+  /** A worker or a fork; the run refuses it as its own record. */
+  readonly fromOtherSession: boolean;
+};
+
+/**
+ * The first-row facts of one chosen file: its session ID, its origin, and
+ * whether another session owns it.
+ *
+ * Used to list files before a person confirms them; it reads the header only
+ * and never any question row. Null when the file cannot be used.
+ */
+export async function readChosenSession(
+  file: string,
+  consent: ConsentRecord,
+  platform: NodeJS.Platform = process.platform,
+  signal?: AbortSignal,
+  guard?: ReadGuard,
+  agentParents?: ReadonlyMap<string, string | null>,
+): Promise<ChosenSessionHeader | null> {
+  throwIfAborted(signal);
+  const loaded = await loadNativeIngress();
+  if (loaded.state !== "available") {
+    throw new RetrospectiveError(loaded.code, loaded.message);
+  }
+  const isWin = platform === "win32";
+  const tree = new NativeTree(
+    loaded.api,
+    consent.allowedSourceRoots,
+    isWin,
+    signal,
+    guard,
+  );
+  try {
+    const opened = await openChosenFile(
+      tree,
+      file,
+      consent.allowedSourceRoots,
+      isWin,
+    );
+    if (opened === null) return null;
+    try {
+      const header = await readSessionHeader(opened.handle).catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      });
+      if (header === null) return null;
+      return {
+        sessionId: header.id,
+        origin: header.origin,
+        // The same two facts the run refuses on, so the list can say so first.
+        fromOtherSession: belongsToAnotherSession({
+          parentSession: header.parentSession,
+          nestedLocation: await isNestedSessionLocation(
+            tree,
+            opened.filePath,
+            consent.allowedSourceRoots,
+            isWin,
+          ),
+          parentAgentId: agentParents?.get(header.id) ?? null,
+        }),
+      };
+    } finally {
+      await opened.handle.close().catch(() => undefined);
+    }
+  } finally {
+    await tree.close();
+  }
+}
+
 async function headerMatchesParent(
   declared: string | null,
   knownBySession: ReadonlyMap<string, KnownSession>,
@@ -1110,7 +1266,7 @@ async function headerMatchesParent(
  * not a title or timestamp identity, and is enough to refuse promoting a worker
  * whose own header omits `parentSession`.
  */
-async function isNestedSessionLocation(
+export async function isNestedSessionLocation(
   tree: NativeTree,
   filePath: string,
   allowedRoots: readonly string[],
@@ -1255,15 +1411,20 @@ async function collectSelectedTree(args: {
 
     let filePath: string | null = null;
     let handle: ReadSource | null = null;
+    let openedStat: Stats | null = null;
     if (selectedFile !== undefined) {
-      if (!isSafeSelectionPath(selectedFile, allowedRoots, isWin)) {
+      const opened = await openChosenFile(
+        tree,
+        selectedFile,
+        allowedRoots,
+        isWin,
+      );
+      if (opened === null) {
         return { kind: "refused", result: { state: "unavailable-session" } };
       }
-      filePath = path.resolve(selectedFile);
-      handle = await tree.openFile(filePath).catch((error) => {
-        rethrowConsentRevoked(error);
-        return null;
-      });
+      filePath = opened.filePath;
+      handle = opened.handle;
+      openedStat = opened.stat;
     } else if (sessionId !== null) {
       const found = await findAgentSessionFiles(
         tree,
@@ -1284,20 +1445,24 @@ async function collectSelectedTree(args: {
         handle = opened.handle;
       }
     }
-    if (filePath !== null) {
-      if (await isNestedSessionLocation(tree, filePath, allowedRoots, isWin)) {
-        if (handle) await handle.close().catch(() => undefined);
-        return { kind: "refused", result: { state: "child-session" } };
-      }
+    const nestedLocation =
+      filePath !== null
+        ? await isNestedSessionLocation(tree, filePath, allowedRoots, isWin)
+        : false;
+    if (nestedLocation) {
+      if (handle) await handle.close().catch(() => undefined);
+      return { kind: "refused", result: { state: "child-session" } };
     }
     if (handle === null || filePath === null) {
       return { kind: "refused", result: { state: "unavailable-session" } };
     }
     registry.add(handle);
-    const stat = await handle.stat().catch((error) => {
-      rethrowConsentRevoked(error);
-      return null;
-    });
+    const stat =
+      openedStat ??
+      (await handle.stat().catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      }));
     if (!stat || !stat.isFile()) {
       await closeDropped(handle);
       return { kind: "refused", result: { state: "unavailable-session" } };
@@ -1401,7 +1566,9 @@ async function collectSelectedTree(args: {
     gapIds.add(gap.sessionId);
     gaps.push(gap);
   };
-  const quarantineDescendants = async (parentSessionId: string): Promise<void> => {
+  const quarantineDescendants = async (
+    parentSessionId: string,
+  ): Promise<void> => {
     const queue = [parentSessionId];
     const visited = new Set<string>();
     while (queue.length > 0) {
@@ -1990,7 +2157,10 @@ async function collectSelectedTree(args: {
     );
     skippedRows += parsed.skippedRows ?? 0;
     if (parsed.skippedRows !== 0) launchDataComplete = false;
-    if (parsed.kind !== "parsed" || parsed.candidate.sessionId !== known.sessionId) {
+    if (
+      parsed.kind !== "parsed" ||
+      parsed.candidate.sessionId !== known.sessionId
+    ) {
       launchDataComplete = false;
       continue;
     }

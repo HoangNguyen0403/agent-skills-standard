@@ -289,7 +289,7 @@ program
 program
   .command('retrospective <action> [args...]')
   .description(
-    'Enable, disable or inspect local session retrospectives (consent and the cross-session index). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | text-on | text-off',
+    'Enable, disable or inspect local session retrospectives (consent and the cross-session index). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | text-on | text-off | prepare',
   )
   .allowUnknownOption(true)
   .option('--store-root <path>', 'Store root directory')
@@ -304,6 +304,20 @@ program
   .option('--project <folder>', 'Project folder for text-on or text-off')
   .option('--id <id>', 'Project ID for text-off')
   .option('--all', 'Turn text off for every project')
+  .option(
+    '--session <files...>',
+    'For prepare: session files to prepare (repeatable)',
+    // Commander hands one value per call here, and may hand an array
+    // elsewhere; both shapes collect into one list.
+    (val: string, prev?: string | string[]) => [
+      ...(prev === undefined ? [] : Array.isArray(prev) ? prev : [prev]),
+      val,
+    ],
+  )
+  .option(
+    '--manifest <file>',
+    'For prepare: manifest that names the sessions to prepare',
+  )
   .option(
     '--agent-record-root <path>',
     'Override allowed Paseo agent-record roots (repeatable)',

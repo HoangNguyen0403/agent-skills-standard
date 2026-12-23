@@ -94,6 +94,22 @@ With question text on, the arguments and first result of question-tool calls are
 **What the tool returns.** `prepare_retrospective` returns fixed receipt fields and artifact paths,
 never transcript text, a claim sentence, report body, decision label or agent-record path.
 
+## Chosen sessions and the confirmation prompt
+
+Before it offers the list, `ags retrospective prepare` loads the beginning of each named session file
+(at most 64 KB) and uses only its first row — start time, folder, session id and earlier places —
+plus bounded Git facts of that folder (identity and creation time, at most four folders at a time).
+For `--session` it also reads the agent records in the folders allowed with `enable`, to see whether
+a session belongs to a sub-agent; for a deleted folder it looks at the folders above it. Folder
+paths and project names are cleaned for the terminal; no other row is read for the list.
+
+A file is confirmed only by an answer at a terminal; AGS cannot tell who typed it. No flag, manifest
+label, argument or tool call confirms a file, and a confirmation holds only for that run. After the
+answer each chosen file is read once for its record, as for any session; only a confirmed file's
+cleaned questions, options and answers are copied into the private ledger and HTML report. The
+source transcript is not changed. Turning question text on with `text-on` never reaches back into a
+session that already ended: only a confirmation for that file does.
+
 ## Consent file (MCP-native opt-in)
 
 The MCP-native path is opt-in, once, by the human. `ags retrospective enable` requires an

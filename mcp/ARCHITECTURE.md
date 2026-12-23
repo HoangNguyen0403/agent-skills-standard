@@ -218,6 +218,11 @@ store lock and then the session lock; no path acquires the consent lock while ho
 `prepareV2` does not wait for another run: it returns an existing finished record or fails with
 `RUN_ACTIVE` when an unfinished claim remains.
 
+For a session that a person chooses with `ags retrospective prepare`, only an answer at a terminal
+allows text. `chosen-sessions.ts` makes the list and turns the answer into a confirmation: one text
+choice and, for each file, its path, session ID and first row. The run checks all of them again
+before it reads any text. The MCP tool accepts no confirmation; only the local command sets one.
+
 Each call becomes one form with one status (answered, cancelled, not readable) and the time between
 the call and its first result. At most 1,000 forms are listed per record; the rest stay in the counts.
 A record over the 1 MiB stored limit loses question text first, then its listed forms, and finally

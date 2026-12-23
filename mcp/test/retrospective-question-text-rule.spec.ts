@@ -102,6 +102,10 @@ afterEach(async () => {
 });
 beforeEach(() => vi.restoreAllMocks());
 
+// These start real Git and Node processes, so the global 5 s default is too
+// tight on shared CI runners.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe("session origin", () => {
   it.each([
     ["missing previous files", {}, false],
@@ -479,10 +483,124 @@ describe("question text eligibility", () => {
     expect(identify).toHaveBeenCalledTimes(7);
   });
 
-  it("provides chosen sessions as project-unknown", () => {
-    expect(rulesForChosenSessions(2)).toEqual([
-      { text: "project-unknown", choice: null },
-      { text: "project-unknown", choice: null },
-    ]);
+  describe("chosen sessions (a person's confirmation)", () => {
+    const facts = (
+      file: string,
+      sessionId: string,
+      folder: string | null,
+      startedMs: number | null,
+      moved = false,
+    ) => ({ file, sessionId, origin: origin(folder, startedMs, moved) });
+    const onChoice = {
+      ...choice("project-1", "on", 1_000),
+      choiceId: "choice-shown",
+    };
+    const one = facts("/tmp/one.jsonl", "session-1", "/tmp/alpha", 2_000);
+
+    it("leaves every session at project-unknown when nothing was confirmed", () => {
+      const sessions = [
+        one,
+        facts("/tmp/two.jsonl", "session-2", "/tmp/beta", 2_000, true),
+      ];
+      expect(rulesForChosenSessions(sessions, undefined, [onChoice])).toEqual([
+        { text: "project-unknown", choice: null },
+        { text: "project-unknown", choice: null },
+      ]);
+      expect(
+        rulesForChosenSessions(
+          sessions,
+          { choiceId: "choice-shown", sessions: [] },
+          [onChoice],
+        ),
+      ).toEqual([
+        { text: "project-unknown", choice: null },
+        { text: "project-unknown", choice: null },
+      ]);
+    });
+
+    it("allows a confirmed file with the same session ID and origin, under that choice", () => {
+      expect(
+        rulesForChosenSessions(
+          [one],
+          { choiceId: "choice-shown", sessions: [one] },
+          [onChoice],
+        ),
+      ).toEqual([{ text: "allowed", choice: onChoice }]);
+    });
+
+    it("refuses with CONSENT_CHANGED when that choice is no longer on", () => {
+      const confirmed = { choiceId: "choice-shown", sessions: [one] };
+      for (const choices of [
+        [{ ...onChoice, text: "off" as const }],
+        [{ ...onChoice, choiceId: "choice-later" }],
+        [],
+      ]) {
+        expect(() => rulesForChosenSessions([one], confirmed, choices)).toThrow(
+          expect.objectContaining({ code: "CONSENT_CHANGED" }),
+        );
+      }
+    });
+
+    it("refuses with SOURCE_CHANGED when a confirmed file's first row changed", () => {
+      const confirmed = { choiceId: "choice-shown", sessions: [one] };
+      for (const now of [
+        facts("/tmp/one.jsonl", "session-1", "/tmp/other", 2_000),
+        facts("/tmp/one.jsonl", "session-1", "/tmp/alpha", 3_000),
+        facts("/tmp/one.jsonl", "session-1", "/tmp/alpha", 2_000, true),
+        facts("/tmp/one.jsonl", "session-other", "/tmp/alpha", 2_000),
+        { file: "/tmp/one.jsonl", sessionId: "session-1", origin: null },
+      ]) {
+        expect(() =>
+          rulesForChosenSessions([now], confirmed, [onChoice]),
+        ).toThrow(expect.objectContaining({ code: "SOURCE_CHANGED" }));
+      }
+    });
+
+    it("refuses with SOURCE_CHANGED when the confirmed file is not in the run", () => {
+      expect(() =>
+        rulesForChosenSessions(
+          [facts("/tmp/later.jsonl", "session-1", "/tmp/alpha", 2_000)],
+          { choiceId: "choice-shown", sessions: [one] },
+          [onChoice],
+        ),
+      ).toThrow(expect.objectContaining({ code: "SOURCE_CHANGED" }));
+    });
+
+    it("allows only the confirmed file when two files hold the same session ID", () => {
+      const copy = facts("/tmp/copy.jsonl", "session-1", "/tmp/alpha", 2_000);
+      expect(
+        rulesForChosenSessions(
+          [one, copy],
+          { choiceId: "choice-shown", sessions: [one] },
+          [onChoice],
+        ),
+      ).toEqual([
+        { text: "allowed", choice: onChoice },
+        { text: "project-unknown", choice: null },
+      ]);
+    });
+
+    it("gives project-unknown to files the person did not confirm, whatever their age, folder or session ID", () => {
+      const sessions = [
+        one,
+        facts("/tmp/old.jsonl", "session-old", "/tmp/alpha", 1),
+        facts("/tmp/moved.jsonl", "session-moved", "/tmp/alpha", 2_000, true),
+        facts("/tmp/gone.jsonl", "session-gone", null, 2_000),
+        facts("/tmp/nofolder.jsonl", "session-nofolder", "/tmp/alpha", null),
+      ];
+      expect(
+        rulesForChosenSessions(
+          sessions,
+          { choiceId: "choice-shown", sessions: [one] },
+          [onChoice],
+        ),
+      ).toEqual([
+        { text: "allowed", choice: onChoice },
+        { text: "project-unknown", choice: null },
+        { text: "project-unknown", choice: null },
+        { text: "project-unknown", choice: null },
+        { text: "project-unknown", choice: null },
+      ]);
+    });
   });
 });

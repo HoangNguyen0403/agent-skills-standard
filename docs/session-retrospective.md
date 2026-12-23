@@ -66,8 +66,8 @@ When no agent-record root is supplied, `~/.paseo/agents` is proposed only when a
 finds a real directory. `--no-agent-records` opts out. The prompt discloses agent-record roots
 separately from transcript roots, and records only the roots that the human approved.
 
-- An interactive terminal is required. Without one the command refuses with `TTY_REQUIRED` and
-  writes nothing.
+- An interactive terminal is required for input, output and stderr. Without one the command refuses
+  with `TTY_REQUIRED` and writes nothing.
 - It prints fixed consent text plus the store root and the exact source roots that will be read on
   stderr, and accepts only the exact word `yes`. Anything else refuses with `CONSENT_DECLINED` and
   writes nothing.
@@ -143,14 +143,14 @@ question. Question text is stored in owner-only `ledger.json` and `report.html`;
 | Why text is missing | What the page says | What to do |
 | --- | --- | --- |
 | Text is off | Off: question text is not turned on for this project. | Turn it on with `text-on`. Only eligible sessions that start after the setting was last turned on can keep text. |
-| The session started before text was last turned on | Started earlier: the session started before question text was last turned on for this project. | Nothing in this version. The record still has its counts. |
-| The project is unknown | Project unknown: AGS could not tell which project the session belongs to. | Work in a normal Git clone or a registered worktree. A session chosen with `--session` or a manifest always gives this reason in this version. |
+| The session started before text was last turned on | Started earlier: the session started before question text was last turned on for this project. | Choose the session with `ags retrospective prepare --session <file>` and confirm it. The next record adds the text. |
+| The project is unknown | Project unknown: AGS could not tell which project the session belongs to. | Choose the session with `prepare` and confirm it; AGS asks which project it belongs to. A session chosen without a confirmation keeps this reason. |
 | The session belongs to another project | Another project: this helper worked in another project than the main session. | Nothing. A record keeps only text of the main session's project, also when text is on for the other one. |
-| The folder changed | Folder changed: the folder of the session was replaced after it started, or AGS was not started in it. | Start the agent, and with it AGS, in the folder of the project. For this record nothing can be done. |
-| The session was moved | Session moved: the session was moved here from another folder. | Nothing in this version. The record still has its counts. |
+| The folder changed | Folder changed: the folder of the session was replaced after it started, or AGS was not started in it. | For the next sessions, start the agent, and with it AGS, in the folder of the project. For this one, choose it with `prepare` and confirm it. |
+| The session was moved | Session moved: the session was moved here from another folder. | Choose it with `prepare` and confirm it; questions from the earlier folder come too. |
 | Text could not be read | Not readable: AGS could not read this question or its answer. | Nothing. The question is still counted. |
 | Text exceeded a limit | Too long: the text was left out because of its size. | Nothing. The question is still counted. |
-| The record predates question text | Not recorded. | Preparing the session again adds the counts. Text stays out, because the session started before text was turned on. |
+| The record predates question text | Not recorded. | Prepare the session again with `prepare` and confirm it: the counts and the text are added. |
 
 A record shows "answered by the timer" when the host's timer sent the form, and says how many of the
 listed answers the timer sent. A typed value in such a form reads "Text in the field", not "Own answer".
@@ -226,6 +226,88 @@ The ID selects a session for OMP agents only. Codex and Claude Code ignore it, b
 read their session files; a record there holds counts only, also when a `codex` started in an OMP
 agent's shell carries that agent's ID.
 
+### Records of earlier sessions (`ags retrospective prepare`)
+
+Use this for a session that is already over and whose record has no question text yet: it started
+before text was turned on, its folder moved, or AGS could not tell its project. A file is confirmed
+only by an answer at a terminal, and only that run keeps the text; AGS cannot tell who typed it.
+
+OMP keeps sessions under `~/.omp/agent/sessions`, one folder per project and one `.jsonl` file per
+session; the file name starts with the date. Name one or more files:
+
+```bash
+ags retrospective prepare --session ~/.omp/agent/sessions/<folder>/<file>.jsonl
+ags retrospective prepare --session <file> --session <other-file>
+```
+
+Relative paths are resolved from the current folder. At most 50 files, and the same file twice counts
+once.
+
+At a terminal AGS lists what it found and asks (made-up example):
+
+```text
+Question text is on for "alpha" (840ee1611090). You chose 3 sessions:
+    1  2026-12-20 09:14  ~/code/alpha
+    2  2026-12-21 16:02  ~/code/alpha-gone   the folder is gone
+  * 3  2026-12-22 11:26  ~/code/beta   its folder belongs to another project: beta
+
+Which of them belong to "alpha"? Their questions, options and your answers are then copied into private files on this machine. Secret removal can miss things.
+Type the numbers (for example: 1 3), "all" for every session without a star, or "none":
+```
+
+- The number is the position on the command line, or among the readable files of a manifest. Time is
+  local; the folder is shown with `~` for your home folder, and a path over 100 characters keeps only
+  its end (`…/worktrees/a1b2/alpha`).
+- Lines that would look the same also show `session <ID>` on both, and so do two files whose start
+  time is unknown. A manifest line always shows the ID, and the label in quotes when the manifest has
+  one: `session 0a1b…, "worker 2"`. A label is only what the manifest says and changes nothing else.
+- A star means `all` leaves the file out. What puts one on a line:
+  - its folder is unknown (the file names none, or no usable path);
+  - its start time is unknown;
+  - its folder cannot be read, or a folder above it cannot;
+  - it came from another session: a worker, a fork, or a Paseo sub-agent;
+  - it was moved, so questions from the earlier folder come too;
+  - its folder is in no Git clone, or belongs to another project;
+  - its folder is gone and sits in no known project, but inside some Git folder — including one that
+    is damaged, or whose clone was moved or deleted — so AGS cannot tell which project was around
+    it;
+  - its folder was made after the session started.
+- A deleted folder gets no star in two cases: the nearest parent that still exists belongs to the
+  chosen project and is older than the session, or that parent is in no Git folder at all, as after
+  removing a worktree next to its clone. In every other case it gets a star, and the note says why.
+- When every readable file came from another session, AGS asks nothing.
+- `all` takes every file without a star. You can still name a marked file by its number.
+- Closing the question (Ctrl-D) prepares nothing. To keep counts without text, answer `none`.
+- `none` keeps no text for any file. An empty answer or anything else AGS does not understand does
+  the same, and AGS says so: `This answer was not understood, so no question text is kept.`
+- With more than one project that has text on, AGS first asks which project the sessions belong to.
+- Without a terminal nothing is asked, and every file gets counts only with the reason
+  `project unknown`. A closed or redirected stderr counts as none (`2>/dev/null`, `2>file`): the
+  questions are written there, so AGS cannot show them.
+
+Each confirmed file gets its own record. With several files, AGS prints one line per file, only at a
+terminal: `2 of 6: prepared`, `3 of 6: already prepared`, or `4 of 6: not prepared, <reason>`. The
+JSON on stdout covers every file, and the exit code is 1 when at least one file failed.
+
+**Confirm a session after it has ended.** A confirmation holds only for that run. If such a session
+is still open and prepares itself again later, that newer record has no text, and the pages show the
+newest record. So prepare the session once it is over. The last preparation counts: prepare the same
+unchanged session again, and the pages show the record of that last run. A run without a terminal
+keeps counts only, so after it the pages show no question text for this session, until a person
+confirms it again.
+
+A confirmation decides which project the files belong to and which of them may keep text. In
+practice a person can hand the terminal to an agent, and an agent that controls the terminal can
+answer, as with `enable`.
+
+A sub-agent's file is a child session: its questions give counts only. To keep their text, list the
+sub-agent files in a manifest and confirm them there.
+
+With `--session`, these files cannot be chosen: a worker's file or a fork, which the list marks
+`came from another session (a worker or a fork); it cannot be prepared on its own` (prepare the
+session it came from instead); a file over 32 MiB; and a file outside the folders you allowed with
+`enable`. A manifest can name a worker's file, and does not mark it.
+
 ### Explicit manifest preparation (`ags retrospective prepare`)
 
 For a session that is already over, or for a declared multi-agent tree that native discovery cannot
@@ -255,6 +337,10 @@ declared `label` (a report alias, max 24 safe characters), and for `local-allowe
   one.
 - `cutoff` is an evidence boundary, not report metadata: rows after it are excluded from every
   count. A file that has grown since the run therefore does not inflate the historical baseline.
+
+At a terminal, `prepare --manifest` asks the same question for the files the manifest marks readable,
+and the confirmation covers all of them. A `label` is only a report alias: it never confirms a file,
+and a file you did not confirm keeps counts only.
 
 The manifest is a declaration of scope, not inventory authenticated by the host. The report names
 the declaration provenance and does not claim complete delegation unless every declared actor was
@@ -738,9 +824,24 @@ When running `ags retrospective`:
 | --- | --- |
 | `0` | complete, or successful index publication; also `--help` |
 | `1` | refusal or failure (absent consent, unsafe root, invalid date/range/folder on index) |
-| `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte) |
+| `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte; `prepare` with both or neither of `--session` and `--manifest`) |
 
 Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code. `PROJECT_UNKNOWN`: AGS could not identify the project; use a normal Git clone or registered worktree. `PROJECT_ID_AMBIGUOUS`: the short ID matches more than one project; pass a longer unique ID. `TEXT_CHOICES_FULL`: the project-choice limit is reached; disable and enable consent to start a fresh list.
+
+`ags retrospective prepare` names its reason, also for one file:
+
+| Code | Sentence |
+| --- | --- |
+| `CHILD_SESSION` | This session came from another one: a worker or a fork. Prepare the session it came from. |
+| `UNAVAILABLE_SESSION` | AGS cannot read this file. It must be an OMP session file of at most 32 MiB, inside a folder that you allowed with "enable". |
+| `AMBIGUOUS_SESSION` | More than one session fits this file, so AGS did not choose one. |
+| `SOURCE_CHANGED` | The file changed while AGS was working. Please try again. |
+
+- Reports off gives `CONSENT_REQUIRED` and exit 1; run `ags retrospective enable` first.
+- A file that was already prepared with the same answer reports `already prepared` and gets no second record; the pages then show this record.
+- Closing the question with Ctrl-D gives `CONSENT_DECLINED` and exit 1, and nothing is prepared.
+- When another AGS process uses the retrospective settings, the message names the exact lock file; delete it only after all AGS processes have stopped.
+- Several files: the JSON lists one entry per file and the exit code is 1 when at least one failed. One failure does not stop the others.
 
 ## Triggering a retrospective
 

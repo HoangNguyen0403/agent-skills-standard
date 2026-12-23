@@ -93,7 +93,11 @@ ags retrospective status
 ags retrospective text-on [--project <folder>]
 ags retrospective text-off [--project <folder> | --id <id> | --all]
 ags retrospective index [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
+ags retrospective prepare --session <file> [--session <file>]... | --manifest <file>
 ```
+
+A person can prepare earlier sessions with `ags retrospective prepare`; at a terminal AGS asks which
+files belong to the project. An agent must never answer that question.
 
 > **Capabilities & release status**: The MCP server in `agent-skills-standard-mcp` 0.8.1 includes the three manual retrospective tools (`prepare_retrospective`, `get_retrospective_status`, `prepare_retrospective_index`) and CLI management commands over local stdio. The extended automatic preparation schema (`completion` object on `get_session_cost`) is an unreleased source-only capability pending subsequent release.
 

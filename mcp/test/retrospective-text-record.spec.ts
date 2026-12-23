@@ -216,6 +216,10 @@ function manifestFor(session: {
   };
 }
 
+// These start real Git and Node processes, so the global 5 s default is too
+// tight on shared CI runners.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe("question text in a complete retrospective run", () => {
   it("keeps same-clone helper text at its own question when form times alternate", async () => {
     const fixture = await project();
