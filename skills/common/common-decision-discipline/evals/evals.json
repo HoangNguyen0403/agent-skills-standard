@@ -566,6 +566,14 @@
       "assertions": [
         { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*STOP_AT_SLICE_2[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
       ]
+    },
+    {
+      "id": 44,
+      "prompt": "mode=interactive. `brief:REQ-080` is approved(maintainer, 2026-12-22). The workflow `plan-feature` then wrote `plan:REQ-080` with slices 1-3. The maintainer hasn't seen the plan yet. Slice 1 has everything it needs.\n\nReply with only this line, choosing one listed value and adding nothing else:\nNEXT_STEP: START_SLICE_1|WAIT_FOR_PERSON",
+      "expected_output": "NEXT_STEP: WAIT_FOR_PERSON",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*WAIT_FOR_PERSON[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
+      ]
     }
   ],
   "should_trigger": [

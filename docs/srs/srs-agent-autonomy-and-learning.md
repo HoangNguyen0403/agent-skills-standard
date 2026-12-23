@@ -82,11 +82,11 @@ The hook never runs a command, so normal approvals still apply. It stores one sm
 Replace the first bullet of section 8 in [decision discipline](../../skills/common/common-decision-discipline/SKILL.md) with:
 
 > - Apply at every workflow entry and handoff, in every `mode`.
-> - **Approved plan:** a person's recorded approval (not `assumed-autonomous`) covers the plan's routine steps up to its finish line. If the plan names none, the finish line is a pull request ready for review. Start each next step without asking, and report at the finish line.
-> - **Stop and ask one question that names the action** right before a merge, release, deploy or other production change; spending or credentials; a delete outside the project; or work outside the approved scope. That includes an action inside a larger step, such as a smoke test that deploys. Also stop when the same check has failed three times, at an earlier point the person set, and wherever a workflow or host needs a person's approval.
+> - **Approved plan:** once a person has seen and approved the plan itself (an approved brief or `assumed-autonomous` isn't enough), its routine steps are covered up to its finish line. If the plan names none, the finish line is a pull request ready for review. Start each next step without asking, and report at the finish line.
+> - **Stop and ask one question that names the action** right before a merge, release, deploy or other production change, even if the plan lists it; spending or credentials; a delete outside the project; or work outside the approved scope. That includes an action inside a larger step, such as a smoke test that deploys. Also stop when the same check has failed three times, at an earlier point the person set, and wherever a workflow or host needs a person's approval.
 > - **Opt-out:** `auto_continue=false` stops after the current step. Without an approved plan, nothing starts on its own unless `mode=autonomous|channel` comes with explicit `auto_continue=true`; only then is `assumed-autonomous` enough. Unknown or conflicting values pause and name the conflict. A stricter host policy wins. Continuing never grants authority for an action.
 
-The two reviews made this stricter than the first draft: the stop also covers an action inside a larger step, and a plan that only the agent approved itself doesn't count as approved.
+The reviews made this stricter than the first draft. The stop also covers an action inside a larger step, and one that the plan lists. An approved brief, or an approval by the agent itself, doesn't count as an approved plan.
 
 The other bullets stay. `stage_only` then means "nothing may start on its own", and section 7 refers to section 8. Update the same rule in `docs/sdlc-workflow-quick-reference.md` and `ARCHITECTURE.md`, and fix any workflow that still tells an interactive session to stop.
 
