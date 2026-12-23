@@ -2179,7 +2179,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(summary).toContain(
-      "AGS lookups: matches and returned skills are not measured; 0 already loaded; 0 errors. Calls by file 40 (results not recorded), by keyword 0 (0), by name 0 (0).",
+      "AGS lookups: matches and returned skills are not measured. Calls by file 40 (results not recorded), by keyword 0 (0), by name 0 (0).",
     );
     expect(summary).not.toContain("0 distinct skills");
     expect(summary).not.toContain("0 of 40 lookups matched nothing");
@@ -2227,7 +2227,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(summary).toContain(
-      "AGS lookups: no skill bodies returned across 6 recorded lookups; 3 matched nothing; 4 lookups unrecorded; 0 already loaded; 0 errors. Calls by file 10 (3 of 6 recorded matched nothing; 4 unrecorded), by keyword 0 (0), by name 0 (0). Skill-level detail is in report.html.",
+      "AGS lookups: no skill bodies returned across 6 recorded lookups; 3 matched nothing; 0 already loaded; 0 errors; 4 lookups unrecorded. Calls by file 10 (3 of 6 recorded matched nothing; 4 unrecorded), by keyword 0 (0), by name 0 (0). Skill-level detail is in report.html.",
     );
     expect(summary).toContain(
       "[3 of 6 recorded lookups matched nothing (4 unrecorded)]",

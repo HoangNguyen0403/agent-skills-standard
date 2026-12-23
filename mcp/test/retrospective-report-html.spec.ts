@@ -2746,6 +2746,9 @@ describe("renderReportHtml", () => {
       );
       expect(html).not.toContain("0 distinct skills");
       expect(html).not.toContain("0 matched nothing");
+      expect(html).toContain(
+        "<tr><td>by file</td><td>40</td><td>—</td><td>—</td><td>—</td><td>0</td><td>40/0</td><td>40</td></tr>",
+      );
     });
 
     it("counts outcomes over recorded lookups and names the unrecorded ones", () => {

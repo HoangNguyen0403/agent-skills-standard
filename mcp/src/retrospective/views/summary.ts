@@ -541,18 +541,20 @@ function renderAgsLookupsLine(lookupsClaim: Claim): string {
   )}`;
 
   if (unrecordedCalls > 0) {
-    const measured =
-      recordedCalls === 0
-        ? "matches and returned skills are not measured"
-        : `${
-            distinctSkills > 0
-              ? `${plural(bodiesReturned, "skill body", "skill bodies")} returned from ${plural(distinctSkills, "distinct skill")}`
-              : "no skill bodies returned"
-          } across ${plural(recordedCalls, "recorded lookup")}; ${noMatchCalls} matched nothing; ${plural(unrecordedCalls, "lookup")} unrecorded`;
-    return `AGS lookups: ${measured}; ${reusedBodies} already loaded; ${plural(
+    if (recordedCalls === 0) {
+      const errorsOnly =
+        errorCalls > 0 ? `; ${plural(errorCalls, "error")}` : "";
+      return `AGS lookups: matches and returned skills are not measured${errorsOnly}. ${kinds}.`;
+    }
+    const measured = `${
+      distinctSkills > 0
+        ? `${plural(bodiesReturned, "skill body", "skill bodies")} returned from ${plural(distinctSkills, "distinct skill")}`
+        : "no skill bodies returned"
+    } across ${plural(recordedCalls, "recorded lookup")}; ${noMatchCalls} matched nothing; ${reusedBodies} already loaded; ${plural(
       errorCalls,
       "error",
-    )}. ${kinds}.${recordedCalls === 0 ? "" : " Skill-level detail is in report.html."}`;
+    )}; ${plural(unrecordedCalls, "lookup")} unrecorded`;
+    return `AGS lookups: ${measured}. ${kinds}. Skill-level detail is in report.html.`;
   }
 
   return `AGS lookups: ${plural(

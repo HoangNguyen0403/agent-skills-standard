@@ -1873,7 +1873,8 @@ function renderLookups(
     totalCalls += t.calls;
     totalNoMatch += t.noMatchCalls;
     totalUnrecorded += t.unrecordedCalls ?? 0;
-    body += `<tr><td>${escapeHtml(label)}</td><td>${t.calls}</td><td>${t.noMatchCalls}</td><td>${t.bodiesReturned}</td><td>${t.reusedBodies}</td><td>${t.errorCalls}</td><td>${t.mainCalls}/${t.workerCalls}</td><td>${t.unrecordedCalls ?? 0}</td></tr>\n`;
+    const noResult = t.calls > 0 && (t.unrecordedCalls ?? 0) >= t.calls;
+    body += `<tr><td>${escapeHtml(label)}</td><td>${t.calls}</td><td>${noResult ? "—" : t.noMatchCalls}</td><td>${noResult ? "—" : t.bodiesReturned}</td><td>${noResult ? "—" : t.reusedBodies}</td><td>${t.errorCalls}</td><td>${t.mainCalls}/${t.workerCalls}</td><td>${t.unrecordedCalls ?? 0}</td></tr>\n`;
   }
 
   body += `</tbody>
