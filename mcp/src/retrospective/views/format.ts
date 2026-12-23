@@ -1,3 +1,5 @@
+import type { Claim } from "../ledger";
+
 /** `1 session` / `2 sessions`; pass a plural form for nouns that do not take `s`. */
 export function plural(
   n: number,
@@ -18,6 +20,45 @@ export function formatTokensK(tokens: number): string {
 
 export function formatRate(tenths: number): string {
   return (tenths / 10).toFixed(1);
+}
+
+export function formatSessionReadCoverage(
+  values: Claim["values"] | undefined,
+  trackerOnly = false,
+): string {
+  if (trackerOnly) {
+    return "Session files were not read; read counts are not measured.";
+  }
+  if (values === undefined) return "Session read counts are not recorded.";
+
+  const count = (key: string): number | null => {
+    const value = values[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  };
+  const fullyRead = count("fullyRead");
+  const sessions = count("sessions");
+  const skippedLines = count("skippedLines");
+  const skipped =
+    skippedLines === null
+      ? "skipped lines not recorded"
+      : `${plural(skippedLines, "line")} skipped`;
+
+  if (fullyRead === null) {
+    const found =
+      sessions === null
+        ? "session count not recorded"
+        : `${plural(sessions, "session")} found`;
+    return `Sessions fully read: not recorded (${found}); ${skipped}.`;
+  }
+  if (sessions === null) {
+    return `Sessions fully read: ${fullyRead} (session count not recorded); ${skipped}.`;
+  }
+
+  const reason =
+    fullyRead < sessions && skippedLines === 0
+      ? " Why the rest were not fully read is not recorded."
+      : "";
+  return `${fullyRead} of ${plural(sessions, "session")} fully read; ${skipped}.${reason}`;
 }
 
 /** Fixed labels for the bounded candidate rule enum; never raw source text. */

@@ -209,6 +209,156 @@ describe("format helpers", () => {
 });
 
 describe("renderReportHtml", () => {
+  it("leads partial coverage warning with session read counts without claiming unread reasons", () => {
+    const partial = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 0,
+          }),
+        ],
+      }),
+    );
+    expect(partial).toContain(
+      "<strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed. 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded.",
+    );
+    expect(partial).not.toContain("18 sessions read in full");
+
+    const skipped = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 5,
+          }),
+        ],
+      }),
+    );
+    expect(skipped).toContain("17 of 18 sessions fully read; 5 lines skipped.");
+    expect(skipped).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+
+    const partialRoster = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 0,
+          }),
+        ],
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 22,
+          linked: 22,
+          read: 17,
+          missing: 5,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+      }),
+    );
+    expect(partialRoster).toContain(
+      "<strong>Coverage warning:</strong> evidence coverage is partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. 17 of 22 declared actors read (5 missing). Delegation completeness is not claimed.",
+    );
+
+    const complete = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+            fullyRead: 18,
+            skippedLines: 0,
+          }),
+        ],
+      }),
+    );
+    expect(complete).toContain(
+      "18 of 18 sessions fully read; 0 lines skipped.",
+    );
+    expect(complete).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+
+    const unknown = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+          }),
+        ],
+      }),
+    );
+    expect(unknown).toContain(
+      "Sessions fully read: not recorded (18 sessions found); skipped lines not recorded.",
+    );
+    expect(unknown).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+    expect(unknown).not.toContain("18 of 18 sessions fully read");
+
+    const noCoverageClaim = renderReportHtml(
+      createLedgerFixture({ coverage: "partial", claims: [] }),
+    );
+    expect(noCoverageClaim).toContain(
+      "evidence coverage is partial; no session-file delegation completeness is claimed. Session read counts are not recorded.",
+    );
+
+    const trackerOnly = renderReportHtml(
+      createLedgerFixture({
+        evidenceMode: "tracker-only",
+        coverage: "partial",
+        treeCoverage: {
+          state: "not-measured",
+          agentsCreated: 0,
+          agentsRead: 0,
+          unlinked: 0,
+          task: { created: 0, read: 0 },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            source: "call-count",
+            truncated: false,
+          },
+        },
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 0,
+            agentsRead: 0,
+            sessions: 0,
+            fullyRead: 0,
+            skippedLines: 0,
+          }),
+        ],
+      }),
+    );
+    expect(trackerOnly).toContain(
+      "<strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed. Session files were not read; read counts are not measured.",
+    );
+    expect(trackerOnly).not.toContain("0 of 0");
+  });
+
   it("produces deterministic output for a given ledger", () => {
     const ledger = createLedgerFixture({
       folder: { name: "repo", parent: "workspace" },
