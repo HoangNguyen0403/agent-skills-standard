@@ -478,6 +478,8 @@ const storedLookupToolSchema = z.strictObject({
   reusedBodies: z.number().int().nonnegative(),
   mainCalls: z.number().int().nonnegative(),
   workerCalls: z.number().int().nonnegative(),
+  /** Added after earlier generations; older ledgers omit it. */
+  unrecordedCalls: z.number().int().nonnegative().optional(),
 });
 
 const storedLookupSkillSchema = z.strictObject({

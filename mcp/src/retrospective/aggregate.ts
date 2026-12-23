@@ -16,12 +16,14 @@ import { DEFAULT_LIMITS, type NodeKey } from "./contracts";
 import { RetrospectiveError } from "./errors";
 import {
   SERVER_HOUSEKEEPING_TOOLS,
+  SERVER_TOOL_MCP_PREFIX,
   SKILL_LOAD_TOOLS,
   extractDecisionArgs,
+  extractEmbeddedServerToolName,
   extractHostSkillId,
   extractServerToolName,
 } from "./server-tools";
-import { parseLookupResult } from "./lookup-results";
+import { parseLookupResult, type ParsedLookupResult } from "./lookup-results";
 import { deduplicatePermissionEvents } from "./permission-friction";
 import {
   parsePermissionRequestMessage,
@@ -78,6 +80,8 @@ export type LookupToolStats = {
   errorCalls: number;
   bodiesReturned: number;
   reusedBodies: number;
+  /** Calls whose result was not recorded, so the outcome stays unknown. */
+  unrecordedCalls: number;
 };
 
 export type LookupStats = {
@@ -99,6 +103,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       load_skills_for_keywords: {
         calls: 0,
@@ -106,6 +111,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       get_skill: {
         calls: 0,
@@ -113,6 +119,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       get_workflow: {
         calls: 0,
@@ -120,6 +127,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       get_category_guide: {
         calls: 0,
@@ -127,6 +135,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
     },
     skills: {},
@@ -1162,6 +1171,108 @@ export async function aggregateSession(
     let cwdRaw: string | null = null;
     const lookupCallTool = new Map<string, LookupToolName>();
 
+    const recordParsedLookup = (
+      lookupTool: LookupToolName,
+      parsed: ParsedLookupResult,
+    ): void => {
+      if (parsed.noMatch) {
+        lookups.tools[lookupTool].noMatchCalls += 1;
+      }
+      for (const body of parsed.bodies) {
+        if (body.reused) {
+          lookups.tools[lookupTool].reusedBodies += 1;
+        } else {
+          lookups.tools[lookupTool].bodiesReturned += 1;
+          if (body.id !== null) {
+            if (body.id in lookups.skills) {
+              lookups.skills[body.id] += 1;
+            } else if (Object.keys(lookups.skills).length < 100) {
+              lookups.skills[body.id] = 1;
+            } else {
+              lookups.skillsCapped = true;
+              lookups.otherReturns += 1;
+            }
+          } else {
+            lookups.unvalidatedReturns += 1;
+          }
+        }
+      }
+      if (parsed.workflowBodies > 0) {
+        lookups.tools[lookupTool].bodiesReturned += parsed.workflowBodies;
+      }
+    };
+
+    // Calls this server's tools invoked from inside `eval` or `bash`. OMP records
+    // them structurally on the tool RESULT row, so they count exactly like direct
+    // calls: same counters, same edit guard. Only names and counts are kept.
+    const recordEmbeddedServerCall = (
+      tool: string,
+      resultText: string | null,
+      failed: boolean,
+    ): void => {
+      recordBoundedMap(serverToolCalls, tool);
+      if (tool === "load_skills_for_files") filesLookupSeen = true;
+      if (SKILL_LOAD_TOOLS.includes(tool)) {
+        skillLoad.skillLoadCalls += 1;
+        if (skillLoad.callsBeforeFirstSkillLoad === null) {
+          skillLoad.callsBeforeFirstSkillLoad = callsSeen;
+        }
+        if (skillLoad.callsBeforeFirstSkillAccess === null) {
+          skillLoad.callsBeforeFirstSkillAccess = callsSeen;
+        }
+      }
+      if (!LOOKUP_TOOLS_SET.has(tool)) return;
+      const lookupTool = tool as LookupToolName;
+      lookups.tools[lookupTool].calls += 1;
+      if (failed) {
+        lookups.tools[lookupTool].errorCalls += 1;
+        return;
+      }
+      // Without recorded result text the outcome stays unknown, never "matched".
+      if (resultText === null) {
+        lookups.tools[lookupTool].unrecordedCalls += 1;
+        return;
+      }
+      recordParsedLookup(lookupTool, parseLookupResult(lookupTool, resultText));
+    };
+
+    const recordEmbeddedServerCalls = (
+      details: Record<string, unknown>,
+    ): void => {
+      if (Array.isArray(details.cells)) {
+        for (const cell of details.cells.slice(0, 1024)) {
+          if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
+          for (const event of cell.statusEvents.slice(0, 256)) {
+            if (!isObject(event)) continue;
+            const tool = extractEmbeddedServerToolName(event.op);
+            if (tool !== null) recordEmbeddedServerCall(tool, null, false);
+          }
+        }
+      }
+      if (Array.isArray(details.toolCommands)) {
+        for (const command of details.toolCommands.slice(0, 1024)) {
+          if (!isObject(command) || command.mode !== "execute") continue;
+          const inner = isObject(command.inner) ? command.inner : null;
+          const innerName = inner?.mcpToolName;
+          const tool =
+            extractEmbeddedServerToolName(command.tool) ??
+            (typeof innerName === "string"
+              ? extractEmbeddedServerToolName(
+                  `${SERVER_TOOL_MCP_PREFIX}${innerName}`,
+                )
+              : null);
+          if (tool === null) continue;
+          const rawContent =
+            inner !== null && typeof inner.rawContent === "string"
+              ? inner.rawContent
+              : null;
+          const failed =
+            typeof command.exitCode === "number" && command.exitCode !== 0;
+          recordEmbeddedServerCall(tool, rawContent, failed);
+        }
+      }
+    };
+
     const updateTimestamps = (ts: unknown): void => {
       const millis = toEpochMillis(ts);
       if (millis === null) return;
@@ -1519,34 +1630,15 @@ export async function aggregateSession(
               lookups.tools[lookupTool].errorCalls += 1;
             } else {
               const text = extractTextContent(msg.content);
-              const parsed = parseLookupResult(lookupTool, text);
-              if (parsed.noMatch) {
-                lookups.tools[lookupTool].noMatchCalls += 1;
-              }
-              for (const body of parsed.bodies) {
-                if (body.reused) {
-                  lookups.tools[lookupTool].reusedBodies += 1;
-                } else {
-                  lookups.tools[lookupTool].bodiesReturned += 1;
-                  if (body.id !== null) {
-                    if (body.id in lookups.skills) {
-                      lookups.skills[body.id] += 1;
-                    } else if (Object.keys(lookups.skills).length < 100) {
-                      lookups.skills[body.id] = 1;
-                    } else {
-                      lookups.skillsCapped = true;
-                      lookups.otherReturns += 1;
-                    }
-                  } else {
-                    lookups.unvalidatedReturns += 1;
-                  }
-                }
-              }
-              if (parsed.workflowBodies > 0) {
-                lookups.tools[lookupTool].bodiesReturned +=
-                  parsed.workflowBodies;
-              }
+              recordParsedLookup(
+                lookupTool,
+                parseLookupResult(lookupTool, text),
+              );
             }
+          }
+
+          if (isObject(msg.details)) {
+            recordEmbeddedServerCalls(msg.details);
           }
 
           return;

@@ -310,7 +310,7 @@ describe("automatic retrospective on eligible completion", () => {
     expect(reportPath).toBeTruthy();
 
     const summary = await fs.readFile(summaryPath!, "utf8");
-    expect(summary.split("\n")[0]).toContain("Coverage:");
+    expect(summary.split("\n")[0]).toContain("Session files:");
     const ledger = JSON.parse(await fs.readFile(ledgerPath!, "utf8"));
     expect(ledger.evidenceMode).toBe("native-files");
     const html = await fs.readFile(reportPath!, "utf8");
