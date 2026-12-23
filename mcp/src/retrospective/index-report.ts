@@ -644,7 +644,16 @@ function matchesFolder(
 }
 
 type ScannedReport = {
+  /** The first 8 characters of the session id: for display only. */
   sessionId: string | null;
+  /**
+   * One key per session, used for grouping and counting. Two OMP sessions
+   * often show the same first eight characters of their id, so only the store
+   * key tells them apart; a report without a session file shares a synthetic
+   * store key with every other one of its workspace, so each of those is a
+   * session of its own.
+   */
+  key: string;
   artifactId: string;
   to: string;
   from: string;
@@ -789,6 +798,10 @@ export async function collectIndex(
 
         readableReports.push({
           sessionId,
+          key:
+            sessionId === null
+              ? `report:${entry.artifactId}`
+              : resolved.sessionToken,
           artifactId: entry.artifactId,
           to,
           from,
@@ -801,23 +814,15 @@ export async function collectIndex(
       }
     }
 
-    const distinctSessions = new Set<string>();
-    let nullSessionCount = 0;
     let newestDay: string | null = null;
 
     for (const report of readableReports) {
-      if (report.sessionId !== null) {
-        distinctSessions.add(report.sessionId);
-      } else {
-        nullSessionCount++;
-      }
       if (report.day.length > 0) {
         if (newestDay === null || report.day > newestDay) {
           newestDay = report.day;
         }
       }
     }
-    const storeSessions = distinctSessions.size + nullSessionCount;
 
     type SessionCandidate = {
       bestReport: ScannedReport;
@@ -825,40 +830,33 @@ export async function collectIndex(
     };
 
     const sessionGroups = new Map<string, SessionCandidate>();
-    const nullSessionCandidates: SessionCandidate[] = [];
 
     for (const report of readableReports) {
-      if (report.sessionId === null) {
-        nullSessionCandidates.push({
+      const existing = sessionGroups.get(report.key);
+      if (!existing) {
+        sessionGroups.set(report.key, {
           bestReport: report,
           generations: 1,
         });
-      } else {
-        const existing = sessionGroups.get(report.sessionId);
-        if (!existing) {
-          sessionGroups.set(report.sessionId, {
-            bestReport: report,
-            generations: 1,
-          });
-        } else {
-          existing.generations++;
-          const currentBest = existing.bestReport;
-          let isNewer = false;
-          if (report.to > currentBest.to) {
-            isNewer = true;
-          } else if (report.to === currentBest.to) {
-            if (report.artifactId > currentBest.artifactId) {
-              isNewer = true;
-            }
-          }
-          if (isNewer) {
-            existing.bestReport = report;
-          }
+        continue;
+      }
+      existing.generations++;
+      const currentBest = existing.bestReport;
+      let isNewer = false;
+      if (report.to > currentBest.to) {
+        isNewer = true;
+      } else if (report.to === currentBest.to) {
+        if (report.artifactId > currentBest.artifactId) {
+          isNewer = true;
         }
+      }
+      if (isNewer) {
+        existing.bestReport = report;
       }
     }
 
-    const allCandidates = [...sessionGroups.values(), ...nullSessionCandidates];
+    const allCandidates = [...sessionGroups.values()];
+    const storeSessions = sessionGroups.size;
 
     const matchedRows: IndexRow[] = [];
     const matchedLedgers: ParsedLedger[] = [];

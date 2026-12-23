@@ -49,7 +49,7 @@ import { loadPreviousReports, type SessionRates } from "./trend";
 import { prepareV2 } from "./prepare";
 import { RetrospectiveError } from "./errors";
 import type { ReadSource } from "./read-source";
-import { resolveArtifact, StoreError } from "./store";
+import { resolveArtifact, sessionToken, StoreError } from "./store";
 import { renderSummary } from "./views/summary";
 import { renderReportHtml } from "./views/report-html";
 import type { SessionTracker } from "../services/SessionTracker";
@@ -727,9 +727,7 @@ export async function loadCommittedLedger(
       ? inventory.expected
       : null;
   const gappedSessions =
-    knownSessions === null
-      ? null
-      : Math.max(0, knownSessions - fullyRead);
+    knownSessions === null ? null : Math.max(0, knownSessions - fullyRead);
   const missingSources =
     knownSessions === null || inventory == null ? null : inventory.missing;
   const inaccessibleSources =
@@ -762,7 +760,7 @@ export async function loadCommittedLedger(
  * Re-reads consent and requires it to still be enabled with an identical record,
  * so a revoked or re-scoped consent stops reads and publication mid-run.
  */
-async function consentStillValid(
+export async function consentStillValid(
   consentPath: string | undefined,
   original: ConsentRecord,
 ): Promise<boolean> {
@@ -1795,7 +1793,7 @@ export async function runRetrospective(
       previous = await loadPreviousReports(
         originalConsent.storeRoot,
         ledger.folder,
-        ledger.session,
+        sessionToken(mainKey),
         5,
       );
     } catch {

@@ -55,6 +55,7 @@ The reader accepts only documented structural fields. New retrospective fields a
 | Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
 | Incoming messages of the main session | OMP user-role rows, only with version-7 consent | count typed prompts, and estimate go-ahead prompts and corrections | counts only; text, words, lengths and hashes are not stored |
 | Finish-check records | OMP `custom` rows with `customType: "ags-finish-check"` | count fixed results and retain the last result | fixed result counts only; rules are ignored |
+| First prompt of a finished session | OMP user-role row, only with `prepare --finished` | leave out sessions that another agent started | nothing |
 | Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
 | Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
 
@@ -393,7 +394,7 @@ Unsupported historical store layouts (including earlier two-file v2 generations)
   sync-provider version history and copies you made elsewhere are outside it. The tool cannot
   perform secure erasure: deletion removes files, it does not guarantee that bytes are
   unrecoverable from disk, SSD wear-levelling, snapshots or backups.
-- Store caps are 268,435,456 bytes and 256 published generations. Hitting a cap refuses a new
+- Store caps are 268,435,456 bytes and 2,048 published generations. Hitting a cap refuses a new
   generation; it never deletes an older one to make room.
 
 ## Sync folders, backups and acknowledgement

@@ -58,7 +58,7 @@ function assertObservationBound(bound?: ObservationBound): void {
 
 export const STORE_LIMITS = Object.freeze({
   bytes: 268_435_456,
-  generations: 256,
+  generations: 2_048,
 });
 export const CLAIM_STALE_MS = 15 * 60_000;
 export const STORE_LOCK_TIMEOUT_MS = 5_000;
@@ -503,6 +503,87 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
   await fsp.rm(lockPath, { force: true });
 }
 
+/** A lock record with no usable pid is abandoned only after this long. */
+const LOCK_ABANDONED_MS = 60_000;
+
+type LockAbandonment = "abandoned" | "held" | "gone";
+
+/**
+ * Whether the holder of a lock record has gone. A record names the process
+ * that wrote it; `EPERM` means that process still exists but belongs to
+ * somebody else. A record that died while being written cannot be read, so
+ * only its age decides, and only well after any writer would have finished.
+ */
+async function inspectLock(lockPath: string): Promise<LockAbandonment> {
+  const buffer = await readPrivateFileOptional(lockPath, MAX_RECORD_BYTES);
+  if (!buffer) return "gone";
+  let record: unknown;
+  try {
+    record = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    record = null;
+  }
+  const pid =
+    record !== null &&
+    typeof record === "object" &&
+    Reflect.get(record, "pid") !== undefined
+      ? Reflect.get(record, "pid")
+      : null;
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0);
+      return "held";
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH"
+        ? "abandoned"
+        : "held";
+    }
+  }
+  const stats = await lstatOrNull(lockPath);
+  if (!stats) return "gone";
+  return Date.now() - Number(stats.mtimeMs) > LOCK_ABANDONED_MS
+    ? "abandoned"
+    : "held";
+}
+
+/**
+ * Delete a lock whose process has gone. Two waiters may see it at once, and
+ * both deleting it could delete the new owner's lock, so only the holder of
+ * `<lock>.takeover` removes anything, and only after reading the lock again.
+ * Returns true when a lock may have been removed, so the caller competes again.
+ */
+async function takeOverAbandonedLock(
+  lockPath: string,
+  bound?: ObservationBound,
+): Promise<boolean> {
+  if ((await inspectLock(lockPath)) !== "abandoned") return false;
+  const takeoverPath = `${lockPath}.takeover`;
+  try {
+    await writePrivateFileExclusive(
+      takeoverPath,
+      JSON.stringify({ pid: process.pid, at: new Date().toISOString() }),
+      bound ? { bound } : {},
+    );
+  } catch (error) {
+    const taken =
+      (error as NodeJS.ErrnoException).code === "EEXIST" ||
+      (error instanceof StoreError && error.code === "FILE_EXISTS");
+    if (!taken) return false;
+    const stats = await lstatOrNull(takeoverPath);
+    if (stats && Date.now() - Number(stats.mtimeMs) > LOCK_ABANDONED_MS) {
+      await fsp.rm(takeoverPath, { force: true }).catch(() => undefined);
+    }
+    return false;
+  }
+  try {
+    if ((await inspectLock(lockPath)) !== "abandoned") return false;
+    await fsp.rm(lockPath, { force: true });
+    return true;
+  } finally {
+    await fsp.rm(takeoverPath, { force: true }).catch(() => undefined);
+  }
+}
+
 async function withFileLock<T>(
   locksDir: string,
   name: string,
@@ -547,6 +628,13 @@ async function withFileLock<T>(
         if (boundRemaining <= 0) throw new StoreError("DEADLINE_EXCEEDED");
         throw new StoreError("STORE_BUSY");
       }
+      // A run that was killed leaves its lock behind; without this every
+      // later write, also a hand-made report, fails until somebody deletes it.
+      // A takeover that fails on its own changes nothing and is retried.
+      const takenOver = await takeOverAbandonedLock(lockPath, bound).catch(
+        () => false,
+      );
+      if (takenOver) continue;
       try {
         await delay(
           Math.min(LOCK_RETRY_MS, remaining),
@@ -1261,15 +1349,21 @@ export async function acquirePreparation(
           }
         }
       } else if (existing.state === "active") {
-        if (Date.now() - Date.parse(existing.heartbeatAt) > CLAIM_STALE_MS)
-          throw new StoreError("STALE_CLAIM");
-        const claimLayout = existing.layout ?? "v1";
-        if (
-          existing.checkpointId !== checkpoint ||
-          claimLayout !== targetLayout
-        )
-          throw new StoreError("RUN_ACTIVE");
-        return { role: "join", runId: existing.runId };
+        if (Date.now() - Date.parse(existing.heartbeatAt) > CLAIM_STALE_MS) {
+          // The run that held this claim was killed. Replacing it is safe:
+          // publishRun already refuses a stale claim, and the dead owner's
+          // claim token no longer matches the new record. Its staging folder
+          // belongs to nobody now.
+          await removeRunStaging(session.stagingDir, existing.runId);
+        } else {
+          const claimLayout = existing.layout ?? "v1";
+          if (
+            existing.checkpointId !== checkpoint ||
+            claimLayout !== targetLayout
+          )
+            throw new StoreError("RUN_ACTIVE");
+          return { role: "join", runId: existing.runId };
+        }
       }
     }
 
@@ -2049,6 +2143,39 @@ export async function resolveArtifact(
     bytes: entry.bytes,
     publishedAt: entry.publishedAt,
   };
+}
+
+/**
+ * Latest publication time per session token. This is the read-only view the
+ * nightly `prepare --finished` sweep uses to skip sessions whose stored report
+ * is still current: it reads the index only, never a report or a session file.
+ * A store that does not exist yet has nothing prepared.
+ */
+export async function latestPublishedBySession(
+  root: string,
+): Promise<ReadonlyMap<string, string>> {
+  let layout: StoreLayout;
+  try {
+    layout = storeLayout(await verifyPrivateRoot(root));
+  } catch (error) {
+    if (error instanceof StoreError && error.code === "ROOT_MISSING")
+      return new Map();
+    throw error;
+  }
+  const index = await readIndex(layout);
+  if (!index) return new Map();
+  const entries = await currentIndexEntries(layout, index.entries);
+  const latest = new Map<string, string>();
+  for (const entry of entries) {
+    const previous = latest.get(entry.sessionToken);
+    if (
+      previous === undefined ||
+      Date.parse(entry.publishedAt) > Date.parse(previous)
+    ) {
+      latest.set(entry.sessionToken, entry.publishedAt);
+    }
+  }
+  return latest;
 }
 
 /** Bounded neutral index page; page size is fixed at 100. */

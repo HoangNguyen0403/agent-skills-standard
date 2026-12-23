@@ -16,7 +16,10 @@ export type SessionEvidenceState =
   "complete" | "partial" | "not-measured" | "unknown";
 
 export type SessionRates = {
+  /** The first 8 characters of the session id: for display only. */
   session: string | null;
+  /** The store key of the session, which alone tells two sessions apart. */
+  sessionToken?: string;
   to: string;
   turns: number | null;
   costCentsPer100Turns: number | null;
@@ -359,7 +362,7 @@ export function computeRates(
 export async function loadPreviousReports(
   root: string,
   folder: LedgerFolder | null,
-  currentSession: string | null,
+  currentSessionToken: string | null,
   limit: number,
 ): Promise<SessionRates[]> {
   if (
@@ -390,7 +393,9 @@ export async function loadPreviousReports(
       cursor = page.nextCursor;
     }
 
-    const candidates: SessionRates[] = [];
+    // A stored report always has its store key, so the key is not optional
+    // where candidates are collected.
+    const candidates: Array<SessionRates & { sessionToken: string }> = [];
     for (const entry of ledgerEntries) {
       try {
         if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
@@ -421,7 +426,7 @@ export async function loadPreviousReports(
         ) {
           continue;
         }
-        if (data.session === currentSession) {
+        if (resolved.sessionToken === currentSessionToken) {
           continue;
         }
         let reportHref: string | null = null;
@@ -443,7 +448,11 @@ export async function loadPreviousReports(
           }
         }
 
-        candidates.push({ ...computeRates(data), reportHref });
+        candidates.push({
+          ...computeRates(data),
+          sessionToken: resolved.sessionToken,
+          reportHref,
+        });
       } catch {
         continue;
       }
@@ -455,13 +464,16 @@ export async function loadPreviousReports(
       return 0;
     });
 
-    const seenSessions = new Set<string | null>();
+    // Two OMP sessions often show the same first eight characters of their id;
+    // only the store key tells them apart, and two reports of one session are
+    // one session.
+    const seenSessions = new Set<string>();
     const results: SessionRates[] = [];
     for (const rate of candidates) {
-      if (seenSessions.has(rate.session)) {
+      if (seenSessions.has(rate.sessionToken)) {
         continue;
       }
-      seenSessions.add(rate.session);
+      seenSessions.add(rate.sessionToken);
       results.push(rate);
       if (results.length >= limit) {
         break;

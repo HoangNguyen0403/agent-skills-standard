@@ -27,12 +27,14 @@ import {
   type WindowsHelperSpawn,
 } from "../src/retrospective/platform-private";
 import {
+  CLAIM_STALE_MS,
   STORE_LIMITS,
   StoreError,
   acquirePreparation,
   cancelRun,
   claimRun,
   deleteSession,
+  latestPublishedBySession,
   listPublished,
   prepareStore,
   publishRun,
@@ -417,6 +419,8 @@ describe("private store claims and publication", () => {
     expect(await publishedIds(root)).toEqual([]);
   });
 
+  // Seeding to the configured generation cap is inherently bounded by that
+  // cap, so this test gets its own budget instead of the 5 s default.
   it("refuses a full store without deleting published output", async () => {
     const root = await privateFixtureRoot();
     const layout = await prepareStore(root);
@@ -424,7 +428,7 @@ describe("private store claims and publication", () => {
     await publishRun(firstClaim, safeArtifacts("keep"));
     const before = await listPublished(root);
     const seedToken = "a".repeat(32);
-    for (let index = 1; index < STORE_LIMITS.generations; index += 1) {
+    const seed = async (index: number): Promise<void> => {
       const generation = path.join(
         layout.sessionsDir,
         seedToken,
@@ -435,7 +439,16 @@ describe("private store claims and publication", () => {
       await fs.writeFile(path.join(generation, "report.md"), "seed", {
         mode: 0o600,
       });
+    };
+    const batch: Promise<void>[] = [];
+    for (let index = 1; index < STORE_LIMITS.generations; index += 1) {
+      batch.push(seed(index));
+      if (batch.length >= 64) {
+        await Promise.all(batch);
+        batch.length = 0;
+      }
     }
+    await Promise.all(batch);
     const next = await claimRun(root, MAIN, "cp-2");
     await expect(
       publishRun(next, safeArtifacts("overflow")),
@@ -444,7 +457,7 @@ describe("private store claims and publication", () => {
     expect(after.entries).toEqual(before.entries);
     const kept = await resolveArtifact(root, before.entries[0].artifactId);
     expect(kept.bytes).toBeGreaterThan(0);
-  });
+  }, 30_000);
 
   it("refuses a byte-full store without deleting published output", async () => {
     const root = await privateFixtureRoot();
@@ -457,6 +470,31 @@ describe("private store claims and publication", () => {
       publishRun(claim, safeArtifacts("too-big")),
     ).rejects.toMatchObject({ code: "STORE_BYTE_LIMIT" });
     expect(await publishedIds(root)).toEqual([]);
+  });
+
+  it("reports the latest publication time per session without reading a report", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    expect(await latestPublishedBySession(path.join(root, "absent"))).toEqual(
+      new Map(),
+    );
+    expect(await latestPublishedBySession(root)).toEqual(new Map());
+
+    const first = await claimRun(root, MAIN, "cp-1");
+    await publishRun(first, safeArtifacts("one"), {
+      publishedAt: "2026-12-20T10:00:00.000Z",
+    });
+    expect((await latestPublishedBySession(root)).get(sessionToken(MAIN))).toBe(
+      "2026-12-20T10:00:00.000Z",
+    );
+
+    const second = await claimRun(root, MAIN, "cp-2");
+    await publishRun(second, safeArtifacts("two"), {
+      publishedAt: "2026-12-21T10:00:00.000Z",
+    });
+    const latest = await latestPublishedBySession(root);
+    expect(latest.get(sessionToken(MAIN))).toBe("2026-12-21T10:00:00.000Z");
+    expect(latest.has(sessionToken(OTHER_MAIN))).toBe(false);
   });
 
   it("deletes only managed session data", async () => {
@@ -1334,6 +1372,134 @@ describe("private store claims and publication", () => {
       code: "STORE_BYTE_LIMIT",
     });
     expect(await publishedIds(root)).toEqual([]);
+  });
+
+  it("takes over a lock whose process has ended, without waiting", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const finished = spawnSync(process.execPath, ["-e", ""], {
+      encoding: "utf8",
+    });
+    expect(finished.status).toBe(0);
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    await fs.writeFile(
+      lock,
+      JSON.stringify({
+        schemaVersion: 1,
+        token: "dead-owner",
+        pid: finished.pid,
+        at: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+
+    const started = performance.now();
+    await withSessionLock(root, MAIN, async () => undefined);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+  });
+
+  it("takes over an unreadable lock only when it is old", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    await fs.writeFile(lock, "half a record", { mode: 0o600 });
+
+    // Fresh: the writer may still be in the middle of writing it.
+    const controller = new AbortController();
+    await expect(
+      withSessionLock(root, MAIN, async () => undefined, {
+        signal: controller.signal,
+        deadline: performance.now() + 300,
+      }),
+    ).rejects.toMatchObject({ code: "DEADLINE_EXCEEDED" });
+    expect(await fs.readFile(lock, "utf8")).toBe("half a record");
+
+    // Old: that writer died while writing.
+    const old = new Date(Date.now() - 2 * 60_000);
+    await fs.utimes(lock, old, old);
+    await withSessionLock(root, MAIN, async () => undefined);
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+  });
+
+  it("keeps ten waiting callers to one writer at a time after an abandoned lock", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const finished = spawnSync(process.execPath, ["-e", ""], {
+      encoding: "utf8",
+    });
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    await fs.writeFile(
+      lock,
+      JSON.stringify({
+        schemaVersion: 1,
+        token: "dead-owner",
+        pid: finished.pid,
+        at: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+
+    let inside = 0;
+    let mostInside = 0;
+    let turns = 0;
+    await Promise.all(
+      Array.from(
+        { length: 10 },
+        async () =>
+          await withSessionLock(root, MAIN, async () => {
+            inside += 1;
+            mostInside = Math.max(mostInside, inside);
+            await delay(5);
+            turns += 1;
+            inside -= 1;
+          }),
+      ),
+    );
+    expect(turns).toBe(10);
+    expect(mostInside).toBe(1);
+  });
+
+  it("replaces a stale preparation claim and retires its old owner", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const first = await acquirePreparation(root, MAIN, "cp-takeover");
+    expect(first.role).toBe("owner");
+    if (first.role !== "owner") throw new Error("Expected preparation owner.");
+    const claimPath = path.join(root, "claims", `${sessionToken(MAIN)}.json`);
+    const record = JSON.parse(await fs.readFile(claimPath, "utf8")) as {
+      heartbeatAt: string;
+      runId: string;
+    };
+    record.heartbeatAt = new Date(
+      Date.now() - CLAIM_STALE_MS - 60_000,
+    ).toISOString();
+    await fs.writeFile(claimPath, JSON.stringify(record), { mode: 0o600 });
+    const staging = path.join(
+      root,
+      "sessions",
+      sessionToken(MAIN),
+      "staging",
+      record.runId,
+    );
+    await fs.mkdir(staging, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(staging, "summary.md"), "partial", {
+      mode: 0o600,
+    });
+
+    const second = await acquirePreparation(root, MAIN, "cp-takeover");
+    expect(second.role).toBe("owner");
+    if (second.role !== "owner") throw new Error("Expected preparation owner.");
+    expect(second.claim.runId).not.toBe(first.claim.runId);
+    const published = await publishRun(
+      second.claim,
+      safeArtifacts("after-takeover"),
+    );
+    expect(published.artifactIds.length).toBeGreaterThan(0);
+    await expect(
+      publishRun(first.claim, safeArtifacts("old-owner")),
+    ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
+    await expect(fs.access(staging)).rejects.toThrow();
   });
 
   it("does not reclaim an old lock record without an explicit safe owner", async () => {

@@ -13,6 +13,9 @@ export interface RetrospectiveOptions {
   since?: string;
   until?: string;
   folder?: string;
+  finished?: boolean;
+  session?: string;
+  manifest?: string;
   [key: string]: unknown;
 }
 
@@ -91,7 +94,9 @@ const VALID_ACTIONS: Record<string, true> = {
   disable: true,
   status: true,
   index: true,
+  prepare: true,
 };
+const ACTION_LIST = 'enable | disable | status | index | prepare';
 const ACTION_PATTERN = /^[A-Za-z0-9-]{1,30}$/;
 const WINDOWS_ARG_PATTERN = /^[A-Za-z0-9._:/\\@~=+ -]{1,260}$/;
 
@@ -103,9 +108,12 @@ const ALLOWED_OPTIONS: Record<string, Record<string, true>> = {
     noAgentRecords: true,
   },
   index: { since: true, until: true, folder: true },
+  prepare: { finished: true, since: true, session: true, manifest: true },
   disable: {},
   status: {},
 };
+const ALLOWED_HINT =
+  'Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "prepare": --finished, --since, --session, --manifest; "disable" and "status" take no options.';
 
 export class RetrospectiveCommand {
   private spawnFn: SpawnFn;
@@ -138,11 +146,9 @@ export class RetrospectiveCommand {
   ): Promise<void> {
     if (typeof action !== 'string' || !VALID_ACTIONS[action]) {
       if (typeof action === 'string' && ACTION_PATTERN.test(action)) {
-        this.log(
-          `Unknown action "${action}". Use: enable | disable | status | index`,
-        );
+        this.log(`Unknown action "${action}". Use: ${ACTION_LIST}`);
       } else {
-        this.log("Unknown action. Use: enable | disable | status | index");
+        this.log(`Unknown action. Use: ${ACTION_LIST}`);
       }
       this.exit(2);
       return;
@@ -150,7 +156,7 @@ export class RetrospectiveCommand {
 
     if (extraArgs && extraArgs.length > 0) {
       this.log(
-        `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; "disable" and "status" take no options.`,
+        `Unexpected option or argument for action "${action}". ${ALLOWED_HINT}`,
       );
       this.exit(2);
       return;
@@ -166,7 +172,7 @@ export class RetrospectiveCommand {
       }
       if (!allowed[key]) {
         this.log(
-          `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; "disable" and "status" take no options.`,
+          `Unexpected option or argument for action "${action}". ${ALLOWED_HINT}`,
         );
         this.exit(2);
         return;
@@ -212,13 +218,13 @@ export class RetrospectiveCommand {
           ? options.agentRecordRoot
           : [options.agentRecordRoot];
         for (const root of roots) {
-          if (typeof root === "string" && root.length > 0) {
-            forwarded.push("--agent-record-root", root);
+          if (typeof root === 'string' && root.length > 0) {
+            forwarded.push('--agent-record-root', root);
           }
         }
       }
       if (options.noAgentRecords === true) {
-        forwarded.push("--no-agent-records");
+        forwarded.push('--no-agent-records');
       }
     } else if (action === 'index') {
       if (typeof options.since === 'string' && options.since.length > 0) {
@@ -229,6 +235,19 @@ export class RetrospectiveCommand {
       }
       if (typeof options.folder === 'string' && options.folder.length > 0) {
         forwarded.push('--folder', options.folder);
+      }
+    } else if (action === 'prepare') {
+      if (options.finished === true) {
+        forwarded.push('--finished');
+      }
+      if (typeof options.since === 'string' && options.since.length > 0) {
+        forwarded.push('--since', options.since);
+      }
+      if (typeof options.session === 'string' && options.session.length > 0) {
+        forwarded.push('--session', options.session);
+      }
+      if (typeof options.manifest === 'string' && options.manifest.length > 0) {
+        forwarded.push('--manifest', options.manifest);
       }
     }
 
