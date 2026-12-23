@@ -1823,6 +1823,9 @@ describe("private store claims and publication", () => {
       await goOn.promise;
     });
     await started.promise;
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([
+      "root-mutation.lock",
+    ]);
     let published = false;
     const publication = withSessionLock(root, MAIN, async () => {
       published = true;
