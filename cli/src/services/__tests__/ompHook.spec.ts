@@ -47,270 +47,71 @@ async function loadHook(): Promise<HookModule> {
   return createRequire(file)(file) as HookModule;
 }
 
+/** One tool call and one tool result, as OMP writes them into a session. */
+const toolCall = (id: string, name: string, args: object = {}) => ({
+  type: 'message',
+  message: {
+    role: 'assistant',
+    content: [{ type: 'toolCall', id, name, arguments: args }],
+  },
+});
+const toolResult = (toolCallId: string, more: object = {}) => ({
+  type: 'message',
+  message: { role: 'toolResult', toolCallId, isError: false, ...more },
+});
+
 describe('OMP hook check matching', () => {
+  // prettier-ignore
   it.each([
-    [
-      'extra args',
-      'pnpm --filter ./cli exec vitest run',
-      'pnpm --filter ./cli exec vitest run HookService',
-      {},
-      true,
-    ],
-    [
-      'script one level deep',
-      'pnpm validate',
-      'pnpm validate',
-      { scripts: { validate: 'node scripts/validate.js' } },
-      true,
-    ],
-    [
-      'leading environment',
-      'pnpm validate',
-      'CI=1 pnpm validate',
-      { scripts: { validate: 'node scripts/validate.js' } },
-      true,
-    ],
-    [
-      'cd and rtk',
-      'pnpm validate',
-      'cd cli && rtk pnpm validate',
-      { scripts: { validate: 'node scripts/validate.js' } },
-      true,
-    ],
-    [
-      'time and timeout',
-      'pnpm validate',
-      'time timeout 10 pnpm validate',
-      { scripts: { validate: 'node scripts/validate.js' } },
-      true,
-    ],
-    [
-      'time portability option preserves check detection',
-      'pnpm validate',
-      'time -p pnpm validate',
-      {},
-      true,
-    ],
-    [
-      'time portability option does not hide exec',
-      'pnpm validate',
-      'time -p exec pnpm validate && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'command prefix preserves check detection',
-      'pnpm validate',
-      'command -v pnpm && pnpm validate',
-      {},
-      true,
-    ],
-    [
-      'source and set preserve check detection',
-      'pnpm validate',
-      'source .venv/bin/activate && set -e && pnpm validate',
-      {},
-      true,
-    ],
-    [
-      'cd and test preserve check detection',
-      'pnpm validate',
-      'cd x && test -f a && pnpm validate',
-      {},
-      true,
-    ],
-    [
-      'exit hides a later check',
-      'pnpm validate',
-      'exit 0 && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'exec hides a later check',
-      'pnpm validate',
-      'exec true && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'assignment and exec hide a later check',
-      'pnpm validate',
-      'X=1 exec true && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'time and exit hide a later check',
-      'pnpm validate',
-      'time exit 0 && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'eval hides a later check',
-      'pnpm validate',
-      'eval "exit 0" && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'command and exit hide a later check',
-      'pnpm validate',
-      'command exit 0 && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'builtin and exit hide a later check',
-      'pnpm validate',
-      'builtin exit && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'trap hides a later check',
-      'pnpm validate',
-      'trap "exit 0" EXIT && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'hash hides a later check',
-      'pnpm validate',
-      'hash -p /usr/bin/true pnpm && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'negated exit hides a later check',
-      'pnpm validate',
-      '! exit 0 && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'doubly negated exit hides a later check',
-      'pnpm validate',
-      '! ! exit 0 && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'quoted exit hides a later check',
-      'pnpm validate',
-      '"exit" 0 && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'negated unrelated command preserves check detection',
-      'pnpm validate',
-      '! grep x a.ts && pnpm validate',
-      {},
-      true,
-    ],
-    [
-      'quoted arguments',
-      'node --import tsx --test',
-      'node --import tsx --test "scripts/test file.ts"',
-      {},
-      true,
-    ],
+    ['extra args', 'pnpm --filter ./cli exec vitest run', 'pnpm --filter ./cli exec vitest run HookService', {}, true],
+    ['script one level deep', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
+    ['leading environment', 'pnpm validate', 'CI=1 pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
+    ['cd and rtk', 'pnpm validate', 'cd cli && rtk pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
+    ['time and timeout', 'pnpm validate', 'time timeout 10 pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
+    ['time portability option preserves check detection', 'pnpm validate', 'time -p pnpm validate', {}, true],
+    ['time portability option does not hide exec', 'pnpm validate', 'time -p exec pnpm validate && pnpm validate', {}, false],
+    ['command prefix preserves check detection', 'pnpm validate', 'command -v pnpm && pnpm validate', {}, true],
+    ['source and set preserve check detection', 'pnpm validate', 'source .venv/bin/activate && set -e && pnpm validate', {}, true],
+    ['cd and test preserve check detection', 'pnpm validate', 'cd x && test -f a && pnpm validate', {}, true],
+    ['exit hides a later check', 'pnpm validate', 'exit 0 && pnpm validate', {}, false],
+    ['exec hides a later check', 'pnpm validate', 'exec true && pnpm validate', {}, false],
+    ['assignment and exec hide a later check', 'pnpm validate', 'X=1 exec true && pnpm validate', {}, false],
+    ['time and exit hide a later check', 'pnpm validate', 'time exit 0 && pnpm validate', {}, false],
+    ['eval hides a later check', 'pnpm validate', 'eval "exit 0" && pnpm validate', {}, false],
+    ['command and exit hide a later check', 'pnpm validate', 'command exit 0 && pnpm validate', {}, false],
+    ['builtin and exit hide a later check', 'pnpm validate', 'builtin exit && pnpm validate', {}, false],
+    ['trap hides a later check', 'pnpm validate', 'trap "exit 0" EXIT && pnpm validate', {}, false],
+    ['hash hides a later check', 'pnpm validate', 'hash -p /usr/bin/true pnpm && pnpm validate', {}, false],
+    ['negated exit hides a later check', 'pnpm validate', '! exit 0 && pnpm validate', {}, false],
+    ['doubly negated exit hides a later check', 'pnpm validate', '! ! exit 0 && pnpm validate', {}, false],
+    ['quoted exit hides a later check', 'pnpm validate', '"exit" 0 && pnpm validate', {}, false],
+    ['negated unrelated command preserves check detection', 'pnpm validate', '! grep x a.ts && pnpm validate', {}, true],
+    ['quoted arguments', 'node --import tsx --test', 'node --import tsx --test "scripts/test file.ts"', {}, true],
     ['pipe is unclear', 'pnpm validate', 'pnpm validate | tail', {}, false],
     ['OR is unclear', 'pnpm validate', 'pnpm validate || true', {}, false],
-    [
-      'semicolon is unclear',
-      'pnpm validate',
-      'pnpm validate; echo done',
-      {},
-      false,
-    ],
+    ['semicolon is unclear', 'pnpm validate', 'pnpm validate; echo done', {}, false],
     ['background is unclear', 'pnpm validate', 'pnpm validate &', {}, false],
     ['failed command', 'pnpm validate', 'pnpm validate', {}, false, true],
-    [
-      'same-prefix longer command',
-      'pnpm validate',
-      'pnpm validate:all',
-      {},
-      false,
-    ],
-    [
-      'newline then another command',
-      'pnpm validate',
-      'pnpm validate\necho done',
-      {},
-      false,
-    ],
+    ['same-prefix longer command', 'pnpm validate', 'pnpm validate:all', {}, false],
+    ['newline then another command', 'pnpm validate', 'pnpm validate\necho done', {}, false],
     ['negated check', 'pnpm validate', '! pnpm validate', {}, false],
-    [
-      'conditional check',
-      'pnpm validate',
-      'if pnpm validate; then echo yes; fi',
-      {},
-      false,
-    ],
+    ['conditional check', 'pnpm validate', 'if pnpm validate; then echo yes; fi', {}, false],
     ['quoted check', 'pnpm validate', 'echo "pnpm validate"', {}, false],
     ['commented check', 'pnpm validate', '# pnpm validate', {}, false],
-    [
-      'check hidden after inline comment',
-      'pnpm validate',
-      'true # x && pnpm validate',
-      {},
-      false,
-    ],
-    [
-      'script hides result',
-      'pnpm validate',
-      'pnpm validate',
-      { scripts: { validate: 'vitest run || true' } },
-      false,
-    ],
-    [
-      'script pipes result',
-      'pnpm validate',
-      'pnpm validate',
-      { scripts: { validate: 'vitest run | cat' } },
-      false,
-    ],
-    [
-      'node reporter is not node test',
-      'node --test',
-      'node --test-reporter=tap',
-      {},
-      false,
-    ],
+    ['check hidden after inline comment', 'pnpm validate', 'true # x && pnpm validate', {}, false],
+    ['script hides result', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run || true' } }, false],
+    ['script pipes result', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run | cat' } }, false],
+    ['node reporter is not node test', 'node --test', 'node --test-reporter=tap', {}, false],
   ])('%s', async (_name, check, command, pkg, expected, isError = false) => {
     const hook = await loadHook();
     expect(hook.checkPassed(check, { command, isError }, pkg)).toBe(expected);
   });
 
+  // prettier-ignore
   it.each([
     [{ path: '/project/a.ts' }, '/project', 'edit', ['a.ts']],
-    [
-      {
-        perFileResults: [
-          { path: '/project/a.ts', op: 'edit' },
-          { path: '/project/b.ts', op: 'write' },
-        ],
-      },
-      '/project',
-      'edit',
-      ['a.ts', 'b.ts'],
-    ],
-    [
-      {
-        rejected: ['blocked'],
-        perFileResults: [
-          { path: '/project/a.ts', op: 'delete' },
-          { path: '/project/b.ts', op: 'move' },
-        ],
-      },
-      '/project',
-      'edit',
-      ['a.ts', 'b.ts'],
-      true,
-    ],
+    [{ perFileResults: [{ path: '/project/a.ts', op: 'edit' }, { path: '/project/b.ts', op: 'write' }] }, '/project', 'edit', ['a.ts', 'b.ts']],
+    [{ rejected: ['blocked'], perFileResults: [{ path: '/project/a.ts', op: 'delete' }, { path: '/project/b.ts', op: 'move' }] }, '/project', 'edit', ['a.ts', 'b.ts'], true],
   ])(
     'collects paths changed by edit results',
     async (details, root, tool, expected, isError = false) => {
@@ -337,54 +138,14 @@ describe('OMP hook check matching', () => {
   it('does not treat an async check result as newer than an intervening edit', async () => {
     const hook = await loadHook();
     const branch = [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'toolCall',
-              id: 'bash-1',
-              name: 'bash',
-              arguments: { command: 'node --test' },
-            },
-          ],
+      toolCall('bash-1', 'bash', { command: 'node --test' }),
+      toolResult('bash-1', {
+        details: {
+          async: { state: 'running', jobId: 'job-1', type: 'bash' },
         },
-      },
-      {
-        type: 'message',
-        message: {
-          role: 'toolResult',
-          toolCallId: 'bash-1',
-          isError: false,
-          details: {
-            async: { state: 'running', jobId: 'job-1', type: 'bash' },
-          },
-        },
-      },
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'toolCall',
-              id: 'edit-1',
-              name: 'edit',
-              arguments: { input: '' },
-            },
-          ],
-        },
-      },
-      {
-        type: 'message',
-        message: {
-          role: 'toolResult',
-          toolCallId: 'edit-1',
-          isError: false,
-          details: { path: '/project/skills/a/SKILL.md' },
-        },
-      },
+      }),
+      toolCall('edit-1', 'edit', { input: '' }),
+      toolResult('edit-1', { details: { path: '/project/skills/a/SKILL.md' } }),
       {
         type: 'custom_message',
         customType: 'async-result',
@@ -407,24 +168,11 @@ describe('OMP hook check matching', () => {
   it('counts only successful loader tool calls as rule loading', async () => {
     const hook = await loadHook();
     const branch = (isError: boolean) => [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'toolCall',
-              id: 'load-1',
-              name: 'get_skill',
-              arguments: { category: 'common', name: 'common-tdd' },
-            },
-          ],
-        },
-      },
-      {
-        type: 'message',
-        message: { role: 'toolResult', toolCallId: 'load-1', isError },
-      },
+      toolCall('load-1', 'get_skill', {
+        category: 'common',
+        name: 'common-tdd',
+      }),
+      toolResult('load-1', { isError }),
     ];
     expect(hook.isRuleLoaded(branch(false))).toBe(true);
     expect(hook.isRuleLoaded(branch(true))).toBe(false);
@@ -437,24 +185,8 @@ describe('OMP hook check matching', () => {
       ]),
     ).toBe(false);
     const shellBranch = (command: string, isError = false) => [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'toolCall',
-              id: 'shell-1',
-              name: 'bash',
-              arguments: { command },
-            },
-          ],
-        },
-      },
-      {
-        type: 'message',
-        message: { role: 'toolResult', toolCallId: 'shell-1', isError },
-      },
+      toolCall('shell-1', 'bash', { command }),
+      toolResult('shell-1', { isError }),
     ];
     expect(
       hook.isRuleLoaded(
@@ -500,40 +232,15 @@ describe('OMP hook check matching', () => {
   it('recognizes successful MCP loader calls across servers, shell forms, and eval code', async () => {
     const hook = await loadHook();
     const toolBranch = (name: string, isError = false) => [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [{ type: 'toolCall', id: 'loader', name, arguments: {} }],
-        },
-      },
-      {
-        type: 'message',
-        message: { role: 'toolResult', toolCallId: 'loader', isError },
-      },
+      toolCall('loader', name),
+      toolResult('loader', { isError }),
     ];
     expect(
       hook.isRuleLoaded(toolBranch('mcp__ags_load_skills_for_files')),
     ).toBe(true);
     const shellBranch = (command: string) => [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'toolCall',
-              id: 'shell',
-              name: 'bash',
-              arguments: { command },
-            },
-          ],
-        },
-      },
-      {
-        type: 'message',
-        message: { role: 'toolResult', toolCallId: 'shell', isError: false },
-      },
+      toolCall('shell', 'bash', { command }),
+      toolResult('shell'),
     ];
     expect(
       hook.isRuleLoaded(
@@ -553,19 +260,8 @@ describe('OMP hook check matching', () => {
       hook.isRuleLoaded(shellBranch('mcp__ags_load_skills_for_files --help')),
     ).toBe(false);
     const evalBranch = (code: string) => [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            { type: 'toolCall', id: 'eval', name: 'eval', arguments: { code } },
-          ],
-        },
-      },
-      {
-        type: 'message',
-        message: { role: 'toolResult', toolCallId: 'eval', isError: false },
-      },
+      toolCall('eval', 'eval', { code }),
+      toolResult('eval'),
     ];
     expect(
       hook.isRuleLoaded(
@@ -652,24 +348,10 @@ describe('OMP hook check matching', () => {
       }),
     );
     const branch: unknown[] = [
-      {
-        type: 'message',
-        message: {
-          role: 'assistant',
-          content: [
-            { type: 'toolCall', id: 'edit-1', name: 'edit', arguments: {} },
-          ],
-        },
-      },
-      {
-        type: 'message',
-        message: {
-          role: 'toolResult',
-          toolCallId: 'edit-1',
-          isError: false,
-          details: { path: path.join(root, 'skills/a/SKILL.md') },
-        },
-      },
+      toolCall('edit-1', 'edit'),
+      toolResult('edit-1', {
+        details: { path: path.join(root, 'skills/a/SKILL.md') },
+      }),
     ];
     const handlers = new Map<string, (event: never, ctx: never) => unknown>();
     const messages: unknown[] = [];
