@@ -40,6 +40,8 @@ A real OMP 19.8.9 process ran against a scripted stand-in model, so no tokens we
 
 ## SRS-002: finish check in OMP (AC-003 to AC-006)
 
+**Early hint.** The first change that a rule covers is answered with the rule's command and reason, once per rule and session, together with the edit's result. It costs no extra turn. The reason for it is a replay of 311 real sessions: agents finished 310 times after changing covered files, and in 108 of these they had run the check, but in another form or behind a pipe. Without the hint, each of them would be sent back only to learn the exact command.
+
 When the agent is about to stop, the hook reads the session's own record and decides. It keeps no state of its own, so it also works after a restart.
 
 1. **Edits:** project files changed through OMP's edit and write tools.
@@ -106,7 +108,7 @@ This was checked on this repository's sessions since 5 December: of 396 messages
 
 Both word lists live in one file, are English only, and the report calls these numbers estimates. The counting function returns numbers only, never text.
 
-**Consent.** Version 7 adds two sentences: "Prompts that you typed are read on this machine to count go-ahead prompts and corrections. Only the counts are stored." Today any version change switches the whole feature off, so `consent.ts` must accept versions 6 and 7: with 6, everything works as before and the new counts show "not measured".
+**Consent.** Version 7 adds two sentences: "Messages that arrive in the main session are read on this machine to find the prompts you typed, and to count go-ahead prompts, corrections and finish-check results. From this, only the counts and the last finish-check result are stored, no message text." The first draft only mentioned typed prompts. The review pointed out that telling them apart means looking at the other incoming messages too. Today any version change switches the whole feature off, so `consent.ts` must accept versions 6 and 7: with 6, everything works as before and the new counts show "not measured".
 
 **Storage.** One optional block in the version 2 ledger. Reports written before this change still open.
 
