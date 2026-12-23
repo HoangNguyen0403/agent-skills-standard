@@ -17,7 +17,8 @@ UAT, release, or deployment authority.
 
 ```json
 {"schema": "release-regression-pin/v1",
- "candidate": {"app": "shop", "revision": "abc123", "build": "build-7", "catalog": "<digest>"},
+ "candidate": {"app": "shop", "revision": "abc123", "build": "build-7", "catalog": "<digest>",
+               "local_delta": "clean"},
  "inventory": "<approved-inventory-digest>"}
 ```
 
@@ -26,6 +27,14 @@ UAT, release, or deployment authority.
  "evidence": [{"attempt": "attempt-2", "kind": "jest", "target": "web-chrome",
               "stream": "jest", "sha256": "<evidence-file-digest>"}]}
 ```
+
+`candidate.local_delta` is optional for legacy candidate objects. When present,
+it must be exactly the literal `clean` or a 64-character lowercase hexadecimal
+SHA-256 identifying the local overlay; explicit `null`, uppercase hex, and
+other values are invalid. Omission means the local overlay is unknown, never
+clean. Candidate identity is exact: pin, evidence, and closure comparisons
+must bind the same supplied value. Legacy serialization omits `local_delta`
+entirely rather than emitting `null`.
 
 Supplied evidence must equal the manifest exactly: every pinned entry is
 present, no extra entry is supplied, and each file digest matches. Missing,
@@ -57,7 +66,8 @@ unique per target. Manual requirements are explicit case/target pairs; optional
 
 ```json
 {"schema": "release-regression-evidence/v2", "kind": "jest",
- "candidate": {"app": "shop", "revision": "abc123", "build": "build-7", "catalog": "<digest>"},
+ "candidate": {"app": "shop", "revision": "abc123", "build": "build-7", "catalog": "<digest>",
+               "local_delta": "clean"},
  "target": "web-chrome", "attempt": "attempt-2", "stream": "jest",
  "complete": true, "root": "/ci/checkout", "payload": {}}
 ```
@@ -71,7 +81,8 @@ Manual evidence adds `authority` and a timezone-aware ISO-8601 `observed_at`:
 
 ```json
 {"schema": "release-regression-evidence/v2", "kind": "manual",
- "candidate": {"app": "shop", "revision": "abc123", "build": "build-7", "catalog": "<digest>"},
+ "candidate": {"app": "shop", "revision": "abc123", "build": "build-7", "catalog": "<digest>",
+               "local_delta": "clean"},
  "target": "web-chrome", "attempt": "manual-1",
  "verifier": "Named Verifier", "authority": "release-approval-42",
  "observed_at": "2026-11-30T10:00:00Z",
@@ -178,11 +189,14 @@ collection is limited to sanitized candidate-bound artifacts; no raw logs,
 external resources, user-data navigation, or unprovided media.
 
 `--report` is the decision-first human view of the same closure: recommendation
-and reason first, per-feature counts, blockers grouped as failed, missing,
-blocked, or manual outstanding, expected vs actual where evidence supplies it,
-direct evidence references bound to the candidate, retained attempt history,
-and technical provenance inside expandable details. It never adds a status,
-proof, role, or approval. The closure JSON and matching provenance remain the verdict; both formats are
+and reason first, per-feature counts, then open obligations grouped in this
+order: failed, missing, blocked, and manual outstanding. Show expected vs
+actual only where the catalog expectation and supplied evidence provide them.
+Link directly to the source attempt or failure, bind evidence to the exact
+candidate, retain attempt history, and keep technical provenance in expandable
+details. Group by declared feature/case; do not infer or add end-to-end proof.
+The print view must preserve the decision brief and every open action. It never
+adds a status, proof, role, or approval. The closure JSON and matching provenance remain the verdict; both formats are
 presentation only.
 
 - Derive the recommendation from the computed verdict and counts. Never
