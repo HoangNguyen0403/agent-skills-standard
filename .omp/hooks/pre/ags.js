@@ -149,39 +149,29 @@ function commandParts(command) {
   const parts = chunks.map(normalizeWords);
   return parts.some(part => !part) ? null : parts;
 }
-// The words themselves, and for "pnpm <script>" also the one simple command behind it.
-function commandForms(words, packageJson) {
-  const own = words[0] === 'pnpm' && words[1] === 'run' ? ['pnpm', ...words.slice(2)] : words;
-  const script = own[0] === 'pnpm' ? packageJson?.scripts?.[own[1]] : null;
-  const body = typeof script === 'string' ? normalizeWords(script) : null;
-  return body ? [own, body.concat(own.slice(2))] : [own];
-}
 function isProjectFolder(folder, root) {
   if (folder === root) return true;
   try { return fs.realpathSync(folder) === root; } catch { return false; }
 }
-function commandMatches(declared, actual, packageJson, root) {
-  if (typeof declared !== 'string' || typeof actual !== 'string') return false;
+// The declared command, word for word, in the project folder. Extra arguments are fine.
+function commandMatches(declared, actual, root) {
+  if (typeof actual !== 'string') return false;
   if (declared.trim() === actual.trim()) return true;
-  const declaredWords = normalizeWords(declared), parts = commandParts(actual);
-  if (!declaredWords || !parts) return false;
-  const expected = commandForms(declaredWords, packageJson);
+  const expected = normalizeWords(declared), parts = commandParts(actual);
+  if (!expected || !parts) return false;
   let folder = root; // null: unknown
   for (const words of parts) {
     if (words[0] === 'cd') {
       const target = words.length === 2 && !/^[-~]/.test(words[1]) ? words[1] : '';
       folder = target && (folder || path.isAbsolute(target)) ? path.resolve(folder || root, target) : null;
-    } else if (isProjectFolder(folder, root)) {
-      const forms = commandForms(words, packageJson);
-      if (forms.some(form => expected.some(want => want.every((word, i) => form[i] === word)))) return true;
-    }
+    } else if (isProjectFolder(folder, root) && expected.every((word, i) => words[i] === word)) return true;
   }
   return false;
 }
-function checkPassed(command, result, packageJson, root) {
+function checkPassed(command, result, root) {
   if (!result || result.isError || result.async) return false;
   if (result.status !== undefined && result.status !== 'completed') return false;
-  return commandMatches(command, result.command, packageJson, root);
+  return commandMatches(command, result.command, root);
 }
 function toolCalls(branch) {
   const calls = new Map();
@@ -270,10 +260,10 @@ function matchingRules(doc, edits) {
 function lastEditAt(rules, edits) {
   return edits.findLast(edit => rules.some(rule => covers(rule, edit.path)))?.at ?? -1;
 }
-function checkPassedAfter(rule, command, edits, runs, packageJson, root) {
+function checkPassedAfter(rule, command, edits, runs, root) {
   const editAt = lastEditAt([rule], edits);
-  const latest = runs.filter(run => run.at > editAt && run.command && commandMatches(command, run.command, packageJson, root)).reduce((found, run) => !found || run.at >= found.at ? run : found, null);
-  return !!latest && checkPassed(command, { ...latest.result, command: latest.command }, packageJson, root);
+  const latest = runs.filter(run => run.at > editAt && commandMatches(command, run.command, root)).reduce((found, run) => !found || run.at >= found.at ? run : found, null);
+  return !!latest && checkPassed(command, { ...latest.result, command: latest.command }, root);
 }
 // How things stand after this finish. Nothing new since the last record: no new record.
 function appendRecord(pi, branch, editAt, result, rules) {
@@ -282,8 +272,11 @@ function appendRecord(pi, branch, editAt, result, rules) {
   if (result !== 'reminded' && last?.result === result && JSON.stringify(last.rules) === JSON.stringify(ids)) return;
   pi.appendEntry('ags-finish-check', { v: 1, result, rules: ids });
 }
-function isLabelled(branch, editAt, rule) {
-  return branch.slice(editAt + 1).some(e => e.customType === 'ags-finish-check' && e.data?.result === 'not_verified' && e.data.rules?.includes(rule.id));
+// An earlier finish was accepted while this check was missing, so it already has its label.
+function isLabelled(branch, rule, command, edits, runs, root) {
+  const editAt = lastEditAt([rule], edits);
+  return branch.some((e, i) => i > editAt && e.customType === 'ags-finish-check' && e.data?.result === 'not_verified' && e.data.rules?.includes(rule.id)
+    && !checkPassedAfter(rule, command, edits, runs.filter(run => run.at < i), root));
 }
 function lastAssistantMessage(branch) {
   for (let i = branch.length - 1; i >= 0; i--) if (branch[i].message?.role === 'assistant') return branch[i].message;
@@ -349,15 +342,14 @@ function hook(pi) {
       if (!rules.length) return;
       const last = lastAssistantMessage(branch);
       if (last?.stopReason === 'aborted' || last?.stopReason === 'error') return;
-      const pkg = readJson(path.join(root, 'package.json'));
       const missing = rules.flatMap(rule => rule.checks
-        .filter(command => !checkPassedAfter(rule, command, edits, runs, pkg, root))
+        .filter(command => !checkPassedAfter(rule, command, edits, runs, root))
         .map(command => ({ rule, command })));
       const editAt = lastEditAt(rules, edits);
       if (!missing.length) { appendRecord(pi, branch, editAt, 'passed', rules); return; }
       const missingEditAt = lastEditAt(missing.map(({ rule }) => rule), edits);
       const answer = lastAssistantText(branch, missingEditAt);
-      const open = missing.filter(({ rule, command }) => !isLabelled(branch, lastEditAt([rule], edits), rule) && !hasNotVerified(answer, command));
+      const open = missing.filter(({ rule, command }) => !isLabelled(branch, rule, command, edits, runs, root) && !hasNotVerified(answer, command));
       const blocked = open.filter(({ rule }) => rule.action === 'block');
       const reminders = branch.slice(missingEditAt + 1).filter(e => e.customType === 'ags-finish-check' && e.data?.result === 'reminded').length;
       if (blocked.length && reminders < 2) {

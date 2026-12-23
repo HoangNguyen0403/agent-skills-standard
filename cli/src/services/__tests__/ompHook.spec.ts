@@ -6,18 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { renderOmpHook } from '../hooks/ompHook';
 
 type HookModule = ((pi: unknown) => void) & {
-  checkPassed: (
-    check: string,
-    run: unknown,
-    pkg: unknown,
-    root: string,
-  ) => boolean;
+  checkPassed: (check: string, run: unknown, root: string) => boolean;
   checkPassedAfter: (
     rule: unknown,
     command: string,
     edits: unknown[],
     runs: unknown[],
-    pkg: unknown,
     root: string,
   ) => boolean;
   isRuleLoaded: (branch: unknown[]) => boolean;
@@ -113,11 +107,15 @@ async function policySession(rules: unknown[]) {
         .map((entry) => entry.content),
   };
 }
-const rule = (id: string | undefined, check: string, action = 'block') => ({
+const rule = (
+  id: string | undefined,
+  checks: string | string[],
+  action = 'block',
+) => ({
   id,
   kind: 'required_check',
   when_changed: ['src/**'],
-  checks: [check],
+  checks: [checks].flat(),
   action,
   reason: 'Add your test files.',
 });
@@ -125,65 +123,59 @@ const rule = (id: string | undefined, check: string, action = 'block') => ({
 describe('OMP hook check matching', () => {
   // prettier-ignore
   it.each([
-    ['extra args', 'pnpm --filter ./cli exec vitest run', 'pnpm --filter ./cli exec vitest run HookService', {}, true],
-    ['script one level deep', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
-    ['declared script body matches a simple pnpm script', 'vitest run', 'pnpm validate', { scripts: { validate: 'vitest run' } }, true],
-    ['leading environment', 'pnpm validate', 'CI=1 pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
-    ['cd outside project does not count check', 'pnpm validate', 'cd cli && rtk pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, false],
-    ['time and timeout', 'pnpm validate', 'time timeout 10 pnpm validate', { scripts: { validate: 'node scripts/validate.js' } }, true],
-    ['time portability option preserves check detection', 'pnpm validate', 'time -p pnpm validate', {}, true],
-    ['time portability option does not hide exec', 'pnpm validate', 'time -p exec pnpm validate && pnpm validate', {}, false],
-    ['command prefix preserves check detection', 'pnpm validate', 'command -v pnpm && pnpm validate', {}, true],
-    ['source and set preserve check detection', 'pnpm validate', 'source .venv/bin/activate && set -e && pnpm validate', {}, true],
-    ['cd outside project hides later check', 'pnpm validate', 'cd x && test -f a && pnpm validate', {}, false],
-    ['exit hides a later check', 'pnpm validate', 'exit 0 && pnpm validate', {}, false],
-    ['exec hides a later check', 'pnpm validate', 'exec true && pnpm validate', {}, false],
-    ['assignment and exec hide a later check', 'pnpm validate', 'X=1 exec true && pnpm validate', {}, false],
-    ['time and exit hide a later check', 'pnpm validate', 'time exit 0 && pnpm validate', {}, false],
-    ['eval hides a later check', 'pnpm validate', 'eval "exit 0" && pnpm validate', {}, false],
-    ['command and exit hide a later check', 'pnpm validate', 'command exit 0 && pnpm validate', {}, false],
-    ['builtin and exit hide a later check', 'pnpm validate', 'builtin exit && pnpm validate', {}, false],
-    ['trap hides a later check', 'pnpm validate', 'trap "exit 0" EXIT && pnpm validate', {}, false],
-    ['hash hides a later check', 'pnpm validate', 'hash -p /usr/bin/true pnpm && pnpm validate', {}, false],
-    ['negated exit hides a later check', 'pnpm validate', '! exit 0 && pnpm validate', {}, false],
-    ['doubly negated exit hides a later check', 'pnpm validate', '! ! exit 0 && pnpm validate', {}, false],
-    ['quoted exit hides a later check', 'pnpm validate', '"exit" 0 && pnpm validate', {}, false],
-    ['negated unrelated command preserves check detection', 'pnpm validate', '! grep x a.ts && pnpm validate', {}, true],
-    ['quoted arguments', 'node --import tsx --test', 'node --import tsx --test "scripts/test file.ts"', {}, true],
-    ['pipe is unclear', 'pnpm validate', 'pnpm validate | tail', {}, false],
-    ['OR is unclear', 'pnpm validate', 'pnpm validate || true', {}, false],
-    ['semicolon is unclear', 'pnpm validate', 'pnpm validate; echo done', {}, false],
-    ['background is unclear', 'pnpm validate', 'pnpm validate &', {}, false],
-    ['failed command', 'pnpm validate', 'pnpm validate', {}, false, true],
-    ['same-prefix longer command', 'pnpm validate', 'pnpm validate:all', {}, false],
-    ['newline then another command', 'pnpm validate', 'pnpm validate\necho done', {}, false],
-    ['negated check', 'pnpm validate', '! pnpm validate', {}, false],
-    ['conditional check', 'pnpm validate', 'if pnpm validate; then echo yes; fi', {}, false],
-    ['quoted check', 'pnpm validate', 'echo "pnpm validate"', {}, false],
-    ['commented check', 'pnpm validate', '# pnpm validate', {}, false],
-    ['check hidden after inline comment', 'pnpm validate', 'true # x && pnpm validate', {}, false],
-    ['script hides result counts when declared by script name', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run || true' } }, true],
-    ['script hides result does not count when declaring its body', 'vitest run', 'pnpm validate', { scripts: { validate: 'vitest run || true' } }, false],
-    ['script pipes result counts when declared by script name', 'pnpm validate', 'pnpm validate', { scripts: { validate: 'vitest run | cat' } }, true],
-    ['script pipes result does not count when declaring its body', 'vitest run', 'pnpm validate', { scripts: { validate: 'vitest run | cat' } }, false],
-    ['declared combined script', 'pnpm test', 'pnpm test', { scripts: { test: 'tsc && vitest run' } }, true],
-    ['declared combined script with pnpm run', 'pnpm test', 'pnpm run test', { scripts: { test: 'tsc && vitest run' } }, true],
-    ['declared combined script with extra argument', 'pnpm test', 'pnpm test --coverage', { scripts: { test: 'tsc && vitest run' } }, true],
-    ['script body command does not match combined script', 'vitest run', 'pnpm test', { scripts: { test: 'tsc && vitest run' } }, false],
-    ['cd in target project', 'pnpm validate', 'cd . && pnpm validate', {}, true],
-    ['cd to project root by absolute path', 'pnpm validate', 'cd "/project" && pnpm validate', {}, true],
-    ['return to project root', 'pnpm validate', 'cd docs && cd .. && pnpm validate', {}, true],
-    ['cd with missing path makes folder unknown', 'pnpm validate', 'cd && cd . && pnpm validate', {}, false],
-    ['cd outside project', 'pnpm validate', 'cd docs && pnpm validate', {}, false],
-    ['pushd makes command ambiguous', 'pnpm validate', 'pushd docs && pnpm validate', {}, false],
-    ['joined line does not add a space', 'node --test', 'node --test\\' + '\n-reporter=spec', {}, false],
-    ['joined line keeps existing space', 'node --test', 'node --test \\' + '\n-reporter=spec', {}, true],
-    ['CRLF is not a joined line', 'node --test', 'node --test\\' + '\r\n-reporter=spec', {}, false],
-    ['declared command can include cd backend', 'cd backend && pytest', 'cd backend && pytest', {}, true],
-    ['node reporter is not node test', 'node --test', 'node --test-reporter=tap', {}, false],
-  ])('%s', async (_name, check, command, pkg, expected, isError = false) => {
+    ['extra args', 'pnpm --filter ./cli exec vitest run', 'pnpm --filter ./cli exec vitest run HookService', true],
+    ['the declared command', 'pnpm validate', 'pnpm validate', true],
+    ['leading environment', 'pnpm validate', 'CI=1 pnpm validate', true],
+    ['cd outside project does not count check', 'pnpm validate', 'cd cli && rtk pnpm validate', false],
+    ['time and timeout', 'pnpm validate', 'time timeout 10 pnpm validate', true],
+    ['time portability option preserves check detection', 'pnpm validate', 'time -p pnpm validate', true],
+    ['time portability option does not hide exec', 'pnpm validate', 'time -p exec pnpm validate && pnpm validate', false],
+    ['command prefix preserves check detection', 'pnpm validate', 'command -v pnpm && pnpm validate', true],
+    ['source and set preserve check detection', 'pnpm validate', 'source .venv/bin/activate && set -e && pnpm validate', true],
+    ['cd outside project hides later check', 'pnpm validate', 'cd x && test -f a && pnpm validate', false],
+    ['exit hides a later check', 'pnpm validate', 'exit 0 && pnpm validate', false],
+    ['exec hides a later check', 'pnpm validate', 'exec true && pnpm validate', false],
+    ['assignment and exec hide a later check', 'pnpm validate', 'X=1 exec true && pnpm validate', false],
+    ['time and exit hide a later check', 'pnpm validate', 'time exit 0 && pnpm validate', false],
+    ['eval hides a later check', 'pnpm validate', 'eval "exit 0" && pnpm validate', false],
+    ['command and exit hide a later check', 'pnpm validate', 'command exit 0 && pnpm validate', false],
+    ['builtin and exit hide a later check', 'pnpm validate', 'builtin exit && pnpm validate', false],
+    ['trap hides a later check', 'pnpm validate', 'trap "exit 0" EXIT && pnpm validate', false],
+    ['hash hides a later check', 'pnpm validate', 'hash -p /usr/bin/true pnpm && pnpm validate', false],
+    ['negated exit hides a later check', 'pnpm validate', '! exit 0 && pnpm validate', false],
+    ['doubly negated exit hides a later check', 'pnpm validate', '! ! exit 0 && pnpm validate', false],
+    ['quoted exit hides a later check', 'pnpm validate', '"exit" 0 && pnpm validate', false],
+    ['negated unrelated command preserves check detection', 'pnpm validate', '! grep x a.ts && pnpm validate', true],
+    ['quoted arguments', 'node --import tsx --test', 'node --import tsx --test "scripts/test file.ts"', true],
+    ['pipe is unclear', 'pnpm validate', 'pnpm validate | tail', false],
+    ['OR is unclear', 'pnpm validate', 'pnpm validate || true', false],
+    ['semicolon is unclear', 'pnpm validate', 'pnpm validate; echo done', false],
+    ['background is unclear', 'pnpm validate', 'pnpm validate &', false],
+    ['failed command', 'pnpm validate', 'pnpm validate', false, true],
+    ['same-prefix longer command', 'pnpm validate', 'pnpm validate:all', false],
+    ['newline then another command', 'pnpm validate', 'pnpm validate\necho done', false],
+    ['negated check', 'pnpm validate', '! pnpm validate', false],
+    ['conditional check', 'pnpm validate', 'if pnpm validate; then echo yes; fi', false],
+    ['quoted check', 'pnpm validate', 'echo "pnpm validate"', false],
+    ['commented check', 'pnpm validate', '# pnpm validate', false],
+    ['check hidden after inline comment', 'pnpm validate', 'true # x && pnpm validate', false],
+    ['cd in target project', 'pnpm validate', 'cd . && pnpm validate', true],
+    ['cd to project root by absolute path', 'pnpm validate', 'cd "/project" && pnpm validate', true],
+    ['return to project root', 'pnpm validate', 'cd docs && cd .. && pnpm validate', true],
+    ['cd with missing path makes folder unknown', 'pnpm validate', 'cd && cd . && pnpm validate', false],
+    ['cd outside project', 'pnpm validate', 'cd docs && pnpm validate', false],
+    ['pushd makes command ambiguous', 'pnpm validate', 'pushd docs && pnpm validate', false],
+    ['joined line does not add a space', 'node --test', 'node --test\\' + '\n-reporter=spec', false],
+    ['joined line keeps existing space', 'node --test', 'node --test \\' + '\n-reporter=spec', true],
+    ['CRLF is not a joined line', 'node --test', 'node --test\\' + '\r\n-reporter=spec', false],
+    ['declared command can include cd backend', 'cd backend && pytest', 'cd backend && pytest', true],
+    ['node reporter is not node test', 'node --test', 'node --test-reporter=tap', false],
+    ['pnpm run instead of the declared form', 'pnpm validate', 'pnpm run validate', false],
+    ['the text of the script', 'pnpm validate', 'node scripts/validate.js', false],
+    ['a pnpm command that has the name of a script', 'node --test', 'pnpm list', false],
+  ])('%s', async (_name, check, command, expected, isError = false) => {
     const hook = await loadHook();
-    expect(hook.checkPassed(check, { command, isError }, pkg, '/project')).toBe(expected);
+    expect(hook.checkPassed(check, { command, isError }, '/project')).toBe(expected);
   });
 
   // prettier-ignore
@@ -209,7 +201,6 @@ describe('OMP hook check matching', () => {
           isError: false,
           async: { state: 'running', jobId: 'job-1', type: 'bash' },
         },
-        {},
         '/project',
       ),
     ).toBe(false);
@@ -243,7 +234,7 @@ describe('OMP hook check matching', () => {
       },
     ]);
     expect(
-      hook.checkPassedAfter(rule, rule.checks[0], edits, runs, {}, '/project'),
+      hook.checkPassedAfter(rule, rule.checks[0], edits, runs, '/project'),
     ).toBe(false);
   });
 
@@ -367,7 +358,6 @@ describe('OMP hook check matching', () => {
   it('requires a passing run after the latest matching edit', async () => {
     const hook = await loadHook();
     const rule = { checks: ['pnpm validate'], when_changed: ['skills/**'] };
-    const pkg = { scripts: { validate: 'node scripts/validate.js' } };
     const edits = [{ at: 4, path: 'skills/a/SKILL.md' }];
     expect(
       hook.checkPassedAfter(
@@ -375,7 +365,6 @@ describe('OMP hook check matching', () => {
         rule.checks[0],
         edits,
         [{ at: 2, command: 'pnpm validate', result: { isError: false } }],
-        pkg,
         '/project',
       ),
     ).toBe(false);
@@ -385,7 +374,6 @@ describe('OMP hook check matching', () => {
         rule.checks[0],
         edits,
         [{ at: 5, command: 'pnpm validate', result: { isError: false } }],
-        pkg,
         '/project',
       ),
     ).toBe(true);
@@ -395,7 +383,6 @@ describe('OMP hook check matching', () => {
         rule.checks[0],
         [...edits, { at: 6, path: 'skills/a/SKILL.md' }],
         [{ at: 5, command: 'pnpm validate', result: { isError: false } }],
-        pkg,
         '/project',
       ),
     ).toBe(false);
@@ -408,7 +395,6 @@ describe('OMP hook check matching', () => {
           { at: 5, command: 'pnpm validate', result: { isError: false } },
           { at: 7, command: 'pnpm validate', result: { isError: true } },
         ],
-        pkg,
         '/project',
       ),
     ).toBe(false);
@@ -590,6 +576,20 @@ describe('OMP hook check matching', () => {
       lintOpen,
     ]);
     expect(session.messages()).toEqual([]);
+  });
+
+  it('names another check of the same rule that fails after the label', async () => {
+    const session = await policySession([
+      rule('all', ['pnpm test', 'pnpm lint']),
+    ]);
+    session.edit('src/a.ts');
+    session.run('pnpm test');
+    await session.stop('NOT VERIFIED: pnpm lint, because it is slow');
+    session.run('pnpm lint');
+    session.run('pnpm test', true);
+    const sentBack = await session.stop();
+    expect(sentBack?.additionalContext).toContain('pnpm test has not passed');
+    expect(sentBack?.additionalContext).not.toContain('pnpm lint has not');
   });
 
   it('records a passed check once until a covered file changes again', async () => {

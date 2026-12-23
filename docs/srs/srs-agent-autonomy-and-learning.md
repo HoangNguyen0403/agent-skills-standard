@@ -40,16 +40,16 @@ A real OMP 19.8.9 process ran against a scripted stand-in model, so no tokens we
 
 ## SRS-002: finish check in OMP (AC-003 to AC-006)
 
-**Early hint.** The first change that a rule covers is answered with the rule's command and reason, once per rule and session, together with the edit's result. It costs no extra turn. The reason for it is a replay of 311 real sessions: agents finished 310 times after changing covered files, and in 108 of these they had run the check, but in another form or behind a pipe. Without the hint, each of them would be sent back only to learn the exact command.
+**Early hint.** The first change that a rule covers is answered with the rule's command and reason, once per rule and session, together with the edit's result. It costs no extra turn. The reason for it is a replay of 329 real sessions: agents finished 303 times after changing covered files, and in 106 of these they had run the check, but in another form or behind a pipe. Without the hint, each of them would be sent back only to learn the exact command.
 
 When the agent is about to stop, the hook reads the session's own record and decides. It keeps no state of its own, so it also works after a restart.
 
 1. **Edits:** project files changed through OMP's edit and write tools.
 2. **Required checks:** `required_check` rules in `.ags/policy.json` whose `when_changed` matches one of those files. Every command listed in a rule must pass.
-3. **A check passed** when a shell command after the last matching edit starts with the declared command, succeeded, and shows its own exit code:
+3. **A check passed** when a shell command after the last matching edit starts with the declared command, word for word, succeeded, and shows its own exit code:
    - Exactly the declared command always counts, whatever it contains.
    - Extra arguments are fine. A project declares `pnpm --filter ./cli exec vitest run`, and the agent adds the test files that cover its change.
-   - `pnpm <script>` also counts as the command behind it in `package.json`, one level deep, if the script is one simple command.
+   - Another way to run the same thing doesn't count: neither `pnpm run test` nor the text of the script counts for `pnpm test`. The first draft looked scripts up in `package.json`. But pnpm has commands of its own, such as `list` and `audit`, that win over a script with the same name, so the hook could have accepted a check that never ran. The early hint names the exact command.
    - Leading environment variables, `rtk`, `time` and `timeout` are ignored. `cd … &&` is fine as long as the check still runs in the project folder. In another folder, the same words can mean another package's check.
    - A check after `exit`, `exec`, `eval` or `trap` in the same line doesn't count, because it may never run.
    - A check followed by `|`, `||`, `;` or `&` doesn't count, because its own result is hidden.
@@ -64,7 +64,7 @@ When the agent is about to stop, the hook reads the session's own record and dec
 | Still missing after two reminders, or a `warn` rule | The hook adds the "NOT VERIFIED" line itself |
 | The person interrupted, or the model call failed | Nothing |
 
-The hook never runs a command, so normal approvals still apply. It stores one small record in the session: the result and the names of the rules it is about, without paths or commands. A rule that already has the label stays quiet until the next edit, but another check that fails later is still reported.
+The hook never runs a command, so normal approvals still apply. It stores one small record in the session: the result and the names of the rules it is about, without paths or commands. A check that already has the label stays quiet until the next edit. Any other check that fails later is still reported, even one of the same rule.
 
 **Not covered:** files changed by shell commands or scripts, and work by helper agents inside the same session, because OMP sends them no stop event. Agents started through Paseo have their own session and are covered.
 
