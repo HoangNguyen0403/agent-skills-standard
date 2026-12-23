@@ -189,6 +189,7 @@ describe('UninstallCommand', () => {
     mockService.apply.mockResolvedValue({
       removed: ['file1.md'],
       backupId: '20260927-123456',
+      kept: ['.omp/hooks/pre/ags.js'],
     });
 
     await command.run({ all: true, yes: true });
@@ -196,6 +197,9 @@ describe('UninstallCommand', () => {
     expect(mockService.apply).toHaveBeenCalledTimes(1);
     const output = logSpy.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(output).toContain('Removed 1 file(s)');
+    expect(output).toContain(
+      'Kept hook files without an ags version marker; ags leaves them alone: .omp/hooks/pre/ags.js',
+    );
     expect(output).toContain(
       'Backup: .ags/backups/20260927-123456 (undo with ags restore 20260927-123456)',
     );

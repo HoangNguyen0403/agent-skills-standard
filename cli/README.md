@@ -3,7 +3,7 @@
 [![NPM Version](https://img.shields.io/npm/v/agent-skills-standard.svg?style=flat-square)](https://www.npmjs.com/package/agent-skills-standard)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](https://github.com/HoangNguyen0403/agent-skills-standard/blob/main/LICENSE)
 
-**Sync 242 AI coding standards to any project in one command.** Works with Cursor, Claude Code, GitHub Copilot, Gemini, Windsurf, Trae, Kiro, and Roo.
+**Sync 242 AI coding standards to any project in one command.** Works with Cursor, Claude Code, GitHub Copilot, Gemini, Windsurf, Trae, Kiro, Roo, and OMP.
 
 ```bash
 npx agent-skills-standard@latest init   # detect your stack
@@ -164,6 +164,36 @@ ags hooks install                # (Re)install the reminder hook — advisory on
 ags hooks install --enforce      # Claude also BLOCKS edits to SOUL.md, MEMORY.md, .env*, .ssh/, credentials*.json|yaml
 ags hooks uninstall              # Deregister the hook (keeps the script file)
 ```
+
+### OMP: rules reminder and finish check
+
+For OMP, `ags` installs one file, `.omp/hooks/pre/ags.js`. It does two things:
+
+- **Reminder:** after an agent's first change, it asks the agent to load your project's rules, if that hasn't happened yet. It also names the check that the changed file needs.
+- **Finish check:** if the agent wants to stop although that check hasn't passed since its last change, it is sent back with the exact command, at most twice. After that, the answer is marked `NOT VERIFIED: <command>`. The hook never runs a command itself.
+
+Declare your checks in `.ags/policy.json`. Without this file, there is no finish check:
+
+```json
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "unit-tests",
+      "kind": "required_check",
+      "when_changed": ["src/**"],
+      "checks": ["npm test"],
+      "action": "block",
+      "reason": "Run all unit tests.",
+      "source": { "origin": "declared" }
+    }
+  ]
+}
+```
+
+With `"action": "warn"`, the agent isn't sent back, and the answer only gets the label. A check counts when it succeeds after the last change and nothing hides its result, such as `| tail` or `|| true`. The agent must run it the way you wrote it, in the project folder. Extra arguments are fine, so it can run only the tests it needs.
+
+`ags hooks uninstall` removes the file. A file with the same name that `ags` didn't write is never changed or deleted.
 
 ---
 

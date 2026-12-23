@@ -8,7 +8,14 @@ import type {
 } from "../ledger";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
-import { formatMoney, formatRate, formatTokensK, plural } from "./format";
+import {
+  formatMoney,
+  formatRate,
+  formatSessionSignals,
+  formatTokensK,
+  plural,
+} from "./format";
+
 const MAX_SUMMARY_LINES = 80;
 const MAX_SUMMARY_BYTES = 8192;
 
@@ -728,6 +735,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   lines.push(
     renderOutcomeEvidenceLine(ledger.outcomeEvidence),
   );
+  lines.push(formatSessionSignals(ledger.signals));
   if (ledger.outcomeStoreHealth != null) {
     lines.push(
       `Local store health at preparation time: ${ledger.outcomeStoreHealth.corruptLines} corrupt lines.`,
