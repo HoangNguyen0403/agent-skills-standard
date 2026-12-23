@@ -2,7 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
-import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
+import { listPublishedLedgers } from "./store";
 import { computeRates } from "./trend";
 import {
   CANDIDATE_RULE_LABELS,
@@ -644,7 +644,16 @@ function matchesFolder(
 }
 
 type ScannedReport = {
+  /** The first 8 characters of the session id: for display only. */
   sessionId: string | null;
+  /**
+   * One key per session, used for grouping and counting. Two OMP sessions
+   * often show the same first eight characters of their id, so only the store
+   * key tells them apart; a report without a session file shares a synthetic
+   * store key with every other one of its workspace, so each of those is a
+   * session of its own.
+   */
+  key: string;
   artifactId: string;
   to: string;
   from: string;
@@ -692,38 +701,17 @@ export async function collectIndex(
   };
 
   try {
-    let cursor: string | undefined = undefined;
-    const ledgerEntries: PublishedEntry[] = [];
-    while (true) {
-      const page = await listPublished(
-        root,
-        cursor !== undefined ? { cursor } : {},
-      );
-      for (const entry of page.entries) {
-        if (entry.kind === "ledger") {
-          ledgerEntries.push(entry);
-        }
-      }
-      if (!page.nextCursor) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-
     let unreadable = 0;
     const readableReports: ScannedReport[] = [];
 
-    for (const entry of ledgerEntries) {
+    for (const ledger of await listPublishedLedgers(root)) {
       try {
-        if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
+        if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
           unreadable++;
           continue;
         }
-        const resolved = await resolveArtifact(root, entry.artifactId);
-        if (
-          resolved.kind !== "ledger" ||
-          resolved.bytes > MAX_LEDGER_FILE_BYTES
-        ) {
+        const resolved = await ledger.resolve();
+        if (resolved.bytes > MAX_LEDGER_FILE_BYTES) {
           unreadable++;
           continue;
         }
@@ -789,7 +777,11 @@ export async function collectIndex(
 
         readableReports.push({
           sessionId,
-          artifactId: entry.artifactId,
+          key:
+            sessionId === null
+              ? `report:${resolved.artifactId}`
+              : resolved.sessionToken,
+          artifactId: resolved.artifactId,
           to,
           from,
           day,
@@ -801,23 +793,15 @@ export async function collectIndex(
       }
     }
 
-    const distinctSessions = new Set<string>();
-    let nullSessionCount = 0;
     let newestDay: string | null = null;
 
     for (const report of readableReports) {
-      if (report.sessionId !== null) {
-        distinctSessions.add(report.sessionId);
-      } else {
-        nullSessionCount++;
-      }
       if (report.day.length > 0) {
         if (newestDay === null || report.day > newestDay) {
           newestDay = report.day;
         }
       }
     }
-    const storeSessions = distinctSessions.size + nullSessionCount;
 
     type SessionCandidate = {
       bestReport: ScannedReport;
@@ -825,40 +809,33 @@ export async function collectIndex(
     };
 
     const sessionGroups = new Map<string, SessionCandidate>();
-    const nullSessionCandidates: SessionCandidate[] = [];
 
     for (const report of readableReports) {
-      if (report.sessionId === null) {
-        nullSessionCandidates.push({
+      const existing = sessionGroups.get(report.key);
+      if (!existing) {
+        sessionGroups.set(report.key, {
           bestReport: report,
           generations: 1,
         });
-      } else {
-        const existing = sessionGroups.get(report.sessionId);
-        if (!existing) {
-          sessionGroups.set(report.sessionId, {
-            bestReport: report,
-            generations: 1,
-          });
-        } else {
-          existing.generations++;
-          const currentBest = existing.bestReport;
-          let isNewer = false;
-          if (report.to > currentBest.to) {
-            isNewer = true;
-          } else if (report.to === currentBest.to) {
-            if (report.artifactId > currentBest.artifactId) {
-              isNewer = true;
-            }
-          }
-          if (isNewer) {
-            existing.bestReport = report;
-          }
+        continue;
+      }
+      existing.generations++;
+      const currentBest = existing.bestReport;
+      let isNewer = false;
+      if (report.to > currentBest.to) {
+        isNewer = true;
+      } else if (report.to === currentBest.to) {
+        if (report.artifactId > currentBest.artifactId) {
+          isNewer = true;
         }
+      }
+      if (isNewer) {
+        existing.bestReport = report;
       }
     }
 
-    const allCandidates = [...sessionGroups.values(), ...nullSessionCandidates];
+    const allCandidates = [...sessionGroups.values()];
+    const storeSessions = sessionGroups.size;
 
     const matchedRows: IndexRow[] = [];
     const matchedLedgers: ParsedLedger[] = [];

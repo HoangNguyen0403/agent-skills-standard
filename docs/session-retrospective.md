@@ -251,7 +251,7 @@ The report shows four numbers for the main OMP session:
 
 Go-ahead prompts and corrections are estimates based on English word lists. The prompts are read on your machine to count them, and only the numbers are stored.
 
-These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, everything else works as before and they show "not measured". So do sessions that started before 30 November 2026, because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
+These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, they show "not measured" and `prepare --finished` refuses to run; everything else works as before. Sessions that started before 30 November 2026 also show "not measured", because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
 
 #### How to read the counts
 
@@ -621,18 +621,112 @@ Chrome screenshots cropped against macOS minimum window width).
   again.
 ### Disabling and storage
 
-`ags retrospective disable` turns collection off immediately and prints
+`ags retrospective disable` turns collection off. If a report is just being saved, the command first
+waits for it, at most 5 seconds, so that nothing new appears afterwards. It prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
 consent record existed to delete. It needs no terminal, but a human runs it; no agent tool can.
 
 Nothing is deleted automatically. Earlier reports remain in the store unless you delete them;
 deleting the store directory removes stored reports.
 
+The store needs a local disk that supports hard links, as APFS, NTFS and the usual Linux file systems
+do. On any other disk, no report is written (`STORE_LINK_FAILED`), and `prepare --finished` says so.
+
+If commands keep answering that the store is busy although none is running, delete the files in its
+`locks` folder. An older version can leave such a file behind when it is killed.
+
 Reports published before a disable are not deleted. A server restart resets the in-memory tracker.
 For native session sources, an unchanged evidence checkpoint is not published as a duplicate;
 changed evidence may publish a new immutable generation. Tracker-only collection starts a new
 process window and remains `not-substantive` until that process records tool calls. Preparation
 never rewrites or deletes an existing generation.
+
+### Every night, automatically
+
+Your own scheduler can prepare a report for every finished session. AGS never starts this by itself,
+and without your consent the command reads nothing. It needs the current consent text: if you accepted
+an older one, run `ags retrospective enable` again.
+
+**1. Catch up once.** Run this in a terminal, and repeat it until the answer shows `"left":0` or
+`"prepared":0`:
+
+```bash
+ags retrospective prepare --finished --since 2026-11-30
+```
+
+One run stops after 50 new reports or 10 minutes, and the next one goes on from there. An earlier
+date isn't possible, because older sessions don't show who wrote a message.
+
+**2. Set up the nightly run.** Without `--since`, the command looks at the last 7 days, so a few
+missed nights don't matter.
+
+On macOS, save this as `~/Library/LaunchAgents/ags-retrospective.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ags-retrospective</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>ags retrospective prepare --finished</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>3</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key><string>/tmp/ags-retrospective.log</string>
+  <key>StandardErrorPath</key><string>/tmp/ags-retrospective.log</string>
+</dict>
+</plist>
+```
+
+Then switch it on with `launchctl load ~/Library/LaunchAgents/ags-retrospective.plist`. If the Mac is
+asleep at 3:00, the run starts when it wakes up.
+
+On Linux, run `crontab -e` and add this line:
+
+```cron
+0 3 * * * bash -lc "ags retrospective prepare --finished" >> ~/ags-retrospective.log 2>&1
+```
+
+Both examples use a login shell (`-lc`), because a scheduler alone doesn't find `ags` and `node`. To
+check yours, run `env -i HOME="$HOME" zsh -lc "ags retrospective status"`, on Linux with `bash`. If it
+says `command not found`, use `-ilc` instead of `-lc`.
+
+**What the answer means.** It is one line with numbers only:
+
+```json
+{"schemaVersion":1,"state":"finished","prepared":3,"alreadyPrepared":41,"skipped":{"active":1,"worker":12,"tooLarge":0,"unreadable":0},"left":0}
+```
+
+| Number | Sessions |
+| --- | --- |
+| `prepared` | that got a new report |
+| `alreadyPrepared` | whose report is still up to date |
+| `active` | that changed in the last two hours, or that another run is preparing |
+| `worker` | that another agent started |
+| `tooLarge` | that are larger than 128 MiB |
+| `unreadable` | that are damaged or aren't session files |
+| `left` | that this run didn't get to |
+
+**Good to know:**
+
+- A session that goes on after its report gets a new report. The overview shows the newest one.
+- Sessions that a script, a plugin or a bot starts look like your own, so they get reports too.
+  `ags retrospective index --folder NAME` shows a single project.
+- When the store is full, the command names its folder and stops with exit code 1. Move the folder
+  away or delete it, and the next run starts a new one.
+- If a run is interrupted, the next one goes on.
+- After you accept the consent again, the command also checks the reports you already have. If there
+  are very many, `left` can stay above 0, although every session has its report.
+
+**To stop it,** run `launchctl unload ~/Library/LaunchAgents/ags-retrospective.plist` and delete the
+file, or remove the line from `crontab -e`.
 
 ## Bounds you will hit
 
@@ -647,7 +741,7 @@ Retrospective collection and storage are bounded as follows:
 | Output bytes | 4,194,304 (4 MiB) |
 | Remote requests / automatic retries | 0 / 0 |
 | Concurrent runs per session | 1 |
-| Store size / published generations | 268,435,456 bytes / 256 |
+| Store size / published generations | 268,435,456 bytes / 2,048 |
 
 Native discovery byte bounds count invalid and discarded input too. Exhausting a discovery bound
 normally yields a labelled partial result plus a continuation choice — never a silent budget
@@ -676,6 +770,8 @@ uses a stable error code, with a fixed safe limit diagnostic for `SOURCE_TOO_LAR
   argument; the server selects from trusted host metadata and binds the permitted session tree, or
   reports why it cannot.
 - **Cross-session index:** run `ags retrospective index` from a terminal or invoke `prepare_retrospective_index` via MCP over stdio to regenerate `<storeRoot>/index.html`.
+- **Every finished session:** `ags retrospective prepare --finished`, for example
+  [every night](#every-night-automatically).
 - **Not part of this change:** the skill, workflow and rule text that would make an agent call
   `prepare_retrospective` on its own. That arrives after a value pilot, so today only this guide
   and the nudge point an agent at the tool.

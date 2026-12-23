@@ -289,7 +289,7 @@ program
 program
   .command('retrospective <action> [args...]')
   .description(
-    'Enable, disable or inspect local session retrospectives (consent and the cross-session index). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index',
+    'Enable, disable or inspect local session retrospectives (consent, the cross-session index and report preparation). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | prepare',
   )
   .allowUnknownOption(true)
   .option('--store-root <path>', 'Store root directory')
@@ -298,9 +298,21 @@ program
     'Override the default transcript source roots (repeatable; replaces ~/.omp/agent/sessions and ~/.codex/sessions)',
     (val: string, prev?: string[]) => (prev ? [...prev, val] : [val]),
   )
-  .option('--since <YYYY-MM-DD>', 'Index sessions since date')
+  .option(
+    '--since <YYYY-MM-DD>',
+    'Index sessions since date, or the start for prepare --finished',
+  )
   .option('--until <YYYY-MM-DD>', 'Index sessions until date')
   .option('--folder <name>', 'Index sessions from folder')
+  .option(
+    '--finished',
+    'For prepare: one report for every finished session in the consented roots',
+  )
+  .option(
+    '--session <path>',
+    'For prepare: prepare exactly this native session file',
+  )
+  .option('--manifest <path>', 'For prepare: read a declared manifest file')
   .option(
     '--agent-record-root <path>',
     'Override allowed Paseo agent-record roots (repeatable)',

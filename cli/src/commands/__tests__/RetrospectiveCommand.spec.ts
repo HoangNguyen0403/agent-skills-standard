@@ -204,54 +204,54 @@ describe('RetrospectiveCommand', () => {
       );
     });
 
-    it("forwards repeatable agent-record roots", async () => {
+    it('forwards repeatable agent-record roots', async () => {
       const command = new RetrospectiveCommand({
         spawnFn: mockSpawn,
-        platform: "linux",
-        env: { AGS_MCP_PACKAGE_SPEC: "pkg@x" },
+        platform: 'linux',
+        env: { AGS_MCP_PACKAGE_SPEC: 'pkg@x' },
       });
 
-      await command.run("enable", {
-        agentRecordRoot: ["/agents/a", "/agents/b"],
+      await command.run('enable', {
+        agentRecordRoot: ['/agents/a', '/agents/b'],
       });
 
       expect(mockSpawn).toHaveBeenCalledWith(
-        "npx",
+        'npx',
         [
-          "-y",
-          "--prefer-offline",
-          "pkg@x",
-          "retrospective",
-          "enable",
-          "--agent-record-root",
-          "/agents/a",
-          "--agent-record-root",
-          "/agents/b",
+          '-y',
+          '--prefer-offline',
+          'pkg@x',
+          'retrospective',
+          'enable',
+          '--agent-record-root',
+          '/agents/a',
+          '--agent-record-root',
+          '/agents/b',
         ],
-        { stdio: "inherit" },
+        { stdio: 'inherit' },
       );
     });
 
-    it("forwards the agent-record opt-out flag", async () => {
+    it('forwards the agent-record opt-out flag', async () => {
       const command = new RetrospectiveCommand({
         spawnFn: mockSpawn,
-        platform: "linux",
-        env: { AGS_MCP_PACKAGE_SPEC: "pkg@x" },
+        platform: 'linux',
+        env: { AGS_MCP_PACKAGE_SPEC: 'pkg@x' },
       });
 
-      await command.run("enable", { noAgentRecords: true });
+      await command.run('enable', { noAgentRecords: true });
 
       expect(mockSpawn).toHaveBeenCalledWith(
-        "npx",
+        'npx',
         [
-          "-y",
-          "--prefer-offline",
-          "pkg@x",
-          "retrospective",
-          "enable",
-          "--no-agent-records",
+          '-y',
+          '--prefer-offline',
+          'pkg@x',
+          'retrospective',
+          'enable',
+          '--no-agent-records',
         ],
-        { stdio: "inherit" },
+        { stdio: 'inherit' },
       );
     });
 
@@ -302,7 +302,7 @@ describe('RetrospectiveCommand', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action "unknown-act". Use: enable | disable | status | index',
+        'Unknown action "unknown-act". Use: enable | disable | status | index | prepare',
       );
     });
 
@@ -318,7 +318,93 @@ describe('RetrospectiveCommand', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action. Use: enable | disable | status | index',
+        'Unknown action. Use: enable | disable | status | index | prepare',
+      );
+    });
+  });
+
+  describe('prepare action', () => {
+    it('forwards --finished with --since unchanged', async () => {
+      const command = new RetrospectiveCommand({
+        spawnFn: mockSpawn,
+        platform: 'linux',
+        env: { AGS_MCP_PACKAGE_SPEC: 'pkg@x' },
+      });
+
+      await command.run('prepare', {
+        finished: true,
+        since: '2026-12-01',
+      });
+
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'npx',
+        [
+          '-y',
+          '--prefer-offline',
+          'pkg@x',
+          'retrospective',
+          'prepare',
+          '--finished',
+          '--since',
+          '2026-12-01',
+        ],
+        { stdio: 'inherit' },
+      );
+      expect(process.exitCode).toBe(0);
+    });
+
+    it('forwards --session and --manifest unchanged', async () => {
+      const command = new RetrospectiveCommand({
+        spawnFn: mockSpawn,
+        platform: 'linux',
+        env: { AGS_MCP_PACKAGE_SPEC: 'pkg@x' },
+      });
+
+      await command.run('prepare', { session: '/a/session.jsonl' });
+      expect(mockSpawn).toHaveBeenLastCalledWith(
+        'npx',
+        [
+          '-y',
+          '--prefer-offline',
+          'pkg@x',
+          'retrospective',
+          'prepare',
+          '--session',
+          '/a/session.jsonl',
+        ],
+        { stdio: 'inherit' },
+      );
+
+      await command.run('prepare', { manifest: '/a/manifest.json' });
+      expect(mockSpawn).toHaveBeenLastCalledWith(
+        'npx',
+        [
+          '-y',
+          '--prefer-offline',
+          'pkg@x',
+          'retrospective',
+          'prepare',
+          '--manifest',
+          '/a/manifest.json',
+        ],
+        { stdio: 'inherit' },
+      );
+    });
+
+    it('refuses an option that belongs to another action', async () => {
+      const command = new RetrospectiveCommand({
+        spawnFn: mockSpawn,
+        platform: 'linux',
+        env: { AGS_MCP_PACKAGE_SPEC: 'pkg@x' },
+      });
+
+      await command.run('prepare', { storeRoot: '/a' });
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(2);
+      expect(logs.join('\n')).toContain(
+        'Unexpected option or argument for action "prepare"',
       );
     });
   });
@@ -597,7 +683,7 @@ describe('RetrospectiveCommand', () => {
 
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action. Use: enable | disable | status | index',
+        'Unknown action. Use: enable | disable | status | index | prepare',
       );
     });
   });

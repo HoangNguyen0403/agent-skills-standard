@@ -71,6 +71,7 @@ Kiro skills installed before this change have no `metadata.triggers`, so MCP fil
 | `verify`    | Check installed files against `.skills-lock.json` (`--strict`, `--attestation`)                                                                                   |
 | `policy`    | Manage and check project agent policies (status, check, validate, compile, adopt)                                                                                  |
 | `hooks`    | Manage pre-edit reminder hooks (status, install, install --enforce, uninstall)                                                                                     |
+| `retrospective` | Local reports about your agent sessions (enable, disable, status, index, prepare)                                                                                          |
 
 ### Install Safety & Sync Options
 
@@ -120,6 +121,20 @@ Sync and skill-selection apply serialize cooperating writers through `.ags/routi
 - A preflight failure saves and installs nothing.
 - A failure after saving keeps the saved desired selection, reports the stage, and offers an in-command Retry. If `.skillsrc` changed on disk, the command reloads and asks you to review again instead of overwriting it. If saving failed, the attempted selection was not saved; reopen `ags skills`, review, and Apply again after fixing the reported failure. If installation failed after saving and you decline Retry, run `agent-skills-standard sync` after fixing the reported failure; when sync asks “Do you want to update .skillsrc with these versions?”, answer No to keep the saved refs.
 - Retained files (`custom_overrides`, `prune: false`, edited or unowned files) are reported as "applied with retained files", not as deleted.
+
+### Session reports: `ags retrospective`
+
+Local reports about your own agent sessions. Nothing is read before you accept the consent text in a terminal.
+
+```bash
+ags retrospective enable               # read and accept the consent text once
+ags retrospective status               # is it switched on?
+ags retrospective prepare --finished   # one report for every finished session
+ags retrospective index                # one page with all sessions
+ags retrospective disable              # switch it off
+```
+
+Your own scheduler can run `prepare --finished` every night. AGS never starts it. How to set that up: [Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
 
 ### Restore & Uninstall
 
