@@ -142,8 +142,8 @@ The MCP-native path is opt-in, once, by the human. `ags retrospective enable` re
 interactive terminal (otherwise it refuses `TTY_REQUIRED` and writes nothing), prints the fixed
 consent text plus the store root and the exact source roots that will be read, and accepts only the
 exact word `yes` (otherwise `CONSENT_DECLINED`, and nothing is written). `ags retrospective disable`
-needs no terminal. `ags retrospective status` prints the state and, when enabled, the store root and
-the allowed source roots.
+needs no terminal, and waits for a report that is just being saved. `ags retrospective status` prints
+the state and, when enabled, the store root and the allowed source roots.
 Command detail, including the root flags, is in
 [./session-retrospective.md](./session-retrospective.md).
 

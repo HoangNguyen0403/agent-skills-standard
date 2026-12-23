@@ -25,6 +25,7 @@ import {
   ensurePrivateDirectory,
   ensurePrivateRoot,
   ensureWindowsPrivateStoreLayout,
+  installPrivateFileExclusive,
   lstatOrNull,
   readPrivateFileOptional,
   removePrivateFile,
@@ -503,15 +504,22 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
   await fsp.rm(lockPath, { force: true });
 }
 
-/** A lock record that cannot name its owner is abandoned only after this long. */
+/**
+ * A lock record that cannot name its owner is abandoned only after this long.
+ * A process that creates its locks through a hard link never leaves such a
+ * file: only a draft can be cut off, and drafts are never read. This stays for
+ * stores written by older versions and for filesystems without hard links.
+ */
 const LOCK_ABANDONED_MS = 60_000;
 /** A token becomes part of a file name, so only this shape is ever used. */
 const LOCK_TOKEN = /^[0-9a-f]{32}$/;
 
 /**
  * A name for what a dead process left here, or null while its owner may still
- * be working (or the file is gone). A file that was cut off while being
- * written has no owner to ask, so only there the age decides.
+ * be working (or the file is gone). A file without a usable record has no
+ * owner to ask, so only there the age decides; a lock created through a hard
+ * link never looks like that, only one left by an older version or by a
+ * filesystem without hard links.
  */
 async function abandonedName(filePath: string): Promise<string | null> {
   const buffer = await readPrivateFileOptional(filePath, MAX_RECORD_BYTES);
@@ -586,7 +594,7 @@ async function takeOverAbandonedLock(
     tried.add(name);
     const right = `${lockPath}.${name}.takeover`;
     try {
-      await writePrivateFileExclusive(
+      await installPrivateFileExclusive(
         right,
         JSON.stringify({
           schemaVersion: 1,
@@ -648,7 +656,9 @@ async function withFileLock<T>(
       // A fresh lock is a private file like any other; creating it through the
       // private primitive establishes the owner/ACL on Windows so the release
       // read can verify it. Directly opening it left the default token owner.
-      await writePrivateFileExclusive(
+      // The hard link makes the record complete before the lock name exists,
+      // so a waiter never sees an empty lock it might take for abandoned.
+      await installPrivateFileExclusive(
         lockPath,
         JSON.stringify({
           schemaVersion: 1,
@@ -726,6 +736,20 @@ async function withFileLock<T>(
   }
   if (!outcome.ok) throw outcome.error;
   return outcome.value;
+}
+
+/**
+ * Return once nobody is writing to the store any more. A publication checks the
+ * consent under this lock and then writes, so a consent removed meanwhile would
+ * otherwise report "disabled" while its report still appears. Creates nothing:
+ * a store without a locks folder has no writer, and on Windows, verifying a
+ * missing root would create it, so the look comes first.
+ */
+export async function waitForRunningPublication(root: string): Promise<void> {
+  const locks = await lstatOrNull(storeLayout(root).locksDir);
+  if (!locks?.isDirectory()) return;
+  const layout = storeLayout(await verifyPrivateRoot(root));
+  await withFileLock(layout.locksDir, "root-mutation", async () => undefined);
 }
 
 /**

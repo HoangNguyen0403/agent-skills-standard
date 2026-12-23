@@ -913,6 +913,83 @@ describe("retrospective CLI consent commands", () => {
     });
   });
 
+  it("disable removes the consent at once but waits for a report that is being written", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    const locks = path.join(storeDir, "locks");
+    await fs.mkdir(locks, { recursive: true, mode: 0o700 });
+    const lockPath = path.join(locks, "root-mutation.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        token: "a".repeat(32),
+        pid: process.pid,
+        at: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+
+    const { io } = createIo({ isTTY: false });
+    const disabling = runRetrospectiveCli(["disable"], io);
+    const consentGone = async (): Promise<boolean> =>
+      await fs
+        .access(targetConsentPath)
+        .then(() => false)
+        .catch(() => true);
+    for (let wait = 0; wait < 100 && !(await consentGone()); wait += 1) {
+      const tick = Promise.withResolvers<void>();
+      setTimeout(tick.resolve, 20);
+      await tick.promise;
+    }
+    expect(await consentGone()).toBe(true);
+    const timeout = Promise.withResolvers<string>();
+    setTimeout(() => timeout.resolve("waiting"), 200);
+    const early = await Promise.race([
+      disabling.then(() => "answered"),
+      timeout.promise,
+    ]);
+    expect(early).toBe("waiting");
+
+    await fs.rm(lockPath, { force: true });
+    const outcome = await disabling;
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+  });
+
+  it("disable answers at once and creates nothing when the store folder is missing", async () => {
+    const { storeDir, sourceDir, createIo } = await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    await fs.rm(storeDir, { recursive: true, force: true });
+
+    const started = Date.now();
+    const outcome = await runRetrospectiveCli(
+      ["disable"],
+      createIo({ isTTY: false }).io,
+    );
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await expect(fs.access(storeDir)).rejects.toThrow();
+  });
+
   it("consent-status with no file -> code 0, state: disabled", async () => {
     const { createIo } = await setupHarness();
     const { io } = createIo();

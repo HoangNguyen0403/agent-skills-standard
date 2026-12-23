@@ -591,7 +591,8 @@ Chrome screenshots cropped against macOS minimum window width).
   again.
 ### Disabling and storage
 
-`ags retrospective disable` turns collection off immediately and prints
+`ags retrospective disable` turns collection off immediately. If a report is being saved at that
+moment, the command waits up to 5 seconds for it, so that nothing new appears afterwards. It prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
 consent record existed to delete. It needs no terminal, but a human runs it; no agent tool can.
 
@@ -610,7 +611,8 @@ Your own scheduler can prepare a report for every finished session. AGS never st
 and without your consent the command reads nothing. It needs the current consent text: if you accepted
 an older one, run `ags retrospective enable` again.
 
-**1. Catch up once.** Run this in a terminal, and repeat it until the answer ends with `"left":0`:
+**1. Catch up once.** Run this in a terminal, and repeat it until the answer shows `"left":0` or
+`"prepared":0`:
 
 ```bash
 ags retrospective prepare --finished --since 2026-11-30
@@ -684,6 +686,8 @@ says `command not found`, use `-ilc` instead of `-lc`.
 - When the store is full, the command names its folder and stops with exit code 1. Move the folder
   away or delete it, and the next run starts a new one.
 - If a run is interrupted, the next one goes on.
+- After you accept the consent again, the command also checks the reports you already have. If there
+  are very many, `left` can stay above 0, although every session has its report.
 
 **To stop it,** run `launchctl unload ~/Library/LaunchAgents/ags-retrospective.plist` and delete the
 file, or remove the line from `crontab -e`.

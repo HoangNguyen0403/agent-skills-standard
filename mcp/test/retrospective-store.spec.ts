@@ -1453,11 +1453,11 @@ describe("private store claims and publication", () => {
 
     // Between our look at the dead lock and our takeover, another process
     // has already taken it over.
-    const realOpen = fs.open.bind(fs);
-    const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      if (String(args[0]).endsWith(".takeover"))
+    const realLink = fs.link.bind(fs);
+    const link = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      if (String(to).endsWith(".takeover"))
         await writeRecord(lock, RIGHT_D, process.pid);
-      return await realOpen(...args);
+      return await realLink(from, to);
     });
     try {
       await expect(
@@ -1467,7 +1467,7 @@ describe("private store claims and publication", () => {
         }),
       ).rejects.toMatchObject({ code: "DEADLINE_EXCEEDED" });
     } finally {
-      open.mockRestore();
+      link.mockRestore();
     }
     expect(await fs.readFile(lock, "utf8")).toContain(RIGHT_D);
   });
@@ -1634,9 +1634,16 @@ describe("private store claims and publication", () => {
       opened.push(path.basename(String(args[0])));
       return await realOpen(...args);
     });
+    // A right is created by giving it its name, so watch that too.
+    const realLink = fs.link.bind(fs);
+    const link = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      opened.push(path.basename(String(to)));
+      return await realLink(from, to);
+    });
     try {
       await withSessionLock(root, MAIN, async () => undefined);
     } finally {
+      link.mockRestore();
       open.mockRestore();
       kill.mockRestore();
     }
@@ -1691,6 +1698,131 @@ describe("private store claims and publication", () => {
     );
     expect(turns).toBe(10);
     expect(mostInside).toBe(1);
+  });
+
+  it("gives its lock a complete record before the name exists", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    const seen: Array<{
+      draftHasSuffix: boolean;
+      pid: unknown;
+      token: unknown;
+      nameTaken: boolean;
+    }> = [];
+    const realLink = fs.link.bind(fs);
+    const link = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      if (String(to) === lock) {
+        const record = JSON.parse(await fs.readFile(String(from), "utf8")) as {
+          pid?: unknown;
+          token?: unknown;
+        };
+        seen.push({
+          draftHasSuffix: String(from).endsWith(".draft"),
+          pid: record.pid,
+          token: record.token,
+          nameTaken: await fs
+            .lstat(lock)
+            .then(() => true)
+            .catch(() => false),
+        });
+      }
+      return await realLink(from, to);
+    });
+    try {
+      await withSessionLock(root, MAIN, async () => undefined);
+    } finally {
+      link.mockRestore();
+    }
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.draftHasSuffix).toBe(true);
+    expect(seen[0]?.pid).toBe(process.pid);
+    expect(seen[0]?.token).toMatch(/^[0-9a-f]{32}$/);
+    expect(seen[0]?.nameTaken).toBe(false);
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+  });
+
+  it("lets others go first while a caller is suspended before its lock exists", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    const stopped = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
+    let first = true;
+    const realLink = fs.link.bind(fs);
+    const link = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      if (first && String(to) === lock) {
+        first = false;
+        stopped.resolve();
+        await goOn.promise;
+      }
+      return await realLink(from, to);
+    });
+
+    let inside = 0;
+    let mostInside = 0;
+    let turns = 0;
+    const turn = async (): Promise<void> => {
+      inside += 1;
+      mostInside = Math.max(mostInside, inside);
+      await delay(50);
+      turns += 1;
+      inside -= 1;
+    };
+    try {
+      const one = withSessionLock(root, MAIN, turn);
+      await stopped.promise;
+      const two = withSessionLock(root, OTHER_MAIN, turn);
+      // The other session finishes its whole turn while the first one waits
+      // with a draft that nobody reads as a lock.
+      for (let wait = 0; wait < 100 && turns < 1; wait += 1) await delay(20);
+      expect(turns).toBe(1);
+      goOn.resolve();
+      await Promise.all([one, two]);
+    } finally {
+      goOn.resolve();
+      link.mockRestore();
+    }
+
+    expect(turns).toBe(2);
+    expect(mostInside).toBe(1);
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+  });
+
+  it("still gives everybody a turn when the filesystem has no hard links", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const link = vi.spyOn(fs, "link").mockImplementation(async () => {
+      throw Object.assign(new Error("no hard links here"), {
+        code: "ENOTSUP",
+      });
+    });
+
+    let inside = 0;
+    let mostInside = 0;
+    let turns = 0;
+    try {
+      await Promise.all(
+        Array.from(
+          { length: 5 },
+          async () =>
+            await withSessionLock(root, MAIN, async () => {
+              inside += 1;
+              mostInside = Math.max(mostInside, inside);
+              await delay(5);
+              turns += 1;
+              inside -= 1;
+            }),
+        ),
+      );
+    } finally {
+      link.mockRestore();
+    }
+
+    expect(turns).toBe(5);
+    expect(mostInside).toBe(1);
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 
   it("never lets two callers inside when the right changes hands at once", async () => {

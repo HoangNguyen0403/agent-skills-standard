@@ -25,7 +25,7 @@ import {
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
 import { DEFAULT_LIMITS } from "./retrospective/contracts";
-import { StoreError } from "./retrospective/store";
+import { StoreError, waitForRunningPublication } from "./retrospective/store";
 import { runRetrospective } from "./retrospective/run";
 import {
   BUSY_NOTICE,
@@ -600,7 +600,17 @@ async function runDisable(
   io: CliIo,
 ): Promise<{ schemaVersion: 1; enabled: false; removed: boolean }> {
   const targetPath = consentFilePath(io.env, io.platform, io.home);
+  // Read first for the store root, delete next: whoever gets the store lock
+  // after the deletion finds no consent and refuses. The answer is final only
+  // once a publication that already passed its consent check has finished.
+  const consent = await readConsent(targetPath);
   const removed = await removeConsent(targetPath);
+  if (consent.state === "enabled") {
+    // The consent is gone either way, so a wait that fails changes nothing.
+    await waitForRunningPublication(consent.record.storeRoot).catch(
+      () => undefined,
+    );
+  }
   return { schemaVersion: 1, enabled: false, removed };
 }
 

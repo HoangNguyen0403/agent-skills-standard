@@ -3,6 +3,7 @@ import {
   type ChildProcessWithoutNullStreams,
   type SpawnOptions,
 } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -389,6 +390,45 @@ export async function writePrivateFileExclusive(
   return typeof data === "string"
     ? Buffer.byteLength(data, "utf8")
     : data.byteLength;
+}
+
+/**
+ * Create a private file that is complete as soon as it exists. Its content
+ * and, on Windows, its owner are set under a draft name; a hard link then
+ * gives the finished file its real name, and fails if that name is taken. A
+ * process that is killed or suspended on the way leaves only a draft, and
+ * nobody ever reads a draft.
+ */
+export async function installPrivateFileExclusive(
+  target: string,
+  data: string | Uint8Array,
+  options: { bound?: AcquisitionBound } = {},
+): Promise<void> {
+  // A taken name is refused before any draft is written, so a caller that
+  // waits for a lock does not leave one behind on every try.
+  if ((await lstatOrNull(target)) !== null)
+    throw new StoreError(
+      "FILE_EXISTS",
+      "Refusing to overwrite an existing file.",
+    );
+  const draft = `${target}.${randomBytes(8).toString("hex")}.draft`;
+  try {
+    await writePrivateFileExclusive(draft, data, options);
+    try {
+      await fsp.link(draft, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST")
+        throw new StoreError(
+          "FILE_EXISTS",
+          "Refusing to overwrite an existing file.",
+        );
+      // No hard links on this filesystem. The direct creation reports a real
+      // folder problem; the file is complete only once it is written.
+      await writePrivateFileExclusive(target, data, options);
+    }
+  } finally {
+    await fsp.rm(draft, { force: true }).catch(() => undefined);
+  }
 }
 
 async function readPrivateFile(

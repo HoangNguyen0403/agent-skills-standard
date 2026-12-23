@@ -32,8 +32,12 @@ const HOUR_MS = 3_600_000;
 export const FINISHED_AFTER_MS = 2 * HOUR_MS;
 /** Default look-back when `--since` is not given. */
 export const FINISHED_DEFAULT_WINDOW_MS = 7 * 24 * HOUR_MS;
-/** The first prompt starts within this window; the latest one seen ended at 754 KB. */
-export const FIRST_PROMPT_BYTES = 1024 * 1024;
+/**
+ * How far the look for the first prompt reads. The engine drops a line above
+ * 1 MiB, so a first prompt it can read ends within 2 MiB unless more than 1 MiB
+ * of other lines come first. The latest one seen ended at 754 KB.
+ */
+export const FIRST_PROMPT_BYTES = 2 * 1024 * 1024;
 /** At most this many new reports per run. */
 export const MAX_REPORTS_PER_RUN = 50;
 /** At most this much wall clock per run. */

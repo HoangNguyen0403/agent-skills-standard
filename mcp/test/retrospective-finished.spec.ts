@@ -1043,6 +1043,65 @@ describe("finished session sweep", () => {
     expect(runSession).not.toHaveBeenCalled();
   });
 
+  it("finds a first prompt in a line just below the engine's 1 MiB limit", async () => {
+    const fixture = await makeFixture("ags-finished-big-prompt-");
+    const consent = await enableConsent(fixture, {
+      grantedAt: iso(Date.now() - 6 * HOUR),
+    });
+    const older = Date.now() - 4 * HOUR;
+    const at = iso(older);
+    const header = sessionHeader({
+      id: "session-big",
+      cwd: fixture.workspace,
+      at,
+    });
+    // The line stays below the 1 MiB a single engine line may have, so the
+    // prompt is readable; the header pushes it past the 1 MiB a look used to
+    // read. The tag carries the padded body's length, as Paseo writes it.
+    let padding = 1024 * 1024;
+    let promptLine = "";
+    do {
+      padding -= 16;
+      promptLine = userRow({
+        id: "prompt-1",
+        at,
+        content: agentPrompt("x".repeat(padding)),
+      });
+    } while (Buffer.byteLength(promptLine) >= 1024 * 1024 - 16);
+    expect(
+      Buffer.byteLength(promptLine) + Buffer.byteLength(header) + 1,
+    ).toBeGreaterThan(1024 * 1024);
+
+    const filePath = path.join(
+      fixture.sessions,
+      sessionFileName("session-big"),
+    );
+    await writeSession(filePath, [
+      header,
+      promptLine,
+      assistantRow({ id: "turn-1", at }),
+    ]);
+    await setMtime(filePath, older);
+
+    const runSession = vi.fn(realRunner(fixture));
+    const result = await sweep({
+      fixture,
+      consent,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { runSession },
+    });
+    expect(result).toEqual({
+      state: "done",
+      counts: {
+        prepared: 0,
+        alreadyPrepared: 0,
+        skipped: { active: 0, worker: 1, tooLarge: 0, unreadable: 0 },
+        left: 0,
+      },
+    });
+    expect(runSession).not.toHaveBeenCalled();
+  });
+
   it("never lists a file older than --since, so it is not counted at all", async () => {
     const fixture = await makeFixture("ags-finished-old-file-");
     const consent = await enableConsent(fixture, {
