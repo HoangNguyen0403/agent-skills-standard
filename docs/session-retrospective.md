@@ -209,6 +209,22 @@ builds a claim ledger of fixed-template observations, and runs a deterministic v
 pass before publication. Zero model calls, zero network requests. Revoking consent mid-run stops
 reads and publication.
 
+### Several agents in one folder
+
+OMP runs MCP servers in one background service and gives a session in the same folder the existing process when the command, arguments, folder and named variables all match. Two agents in one folder would share one AGS process, and the second agent's record would name the first agent's session.
+
+`ags sync` prevents that by naming the Paseo agent ID in the entry it writes: `env` in `.mcp.json` (Claude Code) and `env_vars` in `.codex/config.toml` (Codex). When you configure OMP by hand in `.omp/mcp.json` or `~/.omp/agent/mcp.json`, add the same line to the entry:
+
+```json
+"env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
+```
+
+Each agent then gets its own server process, and OMP stops that process after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder.
+
+The ID selects a session for OMP agents only. Codex and Claude Code ignore it, because AGS cannot
+read their session files; a record there holds counts only, also when a `codex` started in an OMP
+agent's shell carries that agent's ID.
+
 ### Explicit manifest preparation (`ags retrospective prepare`)
 
 For a session that is already over, or for a declared multi-agent tree that native discovery cannot

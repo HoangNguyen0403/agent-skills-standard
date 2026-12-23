@@ -57,6 +57,35 @@ Doing nothing also works: with the default `auto`, entries keep using `npx` unti
 
 It then lists each configured agent with `project:` / `user:` checkmarks, and warns when `.skillsrc` and the runtime configs disagree (for example `mcp.enabled=true` but nothing registered). The `global` row is the one to read when a launch feels slow: if it differs from `pin`, `auto` is quietly using `npx`, and the same warning tells you the exact `npm i -g` line. `ags-mcp --version` prints the same semver the probe reads; servers published before that flag existed are detected from their installed manifest under `npm root -g` instead, so an older global install still resolves to a version rather than a silent `not found`.
 
+### What the generated entry holds
+
+`ags` writes one entry per runtime. Claude Code and Codex get one extra key, because OMP reads both of their project files and starts one server for every session in a folder unless a declared variable differs between them:
+
+| Runtime | File | Extra key |
+| --- | --- | --- |
+| Claude Code | `.mcp.json` | `env: { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }` |
+| Codex | `.codex/config.toml` | `env_vars = ["PASEO_AGENT_ID"]` |
+
+Without it, a second agent in the same folder reuses the first agent's server process, and the session record names the first agent's session. The `${...:-}` form is required: when the variable is unset, Claude Code warns and passes the raw text instead of an empty value. Every other runtime keeps the plain `command`/`args` entry. `ags mcp status` and `ags doctor` report an entry that has the launch line but not this key.
+
+#### Configuring OMP by hand
+
+`ags sync` writes `.mcp.json` and `.codex/config.toml`, not OMP's own config. If you register AGS in `.omp/mcp.json` (project) or `~/.omp/agent/mcp.json` (user) yourself, declare the variable in the entry:
+
+```json
+{
+  "mcpServers": {
+    "agent-skills-standard": {
+      "command": "npx",
+      "args": ["-y", "--prefer-offline", "agent-skills-standard-mcp@<pin>"],
+      "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
+    }
+  }
+}
+```
+
+Outside Paseo the value is empty, so nothing changes. Codex and Claude Code ignore it, because AGS cannot read their session files: their records hold counts only, also when the shell hands them the ID. Any other program that passes the variable selects the session like OMP.
+
 ### Moving to the CLI pin: `ags mcp upgrade`
 
 `ags upgrade` updates the CLI and refreshes MCP in one run, even if the CLI is already on the latest version. It uses `.skillsrc`'s `mcp.version` if set, otherwise the upgraded CLI's compatibility pin. It does not look up the newest MCP release. Use `ags upgrade --cli-only` to leave MCP untouched. If the CLI succeeds but MCP fails, the CLI stays installed; retry only MCP with:
@@ -85,7 +114,7 @@ Without `--compatible`, standalone `ags mcp upgrade` checks the npm release (kee
 - **Global version mismatch** — `ags mcp status` shows the detected version and the expected pin. Run `ags mcp upgrade --compatible` to align a detected global binary and refresh enabled configs. If no global binary is installed and you want one, `ags mcp via global && ags mcp enable` installs and verifies it.
 - **Offline / cold cache** — `--prefer-offline` consults the npm cache first but still installs the package when it is absent, so the first spawn needs the registry once and later spawns do not. `~/.npm/_npx` is machine-global and keyed by spec, so several worktrees on the same pin share that cache instead of re-downloading.
 - **Windows** — `auto` stays on `npx` by design: Node-based clients cannot spawn a `.cmd` shim without a shell, so the generated entry would be unusable. `via: global` generates `cmd /c ags-mcp` if you accept the extra shell.
-- **Stale or unpinned configs** — an entry such as `npx -y agent-skills-standard-mcp` keeps working; the next `ags sync` (with MCP enabled) or `ags mcp install` replaces that server entry in place with the resolved launch line while leaving sibling servers untouched. User-scope files are only rewritten after the usual per-file confirmation.
+- **Stale or unpinned configs** — an entry such as `npx -y agent-skills-standard-mcp` keeps working; the next `ags sync` (with MCP enabled) or `ags mcp install` replaces that server entry in place with the resolved launch line while leaving sibling servers untouched. The whole AGS entry is replaced, so variables you added to it yourself are removed. For Claude Code, put them into its environment instead; for Codex, add them to `env_vars` again after each `ags sync`. User-scope files are only rewritten after the usual per-file confirmation.
 - **Rollback** — `ags mcp via npx` then `ags mcp install` puts every entry back on the npx launch line; `ags mcp uninstall --from=all` removes the entry entirely.
 
 ## Supported Integration Surfaces

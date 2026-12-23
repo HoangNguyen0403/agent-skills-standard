@@ -171,6 +171,19 @@ describe("retrospective tree collection", () => {
     expect(hostSessionSelection({})).toBeNull();
   });
 
+  it("treats an unfilled environment placeholder as missing", () => {
+    expect(
+      hostSessionSelection({ PASEO_AGENT_ID: "${PASEO_AGENT_ID:-}" }),
+    ).toBeNull();
+    expect(
+      hostSessionSelection({ PASEO_AGENT_ID: "${PASEO_AGENT_ID}" }),
+    ).toBeNull();
+    expect(hostSessionSelection({ PASEO_AGENT_ID: "agent-0001" })).toEqual({
+      kind: "host",
+      agentId: "agent-0001",
+    });
+  });
+
   it("follows agent-record edges recursively and deduplicates repeated children", async () => {
     const root = await temporaryDirectory();
     const sessions = path.join(root, "sessions");

@@ -315,7 +315,8 @@ Add to `.mcp.json` (project-local) or `~/.claude/.mcp.json` (global):
   "mcpServers": {
     "agent-skills-standard": {
       "command": "npx",
-      "args": ["-y", "--prefer-offline", "agent-skills-standard-mcp@0.8.1"]
+      "args": ["-y", "--prefer-offline", "agent-skills-standard-mcp@0.8.1"],
+      "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
     }
   }
 }
@@ -327,11 +328,14 @@ If you installed the server globally (see [Faster startup](#faster-startup-one-g
 {
   "mcpServers": {
     "agent-skills-standard": {
-      "command": "ags-mcp"
+      "command": "ags-mcp",
+      "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
     }
   }
 }
 ```
+
+Both entries name `PASEO_AGENT_ID` in `env`, so an OMP host gives each agent in one folder its own server process; outside Paseo the value is empty.
 
 Every runtime below accepts either shape; only the `command`/`args` pair changes.
 

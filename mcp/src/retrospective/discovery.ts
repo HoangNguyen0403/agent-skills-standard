@@ -53,7 +53,10 @@ export const HOST_SESSION_ID_ENV = "PI_SESSION_ID";
 export const HOST_AGENT_ID_ENV = "PASEO_AGENT_ID";
 
 function nonEmptyEnv(value: string | undefined): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
+  // A host that reads .mcp.json but does not fill in ${...} hands over the
+  // placeholder itself; that names no agent, so treat it as missing.
+  if (typeof value !== "string" || value.length === 0) return null;
+  return value.startsWith("${") ? null : value;
 }
 
 /**

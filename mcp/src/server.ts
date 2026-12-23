@@ -429,7 +429,7 @@ export async function buildServer(
 - The completion object is caller-declared readiness, not host-authenticated proof. Workers and unsettled plans omit it.
 </important_notes>`,
     inputSchema: getSessionCostSchema,
-    handler: (args) =>
+    handler: (args, requestContext) =>
       getSessionCost(
         args as {
           workflow?: string;
@@ -454,6 +454,7 @@ export async function buildServer(
           };
         },
         ctx,
+        requestContext,
       ),
   });
 
@@ -513,7 +514,8 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
       title: "Record an agent-declared check outcome",
       description: RECORD_OUTCOME_DESCRIPTION,
       inputSchema: recordOutcomeSchema,
-      handler: (args) => recordOutcome(args, ctx),
+      handler: (args, requestContext) =>
+        recordOutcome(args, ctx, {}, requestContext),
     });
     register(server, {
       name: "prepare_retrospective",
@@ -534,7 +536,8 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
 - Returns only fixed counts and view file paths (summary, ledger and HTML report); never transcript text.
 </important_notes>`,
       inputSchema: prepareRetrospectiveSchema,
-      handler: (args) => prepareRetrospective(args as { title?: string }, ctx),
+      handler: (args, requestContext) =>
+        prepareRetrospective(args as { title?: string }, ctx, requestContext),
     });
 
     register(server, {

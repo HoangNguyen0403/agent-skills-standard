@@ -125,13 +125,23 @@ Without host adapter packages:
 ## Paseo
 Paseo uses the MCP-native route: an agent that calls a local stdio `agent-skills-standard` server
 can prepare a retrospective through it. There is no Paseo adapter package, status panel, or plugin.
-Whether that server inherits Paseo's session environment variables (`PASEO_*`) is untested; see
-Known limits.
+Paseo's agent ID (`PASEO_AGENT_ID`) reaches that server through the entry that starts it, and it
+selects the session for an OMP agent. Codex and Claude Code ignore it: AGS cannot read their session
+files, so a record there holds counts only, also when their shell carries an OMP agent's ID. Two
+agents in one folder need the entry to declare the ID so each gets its own server process; see
+"Several agents in one folder" in [`session-retrospective.md`](./session-retrospective.md).
 
 ## OMP
 
 OMP uses the MCP-native route through a local stdio server. There is no OMP
 adapter package, extension, or slash command.
+
+OMP hands no session file or session ID to MCP servers. Under Paseo, AGS reaches the session
+through the agent ID: an entry that names `PASEO_AGENT_ID` in `env` (`.mcp.json`) or `env_vars`
+(`.codex/config.toml`) gets its own server process, and the server follows the agent record to the
+session file. Without Paseo, OMP gives AGS nothing to read the session file with, so at most the
+tool makes the `tracker-only` record from its own tool calls; for a full record, name the file in a
+terminal with `ags retrospective prepare --session <file>`.
 
 OMP is also the only provider whose native session files currently yield per-session timing and
 host skill reads (`read skill://<name>` calls). Only a path-derived, sanitized skill id is kept, and
@@ -159,6 +169,7 @@ tools, and an empty nudge leaves the output byte-identical to the output without
   artifacts are retained and never rewritten or deleted by preparation.
 - The session root is labelled `unverified root`: the report does not claim the configured source
   roots are the host's complete session store.
+- OMP hands no session file or session ID to MCP servers. Under Paseo, AGS selects the session from the agent ID passed through the entry; without Paseo there is no selector, so the tool cannot read the session file and at most makes the `tracker-only` record. The CLI option `--session <file>` names the file for a full record.
 - Whether a deployed stdio server inherits host metadata from its launcher is environment-dependent; absent metadata means no native binding, but a manual call may still use the explicitly labelled tracker-only fallback above.
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four

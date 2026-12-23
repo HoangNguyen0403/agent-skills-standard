@@ -782,6 +782,7 @@ export async function getSessionCost(
     };
   },
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
@@ -884,7 +885,7 @@ export async function getSessionCost(
       text = `${text}\n\n${nudge}`;
     }
   }
-  const automatic = await automaticRetrospectiveText(args, ctx);
+  const automatic = await automaticRetrospectiveText(args, ctx, requestContext);
   if (automatic) {
     text = `${text}\n\n${automatic}`;
   }

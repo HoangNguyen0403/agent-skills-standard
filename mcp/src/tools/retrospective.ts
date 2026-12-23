@@ -14,6 +14,7 @@ import {
   type RunResult,
 } from "../retrospective/run";
 import type { CompletionReadiness } from "../services/WorkflowTelemetry";
+import { sessionSelectionEnv } from "../services/ClientIdentity";
 
 export const prepareRetrospectiveSchema = z.object({
   title: z
@@ -165,7 +166,11 @@ export function renderRunResultText(
 /** Runs the real preparation engine under the shared 60s deadline. */
 async function executeRetrospective(
   ctx: ToolContext,
-  options: { title?: string; requireNativeMain?: boolean },
+  options: {
+    title?: string;
+    requireNativeMain?: boolean;
+    requestContext?: unknown;
+  },
 ): Promise<RunResult> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
@@ -178,7 +183,16 @@ async function executeRetrospective(
         tracker: ctx.tracker,
         workspace: ctx.projectRoot,
         ...(ctx.consentPath ? { consentPath: ctx.consentPath } : {}),
-        ...(ctx.hostEnv === undefined ? {} : { hostEnv: ctx.hostEnv }),
+        // A client whose sessions AGS cannot read gets no selection from the
+        // environment, whatever its launcher passed in.
+        ...(ctx.hostEnv === undefined
+          ? {}
+          : {
+              hostEnv: sessionSelectionEnv(
+                ctx.clientNameOf?.(options.requestContext) ?? null,
+                ctx.hostEnv,
+              ),
+            }),
         ...(ctx.startFolder === undefined
           ? {}
           : { startFolder: ctx.startFolder }),
@@ -205,6 +219,7 @@ function markPrepared(ctx: ToolContext): void {
 export async function automaticRetrospectiveText(
   args: CompletionTriggerArgs,
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<string | null> {
   const completion = args.completion;
   if (!completion) return null;
@@ -223,7 +238,10 @@ export async function automaticRetrospectiveText(
 
   let result: RunResult;
   try {
-    result = await executeRetrospective(ctx, { requireNativeMain: true });
+    result = await executeRetrospective(ctx, {
+      requireNativeMain: true,
+      requestContext,
+    });
   } catch {
     return "Automatic retrospective preparation failed.";
   }
@@ -247,10 +265,12 @@ export async function prepareRetrospective(
 export async function prepareRetrospective(
   args: { title?: string },
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult>;
 export async function prepareRetrospective(
   argsOrCtx: { title?: string } | ToolContext,
   maybeCtx?: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   let title: string | undefined;
   let ctx: ToolContext;
@@ -267,7 +287,7 @@ export async function prepareRetrospective(
   }
 
   try {
-    const result = await executeRetrospective(ctx, { title });
+    const result = await executeRetrospective(ctx, { title, requestContext });
 
     if (result.state === "prepared" || result.state === "already-prepared") {
       markPrepared(ctx);

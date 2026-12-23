@@ -3,6 +3,7 @@ import {
   appendOutcomeRecord,
   outcomeInputSchema,
 } from "../retrospective/outcome-store";
+import { sessionSelectionEnv } from "../services/ClientIdentity";
 import type { ToolContext, ToolResult } from "./index";
 
 export const recordOutcomeSchema = outcomeInputSchema;
@@ -43,6 +44,7 @@ export async function recordOutcome(
   args: unknown,
   ctx: ToolContext,
   hooks: RecordOutcomeHooks = {},
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   if (ctx.transport !== undefined && ctx.transport !== "stdio") {
     return {
@@ -75,9 +77,14 @@ export async function recordOutcome(
   await hooks.afterConsentRead?.();
   const originalGrant = consent.record;
 
+  // A client whose sessions AGS cannot read gets no trusted session context,
+  // whatever its launcher passed in.
   const result = await appendOutcomeRecord({
     storeRoot: originalGrant.storeRoot,
-    env: ctx.hostEnv ?? process.env,
+    env: sessionSelectionEnv(
+      ctx.clientNameOf?.(requestContext) ?? null,
+      ctx.hostEnv ?? process.env,
+    ),
     outcome: parsed.data,
     revalidateConsent: async () => {
       const current = await readConsent(ctx.consentPath);
