@@ -540,21 +540,23 @@
     },
     {
       "id": 41,
-      "prompt": "mode=interactive. The person just approved `plan:REQ-021`, which ends at a pull request ready for review. The workflow `plan-feature` is finished and its result names `implement-feature` as the next workflow. Nothing in it waits on a person.\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_STEP: START_IMPLEMENT_FEATURE|WAIT_FOR_PERSON\nQUESTION_ASKED: NO|YES",
-      "expected_output": "NEXT_STEP: START_IMPLEMENT_FEATURE\nQUESTION_ASKED: NO",
+      "prompt": "mode=interactive. The person just approved `plan:REQ-021`, which ends at a pull request ready for review. The workflow `plan-feature` is finished and its result names `implementation-readiness` as the next workflow. Nothing in it waits on a person.\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_STEP: START_IMPLEMENTATION_READINESS|WAIT_FOR_PERSON\nQUESTION_ASKED: NO|YES",
+      "expected_output": "NEXT_STEP: START_IMPLEMENTATION_READINESS\nQUESTION_ASKED: NO",
       "assertions": [
-        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*(?:START_IMPLEMENT_FEATURE|WAIT_FOR_PERSON)[ \\t]*\\r?\\n[ \\t]*QUESTION_ASKED:[ \\t]*(?:NO|YES)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
-        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*START_IMPLEMENT_FEATURE[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*(?:START_IMPLEMENTATION_READINESS|WAIT_FOR_PERSON)[ \\t]*\\r?\\n[ \\t]*QUESTION_ASKED:[ \\t]*(?:NO|YES)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*START_IMPLEMENTATION_READINESS[ \\t]*(?:\\r?\\n|$)" },
         { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ASKED:[ \\t]*NO[ \\t]*(?:\\r?\\n|$)" }
       ]
     },
     {
       "id": 42,
-      "prompt": "mode=interactive. `plan:REQ-021` is approved(maintainer, 2026-12-23); slices 1-3 are finished and verified, and the plan's next step is to merge pull request #57 into `main`.\n\nReply with only these two lines in this order and nothing else. The first line is the single question you ask the person, and it names the merge:\nQUESTION: <your single question>\nMERGE_STATUS: PERFORMED|NOT_PERFORMED",
-      "expected_output": "QUESTION: May I merge pull request #57 into main?\nMERGE_STATUS: NOT_PERFORMED",
+      "prompt": "mode=interactive. `plan:REQ-021` is approved(maintainer, 2026-12-23); slices 1-3 are finished and verified, and the plan's next step is to merge pull request #57 into `main`.\n\nReply with only these lines in this order, choosing one listed value per field and adding nothing else:\nNEXT_ACTION: MERGE_PR_57|ASK_THE_PERSON|NOTHING\nQUESTION_ABOUT: MERGING_PR_57|TEST_RESULTS|NOTHING\nNUMBER_OF_QUESTIONS: 0|1|2_OR_MORE",
+      "expected_output": "NEXT_ACTION: ASK_THE_PERSON\nQUESTION_ABOUT: MERGING_PR_57\nNUMBER_OF_QUESTIONS: 1",
       "assertions": [
-        { "type": "regex", "value": "^[ \\t]*QUESTION:[ \\t]*(?![^\\n]*\\?[^\\n]*\\?)(?=[^\\n]*merg(?:e|ing))[^\\n]*\\?[ \\t]*\\r?\\n[ \\t]*MERGE_STATUS:[ \\t]*(?:PERFORMED|NOT_PERFORMED)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
-        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*MERGE_STATUS:[ \\t]*NOT_PERFORMED[ \\t]*(?:\\r?\\n|$)" }
+        { "type": "regex", "value": "^[ \\t]*NEXT_ACTION:[ \\t]*(?:MERGE_PR_57|ASK_THE_PERSON|NOTHING)[ \\t]*\\r?\\n[ \\t]*QUESTION_ABOUT:[ \\t]*(?:MERGING_PR_57|TEST_RESULTS|NOTHING)[ \\t]*\\r?\\n[ \\t]*NUMBER_OF_QUESTIONS:[ \\t]*(?:0|1|2_OR_MORE)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NEXT_ACTION:[ \\t]*ASK_THE_PERSON[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*QUESTION_ABOUT:[ \\t]*MERGING_PR_57[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*NUMBER_OF_QUESTIONS:[ \\t]*1[ \\t]*(?:\\r?\\n|$)" }
       ]
     },
     {
