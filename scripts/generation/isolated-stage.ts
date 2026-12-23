@@ -3707,10 +3707,14 @@ async function buildCandidateLock(
     delete generationEntries[relPath];
   }
   for (const [relPath, refreshedDigest] of provenanceRefreshed) {
-    entries[relPath] = {
-      ...cliOutputOwnership(relPath, plan),
-      sha256: refreshedDigest,
-    };
+    // Sync skips an agent that the project doesn't use, so what it recorded in
+    // the stage is more exact than the owner derived from the configuration.
+    const staged = stagedLock?.entries[relPath];
+    entries[relPath] =
+      staged?.sha256 === refreshedDigest &&
+      isTrustedCliOutput(relPath, staged, plan)
+        ? staged
+        : { ...cliOutputOwnership(relPath, plan), sha256: refreshedDigest };
     delete generationEntries[relPath];
   }
   for (const relPath of ownershipPaths) {

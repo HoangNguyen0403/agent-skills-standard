@@ -17,7 +17,11 @@ import {
   runIsolatedGeneration,
   type IsolatedStageResult,
 } from "./isolated-stage";
-import { sha256 } from "../../cli/src/services/LockfileService";
+import {
+  sha256,
+  type ManifestEntry,
+  type SkillsLockFile,
+} from "../../cli/src/services/LockfileService";
 import { Agent } from "../../cli/src/constants";
 import { PACKAGE_GATED_FRAMEWORKS } from "../../cli/src/constants/package-routing";
 import {
@@ -3691,6 +3695,48 @@ test("a changed skill is regenerated when two agents share its folder", async ()
     assert.ok((await generate(both, "Two agents")).includes(copy));
     assert.ok((await generate(both, "Two agents, again")).includes(copy));
   });
+});
+
+test("a lost lock gets back the owners that sync recorded for a shared folder", async () => {
+  const rulePath = ".agents/rules/agent-skill-standard-rule.md";
+  // Sync writes the shared rules file only for agents that the project uses.
+  for (const [ompInUse, ruleOwner] of [
+    [false, "antigravity"],
+    [true, "omp"],
+  ] as const) {
+    await withFixture({}, async (root) => {
+      const configPath = path.join(root, ".skillsrc");
+      const config = await fs.readFile(configPath, "utf8");
+      await fs.writeFile(
+        configPath,
+        config.replace("  - copilot", "  - antigravity\n  - omp"),
+      );
+      if (ompInUse) await fs.ensureDir(path.join(root, ".omp"));
+      const applied = await runIsolatedGeneration({ repoRoot: root });
+      assert.equal(applied.success, true, applied.error ?? "");
+      await commitFixtureBase(root);
+
+      const lockPath = path.join(root, ".skills-lock.json");
+      const sharedEntries = async (): Promise<
+        Record<string, ManifestEntry>
+      > => {
+        const { entries } = (await fs.readJson(lockPath)) as SkillsLockFile;
+        return Object.fromEntries(
+          Object.entries(entries).filter(
+            ([relPath]) =>
+              relPath === rulePath || relPath.startsWith(".agents/skills/"),
+          ),
+        );
+      };
+      const before = await sharedEntries();
+      assert.equal(before[rulePath]?.agent, ruleOwner);
+
+      await fs.remove(lockPath);
+      const healed = await runIsolatedGeneration({ repoRoot: root });
+      assert.equal(healed.success, true, healed.error ?? "");
+      assert.deepEqual(await sharedEntries(), before);
+    });
+  }
 });
 
 test("uncommitted edit differing from HEAD and stage refuses publication", async () => {
