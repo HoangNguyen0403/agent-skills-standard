@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CONSENT_TEXT,
   CONSENT_TEXT_VERSION,
   consentFilePath,
   readConsent,
@@ -163,6 +164,30 @@ describe("retrospective readConsent fail-closed behavior", () => {
     expect(await readConsent(filePath)).toEqual({
       state: "disabled",
       reason: "invalid",
+    });
+  });
+
+  it("accepts version 6 for existing collection without upgrading it", async () => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "version-6.json");
+    const record = { ...createSampleRecord(dir), consentTextVersion: "6" };
+    await writePrivateFile(filePath, JSON.stringify(record));
+    expect(await readConsent(filePath)).toMatchObject({
+      state: "enabled",
+      record: { consentTextVersion: "6" },
+    });
+  });
+
+  it("writes a consent record accepted as version 7", async () => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "version-7.json");
+    await writeConsent(createSampleRecord(dir), filePath);
+    expect(CONSENT_TEXT).toContain(
+      "Prompts that you typed are read on this machine to count go-ahead prompts and corrections. Only the counts are stored.",
+    );
+    expect(await readConsent(filePath)).toMatchObject({
+      state: "enabled",
+      record: { consentTextVersion: "7" },
     });
   });
 

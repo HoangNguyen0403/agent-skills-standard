@@ -396,6 +396,52 @@ const storedCandidateSchema = z.strictObject({
   adoption: z.literal("not-authorized"),
 });
 
+const storedSignalReasonSchema = z.enum([
+  "needs-consent",
+  "started-before-30-november",
+  "unknown-notice",
+  "host-not-supported",
+  "no-records",
+]);
+const storedPromptCountsSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("measured"),
+    typedPrompts: count,
+    goAheadPrompts: count,
+    corrections: count,
+  }),
+  z.strictObject({
+    state: z.literal("not-measured"),
+    reason: storedSignalReasonSchema,
+    typedPrompts: z.null(),
+    goAheadPrompts: z.null(),
+    corrections: z.null(),
+  }),
+]);
+const storedFinishChecksSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("measured"),
+    passed: count,
+    reminded: count,
+    notVerified: count,
+    last: z.enum(["passed", "reminded", "not_verified"]),
+  }),
+  z.strictObject({
+    state: z.literal("not-measured"),
+    reason: storedSignalReasonSchema,
+    passed: z.null(),
+    reminded: z.null(),
+    notVerified: z.null(),
+    last: z.null(),
+  }),
+]);
+const storedSignalsSchema = z
+  .strictObject({
+    prompts: storedPromptCountsSchema,
+    finishChecks: storedFinishChecksSchema,
+  })
+  .optional();
+
 const storedCandidatesSchema = z
   .array(storedCandidateSchema)
   .max(32)
@@ -415,6 +461,7 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   evidenceCoverage: storedEvidenceCoverageSchema,
   versions: storedVersionsSchema,
   outcomeEvidence: storedOutcomeEvidenceSchema,
+  signals: storedSignalsSchema,
   outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),
   candidates: storedCandidatesSchema,
 });

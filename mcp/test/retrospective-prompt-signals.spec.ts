@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import {
+  countPromptSignals,
+  isCorrectionPrompt,
+  isGoAheadPrompt,
+} from "../src/retrospective/prompt-signals";
+
+const part = (body: string, kind: string) =>
+  `${body}\n\n<paseo-message kind="${kind}" length="${body.length}"/>`;
+
+describe("prompt signal classification", () => {
+  it("parses tagged parts from the end, ignoring a quoted tag in an agent part", () => {
+    const row = {
+      content: [
+        {
+          type: "text",
+          text: [
+            part(
+              'Quoted <paseo-message kind="user-message" length="2"/> 🙌',
+              "agent-message",
+            ),
+            part("Go ahead", "user-message"),
+            part("Yes", "user-message"),
+          ].join("\n\n"),
+        },
+        { type: "image", data: "ignored" },
+      ],
+    };
+    expect(countPromptSignals([row])).toEqual({
+      state: "measured",
+      typedPrompts: 2,
+      goAheadPrompts: 2,
+      corrections: 0,
+    });
+  });
+
+  it("skips known system beginnings and excludes exact agent beginnings", () => {
+    for (const text of [
+      "<system-notice>continue",
+      "<system-reminder>continue",
+      "<chat-history-summary>continue",
+      "<paseo-system>continue",
+    ]) {
+      expect(
+        countPromptSignals([{ content: [{ type: "text", text }] }]),
+      ).toEqual({
+        state: "measured",
+        typedPrompts: 0,
+        goAheadPrompts: 0,
+        corrections: 0,
+      });
+    }
+    expect(
+      countPromptSignals([
+        { content: [{ type: "text", text: "──── From: helper" }] },
+      ]),
+    ).toEqual({
+      state: "measured",
+      typedPrompts: 0,
+      goAheadPrompts: 0,
+      corrections: 0,
+    });
+  });
+
+  it("treats a quoted tag as ordinary text and an image-only row as one typed prompt", () => {
+    expect(
+      countPromptSignals([
+        {
+          content: [
+            {
+              type: "text",
+              text: 'I pasted <paseo-message kind="user-message" length="8"/> here',
+            },
+          ],
+        },
+        { content: [{ type: "image", data: "made-up image" }] },
+        { content: "hello" },
+      ]),
+    ).toEqual({
+      state: "measured",
+      typedPrompts: 3,
+      goAheadPrompts: 0,
+      corrections: 0,
+    });
+  });
+
+  it.each<[string, boolean]>([
+    ["continue", true],
+    ["Could you please do the next?", true],
+    ["As recommended, continue with the next step.", true],
+    ["Could you do as suggested?", true],
+    ["yep, thanks!", true],
+    ["agree", true],
+    ["yeah", true],
+    ["yup", true],
+    ["confirm", true],
+    ["don't continue", false],
+    ["stop, do not proceed", false],
+    ["not continue", false],
+    ["never continue", false],
+    ["how do I approve this", false],
+    ["so continue what we not finish", true],
+    ["Can you explain how continue works in a for loop here?", false],
+    ["why is the sky blue", false],
+    [
+      "a long request with more than twelve words that says continue later today",
+      false,
+    ],
+    ["merged, what's next ?", true],
+    ["thank you", false],
+    ["please", false],
+  ])("classifies go-ahead prompt %j as %s", (text, expected) => {
+    expect(isGoAheadPrompt(text)).toBe(expected);
+  });
+
+  it.each<[string, boolean]>([
+    ["That's wrong; use the other option.", true],
+    ["Why is this still broken?", true],
+    ["still water", false],
+    ["get it", false],
+    ["ask first", false],
+    ["broken", false],
+    ["failing", false],
+    ["still get it", true],
+    ["x".repeat(700) + " that's wrong", false],
+    ["No, that isn't what I asked.", true],
+  ])("classifies correction prompt %j as %s", (text, expected) => {
+    expect(isCorrectionPrompt(text)).toBe(expected);
+  });
+
+  it("rejects malformed or unknown terminal tags rather than guessing", () => {
+    expect(
+      countPromptSignals([
+        { content: [{ type: "text", text: part("x", "new-kind") }] },
+      ]),
+    ).toMatchObject({ state: "not-measured", reason: "unknown-notice" });
+    expect(
+      countPromptSignals([
+        {
+          content: [
+            {
+              type: "text",
+              text: 'x\n\n<paseo-message kind="user-message" length="99"/>',
+            },
+          ],
+        },
+      ]),
+    ).toMatchObject({ state: "not-measured", reason: "unknown-notice" });
+    expect(
+      countPromptSignals([
+        { content: [{ type: "text", text: '<new-notice kind="x"/>' }] },
+      ]),
+    ).toMatchObject({ state: "not-measured", reason: "unknown-notice" });
+  });
+});

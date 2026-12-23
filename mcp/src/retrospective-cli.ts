@@ -539,6 +539,7 @@ async function runConsentStatus(io: CliIo): Promise<
       storeRoot: string;
       allowedSourceRoots: string[];
       allowedAgentRecordRoots: string[];
+      notice?: string;
     }
   | {
       schemaVersion: 1;
@@ -555,6 +556,12 @@ async function runConsentStatus(io: CliIo): Promise<
       storeRoot: consent.record.storeRoot,
       allowedSourceRoots: consent.record.allowedSourceRoots,
       allowedAgentRecordRoots: consent.record.allowedAgentRecordRoots ?? [],
+      ...(consent.record.consentTextVersion === "6"
+        ? {
+            notice:
+              "Prompt signal counts require the new consent text; run ags retrospective enable.",
+          }
+        : {}),
     };
   }
   return {

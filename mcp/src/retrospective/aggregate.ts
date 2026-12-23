@@ -1,4 +1,11 @@
 import type { DecisionInput } from "./decision-contract";
+import {
+  countPromptSignals,
+  noFinishRecords,
+  notMeasuredPromptCounts,
+  type PromptCounts,
+  type PromptSignals,
+} from "./prompt-signals";
 import { sanitizeDecisionLabel } from "./decision-contract";
 import { IMPROVEMENT_THRESHOLDS } from "./improvements";
 import { constants } from "node:fs";
@@ -389,6 +396,7 @@ export type SessionAggregate = {
   failureRunsTruncated?: boolean;
   idleGaps?: number[];
   permissionLatencySeconds?: number[];
+  promptSignals?: PromptSignals;
   decisions?: {
     accepted: Array<{
       at: string;
@@ -984,6 +992,7 @@ export async function aggregateSession(
     node: NodeKey;
     format: "omp" | "codex";
     expectedSessionId?: string;
+    promptSignalsEnabled?: boolean;
   } & SourceLocation,
   snapshot: SourceSnapshot,
   limits: AggregateLimits,
@@ -1267,10 +1276,25 @@ export async function aggregateSession(
       );
     };
 
+    let promptSignalStart: string | null = null;
+    let promptCounts: PromptCounts = {
+      state: "measured",
+      typedPrompts: 0,
+      goAheadPrompts: 0,
+      corrections: 0,
+    };
+    let finishChecks = noFinishRecords();
     const processOmpRow = (
       row: Record<string, unknown>,
       recordTimestamps: boolean,
     ): void => {
+      if (
+        row.type === "session" &&
+        source.promptSignalsEnabled === true &&
+        promptSignalStart === null
+      ) {
+        promptSignalStart = typeof row.timestamp === "string" ? row.timestamp : null;
+      }
       if (recordTimestamps) updateTimestamps(row.timestamp);
       if (row.type === "session") {
         if (typeof row.cwd === "string") {
@@ -1301,6 +1325,33 @@ export async function aggregateSession(
       }
 
       if (row.type === "custom") {
+        if (
+          source.promptSignalsEnabled === true &&
+          row.customType === "ags-finish-check" &&
+          isObject(row.data) &&
+          row.data.v === 1
+        ) {
+          const result = row.data.result;
+          if (
+            result === "passed" ||
+            result === "reminded" ||
+            result === "not_verified"
+          ) {
+            if (finishChecks.state === "not-measured") {
+              finishChecks = {
+                state: "measured",
+                passed: 0,
+                reminded: 0,
+                notVerified: 0,
+                last: result,
+              };
+            }
+            if (result === "passed") finishChecks.passed += 1;
+            if (result === "reminded") finishChecks.reminded += 1;
+            if (result === "not_verified") finishChecks.notVerified += 1;
+            finishChecks.last = result;
+          }
+        }
         if (row.customType === "compaction") {
           compactions += 1;
           afterCompaction = true;
@@ -1360,9 +1411,25 @@ export async function aggregateSession(
 
         if (msg.role === "user") {
           userMessages += 1;
+          if (
+            source.promptSignalsEnabled === true &&
+            promptCounts.state === "measured"
+          ) {
+            const signal = countPromptSignals([msg]);
+            if (signal.state === "not-measured") {
+              promptCounts = signal;
+            } else {
+              promptCounts.typedPrompts += signal.typedPrompts;
+              promptCounts.goAheadPrompts += signal.goAheadPrompts;
+              promptCounts.corrections += signal.corrections;
+            }
+          }
           if (msg.steering === true) activity.steering += 1;
-          const rawAttribution = typeof msg.attribution === "string" ? msg.attribution : "other";
-          const attribution = /^[a-z][a-z0-9_-]{0,31}$/.test(rawAttribution) ? rawAttribution : "other";
+          const rawAttribution =
+            typeof msg.attribution === "string" ? msg.attribution : "other";
+          const attribution = /^[a-z][a-z0-9_-]{0,31}$/.test(rawAttribution)
+            ? rawAttribution
+            : "other";
           recordBoundedMap(activity.byAttribution, attribution);
           const text = extractTextContent(msg.content);
           if (text.includes("permission-required")) {
@@ -2387,6 +2454,22 @@ export async function aggregateSession(
       idleGaps,
       permissionLatencySeconds,
       decisions,
+      ...(source.promptSignalsEnabled === true
+        ? {
+            promptSignals: {
+              prompts:
+                source.format !== "omp"
+                  ? notMeasuredPromptCounts("host-not-supported")
+                  : promptSignalStart === null ||
+                      !Number.isFinite(Date.parse(promptSignalStart))
+                    ? notMeasuredPromptCounts("no-records")
+                    : Date.parse(promptSignalStart) < Date.UTC(2026, 10, 30)
+                      ? notMeasuredPromptCounts("started-before-30-november")
+                      : promptCounts,
+              finishChecks,
+            },
+          }
+        : {}),
       routing,
       lookups,
       folder,
