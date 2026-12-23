@@ -72,6 +72,8 @@ export type LedgerLookupTool = {
   reusedBodies: number;
   mainCalls: number;
   workerCalls: number;
+  /** Calls whose result was not recorded; optional so older ledgers still load. */
+  unrecordedCalls?: number;
 };
 export type LedgerLookupSkill = {
   id: string;
@@ -1353,6 +1355,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
     let reusedBodies = 0;
     let mainCalls = 0;
     let workerCalls = 0;
+    let unrecordedCalls = 0;
 
     for (const node of nodes) {
       const stats = node.lookups?.tools?.[toolName];
@@ -1362,6 +1365,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
       errorCalls += stats.errorCalls;
       bodiesReturned += stats.bodiesReturned;
       reusedBodies += stats.reusedBodies;
+      unrecordedCalls += stats.unrecordedCalls ?? 0;
 
       const isMain = node.ordinal === 0 || node === mainNode;
       if (isMain) {
@@ -1380,6 +1384,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
       reusedBodies,
       mainCalls,
       workerCalls,
+      unrecordedCalls,
     });
   }
 
@@ -3149,14 +3154,21 @@ export function buildLedger(input: LedgerInput): Ledger {
         ),
         reusedBodies: lookups.tools.reduce((sum, t) => sum + t.reusedBodies, 0),
         distinctSkills: lookups.distinctSkills,
+        unrecordedCalls: lookups.tools.reduce(
+          (sum, t) => sum + (t.unrecordedCalls ?? 0),
+          0,
+        ),
         mainCalls: lookups.tools.reduce((sum, t) => sum + t.mainCalls, 0),
         workerCalls: lookups.tools.reduce((sum, t) => sum + t.workerCalls, 0),
         filesCalls: filesTool?.calls ?? 0,
         filesNoMatch: filesTool?.noMatchCalls ?? 0,
+        filesUnrecorded: filesTool?.unrecordedCalls ?? 0,
         keywordsCalls: keywordsTool?.calls ?? 0,
         keywordsNoMatch: keywordsTool?.noMatchCalls ?? 0,
+        keywordsUnrecorded: keywordsTool?.unrecordedCalls ?? 0,
         nameCalls: getSkillTool?.calls ?? 0,
         nameNoMatch: getSkillTool?.noMatchCalls ?? 0,
+        nameUnrecorded: getSkillTool?.unrecordedCalls ?? 0,
         workflowCalls: workflowTool?.calls ?? 0,
         guideCalls: guideTool?.calls ?? 0,
         completeness:

@@ -35,6 +35,7 @@ export type LedgerLookupTool = {
   reusedBodies: number;
   mainCalls: number;
   workerCalls: number;
+  unrecordedCalls?: number;
 };
 
 export type LedgerLookupSkill = {
@@ -710,16 +711,33 @@ function renderTiles(
       0,
     );
     const distinctSkills = ledger.lookups.distinctSkills;
+    const unrecordedCalls = ledger.lookups.tools.reduce(
+      (sum, t) => sum + (t.unrecordedCalls ?? 0),
+      0,
+    );
+    const recordedCalls = Math.max(0, totalCalls - unrecordedCalls);
     lookupsCallsFormatted = String(totalCalls);
-    lookupsDetailText = `${noMatchCalls} matched nothing, ${distinctSkills} distinct skills`;
+    lookupsDetailText =
+      unrecordedCalls === 0
+        ? `${noMatchCalls} matched nothing, ${distinctSkills} distinct skills`
+        : recordedCalls === 0
+          ? "results not recorded, matches not measured"
+          : `${noMatchCalls} matched nothing of ${recordedCalls} recorded, ${unrecordedCalls} unrecorded${distinctSkills > 0 ? `, ${distinctSkills} distinct skills` : ""}`;
   } else {
     const agsClaim = ledger.claims.find((c) => c.template === "ags-lookups");
     if (agsClaim) {
       const calls = countOf(agsClaim.values, "calls");
       const noMatch = countOf(agsClaim.values, "noMatchCalls");
       const skills = countOf(agsClaim.values, "distinctSkills");
+      const unrecorded = countOf(agsClaim.values, "unrecordedCalls");
+      const recorded = Math.max(0, calls - unrecorded);
       lookupsCallsFormatted = String(calls);
-      lookupsDetailText = `${noMatch} matched nothing, ${skills} distinct skills`;
+      lookupsDetailText =
+        unrecorded === 0
+          ? `${noMatch} matched nothing, ${skills} distinct skills`
+          : recorded === 0
+            ? "results not recorded, matches not measured"
+            : `${noMatch} matched nothing of ${recorded} recorded, ${unrecorded} unrecorded${skills > 0 ? `, ${skills} distinct skills` : ""}`;
     }
   }
 
@@ -741,10 +759,7 @@ function renderTiles(
       coverageDetailText = `worker files read of ${plural(created, workerLabel)}`;
     } else {
       coverageFormatted = "n/a";
-      coverageDetailText =
-        ledger.inventory?.known === true
-          ? "no declared workers"
-          : "no estimated workers";
+      coverageDetailText = "no estimated workers";
     }
     if (
       (ledger.inventory?.known === true &&
@@ -833,8 +848,18 @@ function getManagerImprovementFields(
       break;
     }
     case "lookup-misses": {
-      title = `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`;
-      saw = `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`;
+      const unrecorded = val.unrecordedCalls ?? 0;
+      const recorded = Math.max(0, (val.calls ?? 0) - unrecorded);
+      title =
+        unrecorded === 0
+          ? `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`
+          : recorded === 0
+            ? `${val.calls ?? 0} lookups made; matches not measured`
+            : `${val.noMatchCalls ?? 0} of ${recorded} recorded lookups matched nothing (${unrecorded} unrecorded)`;
+      saw =
+        unrecorded === 0
+          ? `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`
+          : `AGS returned no skill for ${val.percent ?? 0}% of ${recorded} recorded lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword); ${unrecorded} lookups had no recorded result.`;
       change =
         "check the trigger words and file patterns of the skills these lookups should have found, and the file types the lookups were for";
       metric = "lookups that matched nothing";
@@ -1830,22 +1855,25 @@ function renderLookups(
 <th>Already loaded</th>
 <th>Errors</th>
 <th>Main/Workers split</th>
+<th>Unrecorded</th>
 </tr>
 </thead>
 <tbody>\n`;
 
   let totalCalls = 0;
   let totalNoMatch = 0;
+  let totalUnrecorded = 0;
   for (const toolName of LOOKUP_TOOLS) {
     const t = lookups.tools.find((item) => item.tool === toolName);
     const label = TOOL_LABELS[toolName] ?? toolName;
     if (!t) {
-      body += `<tr><td>${escapeHtml(label)}</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0/0</td></tr>\n`;
+      body += `<tr><td>${escapeHtml(label)}</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0/0</td><td>0</td></tr>\n`;
       continue;
     }
     totalCalls += t.calls;
     totalNoMatch += t.noMatchCalls;
-    body += `<tr><td>${escapeHtml(label)}</td><td>${t.calls}</td><td>${t.noMatchCalls}</td><td>${t.bodiesReturned}</td><td>${t.reusedBodies}</td><td>${t.errorCalls}</td><td>${t.mainCalls}/${t.workerCalls}</td></tr>\n`;
+    totalUnrecorded += t.unrecordedCalls ?? 0;
+    body += `<tr><td>${escapeHtml(label)}</td><td>${t.calls}</td><td>${t.noMatchCalls}</td><td>${t.bodiesReturned}</td><td>${t.reusedBodies}</td><td>${t.errorCalls}</td><td>${t.mainCalls}/${t.workerCalls}</td><td>${t.unrecordedCalls ?? 0}</td></tr>\n`;
   }
 
   body += `</tbody>
@@ -1874,7 +1902,15 @@ function renderLookups(
   const cappedSentence = lookups.capped
     ? "; the session hit the top-30 skill cap"
     : "";
-  body += `<p class="mt">${lookups.distinctSkills} distinct skills; ${lookups.otherSkillReturns} more deliveries outside this list; ${lookups.unvalidatedReturns} deliveries with an unreadable id.${cappedSentence}</p>\n`;
+  const recordedCalls = Math.max(0, totalCalls - totalUnrecorded);
+  body +=
+    totalUnrecorded === 0
+      ? `<p class="mt">${lookups.distinctSkills} distinct skills; ${lookups.otherSkillReturns} more deliveries outside this list; ${lookups.unvalidatedReturns} deliveries with an unreadable id.${cappedSentence}</p>\n`
+      : `<p class="mt">${
+          recordedCalls === 0
+            ? `Matches and returned skills are not measured: none of the ${plural(totalCalls, "lookup")} has a recorded result.`
+            : `${lookups.distinctSkills} distinct skills among ${plural(recordedCalls, "recorded lookup")}; ${totalUnrecorded} lookups have no recorded result and are not counted above.`
+        }${cappedSentence}</p>\n`;
 
   const timingClaim = (claims ?? []).find(
     (c) => c.template === "skill-trigger-timing",
@@ -1892,7 +1928,12 @@ function renderLookups(
     body += `<p class="mt">The main session made ${mainCallsBeforeFirstSkillLoad} other tool calls before its first skill lookup; ${sessionsWithSkillLoad} of ${measuredSessions} sessions looked a skill up.</p>\n`;
   }
 
-  const headline = `${plural(totalCalls, "lookup")}, ${totalNoMatch} matched nothing`;
+  const headline =
+    totalUnrecorded === 0
+      ? `${plural(totalCalls, "lookup")}, ${totalNoMatch} matched nothing`
+      : recordedCalls === 0
+        ? `${plural(totalCalls, "lookup")}, results not recorded`
+        : `${plural(totalCalls, "lookup")}, ${totalNoMatch} matched nothing of ${recordedCalls} recorded, ${totalUnrecorded} unrecorded`;
   return {
     html: wrapCollapsed("<h3>AGS lookups</h3>", headline, body, {
       id: "sec-lookups",

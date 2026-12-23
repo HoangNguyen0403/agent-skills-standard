@@ -118,6 +118,40 @@ function createLedgerFixture(
   } as unknown as Ledger;
 }
 
+function lookupFixture(options: {
+  calls: number;
+  noMatch?: number;
+  unrecorded?: number;
+  distinct?: number;
+}): LedgerLookups {
+  return {
+    tools: [
+      "load_skills_for_files",
+      "load_skills_for_keywords",
+      "get_skill",
+      "get_workflow",
+      "get_category_guide",
+    ].map((tool) => ({
+      tool,
+      calls: tool === "load_skills_for_files" ? options.calls : 0,
+      noMatchCalls:
+        tool === "load_skills_for_files" ? (options.noMatch ?? 0) : 0,
+      errorCalls: 0,
+      bodiesReturned: 0,
+      reusedBodies: 0,
+      mainCalls: tool === "load_skills_for_files" ? options.calls : 0,
+      workerCalls: 0,
+      unrecordedCalls:
+        tool === "load_skills_for_files" ? (options.unrecorded ?? 0) : 0,
+    })),
+    skills: [],
+    distinctSkills: options.distinct ?? 0,
+    otherSkillReturns: 0,
+    unvalidatedReturns: 0,
+    capped: false,
+  };
+}
+
 const COMPLETE_EVIDENCE: NonNullable<Ledger["evidenceCoverage"]> = {
   root: "unverified-root",
   confidence: "complete",
@@ -2685,6 +2719,82 @@ describe("renderReportHtml", () => {
 
       expect(html).toContain(
         "The main session made 4 other tool calls before its first skill lookup; 2 of 3 sessions looked a skill up.",
+      );
+    });
+
+    it("tiles and section say not measured when no lookup result was recorded", () => {
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("ags-lookups", {
+            calls: 40,
+            noMatchCalls: 0,
+            unrecordedCalls: 40,
+            bodiesReturned: 0,
+            distinctSkills: 0,
+          }),
+        ],
+        lookups: lookupFixture({ calls: 40, unrecorded: 40 }),
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain(
+        "<span>AGS lookups</span><b>40</b><small>results not recorded, matches not measured</small>",
+      );
+      expect(html).toContain("40 lookups, results not recorded");
+      expect(html).toContain(
+        "Matches and returned skills are not measured: none of the 40 lookups has a recorded result.",
+      );
+      expect(html).not.toContain("0 distinct skills");
+      expect(html).not.toContain("0 matched nothing");
+    });
+
+    it("counts outcomes over recorded lookups and names the unrecorded ones", () => {
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("ags-lookups", {
+            calls: 10,
+            noMatchCalls: 3,
+            unrecordedCalls: 4,
+            bodiesReturned: 0,
+            distinctSkills: 0,
+          }),
+        ],
+        lookups: lookupFixture({ calls: 10, noMatch: 3, unrecorded: 4 }),
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain(
+        "<span>AGS lookups</span><b>10</b><small>3 matched nothing of 6 recorded, 4 unrecorded</small>",
+      );
+      expect(html).toContain(
+        "10 lookups, 3 matched nothing of 6 recorded, 4 unrecorded",
+      );
+      expect(html).toContain(
+        "0 distinct skills among 6 recorded lookups; 4 lookups have no recorded result and are not counted above.",
+      );
+      expect(html).not.toContain("3 of 10 lookups matched nothing");
+    });
+
+    it("keeps today's lookup wording when every result was recorded", () => {
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("ags-lookups", {
+            calls: 40,
+            noMatchCalls: 10,
+            bodiesReturned: 5,
+            distinctSkills: 3,
+          }),
+        ],
+        lookups: lookupFixture({ calls: 40, noMatch: 10, distinct: 3 }),
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain(
+        "<span>AGS lookups</span><b>40</b><small>10 matched nothing, 3 distinct skills</small>",
+      );
+      expect(html).toContain("40 lookups, 10 matched nothing");
+      expect(html).toContain(
+        "3 distinct skills; 0 more deliveries outside this list; 0 deliveries with an unreadable id.",
       );
     });
 

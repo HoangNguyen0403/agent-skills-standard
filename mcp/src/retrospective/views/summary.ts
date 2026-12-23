@@ -422,8 +422,18 @@ function getManagerImprovementDetails(
       break;
     }
     case "lookup-misses": {
-      title = `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`;
-      saw = `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`;
+      const unrecorded = val.unrecordedCalls ?? 0;
+      const recorded = Math.max(0, (val.calls ?? 0) - unrecorded);
+      title =
+        unrecorded === 0
+          ? `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`
+          : recorded === 0
+            ? `${val.calls ?? 0} lookups made; matches not measured`
+            : `${val.noMatchCalls ?? 0} of ${recorded} recorded lookups matched nothing (${unrecorded} unrecorded)`;
+      saw =
+        unrecorded === 0
+          ? `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`
+          : `AGS returned no skill for ${val.percent ?? 0}% of ${recorded} recorded lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword); ${unrecorded} lookups had no recorded result.`;
       change = `check the trigger words and file patterns of the skills these lookups should have found, and the file types the lookups were for`;
       metric = "lookups that matched nothing";
       valueStr = `${val.percent ?? 0}%`;
@@ -476,6 +486,24 @@ function renderMaintainerImprovement(
       return null;
   }
 }
+function renderLookupKind(
+  label: string,
+  calls: number,
+  noMatch: number,
+  unrecorded: number,
+  verbose: boolean,
+): string {
+  if (calls > 0 && unrecorded >= calls) {
+    return `${label} ${calls} (results not recorded)`;
+  }
+  if (unrecorded > 0) {
+    return `${label} ${calls} (${noMatch} of ${calls - unrecorded} recorded matched nothing; ${unrecorded} unrecorded)`;
+  }
+  return verbose
+    ? `${label} ${calls} (${noMatch} matched nothing)`
+    : `${label} ${calls} (${noMatch})`;
+}
+
 function renderAgsLookupsLine(lookupsClaim: Claim): string {
   const v = lookupsClaim.values;
   const bodiesReturned = countOf(v, "bodiesReturned");
@@ -484,12 +512,48 @@ function renderAgsLookupsLine(lookupsClaim: Claim): string {
   const noMatchCalls = countOf(v, "noMatchCalls");
   const reusedBodies = countOf(v, "reusedBodies");
   const errorCalls = countOf(v, "errorCalls");
+  const unrecordedCalls = countOf(v, "unrecordedCalls");
   const filesCalls = countOf(v, "filesCalls");
   const filesNoMatch = countOf(v, "filesNoMatch");
   const keywordsCalls = countOf(v, "keywordsCalls");
   const keywordsNoMatch = countOf(v, "keywordsNoMatch");
   const nameCalls = countOf(v, "nameCalls");
   const nameNoMatch = countOf(v, "nameNoMatch");
+  const recordedCalls = Math.max(0, calls - unrecordedCalls);
+  const kinds = `Calls ${renderLookupKind(
+    "by file",
+    filesCalls,
+    filesNoMatch,
+    countOf(v, "filesUnrecorded"),
+    true,
+  )}, ${renderLookupKind(
+    "by keyword",
+    keywordsCalls,
+    keywordsNoMatch,
+    countOf(v, "keywordsUnrecorded"),
+    false,
+  )}, ${renderLookupKind(
+    "by name",
+    nameCalls,
+    nameNoMatch,
+    countOf(v, "nameUnrecorded"),
+    false,
+  )}`;
+
+  if (unrecordedCalls > 0) {
+    const measured =
+      recordedCalls === 0
+        ? "matches and returned skills are not measured"
+        : `${
+            distinctSkills > 0
+              ? `${plural(bodiesReturned, "skill body", "skill bodies")} returned from ${plural(distinctSkills, "distinct skill")}`
+              : "no skill bodies returned"
+          } across ${plural(recordedCalls, "recorded lookup")}; ${noMatchCalls} matched nothing; ${plural(unrecordedCalls, "lookup")} unrecorded`;
+    return `AGS lookups: ${measured}; ${reusedBodies} already loaded; ${plural(
+      errorCalls,
+      "error",
+    )}. ${kinds}.${recordedCalls === 0 ? "" : " Skill-level detail is in report.html."}`;
+  }
 
   return `AGS lookups: ${plural(
     bodiesReturned,
@@ -504,7 +568,7 @@ function renderAgsLookupsLine(lookupsClaim: Claim): string {
   )} matched nothing; ${reusedBodies} already loaded; ${plural(
     errorCalls,
     "error",
-  )}. Calls by file ${filesCalls} (${filesNoMatch} matched nothing), by keyword ${keywordsCalls} (${keywordsNoMatch}), by name ${nameCalls} (${nameNoMatch}). Skill-level detail is in report.html.`;
+  )}. ${kinds}. Skill-level detail is in report.html.`;
 }
 
 function renderPermissionRequestsLine(

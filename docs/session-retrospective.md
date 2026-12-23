@@ -18,7 +18,8 @@ makes model or network calls.
 
 The read boundary covers allowlisted structural fields — session and parent session ids, model,
 assistant stop reason, tool name and tool-call id, the server tool name of this server's own
-`write xd://mcp__agent_skills_standard_<tool>` calls, sanitized skill ids of `read skill://...`
+`write xd://mcp__agent_skills_standard_<tool>` calls, server tool names recorded structurally on
+`eval` cell status events and `bash` tool commands, sanitized skill ids of `read skill://...`
 calls, and `<permission-request>` records inside `permission-required` notification messages (opaque
 request id, tool, kind, command text with linear-time best-effort secret redaction bounded at 2000
 chars, joined to `respond_to_permission` verdicts). It also reads folder labels `{name, parent}` from
@@ -424,8 +425,14 @@ external URLs, and full HTML escaping:
     "returned" is not "followed"); a marker carrying `; delivery: native-skill <name>` means the
     server delegated the body to the host's native mirror, so it counts as reused and never as a
     body this server returned — delegated, not confirmed delivered. Lookups matching nothing, bodies
-    returned, and bodies reused from context. Tracker numbers are "not measured" for replayed
-    sessions.
+    returned, and bodies reused from context. The same counters include calls this server recorded
+    inside `eval` cells and executed `bash` tool commands (`mode: "execute"`; `help` never counts),
+    so an indirect lookup is not reported as zero and guards later edits like a direct call. A
+    lookup's outcome is classified only when the recorded result text is available (a `bash`
+    command's recorded result); otherwise it stays unknown rather than matching nothing. When no
+    call has a recorded result, the line says matches and returned skills are not measured; when
+    some do, counts cover the recorded calls and the line says how many are unrecorded. Tracker
+    numbers are "not measured" for replayed sessions.
   - *Compared with earlier reports for this folder* (`#sec-trend`; headline: e.g. `compared with X
     earlier reports`) — **collapsed by default**. Trend comparison table against up to three earlier
     generations for the same folder (read-only over the store, same folder only). Earlier-session

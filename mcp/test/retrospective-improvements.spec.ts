@@ -520,6 +520,7 @@ describe("retrospective improvements derivation (Slice B2)", () => {
       expect(match?.values).toEqual({
         calls: 100,
         noMatchCalls: 25,
+        unrecordedCalls: 0,
         percent: 25,
         filesNoMatch: 15,
         keywordsNoMatch: 10,
@@ -548,6 +549,7 @@ describe("retrospective improvements derivation (Slice B2)", () => {
       expect(match?.values).toEqual({
         calls: 10,
         noMatchCalls: 3,
+        unrecordedCalls: 0,
         percent: 30,
         filesNoMatch: 2,
         keywordsNoMatch: 1,

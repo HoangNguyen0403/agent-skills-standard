@@ -3636,6 +3636,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 1,
         mainCalls: 3,
         workerCalls: 5,
+        unrecordedCalls: 0,
       });
 
       const keywordsTool = ledger.lookups.tools[1];
@@ -3648,6 +3649,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 0,
         mainCalls: 0,
         workerCalls: 4,
+        unrecordedCalls: 0,
       });
 
       const getSkillTool = ledger.lookups.tools[2];
@@ -3660,6 +3662,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 0,
         mainCalls: 2,
         workerCalls: 0,
+        unrecordedCalls: 0,
       });
 
       expect(ledger.lookups.distinctSkills).toBe(3);
@@ -3711,14 +3714,18 @@ describe("retrospective ledger", () => {
         bodiesReturned: 10, // 5 + 3 + 2
         reusedBodies: 1,
         distinctSkills: 3,
+        unrecordedCalls: 0,
         mainCalls: 5, // 3 + 2
         workerCalls: 9, // 5 + 4
         filesCalls: 8,
         filesNoMatch: 3,
+        filesUnrecorded: 0,
         keywordsCalls: 4,
         keywordsNoMatch: 1,
+        keywordsUnrecorded: 0,
         nameCalls: 2,
         nameNoMatch: 0,
+        nameUnrecorded: 0,
         workflowCalls: 0,
         guideCalls: 0,
         completeness: "complete",

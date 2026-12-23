@@ -2155,6 +2155,112 @@ describe("retrospective summary view v3", () => {
     ).toBe(false);
   });
 
+  it("reports lookup outcomes as not measured when no result was recorded", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:lookups", "ags-lookups", {
+            calls: 40,
+            noMatchCalls: 0,
+            unrecordedCalls: 40,
+            errorCalls: 0,
+            bodiesReturned: 0,
+            reusedBodies: 0,
+            distinctSkills: 0,
+            filesCalls: 40,
+            filesNoMatch: 0,
+            filesUnrecorded: 40,
+            keywordsCalls: 0,
+            keywordsNoMatch: 0,
+            nameCalls: 0,
+            nameNoMatch: 0,
+          }),
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "AGS lookups: matches and returned skills are not measured; 0 already loaded; 0 errors. Calls by file 40 (results not recorded), by keyword 0 (0), by name 0 (0).",
+    );
+    expect(summary).not.toContain("0 distinct skills");
+    expect(summary).not.toContain("0 of 40 lookups matched nothing");
+  });
+
+  it("reports numbers over recorded lookups only and names the unrecorded ones", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:lookups", "ags-lookups", {
+            calls: 10,
+            noMatchCalls: 3,
+            unrecordedCalls: 4,
+            errorCalls: 0,
+            bodiesReturned: 0,
+            reusedBodies: 0,
+            distinctSkills: 0,
+            filesCalls: 10,
+            filesNoMatch: 3,
+            filesUnrecorded: 4,
+            keywordsCalls: 0,
+            keywordsNoMatch: 0,
+            nameCalls: 0,
+            nameNoMatch: 0,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "lookup-misses",
+            level: "watch",
+            destination: "agent-routing",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: {
+              calls: 10,
+              noMatchCalls: 3,
+              unrecordedCalls: 4,
+              percent: 50,
+              filesNoMatch: 3,
+              keywordsNoMatch: 0,
+            },
+          },
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "AGS lookups: no skill bodies returned across 6 recorded lookups; 3 matched nothing; 4 lookups unrecorded; 0 already loaded; 0 errors. Calls by file 10 (3 of 6 recorded matched nothing; 4 unrecorded), by keyword 0 (0), by name 0 (0). Skill-level detail is in report.html.",
+    );
+    expect(summary).toContain(
+      "[3 of 6 recorded lookups matched nothing (4 unrecorded)]",
+    );
+    expect(summary).not.toContain("3 of 10 lookups matched nothing");
+  });
+
+  it("keeps today's wording when every lookup has a recorded result", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:lookups", "ags-lookups", {
+            calls: 40,
+            noMatchCalls: 10,
+            errorCalls: 1,
+            bodiesReturned: 5,
+            reusedBodies: 2,
+            distinctSkills: 3,
+            filesCalls: 40,
+            filesNoMatch: 10,
+            keywordsCalls: 0,
+            keywordsNoMatch: 0,
+            nameCalls: 0,
+            nameNoMatch: 0,
+          }),
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "AGS lookups: 5 skill bodies returned from 3 distinct skills; 10 of 40 lookups matched nothing; 2 already loaded; 1 error. Calls by file 40 (10 matched nothing), by keyword 0 (0), by name 0 (0). Skill-level detail is in report.html.",
+    );
+  });
+
   it("renders lookup-misses manager improvement card with exact wording", () => {
     const improvements: LedgerImprovement[] = [
       {
