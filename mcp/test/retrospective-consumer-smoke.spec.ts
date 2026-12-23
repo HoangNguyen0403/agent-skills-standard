@@ -150,6 +150,7 @@ async function makeFixture() {
   const consent: ConsentRecord = {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: new Date().toISOString(),
     storeRoot,
     allowedSourceRoots: [sessionsRoot],
@@ -397,15 +398,18 @@ describe("synthetic retrospective consumer smoke", () => {
           status: "answered",
           openSeconds: 1,
           node: 0,
+          text: "project-unknown",
         },
         {
           at: new Date(fixture.center + 20_000).toISOString(),
           status: "cancelled",
           openSeconds: 1,
           node: 0,
+          text: "project-unknown",
         },
       ],
       itemsOmitted: 0,
+      project: null,
     });
     const indexPath = await writeIndex(
       fixture.storeRoot,

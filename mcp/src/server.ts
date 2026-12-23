@@ -3,6 +3,7 @@ import { z } from "zod";
 import pkg from "../package.json";
 import { ResolvedConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
+import type { FolderIdentity } from "./retrospective/project-identity";
 import { createNativeSkillsExtension } from "./skills/native-skills";
 import { createClientNameResolver } from "./services/ClientIdentity";
 import { loadPolicyView } from "./services/PolicyIndex";
@@ -240,6 +241,7 @@ export async function buildServer(
     retrospectiveMark?: { preparedAtProgress: number };
     consentPath?: string;
     hostEnv?: NodeJS.ProcessEnv;
+    startFolder?: FolderIdentity | null;
   } = {},
 ): Promise<McpServer> {
   const index = new SkillIndex(
@@ -275,6 +277,7 @@ export async function buildServer(
     transport,
     retrospectiveMark,
     hostEnv: options.hostEnv ?? process.env,
+    startFolder: options.startFolder ?? null,
     clientNameOf: createClientNameResolver(() =>
       server.server.getClientVersion(),
     ),
@@ -520,13 +523,14 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
 <important_notes>
 - Orchestrator or unassigned agent only. Workers holding an assignment packet must not call this.
 - Pass \`title\` = one line saying what this session was for; it is shown as agent-supplied and unverified.
-- Requires current version-6 consent via \`ags retrospective enable\`; older consent versions fail closed and require interactive re-consent.
+- Requires current version-7 consent via \`ags retrospective enable\`; older consent versions fail closed and require interactive re-consent.
 - MCP native selection uses trusted host metadata (\`PI_SESSION_FILE\`, \`PI_SESSION_ID\`) or a consented Paseo agent record. The CLI's \`--session <absolute path>\` selection is CLI-only; this MCP tool does not accept it. Timestamps, titles and workspace folders never establish identity.
 - Selector refusals (\`unavailable-session\`, \`ambiguous-session\`, \`child-session\`) are returned before fallback.
 - An explicit or host-selected source that is absent, cannot be opened, or exceeds candidate limits returns \`unavailable-session\`; conflicting identities, multiple matches, or a truncated ID search return \`ambiguous-session\`.
 - Manual preparation without a trusted native selector publishes an explicitly labelled tracker-only report only when tracker activity is substantive; with no activity it returns \`unavailable-session\`.
 - Automatic preparation with no selector evidence returns \`no-native-evidence\`; failed explicit or host selection keeps its selector result. An empty tracker does not block trusted host metadata from selecting an archived session.
 - Zero model calls, zero outbound network requests.
+- Only eligible sessions that started after question text was last turned on for this project can have it in the ledger and HTML page; the response never does.
 - Returns only fixed counts and view file paths (summary, ledger and HTML report); never transcript text.
 </important_notes>`,
       inputSchema: prepareRetrospectiveSchema,

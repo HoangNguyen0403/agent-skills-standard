@@ -11,6 +11,7 @@ import {
 import { MAX_COMMAND_CHARS } from "./permission-requests";
 import {
   dropListedQuestionForms,
+  dropQuestionFormText,
   emptyQuestionForms,
   type QuestionForms,
 } from "./question-forms";
@@ -370,11 +371,8 @@ export type LedgerInput = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Frozen Task 1 collection coverage for native discovery. */
   collectionCoverage?: CollectionCoverage | null;
-  /**
-   * When false, the record keeps the form counts but stores no listed forms.
-   * Used for the stored-size check, never to hide a count.
-   */
-  listQuestionForms?: boolean;
+  /** Storage fallback level for question-form details; omitted means full. */
+  questionFormDetail?: "full" | "without-text" | "counts";
 };
 
 export type LedgerCounts = {
@@ -753,7 +751,7 @@ function buildHostSkills(tree: TreeAggregate | null): HostSkillSummary | null {
 }
 
 /** First eight characters of a safe session id, else a stable hashed label. */
-function deriveSessionLabel(mainSessionId: string | null): string | null {
+export function deriveSessionLabel(mainSessionId: string | null): string | null {
   if (mainSessionId === null) return null;
   if (SAFE_SESSION_ID_REGEX.test(mainSessionId)) {
     return mainSessionId.slice(0, 8);
@@ -3271,7 +3269,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     overallCoverage,
     inventory,
   );
-  // Counts are always stored; only the listed forms can be dropped for size.
+  // Counts are always stored; text and then listed forms can be dropped for size.
   // The record gets its own copy so a later in-place change to either side is
   // caught by verification instead of moving both sides together.
   const collectedQuestionForms = tree?.questionForms ?? emptyQuestionForms();
@@ -3279,13 +3277,49 @@ export function buildLedger(input: LedgerInput): Ledger {
     state: collectedQuestionForms.state,
     sessionsNotMeasured: collectedQuestionForms.sessionsNotMeasured,
     counts: { ...collectedQuestionForms.counts },
-    items: collectedQuestionForms.items.map((item) => ({ ...item })),
+    items: collectedQuestionForms.items.map((item) => ({
+      at: item.at,
+      node: item.node,
+      status: item.status,
+      openSeconds: item.openSeconds,
+      ...(item.text === undefined ? {} : { text: item.text }),
+      ...(item.questions === undefined
+        ? {}
+        : {
+            questions: item.questions.map((question) => ({
+              key: question.key,
+              question: question.question,
+              options: question.options.map((option) => ({
+                label: option.label,
+                preselected: option.preselected,
+                recommended: option.recommended,
+                chosen: option.chosen,
+              })),
+              typed: question.typed,
+              shortened: question.shortened,
+            })),
+          }),
+    })),
     itemsOmitted: collectedQuestionForms.itemsOmitted,
+    ...(collectedQuestionForms.project === undefined
+      ? {}
+      : {
+          project:
+            collectedQuestionForms.project === null
+              ? null
+              : {
+                  id: collectedQuestionForms.project.id,
+                  name: collectedQuestionForms.project.name,
+                },
+        }),
   };
+  const detail = input.questionFormDetail ?? "full";
   const questionForms =
-    input.listQuestionForms === false
+    detail === "counts"
       ? dropListedQuestionForms(copiedQuestionForms)
-      : copiedQuestionForms;
+      : detail === "without-text"
+        ? dropQuestionFormText(copiedQuestionForms)
+        : copiedQuestionForms;
 
   addCellEvidence(cells, evidence);
 

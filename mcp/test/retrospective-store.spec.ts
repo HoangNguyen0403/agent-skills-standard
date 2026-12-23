@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { EventEmitter } from "node:events";
@@ -39,7 +38,6 @@ import {
   resolveArtifact,
   resolvePublishedPreparation,
   sessionToken,
-  waitForPublishedPreparation,
   withSessionLock,
   type PublishArtifact,
   type StoreLayout,
@@ -127,13 +125,6 @@ async function treeBytes(directory: string): Promise<number> {
     else if (stats.isFile()) total += Number(stats.size);
   }
   return total;
-}
-
-async function waitForEmptyDirectory(directory: string): Promise<void> {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    if ((await fs.readdir(directory)).length === 0) return;
-    await delay(25);
-  }
 }
 
 function storeErrorFrom(run: () => unknown): unknown {
@@ -295,6 +286,26 @@ describe("private store claims and publication", () => {
     expect(retry.runId).not.toBe(claim.runId);
     const result = await publishRun(retry, safeArtifacts("retry"));
     expect(await publishedIds(root)).toEqual(result.artifactIds);
+  });
+
+  it("reacquires preparation ownership after cancel and publishes", async () => {
+    const root = await privateFixtureRoot();
+    const initial = await acquirePreparation(root, MAIN, "cp-canceled-owner");
+    expect(initial.role).toBe("owner");
+    if (initial.role !== "owner")
+      throw new Error("Expected preparation owner.");
+    await cancelRun(initial.claim);
+
+    const retry = await acquirePreparation(root, MAIN, "cp-canceled-owner");
+    expect(retry.role).toBe("owner");
+    if (retry.role !== "owner")
+      throw new Error("Expected replacement preparation owner.");
+    expect(retry.claim.runId).not.toBe(initial.claim.runId);
+    const published = await publishRun(
+      retry.claim,
+      safeArtifacts("after-cancel"),
+    );
+    expect(await publishedIds(root)).toEqual(published.artifactIds);
   });
 
   it("does not resurrect output after deletion", async () => {
@@ -1423,7 +1434,7 @@ describe("private store claims and publication", () => {
     },
   );
 
-  it("grants one preparation owner and lets joiners observe the indexed receipt", async () => {
+  it("grants one preparation owner and resolves the indexed receipt", async () => {
     const root = await privateFixtureRoot();
     const [first, second] = await Promise.all([
       acquirePreparation(root, MAIN, "cp-prepare-owner"),
@@ -1439,20 +1450,16 @@ describe("private store claims and publication", () => {
       kind: "report",
       content: "private report",
     };
-    const waiting = waitForPublishedPreparation(
+    await publishRun(owner.claim, [receiptArtifact]);
+    const joinedReceipt = await resolvePublishedPreparation(
       root,
       MAIN,
       "cp-prepare-owner",
-      {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 2_000,
-        expectedRunId: owner.claim.runId,
-      },
     );
-    await delay(75);
-    await publishRun(owner.claim, [receiptArtifact]);
-    const joinedReceipt = await waiting;
-    expect(joinedReceipt).toEqual({
+    if (joinedReceipt.status !== "published")
+      throw new Error("Expected a published receipt.");
+    const receipt = joinedReceipt.receipt;
+    expect(receipt).toEqual({
       schemaVersion: 1,
       artifactId: "prepared-report",
       runId: owner.claim.runId,
@@ -1462,191 +1469,11 @@ describe("private store claims and publication", () => {
     });
     expect(
       await resolvePublishedPreparation(root, MAIN, "cp-prepare-owner"),
-    ).toEqual({ status: "published", receipt: joinedReceipt });
+    ).toEqual({ status: "published", receipt });
     const repeated = await acquirePreparation(root, MAIN, "cp-prepare-owner");
     expect(repeated).toEqual({ role: "join", runId: owner.claim.runId });
   });
 
-  it("stops preparation observation on cancellation without retrying", async () => {
-    const root = await privateFixtureRoot();
-    const access = await acquirePreparation(root, MAIN, "cp-prepare-cancel");
-    expect(access.role).toBe("owner");
-    if (access.role !== "owner") throw new Error("Expected preparation owner.");
-    await cancelRun(access.claim);
-    await expect(
-      waitForPublishedPreparation(root, MAIN, "cp-prepare-cancel", {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 2_000,
-        expectedRunId: access.claim.runId,
-      }),
-    ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
-  });
-  it("refuses a replacement run instead of returning its receipt", async () => {
-    const root = await privateFixtureRoot();
-    const first = await acquirePreparation(root, MAIN, "cp-prepare-replaced");
-    expect(first.role).toBe("owner");
-    if (first.role !== "owner") throw new Error("Expected preparation owner.");
-    await cancelRun(first.claim);
-    const second = await acquirePreparation(root, MAIN, "cp-prepare-replaced");
-    expect(second.role).toBe("owner");
-    if (second.role !== "owner") throw new Error("Expected replacement owner.");
-    expect(second.claim.runId).not.toBe(first.claim.runId);
-    await expect(
-      waitForPublishedPreparation(root, MAIN, "cp-prepare-replaced", {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 2_000,
-        expectedRunId: first.claim.runId,
-      }),
-    ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
-    await publishRun(second.claim, [
-      { artifactId: "replacement-report", kind: "report", content: "B" },
-    ]);
-    await expect(
-      waitForPublishedPreparation(root, MAIN, "cp-prepare-replaced", {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 2_000,
-        expectedRunId: first.claim.runId,
-      }),
-    ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
-  });
-  it("terminates preparation observation on abort and deletion", async () => {
-    const abortedRoot = await privateFixtureRoot();
-    const abortedAccess = await acquirePreparation(
-      abortedRoot,
-      MAIN,
-      "cp-prepare-abort",
-    );
-    expect(abortedAccess.role).toBe("owner");
-    if (abortedAccess.role !== "owner")
-      throw new Error("Expected preparation owner.");
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      waitForPublishedPreparation(abortedRoot, MAIN, "cp-prepare-abort", {
-        signal: controller.signal,
-        deadline: performance.now() + 2_000,
-        expectedRunId: abortedAccess.claim.runId,
-      }),
-    ).rejects.toMatchObject({ code: "PREPARATION_WAIT_ABORTED" });
-
-    const deletedRoot = await privateFixtureRoot();
-    const deletedAccess = await acquirePreparation(
-      deletedRoot,
-      MAIN,
-      "cp-prepare-delete",
-    );
-    expect(deletedAccess.role).toBe("owner");
-    if (deletedAccess.role !== "owner")
-      throw new Error("Expected preparation owner.");
-    await deleteSession(deletedRoot, MAIN);
-    await expect(
-      waitForPublishedPreparation(deletedRoot, MAIN, "cp-prepare-delete", {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 2_000,
-        expectedRunId: deletedAccess.claim.runId,
-      }),
-    ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
-  });
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "reconciles a committed report-free publication before cancel or retry",
-    async () => {
-      const root = await privateFixtureRoot();
-      const claim = await claimRun(root, MAIN, "cp-report-free");
-      const claimsDir = path.join(root, "claims");
-      await fs.chmod(claimsDir, 0o500);
-      try {
-        await expect(
-          publishRun(claim, [
-            {
-              artifactId: "report-free-session",
-              kind: "session",
-              content: "{}",
-            },
-          ]),
-        ).rejects.toMatchObject({ code: "EACCES" });
-      } finally {
-        await fs.chmod(claimsDir, 0o700);
-      }
-      expect(await publishedIds(root)).toEqual(["report-free-session"]);
-      await expect(cancelRun(claim)).rejects.toMatchObject({
-        code: "CLAIM_CONSUMED",
-      });
-      await expect(
-        resolvePublishedPreparation(root, MAIN, "cp-report-free"),
-      ).rejects.toMatchObject({ code: "PREPARATION_RECEIPT_UNAVAILABLE" });
-      await expect(
-        publishRun(claim, [
-          { artifactId: "report-free-receipt", kind: "receipt", content: "{}" },
-        ]),
-      ).rejects.toMatchObject({ code: "CLAIM_CONSUMED" });
-      expect(await publishedIds(root)).toEqual(["report-free-session"]);
-      await expect(
-        claimRun(root, MAIN, "cp-report-free"),
-      ).rejects.toMatchObject({
-        code: "RUN_ALREADY_PUBLISHED",
-      });
-      await expect(
-        acquirePreparation(root, MAIN, "cp-report-free"),
-      ).rejects.toMatchObject({ code: "RUN_ALREADY_PUBLISHED" });
-    },
-  );
-  it("deletes a published session near the byte cap without eviction", async () => {
-    const root = await privateFixtureRoot();
-    await prepareStore(root);
-    const claim = await claimRun(root, MAIN, "cp-near-cap-delete");
-    await publishRun(claim, safeArtifacts("retention"));
-    const filler = path.join(root, "index", "filler.bin");
-    await fs.writeFile(filler, "", { mode: 0o600 });
-    await fs.truncate(filler, STORE_LIMITS.bytes - 1_048_576);
-    const result = await deleteSession(root, MAIN);
-    expect(result.deleted).toBe(true);
-    expect(result.removedArtifacts).toBe(2);
-    expect(await publishedIds(root)).toEqual([]);
-    expect((await fs.stat(filler)).size).toBe(STORE_LIMITS.bytes - 1_048_576);
-  });
-  it("bounds wait resolution by the caller deadline and abort under contention", async () => {
-    const root = await privateFixtureRoot();
-    const access = await acquirePreparation(root, MAIN, "cp-wait-budget");
-    expect(access.role).toBe("owner");
-    if (access.role !== "owner") throw new Error("Expected preparation owner.");
-    const expectedRunId = access.claim.runId;
-    const lock = path.join(root, "locks", "root-mutation.lock");
-    await fs.writeFile(
-      lock,
-      JSON.stringify({
-        schemaVersion: 1,
-        token: "held-owner",
-        pid: process.pid,
-        at: new Date().toISOString(),
-      }),
-      { mode: 0o600 },
-    );
-    const started = performance.now();
-    await expect(
-      waitForPublishedPreparation(root, MAIN, "cp-wait-budget", {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 100,
-        expectedRunId,
-      }),
-    ).rejects.toMatchObject({ code: "PREPARATION_WAIT_DEADLINE" });
-    expect(performance.now() - started).toBeLessThan(2_000);
-
-    const controller = new AbortController();
-    const aborter = setTimeout(() => controller.abort(), 50);
-    const abortStarted = performance.now();
-    try {
-      await expect(
-        waitForPublishedPreparation(root, MAIN, "cp-wait-budget", {
-          signal: controller.signal,
-          deadline: performance.now() + 5_000,
-          expectedRunId,
-        }),
-      ).rejects.toMatchObject({ code: "PREPARATION_WAIT_ABORTED" });
-    } finally {
-      clearTimeout(aborter);
-    }
-    expect(performance.now() - abortStarted).toBeLessThan(2_000);
-  });
   it("refuses a stale receipt after a partial deletion and allows a new generation", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);
@@ -1744,13 +1571,6 @@ describe("private store claims and publication", () => {
     await expect(
       resolvePublishedPreparation(root, MAIN, "cp-stale"),
     ).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
-    await expect(
-      waitForPublishedPreparation(root, MAIN, "cp-stale", {
-        signal: new AbortController().signal,
-        deadline: performance.now() + 1_000,
-        expectedRunId: claim.runId,
-      }),
-    ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
     const replacement = await acquirePreparation(root, MAIN, "cp-stale");
     expect(replacement.role).toBe("owner");
     if (replacement.role !== "owner")
@@ -1786,72 +1606,6 @@ describe("private store claims and publication", () => {
       },
     });
   });
-  it.skipIf(process.platform === "win32")(
-    "settles a pending observation at the deadline and releases late locks",
-    async () => {
-      const root = await privateFixtureRoot();
-      const access = await acquirePreparation(root, MAIN, "cp-pending-io");
-      expect(access.role).toBe("owner");
-      if (access.role !== "owner")
-        throw new Error("Expected preparation owner.");
-      const pointerPath = path.join(root, "index", "current");
-      await fs.rm(pointerPath, { force: true });
-      const fifo = spawnSync("mkfifo", [pointerPath], { encoding: "utf8" });
-      expect(fifo.status).toBe(0);
-      await fs.chmod(pointerPath, 0o600);
-
-      const started = performance.now();
-      await expect(
-        waitForPublishedPreparation(root, MAIN, "cp-pending-io", {
-          signal: new AbortController().signal,
-          deadline: performance.now() + 100,
-          expectedRunId: access.claim.runId,
-        }),
-      ).rejects.toMatchObject({ code: "PREPARATION_WAIT_DEADLINE" });
-      expect(performance.now() - started).toBeLessThan(2_000);
-
-      const writer = await fs.open(pointerPath, "w");
-      await writer.close();
-      await waitForEmptyDirectory(path.join(root, "locks"));
-      expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
-    },
-  );
-  it.skipIf(process.platform === "win32")(
-    "settles a pending observation on abort and releases late locks",
-    async () => {
-      const root = await privateFixtureRoot();
-      const access = await acquirePreparation(root, MAIN, "cp-pending-abort");
-      expect(access.role).toBe("owner");
-      if (access.role !== "owner")
-        throw new Error("Expected preparation owner.");
-      const pointerPath = path.join(root, "index", "current");
-      await fs.rm(pointerPath, { force: true });
-      const fifo = spawnSync("mkfifo", [pointerPath], { encoding: "utf8" });
-      expect(fifo.status).toBe(0);
-      await fs.chmod(pointerPath, 0o600);
-
-      const controller = new AbortController();
-      const aborter = setTimeout(() => controller.abort(), 50);
-      const started = performance.now();
-      try {
-        await expect(
-          waitForPublishedPreparation(root, MAIN, "cp-pending-abort", {
-            signal: controller.signal,
-            deadline: performance.now() + 5_000,
-            expectedRunId: access.claim.runId,
-          }),
-        ).rejects.toMatchObject({ code: "PREPARATION_WAIT_ABORTED" });
-      } finally {
-        clearTimeout(aborter);
-      }
-      expect(performance.now() - started).toBeLessThan(2_000);
-
-      const writer = await fs.open(pointerPath, "w");
-      await writer.close();
-      await waitForEmptyDirectory(path.join(root, "locks"));
-      expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
-    },
-  );
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "invalidates published reads when deletion fails before physical removal",
     async () => {
@@ -1898,6 +1652,63 @@ describe("private store claims and publication", () => {
     },
   );
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reconciles a committed report-free publication before cancel or retry",
+    async () => {
+      const root = await privateFixtureRoot();
+      const claim = await claimRun(root, MAIN, "cp-report-free");
+      const claimsDir = path.join(root, "claims");
+      await fs.chmod(claimsDir, 0o500);
+      try {
+        await expect(
+          publishRun(claim, [
+            {
+              artifactId: "report-free-session",
+              kind: "session",
+              content: "{}",
+            },
+          ]),
+        ).rejects.toMatchObject({ code: "EACCES" });
+      } finally {
+        await fs.chmod(claimsDir, 0o700);
+      }
+      expect(await publishedIds(root)).toEqual(["report-free-session"]);
+      await expect(cancelRun(claim)).rejects.toMatchObject({
+        code: "CLAIM_CONSUMED",
+      });
+      await expect(
+        resolvePublishedPreparation(root, MAIN, "cp-report-free"),
+      ).rejects.toMatchObject({ code: "PREPARATION_RECEIPT_UNAVAILABLE" });
+      await expect(
+        publishRun(claim, [
+          { artifactId: "report-free-receipt", kind: "receipt", content: "{}" },
+        ]),
+      ).rejects.toMatchObject({ code: "CLAIM_CONSUMED" });
+      expect(await publishedIds(root)).toEqual(["report-free-session"]);
+      await expect(
+        claimRun(root, MAIN, "cp-report-free"),
+      ).rejects.toMatchObject({
+        code: "RUN_ALREADY_PUBLISHED",
+      });
+      await expect(
+        acquirePreparation(root, MAIN, "cp-report-free"),
+      ).rejects.toMatchObject({ code: "RUN_ALREADY_PUBLISHED" });
+    },
+  );
+  it("deletes a published session near the byte cap without eviction", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const claim = await claimRun(root, MAIN, "cp-near-cap-delete");
+    await publishRun(claim, safeArtifacts("retention"));
+    const filler = path.join(root, "index", "filler.bin");
+    await fs.writeFile(filler, "", { mode: 0o600 });
+    await fs.truncate(filler, STORE_LIMITS.bytes - 1_048_576);
+    const result = await deleteSession(root, MAIN);
+    expect(result.deleted).toBe(true);
+    expect(result.removedArtifacts).toBe(2);
+    expect(await publishedIds(root)).toEqual([]);
+    expect((await fs.stat(filler)).size).toBe(STORE_LIMITS.bytes - 1_048_576);
+  });
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "does not advertise a surviving active claim after a failed tombstone cancel write",
     async () => {
       const root = await privateFixtureRoot();
@@ -1926,13 +1737,6 @@ describe("private store claims and publication", () => {
       ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
       await expect(
         resolvePublishedPreparation(root, MAIN, "cp-active-stale"),
-      ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
-      await expect(
-        waitForPublishedPreparation(root, MAIN, "cp-active-stale", {
-          signal: new AbortController().signal,
-          deadline: performance.now() + 1_000,
-          expectedRunId: staleClaim.runId,
-        }),
       ).rejects.toMatchObject({ code: "CLAIM_REVOKED" });
       await expect(
         publishRun(staleClaim, safeArtifacts("revoked")),

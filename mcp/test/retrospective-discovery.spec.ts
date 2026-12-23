@@ -52,6 +52,7 @@ function createConsent(
   return {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: "2026-11-01T12:00:00.000Z",
     storeRoot: storeDir,
     allowedSourceRoots: allowedRoots,
@@ -252,6 +253,20 @@ describe("retrospective tree collection", () => {
     ).toBe("reviewer-0001");
     expect(discovery.coverage.source).toBe("agent-records");
     expect(discovery.coverage.enumeration).toBe("complete");
+    expect(discovery.mainOrigin).toEqual({
+      folder: workspace,
+      startedMs: Date.parse("2026-11-01T12:00:00.000Z"),
+      moved: false,
+    });
+    expect(
+      discovery.childSessions.find(
+        (child) => child.sessionId === "reviewer-0001",
+      )?.origin,
+    ).toEqual({
+      folder: workspace,
+      startedMs: Date.parse("2026-11-01T12:00:00.000Z"),
+      moved: false,
+    });
     expect(discovery.hostAgentsReadCount).toBe(2);
   });
 

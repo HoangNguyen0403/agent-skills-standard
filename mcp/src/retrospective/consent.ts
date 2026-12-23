@@ -3,7 +3,9 @@ import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+
 import {
   NOFOLLOW_FLAG,
   StoreError,
@@ -12,13 +14,13 @@ import {
   verifyWindowsPrivatePath,
   writePrivateFileAtomic,
 } from "./platform-private";
+import { withFileLock } from "./file-lock";
 
 /**
- * Version 6 adds local agent-declared outcome records written by the
- * `record_outcome` tool. Older records still parse, then fail closed with
- * reason "version".
+ * Version 7 adds per-project question-text choices and a new grant identity.
  */
-export const CONSENT_TEXT_VERSION = "6";
+export const CONSENT_TEXT_VERSION = "7";
+export const MAX_TEXT_CHOICES = 200;
 
 export const CONSENT_TEXT = `Retrospective collection runs entirely on your local machine.
 Zero model calls and zero network requests are made.
@@ -30,8 +32,29 @@ Outcomes recorded through this server's record_outcome tool are stored in the pr
 Reports include decisions that agents recorded through this server's record_decision tool, with a short agent-written label. Secrets are removed from labels on a best-effort basis.
 Permission-request records include the requested command or title and its verdict. Command and label secret redaction is best-effort; unusual secrets can remain. Permission command text appears only in the ledger and HTML report, not in the summary or tool response.
 Reports also read commit and file counts from git in each session's working folder, which is outside the listed source roots. Commit messages, file names and file contents are not stored.
+Reports count the question forms agents show you through the host's question tool: how many you answered or cancelled, and how long each stayed open.
+Question text is off. You can turn it on for one project with: ags retrospective text-on
+When it is on, the record and its HTML page get a copy of each question, its options, which option was preselected or recommended, its short field name, and your answer. The cross-session page shows the questions that came back in two or more sessions. Chat messages and the explanations around a question are not copied.
+While it counts, AGS loads whole lines of the session file and whole stored records into memory, also when question text is off. When it is off, no question or answer is taken out of them.
+Secrets are removed on a best-effort basis; unusual secrets can remain.
+These files are private to your user account. An agent running as you could still open them, and a backup or sync of the folder would include them.
+A project is one Git clone and its worktrees. To recognise it, AGS reads the location, disk number, file number and creation time of its Git folder, and stores a hash of them with the folder's name.
+To avoid keeping text from the wrong project, or from before you turned it on, AGS compares the disk number and file number of the session's folder with those of the folder where AGS was started. For a session and its sub-agents, it also checks when they started, when their worktree was created, and whether they were moved.
+Text is kept from sessions that start after you turn it on. Earlier sessions keep text only if you choose them and confirm which project they belong to.
+After "text-off" reports success, AGS makes no new copies under these settings. The cross-session page shows the old text until it is built again. Stored records keep their text until you delete them, and it can appear on that page again if you turn text back on.
+After a crash, unfinished copies can stay in the report folder. Deleting one record does not remove them; deleting the folder does.
+Long text is shortened or left out. Text that cannot be read is left out. The report says so.
 You can revoke this consent and remove the record at any time by running:
   ags retrospective disable`;
+
+export type TextChoice = {
+  projectId: string;
+  name: string;
+  text: "on" | "off";
+  choiceId: string;
+  onSince: string | null;
+  changedAt: string;
+};
 
 export type ConsentRecord = {
   schemaVersion: 1;
@@ -41,6 +64,8 @@ export type ConsentRecord = {
   allowedSourceRoots: string[];
   allowedAgentRecordRoots?: string[];
   storageRiskAcknowledged: true;
+  grantId: string;
+  textChoices?: TextChoice[];
 };
 
 export type ConsentRead =
@@ -58,7 +83,7 @@ const ISO_8601_WITH_TIMEZONE =
  * this server wrote, and the cap bounds the bytes pulled from a descriptor
  * that a third party may be rewriting.
  */
-const MAX_CONSENT_BYTES = 65_536;
+const MAX_CONSENT_BYTES = 256 * 1024;
 
 /**
  * `O_NOFOLLOW` refuses a symlink swapped in after the path checks (ELOOP);
@@ -91,6 +116,50 @@ export const consentRecordSchema = z.strictObject({
     .refine((roots) => new Set(roots).size === roots.length)
     .optional(),
   storageRiskAcknowledged: z.literal(true),
+  grantId: z.string().regex(/^[0-9a-f]{32}$/),
+  textChoices: z
+    .array(
+      z
+        .strictObject({
+          projectId: z.string().regex(/^[0-9a-f]{64}$/),
+          name: z
+            .string()
+            .min(1)
+            .refine((value) => [...value].length <= 100)
+            .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value)),
+          text: z.enum(["on", "off"]),
+          choiceId: z.string().regex(/^[0-9a-f]{32}$/),
+          onSince: z
+            .string()
+            .regex(ISO_8601_WITH_TIMEZONE)
+            .refine((value) => !Number.isNaN(Date.parse(value)))
+            .nullable(),
+          changedAt: z
+            .string()
+            .regex(ISO_8601_WITH_TIMEZONE)
+            .refine((value) => !Number.isNaN(Date.parse(value))),
+        })
+        .superRefine((choice, ctx) => {
+          if ((choice.text === "on") !== (choice.onSince !== null)) {
+            ctx.addIssue({
+              code: "custom",
+              message: "onSince must match text choice.",
+            });
+          }
+        }),
+    )
+    .max(MAX_TEXT_CHOICES)
+    .refine(
+      (choices) =>
+        new Set(choices.map((choice) => choice.projectId)).size ===
+        choices.length,
+    )
+    .refine(
+      (choices) =>
+        new Set(choices.map((choice) => choice.choiceId)).size ===
+        choices.length,
+    )
+    .optional(),
 });
 
 export function consentFilePath(
@@ -130,14 +199,26 @@ function parseConsentText(raw: string): ConsentRead {
   } catch {
     return { state: "disabled", reason: "invalid" };
   }
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    Reflect.get(parsed, "schemaVersion") !== 1
+  ) {
+    return { state: "disabled", reason: "invalid" };
+  }
+  const version = Reflect.get(parsed, "consentTextVersion");
+  if (typeof version !== "string") {
+    return { state: "disabled", reason: "invalid" };
+  }
+  if (version !== CONSENT_TEXT_VERSION) {
+    return { state: "disabled", reason: "version" };
+  }
   const parsedResult = consentRecordSchema.safeParse(parsed);
   if (!parsedResult.success) {
     return { state: "disabled", reason: "invalid" };
   }
   const record = parsedResult.data;
-  if (record.consentTextVersion !== CONSENT_TEXT_VERSION) {
-    return { state: "disabled", reason: "version" };
-  }
   return { state: "enabled", record };
 }
 
@@ -242,9 +323,45 @@ export async function writeConsent(
   const dir = path.dirname(target);
   await ensurePrivateRoot(dir);
   const serialized = JSON.stringify(record, null, 2) + "\n";
+  if (Buffer.byteLength(serialized, "utf8") > MAX_CONSENT_BYTES) {
+    throw new StoreError(
+      "INVALID_CONSENT",
+      "Consent record exceeds the size limit.",
+    );
+  }
   await writePrivateFileAtomic(target, serialized);
 }
 
+export function isSameGrant(
+  left: ConsentRecord,
+  right: ConsentRecord,
+): boolean {
+  return isDeepStrictEqual(left, right);
+}
+
+export function consentLockPath(filePath?: string): string {
+  return `${filePath ?? consentFilePath()}.lock`;
+}
+
+export async function withConsentLock<T>(
+  task: () => Promise<T>,
+  filePath?: string,
+): Promise<T> {
+  let taskStarted = false;
+  try {
+    return await withFileLock(
+      consentLockPath(filePath),
+      "CONSENT_BUSY",
+      async () => {
+        taskStarted = true;
+        return task();
+      },
+    );
+  } catch (error) {
+    if (taskStarted) throw error;
+    throw new StoreError("CONSENT_BUSY");
+  }
+}
 export async function removeConsent(filePath?: string): Promise<boolean> {
   const target = filePath ?? consentFilePath();
   const stats = await lstatOrNull(target);

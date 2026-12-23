@@ -10,6 +10,8 @@ import {
   type LocalManifest,
 } from "./contracts";
 import { RetrospectiveError } from "./errors";
+import { sessionOriginOf } from "./session-origin";
+import type { SessionOrigin } from "./session-origin";
 import {
   loadNativeIngress,
   type NativeCursor,
@@ -124,7 +126,9 @@ export type Discovery =
         sessionId: string;
         size: number;
         mtimeMs: number;
+        origin: SessionOrigin;
       }>;
+      mainOrigin: SessionOrigin;
       /** Observed task/create_agent call counts; not confirmation of success. */
       createdAgentsCount: number;
       taskAgentsCreatedCount: number;
@@ -994,7 +998,11 @@ async function findAgentSessionFiles(
 
 const MAX_SESSION_HEADER_BYTES = 65_536;
 
-type SessionHeader = { id: string; parentSession: string | null };
+type SessionHeader = {
+  id: string;
+  parentSession: string | null;
+  origin: SessionOrigin;
+};
 
 /** Reads only enough of one opened source to prove its native session header. */
 async function readSessionHeader(
@@ -1037,6 +1045,7 @@ async function readSessionHeader(
       id: row.id,
       parentSession:
         typeof row.parentSession === "string" ? row.parentSession : null,
+      origin: sessionOriginOf(row),
     };
   }
   return null;
@@ -1048,6 +1057,7 @@ type KnownSession = {
   readonly sessionId: string;
   readonly filePath: string;
   readonly handle: ReadSource;
+  readonly origin: SessionOrigin;
   readonly stat: Stats;
   readonly parentSession: string | null;
   readonly parentSessionId: string | null;
@@ -1350,6 +1360,7 @@ async function collectSelectedTree(args: {
         filePath: path.resolve(filePath),
         handle,
         stat,
+        origin: header.origin,
         parentSession: header.parentSession,
         parentSessionId: null,
         edge: "root",
@@ -1659,6 +1670,7 @@ async function collectSelectedTree(args: {
       filePath: path.resolve(opened.filePath),
       handle: opened.handle,
       stat,
+      origin: header.origin,
       parentSession: header.parentSession,
       parentSessionId: item.parentSessionId,
       edge: "agent-record",
@@ -1790,6 +1802,7 @@ async function collectSelectedTree(args: {
         filePath,
         handle,
         stat,
+        origin: header.origin,
         parentSession: header.parentSession,
         parentSessionId,
         edge: "header-link",
@@ -2077,6 +2090,7 @@ async function collectSelectedTree(args: {
       sessionId: known.sessionId,
       size: known.stat.size,
       mtimeMs: known.stat.mtimeMs,
+      origin: known.origin,
     };
   });
 
@@ -2086,6 +2100,7 @@ async function collectSelectedTree(args: {
     mainFile: root.known.filePath,
     childFiles: childKnown.map((known) => known.filePath),
     childSessions,
+    mainOrigin: root.known.origin,
     createdAgentsCount: taskCreated + hostCreated,
     taskAgentsCreatedCount: taskCreated,
     hostAgentsCreatedCount: hostCreated,

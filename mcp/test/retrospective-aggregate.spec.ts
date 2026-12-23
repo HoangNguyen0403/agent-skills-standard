@@ -21,6 +21,7 @@ import {
 } from "../src/retrospective/aggregate";
 import { extractHostSkillId } from "../src/retrospective/server-tools";
 import {
+  addQuestionText,
   createQuestionFormCollector,
   mergeQuestionForms,
 } from "../src/retrospective/question-forms";
@@ -6060,15 +6061,231 @@ describe("question form counting", () => {
     collector.recordResult("f-equal-cancelled", true, 1_759_312_811_000);
 
     const finished = collector.finish();
-    expect(finished.counts.total).toBe(1_001);
-    expect(finished.items).toHaveLength(1_000);
-    expect(finished.items[998]?.status).toBe("answered");
-    expect(finished.items[999]).toEqual({
+    expect(finished.forms.counts.total).toBe(1_001);
+    expect(finished.forms.items).toHaveLength(1_000);
+    expect(finished.forms.items[998]?.status).toBe("answered");
+    expect(finished.forms.items[999]).toEqual({
       at: "2025-10-01T10:00:10.000Z",
       status: "cancelled",
       openSeconds: 1,
     });
-    expect(finished.items.some((form) => form.at === "2025-10-01T10:00:20.000Z")).toBe(false);
+    expect(
+      finished.forms.items.some(
+        (form) => form.at === "2025-10-01T10:00:20.000Z",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps raw question rows aligned with sorted forms and enforces the shared budget", () => {
+    const budget = { remainingBytes: 10_000 };
+    const collector = createQuestionFormCollector(budget);
+    collector.recordCall("later", 200, { html: "Question 2" });
+    collector.recordResult("later", false, 210, {
+      content: "answer 2",
+      details: {},
+    });
+    collector.recordCall("earlier", 100, { html: "Question 1" });
+    collector.recordResult("earlier", false, 110, {
+      content: "answer 1",
+      details: {},
+    });
+    const result = collector.finish();
+    expect(result.forms.items.map((form) => form.at)).toEqual([
+      new Date(100).toISOString(),
+      new Date(200).toISOString(),
+    ]);
+    expect(
+      result.rows?.map((row) => (row && row !== "limit" ? row.args.html : row)),
+    ).toEqual(["Question 1", "Question 2"]);
+    expect(result.rows).toHaveLength(result.forms.items.length);
+
+    const noBudget = createQuestionFormCollector();
+    noBudget.recordCall("marker", 1, {
+      html: "QUESTION-MARKER",
+      other: "OPTION-MARKER",
+    });
+    noBudget.recordResult("marker", false, 2, {
+      content: "ANSWER-MARKER",
+      details: { answers: ["x"], hidden: "DETAIL-MARKER" },
+    });
+    expect(noBudget.finish().rows).toBeNull();
+    expect(JSON.stringify(noBudget.finish())).not.toMatch(
+      /QUESTION-MARKER|OPTION-MARKER|ANSWER-MARKER|DETAIL-MARKER/,
+    );
+
+    const tinyBudget = { remainingBytes: 100 };
+    const limited = createQuestionFormCollector(tinyBudget);
+    limited.recordCall("too-large", 1, { html: "x".repeat(500) });
+    limited.recordResult("too-large", false, 2, {
+      content: "y".repeat(500),
+      details: {},
+    });
+    limited.recordCall("small", 3, { html: "small" });
+    limited.recordResult("small", false, 4, { content: "", details: {} });
+    expect(limited.finish().rows?.[0]).toBe("limit");
+    expect(tinyBudget.remainingBytes).toBeGreaterThan(0);
+  });
+
+  it("keeps the first arguments when a call ID is repeated", () => {
+    const collector = createQuestionFormCollector({ remainingBytes: 10_000 });
+    collector.recordCall("same", 100, { html: "first arguments" });
+    collector.recordCall("same", 200, { html: "replacement arguments" });
+
+    expect(collector.finish().rows?.[0]).toMatchObject({
+      args: { html: "first arguments" },
+    });
+  });
+
+  it("keeps seven row-order shapes aligned with their time-sorted questions", async () => {
+    const cases = [
+      {
+        name: "in-order",
+        entries: [
+          { q: "1", at: 1, result: 2 },
+          { q: "2", at: 3, result: 4 },
+        ],
+      },
+      {
+        name: "reverse-time",
+        entries: [
+          { q: "2", at: 9, result: 10 },
+          { q: "1", at: 3, result: 4 },
+        ],
+      },
+      {
+        name: "no-call-id",
+        entries: [
+          { q: "1", at: 1, result: 2 },
+          { q: "x", at: 3, id: "", result: null },
+          { q: "2", at: 5, result: 6 },
+        ],
+      },
+      {
+        name: "result-before-call",
+        entries: [
+          { q: "1", at: 2, result: 3 },
+          { q: "2", at: 4, result: 5 },
+        ],
+        orphan: true,
+      },
+      {
+        name: "tool-start-first",
+        entries: [
+          { q: "1", at: 2, result: 3, start: true },
+          { q: "2", at: 4, result: 5 },
+        ],
+      },
+      {
+        name: "cancelled",
+        entries: [
+          { q: "1", at: 1, result: 2, cancelled: true },
+          { q: "2", at: 3, result: 4 },
+        ],
+      },
+      {
+        name: "missing-call-time",
+        entries: [
+          { q: "1", at: null, result: 2 },
+          { q: "2", at: 3, result: 4 },
+        ],
+      },
+    ] as const;
+    for (const fixture of cases) {
+      const root = await temporaryRoot();
+      const at = (minute: number) =>
+        new Date(
+          Date.parse("2026-10-01T10:00:00Z") + minute * 60_000,
+        ).toISOString();
+      const rows: unknown[] = [
+        { type: "session", version: 3, id: MAIN.sessionId, timestamp: at(0) },
+      ];
+      if (fixture.orphan) rows.push(toolResultRow("orphan", at(1)));
+      for (const entry of fixture.entries) {
+        if (entry.start)
+          rows.push(toolStartRow(`q-${entry.q}`, at(entry.at ?? 1)));
+        rows.push(
+          ompAssistantRow({
+            messageId: `m-${entry.q}`,
+            timestamp: entry.at === null ? "" : at(entry.at),
+            calls: [
+              askCall(entry.id ?? `q-${entry.q}`, "ask", {
+                html: `<form><fieldset><legend>Question ${entry.q}</legend><label><input type="radio" name="q" value="${entry.q}">Option ${entry.q}</label></fieldset></form>`,
+              }),
+            ],
+          }),
+        );
+        if (entry.result !== null) {
+          const id = entry.id ?? `q-${entry.q}`;
+          rows.push({
+            type: "message",
+            timestamp: at(entry.result),
+            message: {
+              role: "toolResult",
+              toolCallId: id,
+              toolName: "ask",
+              isError: entry.cancelled ?? false,
+              details: {},
+              content: [
+                { type: "text", text: `User answers: {\"q\":\"${entry.q}\"}` },
+              ],
+            },
+          });
+        }
+      }
+      const file = await writeJsonl(root, `rows-${fixture.name}.jsonl`, rows);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        questionRows: { remainingBytes: 4 * 1024 * 1024 },
+      };
+      const result = await aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+      expect(result.questionRows).toHaveLength(
+        result.questionForms?.items.length ?? 0,
+      );
+      const text = addQuestionText(
+        mergeQuestionForms([result.questionForms]),
+        [{ text: "allowed", rows: result.questionRows ?? [] }],
+        { id: "p", name: "project" },
+      );
+      const numbered = text.items.flatMap((item) =>
+        item.questions?.length ? [[item.at, item.questions[0]?.question]] : [],
+      );
+
+      if (fixture.name === "reverse-time")
+        expect(numbered).toEqual([
+          ["2026-10-01T10:03:00.000Z", "Question 1"],
+          ["2026-10-01T10:09:00.000Z", "Question 2"],
+        ]);
+    }
+  });
+
+  it("keeps rows aligned for 1,001 forms received in reverse time order", () => {
+    const collector = createQuestionFormCollector({
+      remainingBytes: 4 * 1024 * 1024,
+    });
+    for (let index = 1_000; index >= 0; index -= 1) {
+      collector.recordCall(`reverse-${index}`, index, {
+        html: `Question ${index}`,
+      });
+    }
+    const result = collector.finish();
+    expect(result.forms.counts.total).toBe(1_001);
+    expect(result.forms.items).toHaveLength(1_000);
+    expect(result.rows).toHaveLength(1_000);
+    expect(result.rows?.[0]).toEqual({
+      args: { html: "Question 0" },
+      result: null,
+    });
+    expect(result.rows?.[999]).toEqual({
+      args: { html: "Question 999" },
+      result: null,
+    });
   });
 
   it("lists an early call whose result row came first", () => {
@@ -6079,7 +6296,7 @@ describe("question form counting", () => {
     collector.recordResult("f-earliest", false, 1_759_312_790_000);
     collector.recordCall("f-earliest", 1_759_312_800_000);
 
-    const forms = collector.finish().items;
+    const forms = collector.finish().forms.items;
     expect(forms).toHaveLength(1_000);
     expect(forms[0]?.at).toBe("2025-10-01T10:00:00.000Z");
   });
@@ -6132,6 +6349,491 @@ describe("question form counting", () => {
   ) {
     return forms?.find((form) => form.at === at);
   }
+
+  it("keeps question payloads only with a budget and only the selected first values", async () => {
+    const root = await temporaryRoot();
+    const html =
+      '<fieldset><legend>QUESTION-MARKER</legend><label><input name="q" value="OPTION-MARKER">Option</label></fieldset>';
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00Z",
+      },
+      ompAssistantRow({
+        messageId: "m-question",
+        timestamp: "2026-10-01T10:00:00Z",
+        calls: [askCall("q", "ask", { html, ignored: "ARGUMENT-IGNORED" })],
+      }),
+      {
+        ...toolResultRow("q", "2026-10-01T10:00:01Z"),
+        message: {
+          role: "toolResult",
+          toolCallId: "q",
+          toolName: "ask",
+          isError: false,
+          content: [{ type: "text", text: "ANSWER-MARKER" }],
+          details: { answers: ["ANSWER-MARKER"], ignored: "DETAIL-IGNORED" },
+        },
+      },
+      {
+        ...toolResultRow("q", "2026-10-01T10:00:02Z"),
+        message: {
+          role: "toolResult",
+          toolCallId: "q",
+          toolName: "ask",
+          isError: false,
+          content: "SECOND-RESULT-IGNORED",
+          details: {},
+        },
+      },
+    ];
+    const withoutBudget = await aggregateRows(
+      root,
+      "question-private.jsonl",
+      rows,
+    );
+    expect(withoutBudget).not.toHaveProperty("questionRows");
+    expect(JSON.stringify(withoutBudget)).not.toMatch(
+      /QUESTION-MARKER|OPTION-MARKER|ANSWER-MARKER/,
+    );
+
+    const file = await writeJsonl(root, "question-budget.jsonl", rows);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      questionRows: { remainingBytes: 10_000 },
+    };
+    const measured = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      DEFAULT_LIMITS,
+      new AbortController().signal,
+    );
+    expect(measured.questionRows).toEqual([
+      {
+        args: { html },
+        result: {
+          content: [{ type: "text", text: "ANSWER-MARKER" }],
+          details: { answers: ["ANSWER-MARKER"] },
+        },
+      },
+    ]);
+    expect(JSON.stringify(measured.questionRows)).not.toMatch(
+      /ARGUMENT-IGNORED|DETAIL-IGNORED|SECOND-RESULT-IGNORED/,
+    );
+  });
+
+  it("shares the question-row budget across files and refunds a dropped form", async () => {
+    const root = await temporaryRoot();
+    const budget = { remainingBytes: 200 };
+    const runBudgeted = async (
+      filename: string,
+      html: string,
+      content: string,
+    ) => {
+      const file = await writeJsonl(root, filename, [
+        {
+          type: "session",
+          version: 3,
+          id: MAIN.sessionId,
+          timestamp: "2026-10-01T10:00:00Z",
+        },
+        ompAssistantRow({
+          messageId: `m-${filename}`,
+          timestamp: "2026-10-01T10:00:00Z",
+          calls: [askCall(`q-${filename}`, "ask", { html })],
+        }),
+        {
+          ...toolResultRow(`q-${filename}`, "2026-10-01T10:00:01Z"),
+          message: {
+            role: "toolResult",
+            toolCallId: `q-${filename}`,
+            toolName: "ask",
+            isError: false,
+            content,
+            details: {},
+          },
+        },
+      ]);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        questionRows: budget,
+      };
+      return aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+    };
+    const overflow = await runBudgeted(
+      "overflow.jsonl",
+      "x".repeat(100),
+      "y".repeat(200),
+    );
+    expect(overflow.questionRows).toEqual(["limit"]);
+    expect(budget.remainingBytes).toBe(200);
+    const small = await runBudgeted("small.jsonl", "small", "ok");
+    expect(small.questionRows).toEqual([
+      { args: { html: "small" }, result: { content: "ok", details: {} } },
+    ]);
+    expect(budget.remainingBytes).toBeGreaterThan(0);
+  });
+
+  it("rejects changed origins but preserves an origin-less time-limited partial", async () => {
+    const root = await temporaryRoot();
+    const header = {
+      type: "session",
+      version: 3,
+      id: MAIN.sessionId,
+      timestamp: "2026-10-01T10:00:00Z",
+      cwd: "/one",
+    };
+    const file = await writeJsonl(root, "origin-check.jsonl", [header]);
+    const expectedOrigin = {
+      folder: "/one",
+      startedMs: Date.parse(header.timestamp),
+      moved: false,
+    };
+    for (const changed of [
+      { ...expectedOrigin, folder: "/two" },
+      { ...expectedOrigin, startedMs: expectedOrigin.startedMs + 1 },
+      { ...expectedOrigin, moved: true },
+    ]) {
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        expectedOrigin: changed,
+      };
+      await expect(
+        aggregateSession(
+          source,
+          await captureSnapshot(source, 10_000),
+          DEFAULT_LIMITS,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    }
+
+    const noSessionFile = await writeJsonl(root, "missing-session.jsonl", [
+      {
+        type: "message",
+        id: "m",
+        message: { role: "user", content: "ordinary message" },
+      },
+    ]);
+    const emptyFile = path.join(root, "empty-session.jsonl");
+    await fs.writeFile(emptyFile, "", "utf8");
+    const emptySource = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: emptyFile,
+      expectedOrigin,
+    };
+    await expect(
+      aggregateSession(
+        emptySource,
+        await captureSnapshot(emptySource, 10_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+
+    const unreadHeaderFile = await writeJsonl(root, "unread-header.jsonl", [
+      header,
+    ]);
+    const unreadHeaderSource = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: unreadHeaderFile,
+      expectedOrigin,
+    };
+    const beforeFirstRow = await aggregateSession(
+      unreadHeaderSource,
+      await captureSnapshot(unreadHeaderSource, 10_000),
+      { ...DEFAULT_LIMITS, maxMillis: 0 },
+      new AbortController().signal,
+    );
+    expect(beforeFirstRow.coverage).toBe("partial");
+    expect(beforeFirstRow.partialReason).toBe("time-ceiling");
+    const completeSource = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: noSessionFile,
+      expectedOrigin,
+    };
+    await expect(
+      aggregateSession(
+        completeSource,
+        await captureSnapshot(completeSource, 10_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    const partial = await aggregateSession(
+      completeSource,
+      await captureSnapshot(completeSource, 10_000),
+      { ...DEFAULT_LIMITS, maxMillis: 0 },
+      new AbortController().signal,
+    );
+    expect(partial.coverage).toBe("partial");
+    expect(partial.partialReason).toBe("time-ceiling");
+  });
+
+  it.each([
+    ["just above the line limit", 1024 * 1024 + 1],
+    ["split across many read chunks", 2 * 1024 * 1024 + 1],
+  ] as const)(
+    "rejects an oversized first line (%s) when the session origin is expected",
+    async (_label, length) => {
+      const root = await temporaryRoot();
+      const timestamp = "2026-10-01T10:00:00.000Z";
+      const header = {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp,
+        cwd: "/one",
+      };
+      const file = await writeLines(root, "oversized-first-row.jsonl", [
+        "x".repeat(length),
+        JSON.stringify(header),
+      ]);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        expectedOrigin: {
+          folder: "/one",
+          startedMs: Date.parse(timestamp),
+          moved: false,
+        },
+      };
+
+      await expect(
+        aggregateSession(
+          source,
+          await captureSnapshot(source, 10_000_000),
+          DEFAULT_LIMITS,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    },
+  );
+
+  it.each([
+    ["after the session row", true, true],
+    ["without expected origin", false, false],
+  ] as const)(
+    "counts an oversized line as skipped %s",
+    async (_label, sessionFirst, withExpectedOrigin) => {
+      const root = await temporaryRoot();
+      const timestamp = "2026-10-01T10:00:00.000Z";
+      const header = {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp,
+        cwd: "/one",
+      };
+      const oversizedLine = "x".repeat(1024 * 1024 + 1);
+      const lines = sessionFirst
+        ? [JSON.stringify(header), oversizedLine]
+        : [oversizedLine, JSON.stringify(header)];
+      const file = await writeLines(root, "oversized-skipped-row.jsonl", lines);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        ...(withExpectedOrigin
+          ? {
+              expectedOrigin: {
+                folder: "/one",
+                startedMs: Date.parse(timestamp),
+                moved: false,
+              },
+            }
+          : {}),
+      };
+      const result = await aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+      expect(result.skippedLines).toBe(1);
+    },
+  );
+
+  it("keeps a time-limited partial when the first oversized line is cut off", async () => {
+    const root = await temporaryRoot();
+    const timestamp = "2026-10-01T10:00:00.000Z";
+    const header = {
+      type: "session",
+      version: 3,
+      id: MAIN.sessionId,
+      timestamp,
+      cwd: "/one",
+    };
+    const file = await writeLines(root, "oversized-time-limited.jsonl", [
+      "x".repeat(1024 * 1024 + 1),
+      JSON.stringify(header),
+    ]);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      expectedOrigin: {
+        folder: "/one",
+        startedMs: Date.parse(timestamp),
+        moved: false,
+      },
+    };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      { ...DEFAULT_LIMITS, maxMillis: 0 },
+      new AbortController().signal,
+    );
+    expect(result.coverage).toBe("partial");
+    expect(result.partialReason).toBe("time-ceiling");
+  });
+
+  it.each([
+    ["null", "null"],
+    ["list", "[]"],
+    ["broken JSON", "{"],
+  ])(
+    "rejects a leading %s line when an origin is expected, but skips it otherwise",
+    async (_label, damagedLine) => {
+      const root = await temporaryRoot();
+      const timestamp = "2026-10-01T10:00:00.000Z";
+      const header = {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp,
+        cwd: "/one",
+      };
+      const file = await writeLines(root, "damaged-first-row.jsonl", [
+        "",
+        damagedLine,
+        JSON.stringify(header),
+      ]);
+      const expectedOrigin = {
+        folder: "/one",
+        startedMs: Date.parse(timestamp),
+        moved: false,
+      };
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        expectedOrigin,
+      };
+
+      await expect(
+        aggregateSession(
+          source,
+          await captureSnapshot(source, 10_000),
+          DEFAULT_LIMITS,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+
+      const withoutOrigin = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+      };
+      const accepted = await aggregateSession(
+        withoutOrigin,
+        await captureSnapshot(withoutOrigin, 10_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+      expect(accepted.skippedLines).toBe(1);
+    },
+  );
+
+  it("rejects a non-title row before the session header before copied-row or cutoff processing", async () => {
+    const root = await temporaryRoot();
+    const startedMs = Date.parse("2026-10-01T10:30:00.000Z");
+    const at = (minutes: number): string =>
+      new Date(startedMs + minutes * 60_000).toISOString();
+    const marker = "COPIED-FORK-QUESTION-MARKER";
+    const header = {
+      type: "session",
+      version: 3,
+      id: MAIN.sessionId,
+      timestamp: at(0),
+      cwd: "/made-up/project",
+      parentSession: "original-session",
+    };
+    const file = await writeJsonl(root, "unexpected-origin-row.jsonl", [
+      { type: "title", v: 1, title: "Fork" },
+      {
+        type: "message",
+        timestamp: at(-30),
+        message: { role: "user", content: "Inserted before session header" },
+      },
+      header,
+      ompAssistantRow({
+        messageId: "copied-question-call",
+        timestamp: at(-25),
+        calls: [
+          {
+            id: "copied-question",
+            name: "ask",
+            arguments: {
+              html: `<fieldset><legend>${marker}</legend></fieldset>`,
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        timestamp: at(-24),
+        message: {
+          role: "toolResult",
+          toolCallId: "copied-question",
+          toolName: "ask",
+          isError: false,
+          content: marker,
+          details: {},
+        },
+      },
+    ]);
+    const expectedOrigin = {
+      folder: header.cwd,
+      startedMs,
+      moved: false,
+    };
+    const budget = { remainingBytes: 10_000 };
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      expectedOrigin,
+      questionRows: budget,
+    };
+
+    await expect(
+      aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(30)) },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    expect(budget.remainingBytes).toBe(10_000);
+  });
 
   it("gives every ask call one status, one open time, and a total equal to toolCalls.ask", async () => {
     const root = await temporaryRoot();
@@ -6326,7 +7028,7 @@ describe("question form counting", () => {
     collector.recordResult(null, false, Date.parse("2026-10-01T10:01:00.000Z"));
     collector.recordCall(null, Date.parse("2026-10-01T10:02:00.000Z"));
 
-    expect(collector.finish()).toEqual({
+    expect(collector.finish().forms).toEqual({
       counts: { total: 4, answered: 2, cancelled: 1, unreadable: 1 },
       items: [
         { at: "2026-10-01T10:00:00.000Z", status: "answered", openSeconds: 30 },
@@ -6404,7 +7106,7 @@ describe("question form counting", () => {
     collector.recordResult("f-late-result", false, 253_402_300_800_000);
     collector.recordCall("f-late-result", 1_759_312_800_000);
 
-    const finished = collector.finish();
+    const finished = collector.finish().forms;
     expect(finished.counts).toEqual({
       total: 2,
       answered: 2,
@@ -6539,6 +7241,53 @@ describe("retrospective aggregate pass: copied rows in a fork", () => {
     cwd: "/made-up/project",
     parentSession: "original-session",
   };
+
+  it("does not keep copied question arguments when the result arrives after the fork", async () => {
+    const root = await temporaryRoot();
+    const marker = "COPIED-QUESTION-SECRET";
+    const file = await writeJsonl(root, "fork-copied-question.jsonl", [
+      forkHeader,
+      ompAssistantRow({
+        messageId: "copied-question-call",
+        timestamp: at(5),
+        calls: [
+          {
+            id: "copied-question",
+            name: "ask",
+            arguments: {
+              html: `<fieldset><legend>${marker}</legend></fieldset>`,
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        timestamp: at(35),
+        message: {
+          role: "toolResult",
+          toolCallId: "copied-question",
+          toolName: "ask",
+          isError: false,
+          content: marker,
+          details: {},
+        },
+      },
+    ]);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      questionRows: { remainingBytes: 1_000 },
+    };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(30)) },
+      new AbortController().signal,
+    );
+    expect(result.questionRows).toEqual([]);
+    expect(JSON.stringify(result.questionRows)).not.toContain(marker);
+  });
 
   it("counts only the new rows for turns, cost, tokens, calls, decisions, lookups, forms, times and gaps", async () => {
     const root = await temporaryRoot();

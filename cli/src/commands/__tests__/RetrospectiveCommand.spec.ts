@@ -302,7 +302,7 @@ describe('RetrospectiveCommand', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action "unknown-act". Use: enable | disable | status | index',
+        'Unknown action "unknown-act". Use: enable | disable | status | index | text-on | text-off',
       );
     });
 
@@ -318,11 +318,50 @@ describe('RetrospectiveCommand', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action. Use: enable | disable | status | index',
+        'Unknown action. Use: enable | disable | status | index | text-on | text-off',
       );
     });
   });
 
+  it('forwards text options and refuses --id for text-on', async () => {
+    const command = new RetrospectiveCommand({
+      spawnFn: mockSpawn,
+      platform: 'linux',
+      env: { AGS_MCP_PACKAGE_SPEC: 'pkg@test' },
+    });
+
+    await command.run('text-on', { project: './worktree' });
+    expect(mockSpawn).toHaveBeenLastCalledWith(
+      'npx',
+      ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'text-on', '--project', './worktree'],
+      { stdio: 'inherit' },
+    );
+
+    await command.run('text-off', { id: 'abcdef', all: false });
+    expect(mockSpawn).toHaveBeenLastCalledWith(
+      'npx',
+      ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'text-off', '--id', 'abcdef'],
+      { stdio: 'inherit' },
+    );
+
+    await command.run('text-off', { project: './clone' });
+    expect(mockSpawn).toHaveBeenLastCalledWith(
+      'npx',
+      ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'text-off', '--project', './clone'],
+      { stdio: 'inherit' },
+    );
+
+    await command.run('text-off', { all: true });
+    expect(mockSpawn).toHaveBeenLastCalledWith(
+      'npx',
+      ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'text-off', '--all'],
+      { stdio: 'inherit' },
+    );
+    await command.run('text-on', { id: 'abcdef' });
+    expect(mockSpawn).toHaveBeenCalledTimes(4);
+    expect(process.exitCode).toBe(2);
+    expect(logs.join('\\n')).toContain('Unexpected option or argument');
+  });
   describe('unknown option', () => {
     it('refuses unknown option on enable with exit 2 without spawn', async () => {
       const command = new RetrospectiveCommand({
@@ -597,7 +636,7 @@ describe('RetrospectiveCommand', () => {
 
       expect(process.exitCode).toBe(2);
       expect(logs.join('\n')).toBe(
-        'Unknown action. Use: enable | disable | status | index',
+        'Unknown action. Use: enable | disable | status | index | text-on | text-off',
       );
     });
   });

@@ -41,6 +41,7 @@ import {
   automaticRetrospectiveText,
   retrospectiveNudge,
 } from "./retrospective";
+import type { FolderIdentity } from "../retrospective/project-identity";
 
 export interface ToolContext {
   projectRoot: string;
@@ -51,6 +52,8 @@ export interface ToolContext {
   transport?: "stdio" | "sse";
   retrospectiveMark?: { preparedAtProgress: number };
   consentPath?: string;
+  /** Disk identity captured once when the local stdio server starts. */
+  startFolder?: FolderIdentity | null;
   /** Trusted host environment; tests may inject it. Defaults to process.env. */
   hostEnv?: NodeJS.ProcessEnv;
   /**

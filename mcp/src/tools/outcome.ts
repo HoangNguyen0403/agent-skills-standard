@@ -1,5 +1,4 @@
-import type { ConsentRecord } from "../retrospective/consent";
-import { readConsent } from "../retrospective/consent";
+import { isSameGrant, readConsent } from "../retrospective/consent";
 import {
   appendOutcomeRecord,
   outcomeInputSchema,
@@ -33,23 +32,6 @@ function invalidFields(error: {
     ),
   ].sort();
   return `Invalid outcome fields: ${fields.join(", ")}.`;
-}
-
-function sameConsentGrant(
-  original: ConsentRecord,
-  current: ConsentRecord,
-): boolean {
-  return (
-    original.schemaVersion === current.schemaVersion &&
-    original.consentTextVersion === current.consentTextVersion &&
-    original.grantedAt === current.grantedAt &&
-    original.storeRoot === current.storeRoot &&
-    original.storageRiskAcknowledged === current.storageRiskAcknowledged &&
-    JSON.stringify(original.allowedSourceRoots) ===
-      JSON.stringify(current.allowedSourceRoots) &&
-    JSON.stringify(original.allowedAgentRecordRoots ?? null) ===
-      JSON.stringify(current.allowedAgentRecordRoots ?? null)
-  );
 }
 
 /** Test seam only; production callers use the default. */
@@ -101,7 +83,7 @@ export async function recordOutcome(
       const current = await readConsent(ctx.consentPath);
       return (
         current.state === "enabled" &&
-        sameConsentGrant(originalGrant, current.record)
+        isSameGrant(originalGrant, current.record)
       );
     },
   });

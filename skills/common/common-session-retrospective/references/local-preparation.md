@@ -7,6 +7,9 @@ source work; the released MCP 0.8.1 behavior remains the existing manual retrosp
 CLI. The planned native targets are Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no artifact
 availability or runtime support is implied.
 
+Current retrospective consent is version 7. It keeps version 6's optional agent-record roots and
+agent-declared outcomes, and adds per-project question-text choices, off by default.
+
 ## Completion disposition
 
 | Session shape | Disposition |
@@ -87,12 +90,14 @@ CLI and host commands:
 ags retrospective enable [--store-root <abs>] [--source-root <abs>]...
 ags retrospective disable
 ags retrospective status
+ags retrospective text-on [--project <folder>]
+ags retrospective text-off [--project <folder> | --id <id> | --all]
 ags retrospective index [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
 ```
 
 > **Capabilities & release status**: The MCP server in `agent-skills-standard-mcp` 0.8.1 includes the three manual retrospective tools (`prepare_retrospective`, `get_retrospective_status`, `prepare_retrospective_index`) and CLI management commands over local stdio. The extended automatic preparation schema (`completion` object on `get_session_cost`) is an unreleased source-only capability pending subsequent release.
 
-- One-time consent is strictly human-managed via interactive CLI (`ags retrospective enable`). Agents cannot grant consent.
+- One-time consent is strictly human-managed via interactive CLI (`ags retrospective enable`). Agents cannot grant consent. Question text is off by default; only a person can turn it on. An agent must not turn it on, ask for a report's text, or open report files to read it.
 - Output artifacts (`summary.md`, `ledger.json`, `report.html`) are written to the configured local store root (default `~/ags/diagnostics`) with owner-only permissions.
 - Reports and raw session text are never loaded back into model context or returned over the tool wire.
 ## Worked dispositions

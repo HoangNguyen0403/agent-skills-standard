@@ -1193,6 +1193,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   lines.push("- Counts show where to look, not why.");
   // Near the top of this section: the 80-line limit cuts lines from the end.
   lines.push(`- ${QUESTION_FORMS_LIMITS}`);
+  lines.push("- This summary shows no question or answer text.");
   lines.push(
     "- Cost is a price-table estimate; call-share attribution is an estimate.",
   );

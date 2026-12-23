@@ -186,10 +186,10 @@ Why no persistence:
 The retrospective tools are an explicit exception to the server's ordinary project-file read-only
 behavior. With a human-managed consent record, they read allowlisted session data from consented
 roots, optionally read four fields from separately consented Paseo agent-record roots, and publish
-private report generations under the consented store root. Consent version 6 is required for the
-agent-record read surface and the hashed `record_outcome` store; existing older consent records fail
-closed until a human re-enables. This opt-in flow does not persist ordinary MCP session-tracker
-state.
+private report generations under the consented store root. Consent version 7 is required for
+question-text choices and keeps version 6's agent-record read surface and hashed `record_outcome`
+store; older consent records fail closed until a human re-enables. This opt-in flow does not persist
+ordinary MCP session-tracker state.
 
 `record_outcome` is the one retrospective tool that writes session evidence. It accepts canonical
 UUID v4 check/attempt ids plus a passed/failed declaration and an optional explicit retry or
@@ -211,12 +211,17 @@ from an earlier session and skipped before anything is counted, so a fork does n
 Only two states carry over: the current model, and whether skills were loaded since the last
 compaction.
 Question forms are counted while a session is read, from the `ask` tool name, call id, error flag
-and row time (using the message time when the row has no usable time); the aggregate never reads a
-question's arguments or a result's content for this.
+and row time (using the message time when the row has no usable time). Only the consent-locked
+publication section takes question or answer text out of retained rows; other processing counts
+forms without extracting their text. The consent lock is acquired before the
+store lock and then the session lock; no path acquires the consent lock while holding another lock.
+`prepareV2` does not wait for another run: it returns an existing finished record or fails with
+`RUN_ACTIVE` when an unfinished claim remains.
+
 Each call becomes one form with one status (answered, cancelled, not readable) and the time between
 the call and its first result. At most 1,000 forms are listed per record; the rest stay in the counts.
-A record over the 1 MiB stored limit loses its list first and then fails with `LEDGER_TOO_LARGE`
-instead of publishing a file AGS cannot read back.
+A record over the 1 MiB stored limit loses question text first, then its listed forms, and finally
+fails with `LEDGER_TOO_LARGE` instead of publishing a file AGS cannot read back.
 
 The diagnostic-signals and native secure-ingress changes are unreleased source candidates, separate from the released manual retrospective tools. Native package assets are explicit per-target files for Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no install/startup compilation or runtime download is configured. Target configuration is not a claim of artifact availability, release, or execution.
 

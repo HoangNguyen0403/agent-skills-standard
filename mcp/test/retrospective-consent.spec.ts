@@ -1,12 +1,18 @@
 import fs from "node:fs/promises";
+import { performance } from "node:perf_hooks";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CONSENT_TEXT,
   CONSENT_TEXT_VERSION,
+  MAX_TEXT_CHOICES,
   consentFilePath,
+  consentLockPath,
+  isSameGrant,
   readConsent,
   removeConsent,
+  withConsentLock,
   writeConsent,
   type ConsentRecord,
 } from "../src/retrospective/consent";
@@ -33,6 +39,7 @@ function createSampleRecord(dir: string): ConsentRecord {
   return {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: "2026-11-01T12:00:00.000Z",
     storeRoot: path.resolve(dir, "diagnostics"),
     allowedSourceRoots: [path.resolve(dir, "sessions", "omp")],
@@ -233,8 +240,8 @@ describe("retrospective readConsent fail-closed behavior", () => {
     const dir = await temporaryDirectory();
     const filePath = path.join(dir, "oversized.json");
     const record = createSampleRecord(dir);
-    const oversized = JSON.stringify(record) + " ".repeat(70_000);
-    expect(oversized.length).toBeGreaterThan(65_536);
+    const oversized = JSON.stringify(record) + " ".repeat(300_000);
+    expect(oversized.length).toBeGreaterThan(256 * 1024);
     await writePrivateFile(filePath, oversized);
     expect(await readConsent(filePath)).toEqual({
       state: "disabled",
@@ -257,6 +264,314 @@ describe("retrospective readConsent fail-closed behavior", () => {
 });
 
 describe("retrospective writeConsent and removeConsent", () => {
+  it("reads version 6 as disabled before validating the version 7 shape", async () => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "version-6.json");
+    const record = { ...createSampleRecord(dir), consentTextVersion: "6" };
+    delete (record as Partial<ConsentRecord>).grantId;
+    await writePrivateFile(filePath, JSON.stringify(record));
+    expect(await readConsent(filePath)).toEqual({
+      state: "disabled",
+      reason: "version",
+    });
+  });
+
+  it.each([
+    ["array", []],
+    ["string", "x"],
+    ["object without a version", { schemaVersion: 1 }],
+    [
+      "object with a different schema version",
+      { schemaVersion: 2, consentTextVersion: "6" },
+    ],
+  ])("treats %s as an invalid consent record", async (_label, value) => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "invalid-version.json");
+    await writePrivateFile(filePath, JSON.stringify(value));
+    expect(await readConsent(filePath)).toEqual({
+      state: "disabled",
+      reason: "invalid",
+    });
+  });
+
+  it.each([
+    [
+      "missing grant id",
+      (record: Record<string, unknown>) => {
+        delete record.grantId;
+      },
+    ],
+    [
+      "invalid project id",
+      (record: Record<string, unknown>) => {
+        record.textChoices = [
+          {
+            projectId: "A".repeat(64),
+            name: "project",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ];
+      },
+    ],
+    [
+      "duplicate projects",
+      (record: Record<string, unknown>) => {
+        record.textChoices = [
+          {
+            projectId: "a".repeat(64),
+            name: "one",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+          {
+            projectId: "a".repeat(64),
+            name: "two",
+            text: "off",
+            choiceId: "c".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ];
+      },
+    ],
+    [
+      "duplicate choice ids",
+      (record: Record<string, unknown>) => {
+        record.textChoices = [
+          {
+            projectId: "a".repeat(64),
+            name: "one",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+          {
+            projectId: "c".repeat(64),
+            name: "two",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ];
+      },
+    ],
+    [
+      "on without onSince",
+      (record: Record<string, unknown>) => {
+        record.textChoices = [
+          {
+            projectId: "a".repeat(64),
+            name: "one",
+            text: "on",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ];
+      },
+    ],
+    [
+      "off with onSince",
+      (record: Record<string, unknown>) => {
+        record.textChoices = [
+          {
+            projectId: "a".repeat(64),
+            name: "one",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: "2026-11-01T12:00:00.000Z",
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ];
+      },
+    ],
+    [
+      "name with control characters",
+      (record: Record<string, unknown>) => {
+        record.textChoices = [
+          {
+            projectId: "a".repeat(64),
+            name: "bad\u2060name",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ];
+      },
+    ],
+    [
+      "more than 200 projects",
+      (record: Record<string, unknown>) => {
+        record.textChoices = Array.from(
+          { length: MAX_TEXT_CHOICES + 1 },
+          (_, index) => ({
+            projectId: index.toString(16).padStart(64, "0"),
+            name: "project",
+            text: "off",
+            choiceId: index.toString(16).padStart(32, "0"),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          }),
+        );
+      },
+    ],
+  ])("rejects version 7 record with %s", async (_label, mutate) => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "invalid-v7.json");
+    const record = { ...createSampleRecord(dir) } as unknown as Record<
+      string,
+      unknown
+    >;
+    mutate(record);
+    await writePrivateFile(filePath, JSON.stringify(record));
+    expect(await readConsent(filePath)).toEqual({
+      state: "disabled",
+      reason: "invalid",
+    });
+  });
+
+  it("compares every field and choice when checking a consent grant", () => {
+    const left = createSampleRecord("/tmp");
+    expect(isSameGrant(left, { ...left })).toBe(true);
+    expect(isSameGrant(left, { ...left, grantId: "d".repeat(32) })).toBe(false);
+    expect(
+      isSameGrant(left, {
+        ...left,
+        futureField: "new",
+      } as ConsentRecord),
+    ).toBe(false);
+    expect(
+      isSameGrant(left, {
+        ...left,
+        textChoices: [
+          {
+            projectId: "p",
+            name: "project",
+            text: "off",
+            choiceId: "b".repeat(32),
+            onSince: null,
+            changedAt: "2026-11-01T12:00:00.000Z",
+          },
+        ],
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects an old lock without running the task", async () => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "consent.json");
+    await writePrivateFile(
+      consentLockPath(filePath),
+      JSON.stringify({
+        token: "old",
+        at: new Date(Date.now() - 86_400_000).toISOString(),
+      }),
+    );
+    let currentTime = 0;
+    const now = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => (currentTime += 6_000));
+    let ran = false;
+    try {
+      await expect(
+        withConsentLock(async () => {
+          ran = true;
+        }, filePath),
+      ).rejects.toMatchObject({ code: "CONSENT_BUSY" });
+    } finally {
+      now.mockRestore();
+    }
+    expect(ran).toBe(false);
+    expect(await fs.readFile(consentLockPath(filePath), "utf8")).toContain(
+      "old",
+    );
+  });
+  it("uses the consent file plus .lock and preserves task errors", async () => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "consent.json");
+    expect(consentLockPath(filePath)).toBe(`${filePath}.lock`);
+    const failure = new Error("task failure");
+    await expect(
+      withConsentLock(async () => {
+        throw failure;
+      }, filePath),
+    ).rejects.toBe(failure);
+    await expect(fs.access(consentLockPath(filePath))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("equals version 6 consent text plus the approved version 7 wording", () => {
+    const versionSixLines = [
+      "Retrospective collection runs entirely on your local machine.",
+      "Zero model calls and zero network requests are made.",
+      "All report files are stored with owner-only private permissions on disk.",
+      "Transcripts and session events are read only from the explicitly listed source roots.",
+      "Source root and unsupported-store paths are canonicalized (symlinks resolved) before consent, to refuse aliases that would make an unsupported store readable. This uses path metadata only; the check reads no transcript content.",
+      "Agent records are read only from the listed agent-record roots. Four fields of each record are kept: agent id, provider, session id and parent agent id. They are used to find which sessions belong to one run.",
+      "Outcomes recorded through this server's record_outcome tool are stored in the private store as hashed session, check and attempt references with passed or failed status. No command, message, output, label, path or raw session id is stored. The actor comes from the host session environment, not tool arguments. A recorded outcome is an agent declaration: it is not proof that a check passed, not human correction, and not independent approval. Records are read only under this consent and never sent over the network.",
+      "Reports include decisions that agents recorded through this server's record_decision tool, with a short agent-written label. Secrets are removed from labels on a best-effort basis.",
+      "Permission-request records include the requested command or title and its verdict. Command and label secret redaction is best-effort; unusual secrets can remain. Permission command text appears only in the ledger and HTML report, not in the summary or tool response.",
+      "Reports also read commit and file counts from git in each session's working folder, which is outside the listed source roots. Commit messages, file names and file contents are not stored.",
+    ];
+    const approvedLines = [
+      "Reports count the question forms agents show you through the host's question tool: how many you answered or cancelled, and how long each stayed open.",
+      "Question text is off. You can turn it on for one project with: ags retrospective text-on",
+      "When it is on, the record and its HTML page get a copy of each question, its options, which option was preselected or recommended, its short field name, and your answer. The cross-session page shows the questions that came back in two or more sessions. Chat messages and the explanations around a question are not copied.",
+      "While it counts, AGS loads whole lines of the session file and whole stored records into memory, also when question text is off. When it is off, no question or answer is taken out of them.",
+      "Secrets are removed on a best-effort basis; unusual secrets can remain.",
+      "These files are private to your user account. An agent running as you could still open them, and a backup or sync of the folder would include them.",
+      "A project is one Git clone and its worktrees. To recognise it, AGS reads the location, disk number, file number and creation time of its Git folder, and stores a hash of them with the folder's name.",
+      "To avoid keeping text from the wrong project, or from before you turned it on, AGS compares the disk number and file number of the session's folder with those of the folder where AGS was started. For a session and its sub-agents, it also checks when they started, when their worktree was created, and whether they were moved.",
+      "Text is kept from sessions that start after you turn it on. Earlier sessions keep text only if you choose them and confirm which project they belong to.",
+      `After "text-off" reports success, AGS makes no new copies under these settings. The cross-session page shows the old text until it is built again. Stored records keep their text until you delete them, and it can appear on that page again if you turn text back on.`,
+      "After a crash, unfinished copies can stay in the report folder. Deleting one record does not remove them; deleting the folder does.",
+      "Long text is shortened or left out. Text that cannot be read is left out. The report says so.",
+    ];
+    const expected = [
+      ...versionSixLines,
+      ...approvedLines,
+      "You can revoke this consent and remove the record at any time by running:",
+      "  ags retrospective disable",
+    ].join("\n");
+    expect(CONSENT_TEXT).toBe(expected);
+  });
+  it("round trips 200 choices with long names and refuses oversized writes", async () => {
+    const dir = await temporaryDirectory();
+    const filePath = path.join(dir, "large-v7.json");
+    const record: ConsentRecord = {
+      ...createSampleRecord(dir),
+      textChoices: Array.from({ length: MAX_TEXT_CHOICES }, (_, index) => ({
+        projectId: index.toString(16).padStart(64, "0"),
+        name: "n".repeat(100),
+        text: "off" as const,
+        choiceId: index.toString(16).padStart(32, "0"),
+        onSince: null,
+        changedAt: "2026-11-01T12:00:00.000Z",
+      })),
+    };
+    await writeConsent(record, filePath);
+    expect(await readConsent(filePath)).toEqual({ state: "enabled", record });
+
+    const tooLarge = {
+      ...createSampleRecord(dir),
+      allowedSourceRoots: Array.from({ length: 1_000 }, (_, index) =>
+        path.resolve(dir, `source-${index}-` + "x".repeat(300)),
+      ),
+    };
+    await expect(
+      writeConsent(tooLarge, path.join(dir, "too-large.json")),
+    ).rejects.toMatchObject({ code: "INVALID_CONSENT" });
+  });
+
   it("creates owner-only directory and 0600 file on POSIX and round-trips readConsent", async () => {
     const dir = await temporaryDirectory();
     const targetDir = path.join(dir, "sub", "config");

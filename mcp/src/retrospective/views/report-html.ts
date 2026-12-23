@@ -1,6 +1,11 @@
 import type { ImprovementCandidate, LedgerImprovement } from "../improvements";
 import type { Claim, Ledger, LedgerAgent } from "../ledger";
-import type { QuestionFormStatus } from "../question-forms";
+import {
+  FORM_TEXTS,
+  type FormText,
+  type QuestionFormItem,
+  type QuestionFormStatus,
+} from "../question-forms";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
 import {
@@ -1224,6 +1229,33 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
   };
 }
 
+const FORM_TEXT_LABELS: Readonly<Record<FormText, string>> = Object.freeze({
+  included: "kept",
+  "text-off": "off",
+  "started-earlier": "started earlier",
+  "project-unknown": "project unknown",
+  "another-project": "another project",
+  "folder-changed": "folder changed",
+  moved: "session moved",
+  unreadable: "not readable",
+  limit: "too long",
+});
+
+const FORM_TEXT_REASONS: Partial<Record<FormText, string>> = Object.freeze({
+  "text-off": "Off: question text is not turned on for this project.",
+  "started-earlier":
+    "Started earlier: the session started before question text was last turned on for this project.",
+  "project-unknown":
+    "Project unknown: AGS could not tell which project the session belongs to.",
+  "another-project":
+    "Another project: this helper worked in another project than the main session.",
+  "folder-changed":
+    "Folder changed: the folder of the session was replaced after it started, or AGS was not started in it.",
+  moved: "Session moved: the session was moved here from another folder.",
+  unreadable: "Not readable: AGS could not read this question or its answer.",
+  limit: "Too long: the text was left out because of its size.",
+});
+
 const QUESTION_FORM_STATUS_LABELS: Readonly<
   Record<QuestionFormStatus, string>
 > = Object.freeze({
@@ -1236,6 +1268,80 @@ function questionFormSessionLabel(node: number): string {
   return node === 0 ? "main" : `worker-${node}`;
 }
 
+function renderQuestionAnswer(
+  question: NonNullable<QuestionFormItem["questions"]>[number],
+  status: QuestionFormStatus,
+): string {
+  const options = question.options
+    .map((option) => {
+      const marks = [
+        option.chosen ? "chosen" : "",
+        option.preselected === true ? "preselected" : "",
+        option.recommended ? "recommended" : "",
+      ].filter(Boolean);
+      const label = escapeHtml(option.label);
+      const markedLabel = option.chosen ? `<strong>${label}</strong>` : label;
+      const markText = marks.map(escapeHtml).join(" · ");
+      return `<li class="q-text">${markedLabel}${
+        markText.length === 0
+          ? ""
+          : ` <span class="hint mark">${markText}</span>`
+      }</li>`;
+    })
+    .join("");
+  const chosenCount = question.options.filter((option) => option.chosen).length;
+  const typed = question.typed !== null;
+  const automatic =
+    chosenCount > 0 &&
+    question.options.every(
+      (option) => option.chosen === (option.preselected === true),
+    ) &&
+    !typed;
+  const notes: string[] = [];
+  if (question.options.some((option) => option.preselected === null)) {
+    notes.push('<p class="hint">Preselected: not recorded.</p>');
+  }
+  if (typed) {
+    notes.push(
+      `<p>Own answer: <span class="q-text">${escapeHtml(
+        question.typed ?? "",
+      )}</span></p>`,
+    );
+  } else if (status === "answered" && chosenCount === 0) {
+    notes.push('<p class="hint">No answer.</p>');
+  } else if (automatic) {
+    notes.push(
+      '<p class="hint">This answer was preselected, so it may have been sent automatically.</p>',
+    );
+  }
+  if (question.shortened) {
+    notes.push('<p class="hint">Shortened.</p>');
+  }
+  const optionList = options.length === 0 ? "" : `<ul>${options}</ul>`;
+  return `<div class="qa-question"><p class="q-text"><strong>${escapeHtml(
+    question.question,
+  )}</strong></p>${optionList}${notes.join("")}</div>`;
+}
+
+function renderQuestionFormDetail(
+  item: QuestionFormItem,
+  index: number,
+): string {
+  const openTime =
+    item.openSeconds === null
+      ? "open time not measured"
+      : `open ${formatOpenSeconds(item.openSeconds)}`;
+  const details =
+    item.questions
+      ?.map((question) => renderQuestionAnswer(question, item.status))
+      .join("") ?? "";
+  return `<section class="qa"><h5>Form ${index + 1} · ${escapeHtml(
+    questionFormSessionLabel(item.node),
+  )} · ${escapeHtml(QUESTION_FORM_STATUS_LABELS[item.status])} · ${escapeHtml(
+    openTime,
+  )} · ${escapeHtml(item.at ?? "time not measured")}</h5>${details}</section>`;
+}
+
 function renderQuestionForms(ledger: Ledger): RenderedSection {
   const part = ledger.questionForms;
   const nav = { id: "sec-questions", label: "Questions" };
@@ -1245,7 +1351,7 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
       html: wrapCollapsed(
         "<h3>Question forms</h3>",
         "not recorded",
-        `<p>Question forms were not recorded for this session.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
+        `<p>Question forms were not recorded for this session.</p><p>This record keeps no question or answer text.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
         { id: "sec-questions", open: false },
       ),
       nav: { ...nav, badge: "not recorded", alert: false },
@@ -1257,22 +1363,53 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
       html: wrapCollapsed(
         "<h3>Question forms</h3>",
         "not measured",
-        `<p>Question forms: not measured.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
+        `<p>Question forms: not measured.</p><p>This record keeps no question or answer text.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
         { id: "sec-questions", open: false },
       ),
       nav: { ...nav, badge: "not measured", alert: false },
     };
   }
 
+  const hasTextColumn = part.items.some((item) => item.text !== undefined);
   const rows = part.items
-    .map(
-      (item, index) =>
-        `<tr><td>${index + 1}</td><td>${escapeHtml(item.at ?? "not measured")}</td><td>${escapeHtml(
-          questionFormSessionLabel(item.node),
-        )}</td><td>${escapeHtml(
-          QUESTION_FORM_STATUS_LABELS[item.status],
-        )}</td><td>${escapeHtml(formatOpenSeconds(item.openSeconds))}</td></tr>`,
-    )
+    .map((item, index) => {
+      const textCell = hasTextColumn
+        ? `<td>${
+            item.text === undefined
+              ? ""
+              : escapeHtml(FORM_TEXT_LABELS[item.text])
+          }</td>`
+        : "";
+      return `<tr><td>${index + 1}</td><td>${escapeHtml(
+        item.at ?? "not measured",
+      )}</td><td>${escapeHtml(questionFormSessionLabel(item.node))}</td><td>${escapeHtml(
+        QUESTION_FORM_STATUS_LABELS[item.status],
+      )}</td><td>${escapeHtml(formatOpenSeconds(item.openSeconds))}</td>${textCell}</tr>`;
+    })
+    .join("");
+
+  const included = part.items
+    .map((item, index) => ({ item, index }))
+    .filter(
+      ({ item }) => item.text === "included" && item.questions !== undefined,
+    );
+  const questionText =
+    included.length === 0
+      ? ""
+      : `<h4>Questions and answers</h4>${
+          part.project === undefined || part.project === null
+            ? ""
+            : `<p>Project: ${escapeHtml(part.project.name)}</p>`
+        }${included
+          .map(({ item, index }) => renderQuestionFormDetail(item, index))
+          .join("")}`;
+  const reasonSentences = FORM_TEXTS.filter(
+    (reason) =>
+      reason !== "included" && part.items.some((item) => item.text === reason),
+  )
+    .map((reason) => FORM_TEXT_REASONS[reason])
+    .filter((sentence): sentence is string => sentence !== undefined)
+    .map((sentence) => `<p>${escapeHtml(sentence)}</p>`)
     .join("");
   const omitted =
     part.itemsOmitted > 0
@@ -1284,14 +1421,15 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
   const table =
     rows.length === 0
       ? ""
-      : `<div class="table-wrap"><table><thead><tr><th>#</th><th>Time asked</th><th>Session</th><th>Status</th><th>Time open</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      : `<div class="table-wrap"><table><thead><tr><th>#</th><th>Time asked</th><th>Session</th><th>Status</th><th>Time open</th>${hasTextColumn ? "<th>Text</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
   const summary = `${formatQuestionFormsTotal(part.counts)}${
     incomplete.length > 0 ? " (may be incomplete)" : ""
   }`;
   const body = `<p>${escapeHtml(formatQuestionFormsLine(part.counts))}.</p>
 <p>Answered means at least one result and none with an error. Cancelled means every result had an error. Not readable means no result, or results that disagree.</p>
-${omitted}${incomplete}${table}
-<p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`;
+${omitted}${incomplete}${questionText}${table}${reasonSentences}
+<p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>
+<p>${escapeHtml(included.length > 0 ? "The text above is copied from the session file. Known secrets are removed on a best-effort basis; unusual secrets can remain." : "This record keeps no question or answer text.")}</p>`;
   return {
     html: wrapCollapsed("<h3>Question forms</h3>", summary, body, {
       id: "sec-questions",
@@ -2608,7 +2746,8 @@ details.sec[open]>summary::before{content:"\\25BE"}
 details.sec>summary h3{margin:0}
 .sum{color:#555;font-size:13px}
 .hint{color:var(--mute);font-size:13px;margin:12px 0}
-@media print{details.sec>summary{break-after:avoid}}`;
+@media print{details.sec>summary{break-after:avoid}}
+.qa{border-left:3px solid var(--line);padding-left:12px;margin:14px 0;overflow-wrap:anywhere}.qa p.hint{margin:6px 0}.qa .hint.mark{display:inline;margin:0}`;
 export function renderReportHtml(
   ledger: Ledger,
   context?: ReportContext,

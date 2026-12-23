@@ -3926,6 +3926,7 @@ describe("question forms section", () => {
     expect(section).toContain("<td>not measured</td>");
     expect(section).toContain("7 more question forms counted but not listed.");
     expect(section).toContain("Question forms leave out sessions nobody prepared");
+    expect(section).toContain("This record keeps no question or answer text.");
     expect(html).toContain('id="sec-questions"');
     expect(html).toContain('href="#sec-questions"');
     expect(html.indexOf('id="sec-questions"')).toBeLessThan(
@@ -3987,6 +3988,384 @@ describe("question forms section", () => {
     expect(questionsSection(html)).not.toContain("<table>");
   });
 
+  it("shows text reasons, question answers and plain-text hostile values", () => {
+    const reasons = [
+      ["included", "kept"],
+      ["text-off", "off"],
+      ["started-earlier", "started earlier"],
+      ["project-unknown", "project unknown"],
+      ["another-project", "another project"],
+      ["folder-changed", "folder changed"],
+      ["moved", "session moved"],
+      ["unreadable", "not readable"],
+      ["limit", "too long"],
+    ] as const;
+    const sentences = [
+      "Off: question text is not turned on for this project.",
+      "Started earlier: the session started before question text was last turned on for this project.",
+      "Project unknown: AGS could not tell which project the session belongs to.",
+      "Another project: this helper worked in another project than the main session.",
+      "Folder changed: the folder of the session was replaced after it started, or AGS was not started in it.",
+      "Session moved: the session was moved here from another folder.",
+      "Not readable: AGS could not read this question or its answer.",
+      "Too long: the text was left out because of its size.",
+    ];
+    const statuses = [
+      "answered",
+      "cancelled",
+      "unreadable",
+      "answered",
+      "cancelled",
+      "unreadable",
+      "answered",
+      "cancelled",
+      "unreadable",
+    ] as const;
+    const forms = reasons.map(([text], index) => ({
+      at: `2026-10-01T10:0${index}:00.000Z`,
+      status: statuses[index],
+      openSeconds: index,
+      node: 0,
+      text,
+      ...(text === "included"
+        ? {
+            questions: [
+              {
+                key: "<script>",
+                question:
+                  '<script>alert("q")</script> <img onerror=bad> " & javascript:evil </details>',
+                options: [
+                  {
+                    label: "<img onerror=bad> chosen",
+                    preselected: true,
+                    recommended: true,
+                    chosen: true,
+                  },
+                  {
+                    label: 'recommended " &',
+                    preselected: true,
+                    recommended: true,
+                    chosen: false,
+                  },
+                  {
+                    label: "unknown",
+                    preselected: null,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: '<script>typed</script> javascript:bad & " </details>',
+                shortened: true,
+              },
+              {
+                key: "unanswered",
+                question: "No option chosen",
+                options: [],
+                typed: null,
+                shortened: false,
+              },
+            ],
+          }
+        : {}),
+    }));
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 9, answered: 3, cancelled: 3, unreadable: 3 },
+          items: forms,
+          itemsOmitted: 0,
+          project: {
+            id: "a".repeat(64),
+            name: "<img onerror=bad>Project & name",
+          },
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const section = questionsSection(html);
+    expect(section).toContain("<th>Text</th>");
+    expect(section.indexOf("<h4>Questions and answers</h4>")).toBeLessThan(
+      section.indexOf("<th>Text</th>"),
+    );
+    for (const [, label] of reasons)
+      expect(section).toContain(`<td>${label}</td>`);
+    for (const sentence of sentences) {
+      expect(section.split(sentence).length - 1).toBe(1);
+    }
+    expect(section).toContain("<h4>Questions and answers</h4>");
+    expect(html).not.toContain("@media(prefers-color-scheme:dark)");
+    expect(html).toContain(
+      ".qa{border-left:3px solid var(--line);padding-left:12px;margin:14px 0;overflow-wrap:anywhere}",
+    );
+    expect(section).toContain(
+      "Project: &lt;img onerror=bad&gt;Project &amp; name",
+    );
+    expect(section).toContain("chosen");
+    expect(section).toContain("preselected");
+    expect(section).toContain("recommended");
+    expect(section).toContain("Preselected: not recorded.");
+    expect(section).toContain("Own answer:");
+    expect(section).toContain("Shortened.");
+    expect(section).toContain(
+      '<span class="hint mark">chosen · preselected · recommended</span>',
+    );
+    expect(section).toContain('<p class="hint">Shortened.</p>');
+    expect(section).toContain('<p class="hint">No answer.</p>');
+    expect(section).toContain(
+      "Form 1 · main · answered · open 0 s · 2026-10-01T10:00:00.000Z",
+    );
+    expect(section).not.toContain("<script>");
+    expect(section).toContain('<p class="hint">Preselected: not recorded.</p>');
+    expect(section).not.toContain("<img onerror=bad>");
+    expect(section).not.toContain('href="javascript:');
+  });
+
+  it("only says an answer may have been sent automatically for exact preselected choices without typed text", () => {
+    const makeForm = (
+      questions: Array<{
+        key: string;
+        question: string;
+        options: Array<{
+          label: string;
+          preselected: boolean | null;
+          recommended: boolean;
+          chosen: boolean;
+        }>;
+        typed: string | null;
+        shortened: boolean;
+      }>,
+      status: "answered" | "cancelled" | "unreadable" = "answered",
+    ) => ({
+      at: null,
+      status,
+      openSeconds: null,
+      node: 0,
+      text: "included" as const,
+      questions,
+    });
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 7, answered: 6, cancelled: 1, unreadable: 0 },
+          items: [
+            makeForm([
+              {
+                key: "typed-match",
+                question: "Typed match",
+                options: [
+                  {
+                    label: "Yes",
+                    preselected: true,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: "Own words",
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "automatic",
+                question: "Automatic",
+                options: [
+                  {
+                    label: "Yes",
+                    preselected: true,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "two-preselected",
+                question: "Partial match",
+                options: [
+                  {
+                    label: "A",
+                    preselected: true,
+                    recommended: false,
+                    chosen: true,
+                  },
+                  {
+                    label: "B",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "different-choice",
+                question: "Different option chosen",
+                options: [
+                  {
+                    label: "A",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                  {
+                    label: "B",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "two-other-choices",
+                question: "Two different options chosen",
+                options: [
+                  {
+                    label: "A",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                  {
+                    label: "B",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                  {
+                    label: "C",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                  {
+                    label: "D",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "not-recorded",
+                question: "Unknown layout",
+                options: [
+                  {
+                    label: "A",
+                    preselected: null,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm(
+              [
+                {
+                  key: "unanswered",
+                  question: "Unanswered",
+                  options: [
+                    {
+                      label: "A",
+                      preselected: false,
+                      recommended: false,
+                      chosen: false,
+                    },
+                  ],
+                  typed: null,
+                  shortened: false,
+                },
+              ],
+              "cancelled",
+            ),
+          ],
+          itemsOmitted: 0,
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const section = questionsSection(html);
+    expect(
+      section.split(
+        "This answer was preselected, so it may have been sent automatically.",
+      ).length - 1,
+    ).toBe(1);
+    for (const question of [
+      "Partial match",
+      "Different option chosen",
+      "Two different options chosen",
+    ]) {
+      const questionStart = section.indexOf(`<strong>${question}</strong>`);
+      const questionEnd = section.indexOf("</div>", questionStart);
+      expect(section.slice(questionStart, questionEnd)).not.toContain(
+        "This answer was preselected, so it may have been sent automatically.",
+      );
+    }
+    expect(section).toContain("Own answer:");
+    expect(section).toContain("Own words</span>");
+    expect(section).toContain("Preselected: not recorded.");
+    expect(section).not.toContain("No answer.");
+  });
+
+  it("renders text-only questions without an empty option list", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+          items: [
+            {
+              at: "2026-10-01T10:00:00.000Z",
+              status: "answered",
+              openSeconds: null,
+              node: 0,
+              text: "included",
+              questions: [
+                {
+                  key: "text-field",
+                  question: "Write a note",
+                  options: [],
+                  typed: "Made-up text",
+                  shortened: false,
+                },
+              ],
+            },
+          ],
+          itemsOmitted: 0,
+        },
+      }),
+    );
+    const section = questionsSection(html);
+    const formStart = section.indexOf('<section class="qa">');
+    const formEnd = section.indexOf("</section>", formStart);
+    const form = section.slice(formStart, formEnd);
+    expect(form).toContain(
+      "Form 1 · main · answered · open time not measured · 2026-10-01T10:00:00.000Z",
+    );
+    expect(form).toContain("<strong>Write a note</strong>");
+    expect(form).not.toContain("<ul>");
+  });
+
   it("shows not measured and not recorded without a zero", () => {
     const notMeasured = renderReportHtml(
       createLedgerFixture({
@@ -4003,10 +4382,17 @@ describe("question forms section", () => {
       "Question forms: not measured.",
     );
     expect(questionsSection(notMeasured)).toContain("Question forms leave out");
+    expect(questionsSection(notMeasured)).toContain(
+      "This record keeps no question or answer text.",
+    );
 
     const notRecorded = renderReportHtml(createLedgerFixture());
+    expect(questionsSection(notRecorded)).not.toContain("<th>Text</th>");
     expect(questionsSection(notRecorded)).toContain(
       "Question forms were not recorded for this session.",
+    );
+    expect(questionsSection(notRecorded)).toContain(
+      "This record keeps no question or answer text.",
     );
     expect(questionsSection(notRecorded)).toContain("Question forms leave out");
     expect(questionsSection(notRecorded)).not.toContain("0 answered");

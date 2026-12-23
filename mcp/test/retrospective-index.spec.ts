@@ -669,11 +669,39 @@ describe("collectIndex", () => {
         counts: { total: 39, answered: 23, cancelled: 16, unreadable: 0 },
       },
     });
+    const markedMeasured = {
+      ...measured,
+      questionForms: {
+        ...measured.questionForms,
+        project: { id: "a".repeat(64), name: "PROJECT-MARKER" },
+        items: [
+          {
+            text: "included",
+            questions: [
+              {
+                key: "field",
+                question: "QUESTION-MARKER",
+                options: [
+                  {
+                    label: "OPTION-MARKER",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: "ANSWER-MARKER",
+                shortened: false,
+              },
+            ],
+          },
+        ],
+      },
+    };
     await publishTestLedger(
       root,
       "measured-question-count",
       "checkpoint-measured",
-      JSON.stringify(measured),
+      JSON.stringify(markedMeasured),
     );
     const result = await collectIndex(root, {
       since: "2026-10-01",
@@ -692,7 +720,12 @@ describe("collectIndex", () => {
     expect(html).toContain("Question forms");
     expect(html).toContain("23 answered, 16 cancelled (may be incomplete)");
     expect(html).toContain("23 answered, 16 cancelled</td>");
+    expect(html).toContain("This page shows no question or answer text.");
     expect(html).toContain("Question forms leave out sessions nobody prepared");
+    expect(html).not.toContain("PROJECT-MARKER");
+    expect(html).not.toContain("QUESTION-MARKER");
+    expect(html).not.toContain("OPTION-MARKER");
+    expect(html).not.toContain("ANSWER-MARKER");
   });
 
   it("keeps only the latest generation for a session and counts total generations", async () => {

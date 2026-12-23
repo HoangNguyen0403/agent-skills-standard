@@ -289,7 +289,7 @@ program
 program
   .command('retrospective <action> [args...]')
   .description(
-    'Enable, disable or inspect local session retrospectives (consent and the cross-session index). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index',
+    'Enable, disable or inspect local session retrospectives (consent and the cross-session index). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | text-on | text-off',
   )
   .allowUnknownOption(true)
   .option('--store-root <path>', 'Store root directory')
@@ -301,6 +301,9 @@ program
   .option('--since <YYYY-MM-DD>', 'Index sessions since date')
   .option('--until <YYYY-MM-DD>', 'Index sessions until date')
   .option('--folder <name>', 'Index sessions from folder')
+  .option('--project <folder>', 'Project folder for text-on or text-off')
+  .option('--id <id>', 'Project ID for text-off')
+  .option('--all', 'Turn text off for every project')
   .option(
     '--agent-record-root <path>',
     'Override allowed Paseo agent-record roots (repeatable)',
@@ -314,7 +317,7 @@ program
       options: Record<string, unknown> = {},
     ) => {
       const cmd = new RetrospectiveCommand();
-      const normalizedOptions = {
+      const normalizedOptions: Record<string, unknown> = {
         ...options,
         noAgentRecords: options.agentRecords === false,
       };

@@ -73,7 +73,7 @@ export const CANDIDATE_HELD_OUT_LABELS: Readonly<Record<string, string>> =
 
 /** One sentence on every page: what the form counts do and do not cover. */
 export const QUESTION_FORMS_LIMITS =
-  "Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read. No question or answer text is kept.";
+  "Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read.";
 
 /** Shown only when a measured count may be too low. */
 export const QUESTION_FORMS_MAY_BE_INCOMPLETE =

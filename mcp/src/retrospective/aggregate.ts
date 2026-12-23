@@ -17,6 +17,8 @@ import {
 import { parseLookupResult } from "./lookup-results";
 import { createCopiedRows } from "./copied-rows";
 import { toEpochMillis } from "./row-time";
+import { isSameOrigin, sessionOriginOf } from "./session-origin";
+import type { SessionOrigin } from "./session-origin";
 import { deduplicatePermissionEvents } from "./permission-friction";
 import {
   createQuestionFormCollector,
@@ -25,6 +27,7 @@ import {
   type QuestionForms,
   type SessionQuestionForms,
 } from "./question-forms";
+import type { RawQuestionForm } from "./question-text";
 import {
   parsePermissionRequestMessage,
   permissionActorKey,
@@ -439,6 +442,8 @@ export type SessionAggregate = {
    * zero counts and no listed forms.
    */
   questionForms?: SessionQuestionForms;
+  /** Raw rows aligned with questionForms.items; absent without a row budget. */
+  questionRows?: ReadonlyArray<RawQuestionForm | "limit" | null>;
 };
 
 export type SourceSnapshot = {
@@ -995,6 +1000,10 @@ export async function aggregateSession(
     node: NodeKey;
     format: "omp" | "codex";
     expectedSessionId?: string;
+    /** Origin from discovery; a mismatch means the session changed before the read. */
+    expectedOrigin?: SessionOrigin;
+    /** Row budget shared across all files of this retrospective record. */
+    questionRows?: { remainingBytes: number };
   } & SourceLocation,
   snapshot: SourceSnapshot,
   limits: AggregateLimits,
@@ -1163,23 +1172,25 @@ export async function aggregateSession(
     let folder: FolderLabel | null = null;
     let cwdRaw: string | null = null;
     const lookupCallTool = new Map<string, LookupToolName>();
-    const questionForms = createQuestionFormCollector();
+    const questionForms = createQuestionFormCollector(source.questionRows);
+    let firstSessionRowSeen = false;
 
     /**
-     * Counts one `ask` sighting from its tool name, call ID and time only; the
-     * arguments of the call are never read for this. The row time wins over the
-     * message time, which can be when the model started writing.
+     * Counting uses only the tool name, call ID, error flag, and time.
+     * Arguments and results are retained only with a row budget; row time takes precedence over message time.
      */
     const recordQuestionFormCall = (
       rawToolName: unknown,
       callId: unknown,
       rowTimestamp: unknown,
       messageTimestamp: unknown,
+      args?: unknown,
     ): void => {
       if (rawToolName !== QUESTION_FORM_TOOL) return;
       questionForms.recordCall(
         typeof callId === "string" ? callId : null,
         toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
+        args,
       );
     };
 
@@ -1189,12 +1200,14 @@ export async function aggregateSession(
       isError: boolean,
       rowTimestamp: unknown,
       messageTimestamp: unknown,
+      result?: unknown,
     ): void => {
       if (rawToolName !== QUESTION_FORM_TOOL) return;
       questionForms.recordResult(
         typeof callId === "string" ? callId : null,
         isError,
         toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
+        result,
       );
     };
 
@@ -1324,6 +1337,7 @@ export async function aggregateSession(
     ): void => {
       if (recordTimestamps) updateTimestamps(row.timestamp);
       if (row.type === "session") {
+        firstSessionRowSeen = true;
         if (typeof row.cwd === "string") {
           folder = folderLabel(row.cwd);
           cwdRaw = row.cwd.length <= 1024 ? row.cwd : null;
@@ -1486,6 +1500,9 @@ export async function aggregateSession(
             msg.isError === true,
             row.timestamp,
             msg.timestamp,
+            source.questionRows
+              ? { content: msg.content, details: msg.details }
+              : undefined,
           );
           const resultMillis = toEpochMillis(msg.timestamp ?? row.timestamp);
           finishDecisionCall(
@@ -1711,6 +1728,7 @@ export async function aggregateSession(
                   toolCallId,
                   row.timestamp,
                   msg.timestamp,
+                  source.questionRows ? part.arguments : undefined,
                 );
                 if (serverTool !== null && LOOKUP_TOOLS_SET.has(serverTool)) {
                   if (toolCallId) {
@@ -2166,10 +2184,42 @@ export async function aggregateSession(
       }
     };
 
+    const rejectChangedOrigin = (): never => {
+      throw new RetrospectiveError(
+        "SOURCE_CHANGED",
+        "Session origin changed between discovery and aggregation",
+      );
+    };
+    const skipLine = (countWhenTimedOut = false): void => {
+      if (
+        !timeCeiling &&
+        source.format === "omp" &&
+        source.expectedOrigin !== undefined &&
+        !firstSessionRowSeen
+      ) {
+        rejectChangedOrigin();
+      }
+      if (!timeCeiling || countWhenTimedOut) skippedLines += 1;
+    };
+
     const processRow = (row: unknown): void => {
       if (!isObject(row)) {
-        skippedLines += 1;
+        skipLine();
         return;
+      }
+      if (
+        source.format === "omp" &&
+        source.expectedOrigin !== undefined &&
+        !firstSessionRowSeen &&
+        !(row.type === "title" && row.v === 1)
+      ) {
+        firstSessionRowSeen = true;
+        if (
+          row.type !== "session" ||
+          !isSameOrigin(sessionOriginOf(row), source.expectedOrigin)
+        ) {
+          rejectChangedOrigin();
+        }
       }
       if (copiedRows !== null && copiedRows.isCopied(row)) {
         carryCopiedRow(row);
@@ -2225,7 +2275,7 @@ export async function aggregateSession(
       try {
         row = JSON.parse(text);
       } catch {
-        if (!timeCeiling) skippedLines += 1;
+        skipLine();
         return;
       }
       if (
@@ -2276,7 +2326,7 @@ export async function aggregateSession(
           start = index + 1;
 
           if (tooLong) {
-            skippedLines += 1;
+            skipLine(true);
             tooLong = false;
             parts = [];
             currentLength = 0;
@@ -2284,7 +2334,7 @@ export async function aggregateSession(
           }
 
           if (currentLength + segment.length > lineLimit) {
-            skippedLines += 1;
+            skipLine(true);
             tooLong = false;
             parts = [];
             currentLength = 0;
@@ -2314,7 +2364,7 @@ export async function aggregateSession(
       }
 
       if (tooLong) {
-        skippedLines += 1;
+        skipLine(true);
       } else if (parts.length > 0) {
         const lineBuf = parts.length === 1 ? parts[0] : Buffer.concat(parts);
         processLineBuffer(lineBuf);
@@ -2462,6 +2512,15 @@ export async function aggregateSession(
       failureRunRecord[tool] = { runs: value.runs, longest: value.longest };
     }
 
+    if (
+      source.expectedOrigin &&
+      !firstSessionRowSeen &&
+      !sizeCeiling &&
+      !timeCeiling
+    ) {
+      rejectChangedOrigin();
+    }
+    const collected = source.format === "omp" ? questionForms.finish() : null;
     return {
       node: { ...source.node },
       format: source.format,
@@ -2500,9 +2559,14 @@ export async function aggregateSession(
       coverage,
       ...(partialReason !== undefined ? { partialReason } : {}),
       skippedLines,
-      ...(source.format === "omp"
-        ? { questionForms: questionForms.finish() }
-        : {}),
+      ...(collected === null
+        ? {}
+        : {
+            questionForms: collected.forms,
+            ...(collected.rows === null
+              ? {}
+              : { questionRows: collected.rows }),
+          }),
       series,
       snapshot: { ...snapshot },
       metricCompleteness,

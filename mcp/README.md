@@ -218,6 +218,8 @@ The candidate adds `ags-mcp-session-report --manifest <manifest.json> [--json]` 
 ### Session retrospectives (`ags retrospective`)
 
 The package ships **three stdio-only MCP tools plus a retrospective subcommand**; it is inert until a human opts in with `ags retrospective enable` in an interactive terminal.
+Question text is off by default; only a person can turn it on with `ags retrospective text-on` in an
+interactive terminal.
 
 - `prepare_retrospective`, `get_retrospective_status`, and `prepare_retrospective_index` are registered
   only when the transport is stdio (`mcp/src/server.ts` checks `transport === "stdio"`). They are
@@ -257,14 +259,20 @@ metadata only) before the prompt, and the consent text states that. stdout stays
 ags retrospective enable [--store-root <absolute>] [--source-root <absolute>]...
 ags retrospective disable
 ags retrospective status
+ags retrospective text-on [--project <folder>]
+ags retrospective text-off [--project <folder> | --id <id> | --all]
 ags retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]
 ```
 
 `enable` prints `{"schemaVersion":1,"enabled":true}`. `disable` needs no terminal and prints
-`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. `status` (forwarded as `consent-status` in the package) prints
+`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, `disable`
+waits for the consent lock before checking for the settings file; a leftover lock returns
+`CONSENT_BUSY` even when the file is absent. With no settings folder it returns `removed:false` at once.
+`status` (forwarded as `consent-status` in the package) prints
 `{"schemaVersion":1,"state":"enabled","storeRoot":<path>,"allowedSourceRoots":[...]}` or
-`{"schemaVersion":1,"state":"disabled","reason":"<missing|invalid|permissive|symlink|version>"}`; a
-missing record is an ordinary `disabled` result, not an error; pre-existing version 1, 2 and 3 consent records fail closed as disabled with reason `version` until `enable` is re-run. The consent file is owner-only and read
+`{"schemaVersion":1,"state":"disabled","reason":"<missing|invalid|permissive|symlink|version>"}`.
+When reports are off, it also writes the command to turn them on: `ags retrospective enable`.
+A missing record is an ordinary `disabled` result, not an error; pre-existing version 1, 2 and 3 consent records fail closed as disabled with reason `version` until `enable` is re-run. The consent file is owner-only and read
 fail-closed — missing, empty, malformed, unknown keys, relative paths, wrong version, group/other
 readable, symlink or non-regular each count as disabled:
 

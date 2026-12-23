@@ -13,7 +13,12 @@ import {
   type SourceLocation,
   type SourceSnapshot,
 } from "./aggregate";
-import { readConsent, type ConsentRecord } from "./consent";
+import {
+  isSameGrant,
+  readConsent,
+  withConsentLock,
+  type ConsentRecord,
+} from "./consent";
 import type {
   ActorState,
   ArtifactReceipt,
@@ -36,6 +41,7 @@ import {
 } from "./manifest-ingress";
 import {
   buildLedger,
+  deriveSessionLabel,
   sanitizeLabel,
   verifyLedger,
   type Ledger,
@@ -47,11 +53,20 @@ import { loadOutcomeEvidence, outcomeTreeRef } from "./outcome-store";
 import { loadPreviousReports, type SessionRates } from "./trend";
 import { prepareV2 } from "./prepare";
 import { RetrospectiveError } from "./errors";
+import {
+  decideQuestionText,
+  rulesForChosenSessions,
+  type SessionTextRule,
+} from "./question-text-rule";
+import type { RawQuestionForm } from "./question-text";
+import { addQuestionText, emptyQuestionForms } from "./question-forms";
+import type { SessionOrigin } from "./session-origin";
 import type { ReadSource } from "./read-source";
 import { resolveArtifact, StoreError } from "./store";
 import { renderSummary } from "./views/summary";
 import { renderReportHtml } from "./views/report-html";
 import type { SessionTracker } from "../services/SessionTracker";
+import type { FolderIdentity } from "./project-identity";
 import { storedLedgerV2FieldsSchema, type TreeCoverage } from "./ledger-v2";
 
 export type RunDeps = {
@@ -86,6 +101,10 @@ export type RunDeps = {
   sessionPath?: string;
   /** Host environment used only to select a root; reads stay consent-bound. */
   hostEnv?: NodeJS.ProcessEnv;
+  /** Identity of the process working folder captured at stdio startup; absent means no session text is allowed. */
+  startFolder?: FolderIdentity | null;
+  /** TEST SEAM ONLY: awaited inside the consent-locked publication section. */
+  insideSection?: () => Promise<void>;
 };
 
 export type RunResult =
@@ -136,9 +155,9 @@ type PublishedRunResult = Extract<
 /**
  * Build, tamper-check, verify and serialize one ledger for storage.
  *
- * A ledger over the stored-size limit is rebuilt without its listed forms: the
- * counts and `itemsOmitted` stay true, so a page can still say how many forms
- * there were. If it still does not fit, nothing is stored.
+ * A ledger over the stored-size limit is rebuilt without question text, then
+ * without listed forms. Counts and the project identity stay true. If neither
+ * fits, nothing is stored.
  */
 export function buildStorableLedger(
   input: LedgerInput,
@@ -151,12 +170,24 @@ export function buildStorableLedger(
   const full = buildVerifiedLedger(input, options, maxBytes);
   if (full !== null) return full;
 
-  const withoutList = buildVerifiedLedger(
-    { ...input, listQuestionForms: false },
+  const hasText =
+    input.tree?.questionForms?.items.some((item) => item.text === "included") ??
+    false;
+  if (hasText) {
+    const withoutText = buildVerifiedLedger(
+      { ...input, questionFormDetail: "without-text" },
+      options,
+      maxBytes,
+    );
+    if (withoutText !== null) return withoutText;
+  }
+
+  const countsOnly = buildVerifiedLedger(
+    { ...input, questionFormDetail: "counts" },
     options,
     maxBytes,
   );
-  if (withoutList !== null) return withoutList;
+  if (countsOnly !== null) return countsOnly;
 
   throw new RetrospectiveError(
     "LEDGER_TOO_LARGE",
@@ -181,6 +212,14 @@ function buildVerifiedLedger(
   }
   const text = `${JSON.stringify(ledger)}\n`;
   if (Buffer.byteLength(text, "utf8") > maxBytes) return null;
+  try {
+    summarizeLedgerText(text);
+  } catch {
+    throw new RetrospectiveError(
+      "LEDGER_INVALID",
+      "Ledger verification failed",
+    );
+  }
   return { ledger, text };
 }
 
@@ -195,6 +234,7 @@ const MAX_AGGREGATED_CHILD_FILES = 256;
 const SNAPSHOT_CONCURRENCY = 4;
 /** Upper bound for a stored ledger we are willing to parse back. */
 const MAX_STORED_LEDGER_BYTES = 1024 * 1024;
+const MAX_QUESTION_ROW_BYTES = 4 * 1024 * 1024;
 
 const STORED_LEDGER_READ_FLAGS =
   constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -740,6 +780,10 @@ export async function loadCommittedLedger(
     );
   }
 
+  return summarizeLedgerText(raw);
+}
+
+function summarizeLedgerText(raw: string): CommittedLedgerSummary {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -779,9 +823,7 @@ export async function loadCommittedLedger(
       ? inventory.expected
       : null;
   const gappedSessions =
-    knownSessions === null
-      ? null
-      : Math.max(0, knownSessions - fullyRead);
+    knownSessions === null ? null : Math.max(0, knownSessions - fullyRead);
   const missingSources =
     knownSessions === null || inventory == null ? null : inventory.missing;
   const inaccessibleSources =
@@ -811,32 +853,110 @@ export async function loadCommittedLedger(
 }
 
 /**
- * Re-reads consent and requires it to still be enabled with an identical record,
- * so a revoked or re-scoped consent stops reads and publication mid-run.
+ * The only place where question text is taken out of a session, and where a record is saved.
+ * `text-off` and `disable` take the same lock: once they report success, no run can still do
+ * either under the earlier choice.
  */
-async function consentStillValid(
+async function publishInConsentSection(args: {
+  deps: RunDeps;
+  consent: ConsentRecord;
+  signal: AbortSignal;
+  main: NodeKey;
+  checkpointId: string;
+  ledgerInput: LedgerInput;
+  /** One entry per session, in the order of the roll-up. Absent when no session was read. */
+  text?: {
+    sessions: ReadonlyArray<{
+      text: SessionTextRule["text"];
+      rows: ReadonlyArray<RawQuestionForm | "limit" | null>;
+    }>;
+    project: { id: string; name: string } | null;
+  };
+  previous: SessionRates[];
+  evidenceMode: "native-files" | "tracker-only";
+}): Promise<RunResult> {
+  return await withConsentLock(async () => {
+    await assertSameGrant(args.deps.consentPath, args.consent);
+    const { tree } = args.ledgerInput;
+    const { ledger, text } = buildStorableLedger(
+      tree === null || args.text === undefined
+        ? args.ledgerInput
+        : {
+            ...args.ledgerInput,
+            tree: {
+              ...tree,
+              questionForms: addQuestionText(
+                tree.questionForms ?? emptyQuestionForms(),
+                args.text.sessions,
+                args.text.project,
+              ),
+            },
+          },
+      {
+        tamperLedger: args.deps.tamperLedger,
+        maxBytes: args.deps.maxLedgerBytes,
+      },
+    );
+    const content = {
+      summary: renderSummary(ledger),
+      ledger: text,
+      reportHtml: renderReportHtml(ledger, {
+        previous: args.previous,
+        indexHref: "../../../../index.html",
+      }),
+      status: ledger.coverage,
+    };
+    if (args.deps.insideSection) {
+      await args.deps.insideSection();
+    }
+    await assertSameGrant(args.deps.consentPath, args.consent);
+    const prep = await prepareV2(
+      {
+        root: args.consent.storeRoot,
+        main: args.main,
+        checkpointId: args.checkpointId,
+      },
+      content,
+      args.signal,
+    );
+    return await publishResult({
+      storeRoot: args.consent.storeRoot,
+      prep,
+      evidenceMode: args.evidenceMode,
+    });
+  }, args.deps.consentPath);
+}
+
+/** Stops a run when reports were turned off, or when any setting is not the one it started with. */
+async function assertSameGrant(
   consentPath: string | undefined,
   original: ConsentRecord,
-): Promise<boolean> {
-  const again = await readConsent(consentPath);
-  if (again.state !== "enabled") return false;
-  const next = again.record;
-  const originalAgentRoots = original.allowedAgentRecordRoots ?? [];
-  const nextAgentRoots = next.allowedAgentRecordRoots ?? [];
-  if (
-    next.grantedAt !== original.grantedAt ||
-    next.storeRoot !== original.storeRoot ||
-    next.allowedSourceRoots.length !== original.allowedSourceRoots.length ||
-    nextAgentRoots.length !== originalAgentRoots.length
-  ) {
-    return false;
+): Promise<void> {
+  const current = await readConsent(consentPath);
+  if (current.state !== "enabled") {
+    throw new RetrospectiveError(
+      "CONSENT_REVOKED",
+      "Retrospective reports were turned off",
+    );
   }
-  return (
-    next.allowedSourceRoots.every(
-      (root, index) => root === original.allowedSourceRoots[index],
-    ) &&
-    nextAgentRoots.every((root, index) => root === originalAgentRoots[index])
-  );
+  if (!isSameGrant(original, current.record)) {
+    throw new RetrospectiveError(
+      "CONSENT_CHANGED",
+      "Retrospective settings changed during preparation",
+    );
+  }
+}
+
+function textRulesForEvidence(rules: ReadonlyArray<SessionTextRule>): Array<{
+  text: SessionTextRule["text"];
+  projectId: string | null;
+  choiceId: string | null;
+}> {
+  return rules.map((rule) => ({
+    text: rule.text,
+    projectId: rule.choice?.projectId ?? null,
+    choiceId: rule.choice?.choiceId ?? null,
+  }));
 }
 
 async function captureSnapshots(
@@ -1068,6 +1188,12 @@ export function evidenceCheckpointId(args: {
   unlinked: number;
   declaredCheckpoint?: string;
   effectiveCutoffMs?: number;
+  grantId?: string;
+  textRules?: Array<{
+    text: string;
+    projectId: string | null;
+    choiceId: string | null;
+  }>;
 }): string {
   return crypto
     .createHash("sha256")
@@ -1077,6 +1203,8 @@ export function evidenceCheckpointId(args: {
         mode: args.mode,
         declaredCheckpoint: args.declaredCheckpoint ?? null,
         effectiveCutoffMs: args.effectiveCutoffMs ?? null,
+        grantId: args.grantId ?? null,
+        textRules: args.textRules ?? null,
         nodes: args.nodes,
         evidence: args.evidence,
         unlinked: args.unlinked,
@@ -1117,9 +1245,7 @@ async function runManifestPreparation(
       code: "MAIN_SOURCE_UNAVAILABLE",
     };
   }
-  if (!(await consentStillValid(deps.consentPath, consent))) {
-    return { resultVersion: 1, state: "disabled" };
-  }
+  await assertSameGrant(deps.consentPath, consent);
 
   const mainNode = preparation.nodes.find(
     (node) =>
@@ -1142,6 +1268,7 @@ async function runManifestPreparation(
     mainNode as ResolvedManifestNode & { absolutePath: string },
     ...readable.filter((node) => node !== mainNode),
   ];
+  const questionTextRules = rulesForChosenSessions(ordered.length);
 
   const effectiveLimits: AggregateLimits = {
     maxBytes: deps.limits?.maxBytes ?? DEFAULT_AGGREGATE_LIMITS.maxBytes,
@@ -1218,9 +1345,7 @@ async function runManifestPreparation(
   }
 
   const tree = aggregates.length > 0 ? rollUp(aggregates) : null;
-  if (!(await consentStillValid(deps.consentPath, consent))) {
-    return { resultVersion: 1, state: "disabled" };
-  }
+  await assertSameGrant(deps.consentPath, consent);
   const reachable = reachableNodeIds(preparation.nodes, manifest.main);
   const { evidence: outcomeEvidence, storeHealth: outcomeStoreHealth } =
     await loadOutcomeEvidence({
@@ -1268,6 +1393,8 @@ async function runManifestPreparation(
       outcomeDigest,
     },
     unlinked: 0,
+    grantId: consent.grantId,
+    textRules: textRulesForEvidence(questionTextRules),
     declaredCheckpoint: manifest.checkpointId,
     effectiveCutoffMs: effectiveLimits.cutoffMs,
   });
@@ -1326,39 +1453,20 @@ async function runManifestPreparation(
     outcomeStoreHealth,
     versions: { server: pkg.version },
   };
-  const { ledger, text: ledgerText } = buildStorableLedger(ledgerInput, {
-    tamperLedger: deps.tamperLedger,
-    maxBytes: deps.maxLedgerBytes,
-  });
-  const summaryText = renderSummary(ledger);
-  const htmlText = renderReportHtml(ledger, {
-    previous: [],
-    indexHref: "../../../../index.html",
-  });
   if (deps.beforePublish) await deps.beforePublish();
   signal.throwIfAborted();
-  if (!(await consentStillValid(deps.consentPath, consent))) {
-    return { resultVersion: 1, state: "disabled" };
-  }
-
-  const prep = await prepareV2(
-    {
-      root: consent.storeRoot,
-      main: manifest.main,
-      checkpointId,
-    },
-    {
-      summary: summaryText,
-      ledger: ledgerText,
-      reportHtml: htmlText,
-      status: ledger.coverage,
-    },
+  return await publishInConsentSection({
+    deps,
+    consent,
     signal,
-  );
-
-  return await publishResult({
-    storeRoot: consent.storeRoot,
-    prep,
+    main: manifest.main,
+    checkpointId,
+    ledgerInput,
+    text: {
+      sessions: questionTextRules.map(({ text }) => ({ text, rows: [] })),
+      project: null,
+    },
+    previous: [],
     evidenceMode: "native-files",
   });
 }
@@ -1377,21 +1485,15 @@ export async function runRetrospective(
     }
     const originalConsent = consent.record;
 
-    const grantGuard = async (): Promise<void> => {
-      if (!(await consentStillValid(deps.consentPath, originalConsent))) {
-        throw new RetrospectiveError(
-          "CONSENT_REVOKED",
-          "Retrospective consent was revoked or rescoped",
-        );
-      }
-    };
+    const checkConsent = (): Promise<void> =>
+      assertSameGrant(deps.consentPath, originalConsent);
 
     if (deps.manifestPath !== undefined) {
       return await runManifestPreparation(
         deps,
         originalConsent,
         signal,
-        grantGuard,
+        checkConsent,
         sourceHandles,
       );
     }
@@ -1414,9 +1516,7 @@ export async function runRetrospective(
 
     // Consent can be revoked while the root selection is resolved; re-check
     // before discovery opens any session file.
-    if (!(await consentStillValid(deps.consentPath, originalConsent))) {
-      return { resultVersion: 1, state: "disabled" };
-    }
+    await assertSameGrant(deps.consentPath, originalConsent);
     signal.throwIfAborted();
 
     const discovery =
@@ -1434,7 +1534,7 @@ export async function runRetrospective(
             deps.discoveryLimits,
             signal,
             sourceHandles,
-            grantGuard,
+            checkConsent,
           );
 
     signal.throwIfAborted();
@@ -1469,7 +1569,7 @@ export async function runRetrospective(
       const checkpointId = crypto
         .createHash("sha256")
         .update(
-          `${EVIDENCE_SEMANTICS_REVISION}:tracker-only:${deps.workspace}:${startedAt}:${eventCount}`,
+          `${EVIDENCE_SEMANTICS_REVISION}:${originalConsent.grantId}:tracker-only:${deps.workspace}:${startedAt}:${eventCount}`,
         )
         .digest("hex")
         .slice(0, 32);
@@ -1501,37 +1601,20 @@ export async function runRetrospective(
         versions: { server: pkg.version },
       };
 
-      const { ledger, text: ledgerText } = buildStorableLedger(ledgerInput, {
-        tamperLedger: deps.tamperLedger,
-        maxBytes: deps.maxLedgerBytes,
-      });
-      const summaryText = renderSummary(ledger);
-      const htmlText = renderReportHtml(ledger, {
-        previous: [],
-        indexHref: "../../../../index.html",
-      });
       if (deps.beforePublish) {
         await deps.beforePublish();
       }
       signal.throwIfAborted();
-      if (!(await consentStillValid(deps.consentPath, originalConsent))) {
-        return { resultVersion: 1, state: "disabled" };
-      }
+      await assertSameGrant(deps.consentPath, originalConsent);
 
-      const prep = await prepareV2(
-        { root: originalConsent.storeRoot, main, checkpointId },
-        {
-          summary: summaryText,
-          ledger: ledgerText,
-          reportHtml: htmlText,
-          status: "partial",
-        },
+      return await publishInConsentSection({
+        deps,
+        consent: originalConsent,
         signal,
-      );
-
-      return await publishResult({
-        storeRoot: originalConsent.storeRoot,
-        prep,
+        main,
+        checkpointId,
+        ledgerInput,
+        previous: [],
         evidenceMode: "tracker-only",
       });
     }
@@ -1586,11 +1669,13 @@ export async function runRetrospective(
       node: NodeKey;
       handle: ReadSource;
       expectedSessionId: string;
+      origin: SessionOrigin;
     }> = [
       {
         node: mainNode.key,
         handle: mainHandle,
         expectedSessionId: mainNode.key.sessionId,
+        origin: discovery.mainOrigin,
       },
     ];
     for (const child of childSessions) {
@@ -1615,21 +1700,33 @@ export async function runRetrospective(
         node: childNode.key,
         handle,
         expectedSessionId: childNode.key.sessionId,
+        origin: child.origin,
       });
     }
 
+    const questionTextRules =
+      selection?.kind === "host"
+        ? await decideQuestionText(
+            {
+              sessions: nodeFiles.map((nodeFile) => nodeFile.origin),
+              choices: originalConsent.textChoices ?? [],
+              startFolder: deps.startFolder ?? null,
+            },
+            signal,
+          )
+        : rulesForChosenSessions(nodeFiles.length);
+    const rowBudget = { remainingBytes: MAX_QUESTION_ROW_BYTES };
+
     // Consent can be revoked or re-scoped while discovery runs: re-check before
     // the first byte of session content is read.
-    if (!(await consentStillValid(deps.consentPath, originalConsent))) {
-      return { resultVersion: 1, state: "disabled" };
-    }
+    await assertSameGrant(deps.consentPath, originalConsent);
     signal.throwIfAborted();
 
     const snapshots = await captureSnapshots(
       nodeFiles,
       effectiveLimits.maxBytes,
       signal,
-      grantGuard,
+      checkConsent,
     );
 
     // Test seam awaited once after all snapshots are captured
@@ -1651,6 +1748,10 @@ export async function runRetrospective(
         format: "omp" as const,
         handle: nf.handle,
         expectedSessionId: nf.expectedSessionId,
+        expectedOrigin: nf.origin,
+        ...(questionTextRules[i]?.text === "allowed"
+          ? { questionRows: rowBudget }
+          : {}),
       };
       const agg = await aggregateSession(
         source,
@@ -1660,22 +1761,21 @@ export async function runRetrospective(
           maxMillis: Math.min(remainingMillis, effectiveLimits.maxMillis),
         },
         signal,
-        grantGuard,
+        checkConsent,
       );
       aggregates.push(agg);
     }
 
     const tree = rollUp(aggregates);
     const mainKey = discovery.manifest.main;
+    const projectRule = questionTextRules[0];
     const readIds = new Set<string>();
     const turnsById = new Map<string, number>();
     for (const aggregate of aggregates) {
       readIds.add(nodeId(aggregate.node));
       turnsById.set(nodeId(aggregate.node), aggregate.assistantTurns);
     }
-    if (!(await consentStillValid(deps.consentPath, originalConsent))) {
-      return { resultVersion: 1, state: "disabled" };
-    }
+    await assertSameGrant(deps.consentPath, originalConsent);
     const reachable = reachableNodeIds(discovery.nodes, mainKey);
     const { evidence: outcomeEvidence, storeHealth: outcomeStoreHealth } =
       await loadOutcomeEvidence({
@@ -1729,6 +1829,8 @@ export async function runRetrospective(
         },
       },
       unlinked: unlinkedAgents,
+      grantId: originalConsent.grantId,
+      textRules: textRulesForEvidence(questionTextRules),
     });
 
     const firstAgg = aggregates[0];
@@ -1792,49 +1894,43 @@ export async function runRetrospective(
       outcomeStoreHealth,
       versions: { server: pkg.version },
     };
-    const { ledger, text: ledgerText } = buildStorableLedger(ledgerInput, {
-      tamperLedger: deps.tamperLedger,
-      maxBytes: deps.maxLedgerBytes,
-    });
-    const summaryText = renderSummary(ledger);
-
     let previous: SessionRates[] = [];
     try {
       previous = await loadPreviousReports(
         originalConsent.storeRoot,
-        ledger.folder,
-        ledger.session,
+        tree.folder ?? null,
+        deriveSessionLabel(mainKey.sessionId),
         5,
       );
     } catch {
       previous = [];
     }
-    const htmlText = renderReportHtml(ledger, {
-      previous,
-      indexHref: "../../../../index.html",
-    });
     if (deps.beforePublish) {
       await deps.beforePublish();
     }
     signal.throwIfAborted();
-    if (!(await consentStillValid(deps.consentPath, originalConsent))) {
-      return { resultVersion: 1, state: "disabled" };
-    }
+    await assertSameGrant(deps.consentPath, originalConsent);
 
-    const prep = await prepareV2(
-      { root: originalConsent.storeRoot, main: mainKey, checkpointId },
-      {
-        summary: summaryText,
-        ledger: ledgerText,
-        reportHtml: htmlText,
-        status: ledger.coverage,
-      },
+    return await publishInConsentSection({
+      deps,
+      consent: originalConsent,
       signal,
-    );
-
-    return await publishResult({
-      storeRoot: originalConsent.storeRoot,
-      prep,
+      main: mainKey,
+      checkpointId,
+      ledgerInput,
+      text: {
+        sessions: aggregates.map((aggregate, index) => ({
+          text: questionTextRules[index]?.text ?? "project-unknown",
+          rows: aggregate.questionRows ?? [],
+        })),
+        project: projectRule?.choice
+          ? {
+              id: projectRule.choice.projectId,
+              name: projectRule.choice.name,
+            }
+          : null,
+      },
+      previous,
       evidenceMode: "native-files",
     });
   } catch (error) {

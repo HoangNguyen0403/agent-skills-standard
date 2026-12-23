@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { setTimeout as delay } from "node:timers/promises";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { withFileLock } from "./file-lock";
 import { z } from "zod";
 import {
   DEFAULT_LIMITS,
@@ -61,7 +61,7 @@ export const STORE_LIMITS = Object.freeze({
   generations: 256,
 });
 export const CLAIM_STALE_MS = 15 * 60_000;
-export const STORE_LOCK_TIMEOUT_MS = 5_000;
+
 export const INDEX_PAGE_SIZE = 100;
 
 export const ARTIFACT_FILES = Object.freeze({
@@ -116,12 +116,9 @@ const MAX_INDEX_POINTER_BYTES = 256;
 const MAX_META_BYTES = 65_536;
 const MAX_RECORD_BYTES = 4_096;
 const MAX_LABEL_LENGTH = 200;
-const LOCK_RETRY_MS = 10;
+
 const INDEX_GENERATIONS_KEPT = 3;
 const MAX_MEASURE_DEPTH = 8;
-const PREPARATION_WAIT_INTERVAL_MS = 25;
-const PREPARATION_WAIT_READS = 128;
-const PREPARATION_WAIT_MAX_MS = 30_000;
 
 /**
  * Age guard for abandoned publication staging. Staging directories are
@@ -278,15 +275,6 @@ export type PreparationAccess =
 export type PreparationResolution =
   | { readonly status: "published"; readonly receipt: ArtifactReceipt }
   | { readonly status: "in-progress"; readonly runId: string };
-
-export type PreparationWaitOptions = {
-  /** Absolute `performance.now()` deadline from this process. */
-  readonly deadline: number;
-  readonly signal: AbortSignal;
-  /** Run the caller acquired or joined; any other run revokes the wait. */
-  readonly expectedRunId: string;
-  readonly layout?: GenerationLayout;
-};
 
 export type PublishArtifact = {
   artifactId: string;
@@ -476,119 +464,6 @@ export async function prepareStore(
   return layout;
 }
 
-async function releaseLock(lockPath: string, token: string): Promise<void> {
-  const buffer = await readPrivateFileOptional(lockPath, MAX_RECORD_BYTES);
-  if (!buffer) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(buffer.toString("utf8"));
-  } catch {
-    throw new StoreError(
-      "STORE_BUSY",
-      "Lock record is unreadable during release.",
-    );
-  }
-  if (parsed === null || typeof parsed !== "object")
-    throw new StoreError(
-      "STORE_BUSY",
-      "Lock record is unreadable during release.",
-    );
-  if (Reflect.get(parsed, "token") !== token)
-    throw new StoreError(
-      "STORE_BUSY",
-      "Lock ownership changed during release.",
-    );
-  await fsp.rm(lockPath, { force: true });
-}
-
-async function withFileLock<T>(
-  locksDir: string,
-  name: string,
-  task: () => Promise<T>,
-  bound?: ObservationBound,
-): Promise<T> {
-  const lockPath = path.join(locksDir, `${name}.lock`);
-  const token = randomHex(16);
-  const wallDeadline = Date.now() + STORE_LOCK_TIMEOUT_MS;
-  for (;;) {
-    assertObservationBound(bound);
-    try {
-      // A fresh lock is a private file like any other; creating it through the
-      // private primitive establishes the owner/ACL on Windows so the release
-      // read can verify it. Directly opening it left the default token owner.
-      await writePrivateFileExclusive(
-        lockPath,
-        JSON.stringify({
-          schemaVersion: 1,
-          token,
-          pid: process.pid,
-          at: new Date().toISOString(),
-        }),
-        bound ? { bound } : {},
-      );
-      assertObservationBound(bound);
-      break;
-    } catch (error) {
-      const busy =
-        (error as NodeJS.ErrnoException).code === "EEXIST" ||
-        (error instanceof StoreError && error.code === "FILE_EXISTS");
-      if (!busy) {
-        await releaseLock(lockPath, token).catch(() => undefined);
-        throw error;
-      }
-      const wallRemaining = wallDeadline - Date.now();
-      const boundRemaining = bound
-        ? bound.deadline - performance.now()
-        : Number.POSITIVE_INFINITY;
-      const remaining = Math.min(wallRemaining, boundRemaining);
-      if (remaining <= 0) {
-        if (boundRemaining <= 0) throw new StoreError("DEADLINE_EXCEEDED");
-        throw new StoreError("STORE_BUSY");
-      }
-      try {
-        await delay(
-          Math.min(LOCK_RETRY_MS, remaining),
-          undefined,
-          bound ? { signal: bound.signal } : undefined,
-        );
-      } catch {
-        if (bound?.signal.aborted) throw new StoreError("ABORTED");
-        throw new StoreError("DEADLINE_EXCEEDED");
-      }
-    }
-  }
-  let outcome:
-    | { readonly ok: true; readonly value: T }
-    | { readonly ok: false; readonly error: unknown };
-  try {
-    assertObservationBound(bound);
-    outcome = { ok: true, value: await task() };
-  } catch (error) {
-    outcome = { ok: false, error };
-  }
-  try {
-    await releaseLock(lockPath, token);
-  } catch (releaseError) {
-    if (!outcome.ok) {
-      // Never replace the task's original failure with the release failure.
-      // Cause attachment is best-effort: a frozen error or throwing setter
-      // must not prevent the original value from being rethrown unchanged.
-      try {
-        if (outcome.error instanceof StoreError)
-          outcome.error.cause = releaseError;
-        else if (outcome.error !== null && typeof outcome.error === "object")
-          Object.assign(outcome.error, { cause: releaseError });
-      } catch {
-        // Best effort only; identity of the original error is what matters.
-      }
-      throw outcome.error;
-    }
-    throw releaseError;
-  }
-  if (!outcome.ok) throw outcome.error;
-  return outcome.value;
-}
-
 /**
  * Serialize root-wide mutations before the per-session lock. The stable order
  * prevents index/capacity lost updates and avoids cross-session lock cycles.
@@ -603,12 +478,12 @@ export async function withSessionLock<T>(
   const layout = await prepareStore(root, bound);
   const token = sessionToken(main);
   return await withFileLock(
-    layout.locksDir,
-    "root-mutation",
+    path.join(layout.locksDir, "root-mutation.lock"),
+    "STORE_BUSY",
     async () =>
       await withFileLock(
-        layout.locksDir,
-        token,
+        path.join(layout.locksDir, `${token}.lock`),
+        "STORE_BUSY",
         () => task(layout, token),
         bound,
       ),
@@ -1300,7 +1175,6 @@ export async function resolvePublishedPreparation(
   root: string,
   main: NodeKey,
   checkpointId: string,
-  bound?: ObservationBound,
   options?: { layout?: GenerationLayout },
 ): Promise<PreparationResolution> {
   const checkpoint = parseIdentifier(checkpointId, "INVALID_CHECKPOINT_ID");
@@ -1308,182 +1182,52 @@ export async function resolvePublishedPreparation(
   const targetLayout: GenerationLayout = options?.layout ?? "v1";
   const primaryKind = primaryKindForLayout(targetLayout);
 
-  return await withSessionLock(
-    root,
-    key,
-    async (layout, token) => {
-      assertObservationBound(bound);
-      const fence = await readFence(layout, token, bound);
-      assertObservationBound(bound);
-      const index = await readIndex(layout, bound);
-      const primaryEntry = index?.entries.find(
-        (entry) =>
-          entry.sessionToken === token &&
-          entry.checkpointId === checkpoint &&
-          entry.kind === primaryKind &&
-          (entry.layout ?? "v1") === targetLayout &&
-          isCurrentGeneration(entry, fence),
-      );
-      assertObservationBound(bound);
-      if (primaryEntry)
-        return {
-          status: "published",
-          receipt: receiptFromRun(
-            (index?.entries ?? []).filter(
-              (entry) =>
-                entry.sessionToken === token &&
-                isCurrentGeneration(entry, fence),
-            ),
-            primaryEntry.runId,
-            targetLayout,
-          ),
-        };
-      const claim = await readClaimRecord(layout, token, bound);
-      assertObservationBound(bound);
-      if (!claim) throw new StoreError("RUN_NOT_FOUND");
-      if (claim.checkpointId !== checkpoint)
-        throw new StoreError("RUN_NOT_FOUND");
-      const claimLayout = claim.layout ?? "v1";
-      if (claimLayout !== targetLayout) throw new StoreError("RUN_NOT_FOUND");
-      if (!isCurrentGeneration(claim, fence))
-        throw new StoreError(
-          "CLAIM_REVOKED",
-          "This run was revoked by a deletion or cancellation; re-run deletion or cancel explicitly to recover.",
-        );
-      if (claim.state !== "published") {
-        const committed = findCommittedRun(index, token, claim.runId, fence);
-        if (committed) throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
-      }
-      if (claim.state === "canceled") throw new StoreError("CLAIM_REVOKED");
-      if (claim.state === "published")
-        throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
-      if (Date.now() - Date.parse(claim.heartbeatAt) > CLAIM_STALE_MS)
-        throw new StoreError("STALE_CLAIM");
-      assertObservationBound(bound);
-      return { status: "in-progress", runId: claim.runId };
-    },
-    bound,
-  );
-}
-
-/**
- * Settle one observation at the caller's absolute deadline or abort while the
- * started operation keeps ownership of anything it acquires. The operation is
- * not abandoned: its own bound checks stop it at the first late await, and its
- * `finally` blocks close file handles and release locks. A late settlement is
- * discarded, so it can never return a receipt.
- *
- * ES2022 target: `Promise.withResolvers` is not available.
- */
-async function settleObservation<T>(
-  bound: ObservationBound,
-  start: () => Promise<T>,
-): Promise<T> {
-  assertObservationBound(bound);
-  const operation = start();
-  const remaining = bound.deadline - performance.now();
-  if (remaining <= 0) {
-    operation.catch(() => undefined);
-    throw new StoreError("DEADLINE_EXCEEDED");
-  }
-  let timer: NodeJS.Timeout | undefined;
-  let onAbort: (() => void) | undefined;
-  const guard = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new StoreError("DEADLINE_EXCEEDED")),
-      remaining,
+  return await withSessionLock(root, key, async (layout, token) => {
+    const fence = await readFence(layout, token);
+    const index = await readIndex(layout);
+    const primaryEntry = index?.entries.find(
+      (entry) =>
+        entry.sessionToken === token &&
+        entry.checkpointId === checkpoint &&
+        entry.kind === primaryKind &&
+        (entry.layout ?? "v1") === targetLayout &&
+        isCurrentGeneration(entry, fence),
     );
-    timer.unref?.();
-    onAbort = () => reject(new StoreError("ABORTED"));
-    if (bound.signal.aborted) onAbort();
-    else bound.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([operation, guard]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort) bound.signal.removeEventListener("abort", onAbort);
-  }
-}
-
-/** Observe an existing local run without holding a lock while waiting or restarting it. */
-export async function waitForPublishedPreparation(
-  root: string,
-  main: NodeKey,
-  checkpointId: string,
-  options: PreparationWaitOptions,
-): Promise<ArtifactReceipt> {
-  const validateOptions = (): void => {
-    if (
-      !options ||
-      !options.signal ||
-      typeof options.signal.aborted !== "boolean" ||
-      !Number.isFinite(options.deadline) ||
-      options.deadline <= performance.now() ||
-      options.deadline - performance.now() > PREPARATION_WAIT_MAX_MS
-    )
-      throw new StoreError("PREPARATION_WAIT_DEADLINE");
-    if (options.signal.aborted)
-      throw new StoreError("PREPARATION_WAIT_ABORTED");
-  };
-  validateOptions();
-  const expectedRunId = parseIdentifier(
-    options.expectedRunId,
-    "INVALID_RUN_ID",
-  );
-  const bound: ObservationBound = {
-    deadline: options.deadline,
-    signal: options.signal,
-  };
-  const mapObservationError = (error: unknown): never => {
-    if (error instanceof StoreError) {
-      if (error.code === "RUN_NOT_FOUND") throw new StoreError("CLAIM_REVOKED");
-      if (error.code === "DEADLINE_EXCEEDED")
-        throw new StoreError("PREPARATION_WAIT_DEADLINE");
-      if (error.code === "ABORTED")
-        throw new StoreError("PREPARATION_WAIT_ABORTED");
+    if (primaryEntry) {
+      return {
+        status: "published",
+        receipt: receiptFromRun(
+          (index?.entries ?? []).filter(
+            (entry) =>
+              entry.sessionToken === token && isCurrentGeneration(entry, fence),
+          ),
+          primaryEntry.runId,
+          targetLayout,
+        ),
+      };
     }
-    throw error;
-  };
-  const observeOnce = async (): Promise<PreparationResolution> => {
-    try {
-      return await settleObservation(bound, () =>
-        resolvePublishedPreparation(root, main, checkpointId, bound, {
-          layout: options.layout,
-        }),
+    const claim = await readClaimRecord(layout, token);
+    if (!claim) throw new StoreError("RUN_NOT_FOUND");
+    if (claim.checkpointId !== checkpoint)
+      throw new StoreError("RUN_NOT_FOUND");
+    const claimLayout = claim.layout ?? "v1";
+    if (claimLayout !== targetLayout) throw new StoreError("RUN_NOT_FOUND");
+    if (!isCurrentGeneration(claim, fence))
+      throw new StoreError(
+        "CLAIM_REVOKED",
+        "This run was revoked by a deletion or cancellation; re-run deletion or cancel explicitly to recover.",
       );
-    } catch (error) {
-      return mapObservationError(error);
+    if (claim.state !== "published") {
+      const committed = findCommittedRun(index, token, claim.runId, fence);
+      if (committed) throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
     }
-  };
-  const initial = await observeOnce();
-  validateOptions();
-  if (initial.status === "published") {
-    if (initial.receipt.runId !== expectedRunId)
-      throw new StoreError("CLAIM_REVOKED");
-    return initial.receipt;
-  }
-  if (initial.runId !== expectedRunId) throw new StoreError("CLAIM_REVOKED");
-  for (let read = 1; read < PREPARATION_WAIT_READS; read += 1) {
-    validateOptions();
-    if (options.deadline - performance.now() < PREPARATION_WAIT_INTERVAL_MS)
-      throw new StoreError("PREPARATION_WAIT_DEADLINE");
-    try {
-      await delay(PREPARATION_WAIT_INTERVAL_MS, undefined, {
-        signal: options.signal,
-      });
-    } catch {
-      throw new StoreError("PREPARATION_WAIT_ABORTED");
-    }
-    validateOptions();
-    const result = await observeOnce();
-    validateOptions();
-    const resultRunId =
-      result.status === "published" ? result.receipt.runId : result.runId;
-    if (expectedRunId !== resultRunId) throw new StoreError("CLAIM_REVOKED");
-    if (result.status === "published") return result.receipt;
-  }
-  throw new StoreError("PREPARATION_WAIT_READ_LIMIT");
+    if (claim.state === "canceled") throw new StoreError("CLAIM_REVOKED");
+    if (claim.state === "published")
+      throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
+    if (Date.now() - Date.parse(claim.heartbeatAt) > CLAIM_STALE_MS)
+      throw new StoreError("STALE_CLAIM");
+    return { status: "in-progress", runId: claim.runId };
+  });
 }
 
 function prepareArtifacts(artifacts: PublishArtifact[]): PreparedArtifact[] {

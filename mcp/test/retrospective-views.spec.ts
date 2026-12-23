@@ -1382,18 +1382,21 @@ describe("retrospective summary view v3", () => {
 
     expect(lines[limitsIdx + 1]).toBe("- Counts show where to look, not why.");
     expect(lines[limitsIdx + 2]).toBe(
-      "- Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read. No question or answer text is kept.",
+      "- Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read.",
     );
     expect(lines[limitsIdx + 3]).toBe(
-      "- Cost is a price-table estimate; call-share attribution is an estimate.",
+      "- This summary shows no question or answer text.",
     );
     expect(lines[limitsIdx + 4]).toBe(
-      "- Agents without a read session file are not covered.",
+      "- Cost is a price-table estimate; call-share attribution is an estimate.",
     );
     expect(lines[limitsIdx + 5]).toBe(
-      "- The root session is not verified against the host.",
+      "- Agents without a read session file are not covered.",
     );
     expect(lines[limitsIdx + 6]).toBe(
+      "- The root session is not verified against the host.",
+    );
+    expect(lines[limitsIdx + 7]).toBe(
       "- AGS lookups are counted, not whether the rules were followed.",
     );
   });
@@ -3513,13 +3516,57 @@ describe("question forms in summary.md", () => {
   it("writes the counts line after Decisions and states what the count does not cover", () => {
     const summary = renderSummary(
       viewLedger({
-        questionForms: formsPart({}),
+        questionForms: {
+          ...formsPart({}),
+          project: { id: "a".repeat(64), name: "PROJECT-MARKER" },
+          items: [
+            {
+              at: null,
+              node: 0,
+              status: "answered" as const,
+              openSeconds: null,
+              text: "included" as const,
+              questions: [
+                {
+                  key: "field",
+                  question: "QUESTION-MARKER",
+                  options: [
+                    {
+                      label: "OPTION-MARKER",
+                      preselected: false,
+                      recommended: false,
+                      chosen: true,
+                    },
+                  ],
+                  typed: "ANSWER-MARKER",
+                  shortened: false,
+                },
+              ],
+            },
+          ],
+        },
         evidenceCoverage: COMPLETE_COVERAGE,
       }),
     );
     expect(summary).toContain("39 question forms: 23 answered, 16 cancelled.");
+    expect(summary).toContain(
+      "- This summary shows no question or answer text.",
+    );
+    const lines = summary.split("\n");
+    const limitsLine = lines.findIndex((line) => line === "## Limits");
+    const questionLimitsLine = lines.findIndex((line) =>
+      line.startsWith("- Question forms leave out"),
+    );
+    expect(questionLimitsLine).toBeGreaterThan(limitsLine);
+    expect(lines[questionLimitsLine + 1]).toBe(
+      "- This summary shows no question or answer text.",
+    );
     expect(summary).toContain("- Question forms leave out sessions nobody prepared");
     expect(summary).not.toContain("This count may be incomplete");
+    expect(summary).not.toContain("PROJECT-MARKER");
+    expect(summary).not.toContain("QUESTION-MARKER");
+    expect(summary).not.toContain("OPTION-MARKER");
+    expect(summary).not.toContain("ANSWER-MARKER");
     const decisionsLine = summary
       .split("\n")
       .findIndex((entry) => entry.startsWith("Decisions"));

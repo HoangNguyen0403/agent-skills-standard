@@ -1,6 +1,6 @@
 # Feature Plan: Session record, slice 1 (decisions and repeated questions)
 
-**Status**: Approved, with the changes from the design; step 1 and correction C-7 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-22
+**Status**: Approved, with the changes from the design; steps 1 and 2 and correction C-7 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-23
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Profile: hybrid | Lane: both
 
@@ -265,7 +265,7 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 - Second approval: approved(requesting maintainer, 2026-12-22); scope: the design with its consent wording, its changes DD-1 to DD-6 and C-1 to C-3 to this plan, and code for step 1 in this repository; never merge, release, spend, or a consent change on any machine. Revision of this file before those changes (SHA-256): `7f6294145f6e112afbbbfcaa8dab9c9b9a01466c74635051b06efd826ec61882`
 - Third approval: approved(requesting maintainer, 2026-12-22); scope: two small changes found in the review of step 1 (C-4 and C-5 in the design). Revision of this file before those changes (SHA-256): `eb25e3207068f3448fc745ab1bb6af7ae2180e55f6b4781fba3f032f02cabb36`
 - Fourth approval: approved(requesting maintainer, 2026-12-22); scope: C-6 to C-10 in the design and their changes to this plan; code for C-7 and then for step 2; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `8613a7fff36e43499e781a8eae804074c7f95fc2b76afdc78d76c64ef7cb0b4f`
-- `feature_status`: `partially_implemented` (step 1 of 5 with correction C-7, not merged).
+- `feature_status`: `partially_implemented` (steps 1 and 2 of 5 with correction C-7, not merged).
 - Independent plan review, round 1 (2026-12-22): changes requested, with 2 blockers, 4 major findings and 1 minor. All seven led to changes in this version.
 - Independent plan review, round 2 (2026-12-22): two of the seven closed. Per-session confirmation, repeated results, turning text on again, the cross-session page exception, one evidence row and the scope of older sessions are changed in this version.
 - Independent plan review, round 3 (2026-12-22): changes requested on two points; the other five were closed. Both are fixed in this version: when AC-042 applies, and AC-021 split so that steps 2 and 5 can each finish their own check (AC-043).
@@ -280,4 +280,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Step 1 and correction C-7 are on a branch and not merged. Step 2 is next.
+Steps 1 and 2 and correction C-7 are on a branch and not merged. Step 3 is next.

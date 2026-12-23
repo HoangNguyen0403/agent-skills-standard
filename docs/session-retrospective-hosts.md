@@ -9,7 +9,7 @@ index generation; optional `since`, `until`, `folder`). It works with or without
 without a host adapter package or a host version check. The three original MCP retrospective tools
 and `ags retrospective` CLI command exist in the released `agent-skills-standard-mcp` 0.8.1 package
 over local stdio. The stdio-only `record_outcome` producer is unreleased source and requires consent
-version 6.
+version 7, which keeps version 6's outcome-record capability.
 The extended automatic completion preparation via `get_session_cost` is unreleased source in PR #295.
 The MCP tools and the `ags retrospective` CLI command are the surfaces; there are no host adapter packages.
 Everything reachable by the feature is reachable through the MCP server or from a terminal.
@@ -20,11 +20,11 @@ Everything reachable by the feature is reachable through the MCP server or from 
 > facts below come from installed binaries, released SDK packages and public host documentation — not
 > from a completed integration run. See `CHANGELOG.md` → `[Unreleased]`.
 
-Consent v6, ledger v2, diagnostic signals, `record_decision`, `record_outcome`, and the native
-secure-ingress package/CI configuration belong to unreleased source work. The approved artifact targets are Darwin
-arm64/x64 and GNU/Linux glibc arm64/x64; configured targets do not establish artifact availability,
-runtime support, or verification. They are not part of MCP 0.8.1; source parity and Gate-C execution
-remain pending.
+Consent v7, ledger v2, diagnostic signals, `record_decision`, `record_outcome`, and the native
+secure-ingress package/CI configuration belong to unreleased source work. The approved artifact
+targets are Darwin arm64/x64 and GNU/Linux glibc arm64/x64; configured targets do not establish
+artifact availability, runtime support, or verification. They are not part of MCP 0.8.1; source
+parity and Gate-C execution remain pending.
 
 ## Transport rule
 
@@ -163,8 +163,9 @@ tools, and an empty nudge leaves the output byte-identical to the output without
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four
   record fields are read. Missing or ambiguous links remain gaps and keep tree coverage partial.
-- Consent text is version 6. Existing version 1–5 records fail closed and require human re-consent;
-  approval of the wording is not consent on an actual machine.
+- Consent text is version 7. Older records fail closed with reason `version` and require a person to
+  run `ags retrospective enable` again. Version 7 keeps version 6's optional agent-record roots and
+  agent-declared outcome records; approval of the wording is not consent on an actual machine.
 - `record_outcome` requires trusted `PI_SESSION_ID`; its actor reference hashes the collector's
   native host id (`local`) and session id. No raw identifier is stored. A declared check outcome is
   not proof that the check passed.

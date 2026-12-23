@@ -2,9 +2,14 @@
  * Question-form events for one retrospective record.
  *
  * A *form* is one call to the host question tool. Counting needs only the tool
- * name, the call ID, the error flag and the row time: nothing from a question,
- * its options or its answer is taken out of the lines that hold them.
+ * name, the call ID, the error flag and the row time. Arguments and the first
+ * result are kept only with a row budget; addQuestionText is the only function
+ * that turns them into text.
  */
+
+import { readQuestionForm } from "./question-text";
+import type { FormQuestion, RawQuestionForm } from "./question-text";
+import type { TextRefusal } from "./question-text-rule";
 
 /** Host question tool. Each call is one question form. */
 export const QUESTION_FORM_TOOL = "ask";
@@ -14,8 +19,24 @@ export const MAX_LISTED_QUESTION_FORMS = 1_000;
 
 /** Latest timestamp a stored record can read back. */
 const MAX_RECORDABLE_MS = 253_402_300_799_999; // 9999-12-31T23:59:59.999Z
+/** Maximum question text bytes retained for one record. */
+const MAX_QUESTION_TEXT_BYTES = 256 * 1024;
 
 export type QuestionFormStatus = "answered" | "cancelled" | "unreadable";
+
+export const FORM_TEXTS = [
+  "included",
+  "text-off",
+  "started-earlier",
+  "project-unknown",
+  "another-project",
+  "folder-changed",
+  "moved",
+  "unreadable",
+  "limit",
+] as const;
+
+export type FormText = (typeof FORM_TEXTS)[number];
 
 /** One form of one session, in file order. */
 export type SessionQuestionForm = {
@@ -27,7 +48,11 @@ export type SessionQuestionForm = {
 };
 
 /** One listed form of a rolled-up tree; `node` is the session's index (0 = main). */
-export type QuestionFormItem = SessionQuestionForm & { node: number };
+export type QuestionFormItem = SessionQuestionForm & {
+  node: number;
+  text?: FormText;
+  questions?: FormQuestion[];
+};
 
 export type QuestionFormCounts = {
   total: number;
@@ -50,6 +75,7 @@ export type QuestionForms = {
   items: QuestionFormItem[];
   /** Forms counted but not listed because of the listing cap. */
   itemsOmitted: number;
+  project?: { id: string; name: string } | null;
 };
 
 type PendingForm = {
@@ -57,6 +83,23 @@ type PendingForm = {
   firstResultMs: number | null;
   results: number;
   errors: number;
+  /** Selected question arguments, retained only under a row budget. */
+  args?: Record<string, unknown>;
+  argsSeen: boolean;
+  result?: { content: unknown; details: { answers?: unknown } };
+  /** Retained question-data bytes charged to the shared budget. */
+  bytes: number;
+  /** True once this form exceeds the remaining shared budget. */
+  limited: boolean;
+};
+
+/** Byte budget shared by all files of one retrospective record. */
+export type QuestionRowBudget = { remainingBytes: number };
+export type QuestionFormCollection = {
+  forms: SessionQuestionForms;
+  /** Same order/length as forms.items; outer null means no budget.
+   * Row null means no arguments; "limit" means over budget. */
+  rows: ReadonlyArray<RawQuestionForm | "limit" | null> | null;
 };
 
 export type QuestionFormCollector = {
@@ -65,7 +108,11 @@ export type QuestionFormCollector = {
    * fills a call time that is still missing. A missing call ID always creates
    * its own form so every call is counted.
    */
-  recordCall: (callId: string | null | undefined, atMs: number | null) => void;
+  recordCall: (
+    callId: string | null | undefined,
+    atMs: number | null,
+    args?: unknown,
+  ) => void;
   /**
    * A result sighting. Only the first result in file order gives the end time.
    * A result whose call was never seen creates a form with no call time.
@@ -74,13 +121,28 @@ export type QuestionFormCollector = {
     callId: string | null | undefined,
     isError: boolean,
     atMs: number | null,
+    result?: unknown,
   ) => void;
   /** Every form counted, and only the earliest 1,000 by call time listed. */
-  finish: () => SessionQuestionForms;
+  finish: () => QuestionFormCollection;
 };
 
 function createPendingForm(callMs: number | null): PendingForm {
-  return { callMs, firstResultMs: null, results: 0, errors: 0 };
+  return {
+    callMs,
+    firstResultMs: null,
+    results: 0,
+    errors: 0,
+    argsSeen: false,
+    bytes: 0,
+    limited: false,
+  };
+}
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function hasCallId(callId: string | null | undefined): callId is string {
@@ -133,7 +195,9 @@ function emptyCounts(): QuestionFormCounts {
 }
 
 /** Collects every form in reading order, then lists the earliest 1,000. */
-export function createQuestionFormCollector(): QuestionFormCollector {
+export function createQuestionFormCollector(
+  budget?: QuestionRowBudget,
+): QuestionFormCollector {
   const byCallId = new Map<string, PendingForm>();
   const forms: PendingForm[] = [];
 
@@ -159,25 +223,77 @@ export function createQuestionFormCollector(): QuestionFormCollector {
     return form;
   };
 
+  const retain = (form: PendingForm, part: unknown): boolean => {
+    if (!budget || form.limited || part === undefined) return false;
+    const markLimited = (): false => {
+      budget.remainingBytes += form.bytes;
+      form.bytes = 0;
+      form.args = undefined;
+      form.result = undefined;
+      form.limited = true;
+      return false;
+    };
+    let serialized: string;
+    try {
+      const measured = JSON.stringify(part);
+      if (measured === undefined) return markLimited();
+      serialized = measured;
+    } catch {
+      return markLimited();
+    }
+    const bytes = Buffer.byteLength(serialized, "utf8");
+    if (bytes > budget.remainingBytes) return markLimited();
+    budget.remainingBytes -= bytes;
+    form.bytes += bytes;
+    return true;
+  };
+
   const recordCall = (
     callId: string | null | undefined,
     atMs: number | null,
+    args?: unknown,
   ): void => {
-    getForm(callId, recordableMs(atMs));
+    const form = getForm(callId, recordableMs(atMs));
+    if (!budget) return;
+    const values = objectValue(args);
+    if (values && !form.argsSeen) {
+      form.argsSeen = true;
+      const selected: Record<string, unknown> = {};
+      if (typeof values.html === "string") selected.html = values.html;
+      if (Array.isArray(values.questions))
+        selected.questions = values.questions;
+      if (Object.keys(selected).length > 0 && retain(form, selected))
+        form.args = selected;
+    }
   };
 
   const recordResult = (
     callId: string | null | undefined,
     isError: boolean,
     atMs: number | null,
+    result?: unknown,
   ): void => {
     const form = getForm(callId, null);
-    if (form.results === 0) form.firstResultMs = recordableMs(atMs);
+    const firstResult = form.results === 0;
+    if (firstResult) form.firstResultMs = recordableMs(atMs);
     form.results += 1;
     if (isError) form.errors += 1;
+    if (!budget || !firstResult) return;
+    const values = objectValue(result);
+    if (values) {
+      const selected: { content: unknown; details: { answers?: unknown } } = {
+        content: values.content,
+        details: {},
+      };
+      const details = objectValue(values.details);
+      if (details && Object.hasOwn(details, "answers")) {
+        selected.details.answers = details.answers;
+      }
+      if (retain(form, selected)) form.result = selected;
+    }
   };
 
-  const finish = (): SessionQuestionForms => {
+  const finish = (): QuestionFormCollection => {
     const counts = emptyCounts();
     forms.sort(comparePending);
     const listed = forms.slice(0, MAX_LISTED_QUESTION_FORMS);
@@ -187,12 +303,23 @@ export function createQuestionFormCollector(): QuestionFormCollector {
       counts[status] += 1;
     }
     return {
-      counts,
-      items: listed.map((form) => ({
-        at: form.callMs === null ? null : new Date(form.callMs).toISOString(),
-        status: statusOf(form),
-        openSeconds: openSecondsOf(form),
-      })),
+      forms: {
+        counts,
+        items: listed.map((form) => ({
+          at: form.callMs === null ? null : new Date(form.callMs).toISOString(),
+          status: statusOf(form),
+          openSeconds: openSecondsOf(form),
+        })),
+      },
+      rows: budget
+        ? listed.map((form) =>
+            form.limited
+              ? "limit"
+              : form.args === undefined
+                ? null
+                : { args: form.args, result: form.result ?? null },
+          )
+        : null,
     };
   };
 
@@ -262,6 +389,20 @@ export function mergeQuestionForms(
   };
 }
 
+/** Remove every included question payload while preserving reason and project data. */
+export function dropQuestionFormText(part: QuestionForms): QuestionForms {
+  return {
+    ...part,
+    counts: { ...part.counts },
+    items: part.items.map((item) => {
+      if (item.text !== "included") return { ...item };
+      const limited = { ...item, text: "limit" as const };
+      delete limited.questions;
+      return limited;
+    }),
+  };
+}
+
 /** The same part without its listed forms; the counts stay true. */
 export function dropListedQuestionForms(part: QuestionForms): QuestionForms {
   return {
@@ -270,5 +411,45 @@ export function dropListedQuestionForms(part: QuestionForms): QuestionForms {
     counts: { ...part.counts },
     items: [],
     itemsOmitted: part.counts.total,
+    ...(part.project === undefined ? {} : { project: part.project }),
   };
+}
+
+/** Add eligible question text without mutating the measured count part. */
+export function addQuestionText(
+  part: QuestionForms,
+  sessions: ReadonlyArray<{
+    text: "allowed" | TextRefusal;
+    rows: ReadonlyArray<RawQuestionForm | "limit" | null>;
+  }>,
+  project: { id: string; name: string } | null,
+): QuestionForms {
+  if (part.state === "not-measured") return { ...part, project };
+  let keptBytes = 0;
+  let exhausted = false;
+  const perNodeIndex = new Map<number, number>();
+  const items = part.items.map((item) => {
+    const session = sessions[item.node];
+    const rowIndex = perNodeIndex.get(item.node) ?? 0;
+    perNodeIndex.set(item.node, rowIndex + 1);
+    // Items of each node retain its session order, even when timestamps mix or tie.
+    if (!session) return { ...item, text: "project-unknown" as const };
+    if (session.text !== "allowed") return { ...item, text: session.text };
+    if (exhausted) return { ...item, text: "limit" as const };
+    if (item.at === null) return { ...item, text: "unreadable" as const };
+    const raw = session.rows[rowIndex];
+    if (raw === "limit") return { ...item, text: "limit" as const };
+    if (raw === null || raw === undefined)
+      return { ...item, text: "unreadable" as const };
+    const reading = readQuestionForm(raw, item.status === "answered");
+    if (reading.text !== "included") return { ...item, text: reading.text };
+    const bytes = Buffer.byteLength(JSON.stringify(reading.questions), "utf8");
+    if (keptBytes + bytes > MAX_QUESTION_TEXT_BYTES) {
+      exhausted = true;
+      return { ...item, text: "limit" as const };
+    }
+    keptBytes += bytes;
+    return { ...item, text: "included" as const, questions: reading.questions };
+  });
+  return { ...part, items, project };
 }

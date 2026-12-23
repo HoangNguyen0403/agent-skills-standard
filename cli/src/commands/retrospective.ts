@@ -91,6 +91,8 @@ const VALID_ACTIONS: Record<string, true> = {
   disable: true,
   status: true,
   index: true,
+  'text-on': true,
+  'text-off': true,
 };
 const ACTION_PATTERN = /^[A-Za-z0-9-]{1,30}$/;
 const WINDOWS_ARG_PATTERN = /^[A-Za-z0-9._:/\\@~=+ -]{1,260}$/;
@@ -105,6 +107,8 @@ const ALLOWED_OPTIONS: Record<string, Record<string, true>> = {
   index: { since: true, until: true, folder: true },
   disable: {},
   status: {},
+  'text-on': { project: true },
+  'text-off': { project: true, id: true, all: true },
 };
 
 export class RetrospectiveCommand {
@@ -139,10 +143,10 @@ export class RetrospectiveCommand {
     if (typeof action !== 'string' || !VALID_ACTIONS[action]) {
       if (typeof action === 'string' && ACTION_PATTERN.test(action)) {
         this.log(
-          `Unknown action "${action}". Use: enable | disable | status | index`,
+          `Unknown action "${action}". Use: enable | disable | status | index | text-on | text-off`,
         );
       } else {
-        this.log("Unknown action. Use: enable | disable | status | index");
+        this.log("Unknown action. Use: enable | disable | status | index | text-on | text-off");
       }
       this.exit(2);
       return;
@@ -150,7 +154,7 @@ export class RetrospectiveCommand {
 
     if (extraArgs && extraArgs.length > 0) {
       this.log(
-        `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; "disable" and "status" take no options.`,
+        `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; "disable" and "status" take no options.`,
       );
       this.exit(2);
       return;
@@ -166,7 +170,7 @@ export class RetrospectiveCommand {
       }
       if (!allowed[key]) {
         this.log(
-          `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; "disable" and "status" take no options.`,
+          `Unexpected option or argument for action "${action}". Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; "disable" and "status" take no options.`,
         );
         this.exit(2);
         return;
@@ -230,6 +234,14 @@ export class RetrospectiveCommand {
       if (typeof options.folder === 'string' && options.folder.length > 0) {
         forwarded.push('--folder', options.folder);
       }
+    } else if (action === 'text-on' || action === 'text-off') {
+      if (typeof options.project === 'string' && options.project.length > 0) {
+        forwarded.push('--project', options.project);
+      }
+      if (typeof options.id === 'string' && options.id.length > 0) {
+        forwarded.push('--id', options.id);
+      }
+      if (options.all === true) forwarded.push('--all');
     }
 
     const spec =

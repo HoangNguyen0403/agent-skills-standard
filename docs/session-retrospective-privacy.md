@@ -7,7 +7,7 @@ preparer can see, what it must never see, what leaves your machine and what it c
 > `agent-skills-standard-mcp` 0.8.1 over local stdio. Extended automatic preparation via `get_session_cost`
 > completion readiness is unreleased source in PR #295. See `CHANGELOG.md` → `[Unreleased]`.
 
-The consent-v5, ledger-v2, diagnostic-signal and native secure-ingress package/CI changes described
+The consent-v7, ledger-v2, diagnostic-signal and native secure-ingress package/CI changes described
 below are unreleased source work, not part of MCP 0.8.1. They do not establish that consent is
 enabled on any machine or that native package artifacts are available or released.
 
@@ -53,7 +53,11 @@ The reader accepts only documented structural fields. New retrospective fields a
 | User-row attribution and steering | structured user-role rows | distinguish row categories | bounded attribution bucket and boolean; user-role rows are not inferred human turns |
 | Row ordering and timestamps | structured rows | failure streaks, durations, permission latency, and setting aside rows copied from an earlier session | timestamps and derived counts; missing timestamps are not zero |
 | Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
-| Question forms | the host's question tool (`ask`) calls and their results, from the session file: tool name, call ID, error flag and the row time (the message time when the row has none) | count answered, cancelled and unreadable forms and their open time | per form: status, call time, open time and the session number in the tree; `sessionsNotMeasured` counts sessions whose host could not be measured; not the question, its options or the answer |
+| Question forms | the host's question tool (`ask`) calls and their results, from the session file: tool name, call ID, error flag and row time (the message time when the row has none); with question text on, arguments and the first result are also read and kept in memory for the run | count forms and, only for eligible sessions in a project with question text on, show cleaned question text in the report | status, call time, open time and session number always; raw arguments and first result stay in memory only; cleaned question, options, preselected/recommended marks, chosen options, own answer and short field name are saved only with text on |
+| Structured host answers | each question-tool result's `details.answers` field | resolve the option labels or own answer for a question | bounded, cleaned answer values only when question text is on |
+| Project identity | the Git folder used by the session: real path, device number, file number and creation time | distinguish one clone and its registered worktrees from another | a hash of those identity values plus the clone folder name |
+| AGS start folder | the folder where AGS started: device number and file number | refuse text when a session folder is not the same folder | compared with the session folder; not stored |
+| Session origin | the session's first row: start time, folder and earlier session-file places | decide whether text is allowed for a live session | used for the check; raw folder path is not stored |
 | Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
 | Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
 
@@ -85,7 +89,7 @@ Permission request commands are read only from structured permission records and
 
 Git outcome metrics read repository activity from the session folder outside the listed source roots, as disclosed at consent. Safe bounded `execFile` calls collect counts only; commit messages, file names, hashes and contents are never stored or reported.
 
-Everything else in session files remains unread: message text, reasoning, system/developer prompts, arbitrary tool arguments, tool output and raw file contents.
+With question text on, the arguments and first result of question-tool calls are read and kept in memory for the run; only the cleaned question, options and answer are saved. Everything else in session files remains unread as question text: message text, reasoning, system/developer prompts, arbitrary tool arguments, other tool output and raw file contents.
 
 **What the tool returns.** `prepare_retrospective` returns fixed receipt fields and artifact paths,
 never transcript text, a claim sentence, report body, decision label or agent-record path.
@@ -100,11 +104,12 @@ the session source roots.
 Session transcripts are read only inside the recorded source roots; optional Paseo records are read
 only inside the separately recorded agent-record roots. Repository activity metrics are read from
 git in the session folder outside source roots as disclosed at consent. The consent text is version
-`6`; existing version 1–5 records fail closed with reason `version` and require the human to enable
-again. Consent version 6 does not itself enable consent on any machine.
+`7`; older records fail closed with reason `version` and require the human to run `ags retrospective enable`
+again. Version 7 keeps version 6's optional agent-record roots and agent-declared outcome records.
+Consent version 7 does not itself enable consent on any machine.
 
 The consent file remains owner-only and fail-closed. Missing, malformed, unknown-key, unsafe,
-permissive, linked or unsupported-version records never authorize reads.
+permissive, symbolic-link or unsupported-version records never authorize reads.
 
 **What the tool returns.** `prepare_retrospective` returns a small fixed-text result: the state,
 counts, the artifact id and the three file paths (`summary.md`, `ledger.json`, `report.html`). It never
@@ -142,8 +147,11 @@ The MCP-native path is opt-in, once, by the human. `ags retrospective enable` re
 interactive terminal (otherwise it refuses `TTY_REQUIRED` and writes nothing), prints the fixed
 consent text plus the store root and the exact source roots that will be read, and accepts only the
 exact word `yes` (otherwise `CONSENT_DECLINED`, and nothing is written). `ags retrospective disable`
-needs no terminal. `ags retrospective status` prints the state and, when enabled, the store root and
-the allowed source roots.
+needs no terminal. When the settings folder exists, it waits for the consent lock before checking for
+the settings file; a leftover lock returns `CONSENT_BUSY` even if the file is absent. Without a
+settings folder it returns `removed:false` at once. `ags retrospective status` prints the state and,
+when enabled, the store root and allowed source roots; when reports are off, it also prints
+`ags retrospective enable`.
 Command detail, including the root flags, is in
 [./session-retrospective.md](./session-retrospective.md).
 
@@ -168,6 +176,30 @@ loop, a non-directory component or an I/O error refuses enable with
 `SOURCE_ROOT_CANONICALIZATION_FAILED` rather than falling back to a lexical path that could hide an
 alias. The canonicalization is disclosed in the consent text itself.
 
+When question text is on, the stored record and its HTML page can contain it. These are limits of local storage:
+
+- Secret removal is best-effort; unusual secrets can remain.
+- An agent running as the same user could open the files.
+- A backup or sync of the folder includes the text.
+- After a crash, unfinished copies can stay in the report folder.
+- Stored records keep their text after `text-off`; a person must delete them.
+
+The no-new-copies promise applies to `text-off` and `disable`, not to settings-folder changes made by hand.
+
+The version 7 settings file contains `grantId` and a `textChoices` list. Each entry has `projectId`, the
+clone folder `name`, `text` (`on` or `off`), a `choiceId`, `onSince` (the time text was last turned
+on, or null while off), and `changedAt`. Enabling consent starts a new grant with an empty list.
+
+The project check has four known limits:
+
+- OMP starts AGS in the session folder, stops it after about five minutes without use, and starts it
+  again on the next call. A replaced folder is noticed only while AGS is in use.
+- It can miss a helper folder replaced by an older worktree of the main project.
+- It can miss a session started while the clock was ahead if the clock is set back before text is
+  turned on or the session is forked.
+- It can miss a main folder deleted and recreated with the same file number if an older worktree is
+  then moved into it by hand.
+
 The record lives at:
 
 - POSIX: `$XDG_CONFIG_HOME/agent-skills-standard/retrospective-consent.json` when
@@ -180,9 +212,10 @@ session files only inside the recorded source roots and writes only under the re
 Repository activity metrics (commit and file counts) are read from git in the session's working folder,
 which is outside the listed source roots, as explicitly disclosed in consent text version 2 and later.
 
-The consent text is version `6`. Existing records at versions 1–5 are disabled with reason `version`
-and require a human to run `ags retrospective enable` again. Version 6 permits local agent-declared
-outcome records through `record_outcome`; it does not grant consent on a machine automatically.
+The consent text is version `7`. Older records are disabled with reason `version` and require a
+person to run `ags retrospective enable` again. Version 7 keeps version 6's optional agent-record
+roots and local agent-declared outcome records through `record_outcome`, and adds project question-text
+choices; it does not grant consent on a machine automatically.
 
 The file is owner-only, and the reader fails closed. Each of these is a disabled state, never an
 enabled state built from guessed data:
@@ -211,13 +244,17 @@ durations and timed permission latencies; validated decision records; recorded u
 coverage gaps. These fields are derived from allowlisted structured rows, timestamps, tool results,
 and the decision exception described above.
 
-Question forms are counted from the tool name, the call ID, the error flag and the row time (or the
-message time when the row has none). AGS still loads whole lines of the session file, as before; this
-count does not take the question, its options or the answer out of them. Per form the store keeps the
-status, the call time, the open time and the session number in the tree; a mixed run has measured
-counts that may be incomplete, and `sessionsNotMeasured` counts the sessions whose host could not be
-measured. Counts always cover only what AGS read: when reading stopped early or skipped lines, every
-page says the count may be incomplete.
+Question forms are counted from the tool name, call ID, error flag and row time (or message time when the row
+has none). When question text is off, no question or answer is taken out of session rows or stored records.
+When a person turns it on for a project, the one-record page can show the question, options, whether each
+option was preselected or recommended, which options were chosen, an answer in the person's own words, and
+the short field name. Question text is stored only in `ledger.json` and `report.html`, both owner-only. It
+is never stored in `summary.md`, returned by a tool, or written to a log. Per form, the record also keeps
+status, call time, open time and session number; `sessionsNotMeasured` counts sessions whose host could not
+be measured. Counts can be incomplete when reading stopped early or skipped lines.
+
+The cross-session page shows only counts in this version. The consent text also covers showing questions
+that came back in two or more sessions; that part does not exist yet.
 
 **Missing measurement is never zero.** Unsupported sources, absent timestamps, tracker-only runs,
 older ledgers without a field, and truncated inputs remain explicitly not measured or partial.

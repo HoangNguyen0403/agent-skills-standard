@@ -2,6 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
+import { readConsent, withConsentLock } from "./consent";
 import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
 import { computeRates } from "./trend";
 import {
@@ -1372,6 +1373,7 @@ export function renderIndexHtml(result: IndexResult): string {
     notesHtml += `<p class="hint">${plural(result.unreadable, "stored report")} could not be read (older format or damaged).</p>\n`;
   }
   notesHtml += `<p class="hint">${escapeHtml(QUESTION_FORMS_LIMITS)}</p>\n`;
+  notesHtml += `<p class="hint">This page shows no question or answer text.</p>\n`;
   notesHtml += `<p class="hint">Narrow or widen with: ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME</p>`;
   parts.push(notesHtml);
 
@@ -1602,4 +1604,30 @@ export async function writeIndex(root: string, html: string): Promise<string> {
   const target = path.join(verifiedRoot, "index.html");
   await writePrivateFileAtomic(target, html);
   return target;
+}
+
+/** Read current consent, and build/write the page while choices cannot change. */
+export async function prepareIndexPage(
+  consentPath: string | undefined,
+  query: IndexQuery,
+): Promise<
+  | { state: "disabled"; reason: string }
+  | { state: "written"; result: IndexResult; path: string }
+> {
+  const initial = await readConsent(consentPath);
+  if (initial.state !== "enabled") {
+    return { state: "disabled", reason: initial.reason };
+  }
+  return await withConsentLock(async () => {
+    const consent = await readConsent(consentPath);
+    if (consent.state !== "enabled") {
+      return { state: "disabled" as const, reason: consent.reason };
+    }
+    const result = await collectIndex(consent.record.storeRoot, query);
+    const indexPath = await writeIndex(
+      consent.record.storeRoot,
+      renderIndexHtml(result),
+    );
+    return { state: "written" as const, result, path: indexPath };
+  }, consentPath);
 }

@@ -1,9 +1,12 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
   isRetrospectiveInvocation,
   runRetrospectiveCli,
@@ -15,8 +18,14 @@ import {
   CONSENT_TEXT,
   CONSENT_TEXT_VERSION,
   consentFilePath,
+  readConsent,
   writeConsent,
 } from "../src/retrospective/consent";
+import { identifyProject } from "../src/retrospective/project-identity";
+import {
+  createTextProject,
+  type TextProject,
+} from "./fixtures/retrospective/text-project";
 /**
  * Behavioral tests for the packaged retrospective CLI.
  *
@@ -58,6 +67,134 @@ const temporaryRoots: string[] = [];
 
 type CliRun = { status: number | null; stdout: string; stderr: string };
 
+function runCliAsync(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<CliRun> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [CLI_PATH, "retrospective", ...args],
+      {
+        timeout: 60_000,
+        env,
+      },
+    );
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    child.stdout
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => stdout.push(chunk));
+    child.stderr
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => stderr.push(chunk));
+    child.on("error", reject);
+    child.on("close", (status) =>
+      resolve({ status, stdout: stdout.join(""), stderr: stderr.join("") }),
+    );
+  });
+}
+
+async function startBuiltServer(
+  cwd: string,
+  home: string,
+  session: { id: string; file: string },
+  stderrChunks: string[],
+): Promise<{ client: Client; stderrEnded: Promise<void> }> {
+  const config = path.join(home, "config");
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [CLI_PATH],
+    cwd,
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      HOME: home,
+      XDG_CONFIG_HOME: config,
+      APPDATA: config,
+      MCP_TRANSPORT: "stdio",
+      PI_SESSION_FILE: session.file,
+      PI_SESSION_ID: session.id,
+    },
+  });
+  const stderr = transport.stderr;
+  if (!stderr) throw new Error("Built server stderr was not piped.");
+  const stderrEnded = new Promise<void>((resolve) =>
+    stderr.once("end", resolve),
+  );
+  stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderrChunks.push(chunk);
+  });
+  const client = new Client(
+    { name: "retrospective-built-server-test", version: "1.0.0" },
+    { capabilities: {} },
+  );
+  await client.connect(transport);
+  return { client, stderrEnded };
+}
+
+async function appendTrackedCall(
+  file: string,
+  tool: string,
+  callId: string,
+  before: number,
+  after: number,
+): Promise<void> {
+  await fs.appendFile(
+    file,
+    [
+      JSON.stringify({
+        type: "message",
+        id: `msg-${callId}`,
+        timestamp: new Date(before - 50).toISOString(),
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: callId, name: tool, arguments: {} },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: `res-${callId}`,
+        timestamp: new Date(after + 50).toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: callId,
+          toolName: tool,
+          content: [{ type: "text", text: "ok" }],
+        },
+      }),
+      "",
+    ].join("\n"),
+  );
+}
+
+async function bindServerSession(
+  client: Client,
+  session: { file: string },
+): Promise<void> {
+  const before = Date.now();
+  await client.callTool({ name: "list_categories", arguments: {} });
+  const after = Date.now();
+  await appendTrackedCall(
+    session.file,
+    "list_categories",
+    "bind-categories",
+    before,
+    after,
+  );
+}
+
+function responseText(result: {
+  content?: Array<{ type: string; text?: string }>;
+}): string {
+  return (result.content ?? [])
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("\n");
+}
+
 function runCli(args: readonly string[]): CliRun {
   const result = spawnSync(
     process.execPath,
@@ -83,6 +220,16 @@ async function temporaryDirectory(mode?: number): Promise<string> {
   temporaryRoots.push(directory);
   if (mode !== undefined) await fs.chmod(directory, mode);
   return directory;
+}
+
+function makeBuiltEnv(project: TextProject): NodeJS.ProcessEnv {
+  const config = path.join(project.home, "config");
+  return {
+    ...process.env,
+    HOME: project.home,
+    XDG_CONFIG_HOME: config,
+    APPDATA: config,
+  };
 }
 
 beforeAll(async () => {
@@ -302,6 +449,7 @@ describe("retrospective CLI consent commands", () => {
       storeRoot: storeDir,
       allowedSourceRoots: [sourceDir],
       allowedAgentRecordRoots: [],
+      questionText: [],
     });
   });
 
@@ -467,6 +615,7 @@ describe("retrospective CLI consent commands", () => {
       storeRoot: storeDir,
       allowedSourceRoots: [src1, src2],
       allowedAgentRecordRoots: [],
+      questionText: [],
     });
   });
 
@@ -491,6 +640,7 @@ describe("retrospective CLI consent commands", () => {
       storeRoot: storeDir,
       allowedSourceRoots: [defaultOmp, defaultCodex],
       allowedAgentRecordRoots: [],
+      questionText: [],
     });
   });
 
@@ -527,6 +677,7 @@ describe("retrospective CLI consent commands", () => {
       storeRoot: storeDir,
       allowedSourceRoots: [defaultOmp],
       allowedAgentRecordRoots: [],
+      questionText: [],
     });
   });
 
@@ -809,6 +960,7 @@ describe("retrospective CLI consent commands", () => {
       storeRoot: storeDir,
       allowedSourceRoots: [sourceDir],
       allowedAgentRecordRoots: [],
+      questionText: [],
     });
   });
 
@@ -850,13 +1002,19 @@ describe("retrospective CLI consent commands", () => {
       await fs.chmod(targetConsentPath, 0o600);
     }
 
-    const { io } = createIo({ isTTY: true, ask: async () => "yes" });
+    const { io, getWritten } = createIo({
+      isTTY: true,
+      ask: async () => "yes",
+    });
     const before = await runRetrospectiveCli(["consent-status"], io);
     expect(JSON.parse(before.stdout)).toEqual({
       schemaVersion: 1,
       state: "disabled",
       reason: "version",
     });
+    expect(getWritten()).toBe(
+      "Reports are off: this version of AGS needs a new consent. Turn them on again with: ags retrospective enable\n",
+    );
 
     const enable = await runRetrospectiveCli(
       ["enable", "--store-root", storeDir, "--source-root", sourceDir],
@@ -871,6 +1029,7 @@ describe("retrospective CLI consent commands", () => {
       storeRoot: storeDir,
       allowedSourceRoots: [sourceDir],
       allowedAgentRecordRoots: [],
+      questionText: [],
     });
   });
 
@@ -913,9 +1072,37 @@ describe("retrospective CLI consent commands", () => {
     });
   });
 
-  it("consent-status with no file -> code 0, state: disabled", async () => {
+  it("disable without a settings file does not wait on or alter a lock", async () => {
+    const { targetConsentPath, createIo } = await setupHarness();
+    await fs.mkdir(path.dirname(targetConsentPath), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const lockPath = `${targetConsentPath}.lock`;
+    const lockBytes = JSON.stringify({
+      token: "stale",
+      at: new Date(Date.now() - 86_400_000).toISOString(),
+    });
+    await fs.writeFile(lockPath, lockBytes, { mode: 0o600 });
+    let currentTime = 0;
+    const now = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => (currentTime += 6_000));
+    try {
+      const { io } = createIo({ isTTY: false });
+      const outcome = await runRetrospectiveCli(["disable"], io);
+      expect(outcome.code).toBe(1);
+      expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_BUSY");
+      expect(outcome.stdout).toBe("");
+      expect(await fs.readFile(lockPath, "utf8")).toBe(lockBytes);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("consent-status with no file names the enable command", async () => {
     const { createIo } = await setupHarness();
-    const { io } = createIo();
+    const { io, getWritten } = createIo();
     const outcome = await runRetrospectiveCli(["consent-status"], io);
     expect(outcome.code).toBe(0);
     expect(JSON.parse(outcome.stdout)).toEqual({
@@ -923,6 +1110,9 @@ describe("retrospective CLI consent commands", () => {
       state: "disabled",
       reason: "missing",
     });
+    expect(getWritten()).toBe(
+      "Reports are off. Turn them on with: ags retrospective enable\n",
+    );
   });
 
   it("--store-root on a verb other than enable -> code 2", async () => {
@@ -974,6 +1164,615 @@ describe("retrospective CLI consent commands", () => {
     expect(written).toContain("not human correction");
   });
 
+  it("text-on requires consent and a Git project before prompting", async () => {
+    const { createIo } = await setupHarness();
+    const { io: noConsentIo, getWritten: getNoConsentWritten } = createIo();
+    const noConsent = await runRetrospectiveCli(["text-on"], noConsentIo);
+    expect(JSON.parse(noConsent.stderr).error.code).toBe("CONSENT_REQUIRED");
+    expect(getNoConsentWritten()).toContain(
+      "Reports are off. Turn them on first",
+    );
+
+    const { storeDir, sourceDir, createIo: enabledIo } = await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enabledIo().io,
+    );
+    const { io: noTerminalIo, getWritten: getNoTerminalWritten } = enabledIo({
+      isTTY: false,
+    });
+    const noTerminal = await runRetrospectiveCli(
+      ["text-on", "--project", sourceDir],
+      noTerminalIo,
+    );
+    expect(JSON.parse(noTerminal.stderr).error.code).toBe("TTY_REQUIRED");
+    expect(getNoTerminalWritten()).toContain(
+      "Turning on question text needs an interactive terminal.",
+    );
+    const { io: unknownIo, getWritten: getUnknownWritten } = enabledIo();
+    const unknown = await runRetrospectiveCli(
+      ["text-on", "--project", path.join(sourceDir, "not-a-repository")],
+      unknownIo,
+    );
+    expect(JSON.parse(unknown.stderr).error.code).toBe("PROJECT_UNKNOWN");
+    expect(getUnknownWritten()).toContain(
+      "does not recognise a Git clone there.",
+    );
+  });
+
+  it("declines text-on without changing the consent record", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "declined-project");
+    await fs.mkdir(projectDir);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+    ).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const before = await readConsent(targetConsentPath);
+    const { io, getWritten } = createIo({ ask: async () => "no" });
+    const outcome = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      io,
+    );
+    expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_DECLINED");
+    expect(getWritten()).toContain(
+      "Nothing changed. Question text was not turned on.",
+    );
+    expect(await readConsent(targetConsentPath)).toEqual(before);
+  });
+
+  it("keeps an off project listed and makes no change for an unlisted project", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const listed = path.join(tempHome, "listed");
+    const unlisted = path.join(tempHome, "unlisted");
+    await Promise.all([listed, unlisted].map((dir) => fs.mkdir(dir)));
+    for (const dir of [listed, unlisted])
+      expect(spawnSync("git", ["init", "--quiet"], { cwd: dir }).status).toBe(
+        0,
+      );
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const { io } = createIo({ ask: async () => "yes" });
+    await runRetrospectiveCli(["text-on", "--project", listed], io);
+    const first = await readConsent(targetConsentPath);
+    if (first.state !== "enabled") throw new Error("expected enabled consent");
+    const statusOn = await runRetrospectiveCli(
+      ["consent-status"],
+      createIo().io,
+    );
+    expect(JSON.parse(statusOn.stdout).questionText).toEqual([
+      {
+        name: path.basename(listed),
+        id: first.record.textChoices?.[0].projectId.slice(0, 12),
+        text: "on",
+        since: first.record.textChoices?.[0].onSince,
+      },
+    ]);
+    const off = await runRetrospectiveCli(
+      ["text-off", "--project", listed],
+      createIo().io,
+    );
+    expect(JSON.parse(off.stdout).changed).toBe(true);
+    const disabled = await readConsent(targetConsentPath);
+    if (disabled.state !== "enabled")
+      throw new Error("expected enabled consent");
+    expect(disabled.record.textChoices).toHaveLength(1);
+    expect(disabled.record.textChoices?.[0].text).toBe("off");
+    const status = await runRetrospectiveCli(["consent-status"], createIo().io);
+    expect(JSON.parse(status.stdout)).toEqual({
+      schemaVersion: 1,
+      state: "enabled",
+      storeRoot: storeDir,
+      allowedSourceRoots: [sourceDir],
+      allowedAgentRecordRoots: [],
+      questionText: [
+        {
+          name: path.basename(listed),
+          id: disabled.record.textChoices?.[0].projectId.slice(0, 12),
+          text: "off",
+          since: disabled.record.textChoices?.[0].changedAt,
+        },
+      ],
+    });
+    expect(JSON.parse(status.stdout)).not.toHaveProperty("textChoices");
+    const noEntry = await runRetrospectiveCli(
+      ["text-off", "--project", unlisted],
+      createIo().io,
+    );
+    expect(JSON.parse(noEntry.stdout)).toMatchObject({
+      questionText: "off",
+      changed: false,
+      projects: [],
+    });
+    expect(await readConsent(targetConsentPath)).toEqual(disabled);
+  });
+
+  it("identifies a text-off project before waiting for the settings lock", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const lockPath = `${targetConsentPath}.lock`;
+    const lockBytes = JSON.stringify({
+      token: "stale",
+      at: new Date(Date.now() - 86_400_000).toISOString(),
+    });
+    await fs.writeFile(lockPath, lockBytes, { mode: 0o600 });
+    const unknownProject = path.join(tempHome, "not-a-git-project");
+    await fs.mkdir(unknownProject);
+    let currentTime = 0;
+    const now = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => (currentTime += 6_000));
+    try {
+      const { io } = createIo();
+      const outcome = await runRetrospectiveCli(
+        ["text-off", "--project", unknownProject],
+        io,
+      );
+      expect(JSON.parse(outcome.stderr).error.code).toBe("PROJECT_UNKNOWN");
+      expect(await fs.readFile(lockPath, "utf8")).toBe(lockBytes);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("refuses ambiguous IDs and a full list with plain explanations", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "full-list-target");
+    await fs.mkdir(projectDir);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+    ).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const current = await readConsent(targetConsentPath);
+    if (current.state !== "enabled")
+      throw new Error("expected enabled consent");
+    const choices = Array.from({ length: 200 }, (_, index) => ({
+      projectId: `abcdef${index.toString(16).padStart(58, "0")}`,
+      name: `project-${index}`,
+      text: "off" as const,
+      choiceId: index.toString(16).padStart(32, "0"),
+      onSince: null,
+      changedAt: "2026-11-01T12:00:00.000Z",
+    }));
+    choices[0].projectId = `abcdef${"1".repeat(58)}`;
+    choices[1].projectId = `abcdef${"2".repeat(58)}`;
+    await writeConsent(
+      { ...current.record, textChoices: choices },
+      targetConsentPath,
+    );
+    const { io: ambiguousIo, getWritten: getAmbiguousWritten } = createIo();
+    const ambiguous = await runRetrospectiveCli(
+      ["text-off", "--id", "abcdef"],
+      ambiguousIo,
+    );
+    expect(JSON.parse(ambiguous.stderr).error.code).toBe(
+      "PROJECT_ID_AMBIGUOUS",
+    );
+    expect(getAmbiguousWritten()).toContain("Use the complete ID");
+
+    const { io: fullIo, getWritten } = createIo({ ask: async () => "yes" });
+    const full = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      fullIo,
+    );
+    expect(JSON.parse(full.stderr).error.code).toBe("TEXT_CHOICES_FULL");
+    expect(getWritten()).toContain("The list already has 200 projects");
+  });
+
+  it("returns consent-lock refusals without changing the file or stale lock", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "lock-project");
+    await fs.mkdir(projectDir);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+    ).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const original = await readConsent(targetConsentPath);
+    if (original.state !== "enabled")
+      throw new Error("expected enabled consent");
+    const lockPath = `${targetConsentPath}.lock`;
+    const lockBytes = JSON.stringify({
+      token: "stale",
+      at: new Date(Date.now() - 86_400_000).toISOString(),
+    });
+    const choices = [
+      {
+        projectId:
+          (await identifyProject(projectDir, new AbortController().signal))
+            ?.id ?? "",
+        name: path.basename(projectDir),
+        text: "off" as const,
+        choiceId: "b".repeat(32),
+        onSince: null,
+        changedAt: "2026-11-01T12:00:00.000Z",
+      },
+    ];
+    await writeConsent(
+      { ...original.record, textChoices: choices },
+      targetConsentPath,
+    );
+    const baseline = await readConsent(targetConsentPath);
+    await fs.writeFile(lockPath, lockBytes, { mode: 0o600 });
+    let currentTime = 0;
+    const now = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => (currentTime += 6_000));
+    try {
+      const attempts: Array<{ args: string[]; ask?: () => Promise<string> }> = [
+        {
+          args: [
+            "enable",
+            "--store-root",
+            storeDir,
+            "--source-root",
+            sourceDir,
+          ],
+          ask: async () => "yes",
+        },
+        { args: ["disable"] },
+        { args: ["text-on", "--project", projectDir], ask: async () => "yes" },
+        { args: ["text-off", "--all"] },
+      ];
+      for (const attempt of attempts) {
+        const { io, getWritten } = createIo({ ask: attempt.ask });
+        const outcome = await runRetrospectiveCli(attempt.args, io);
+        expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_BUSY");
+        expect(getWritten()).toContain(lockPath);
+        expect(await readConsent(targetConsentPath)).toEqual(baseline);
+        expect(await fs.readFile(lockPath, "utf8")).toBe(lockBytes);
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("turns text on, off without a terminal, and on again with a new choice id", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "project");
+    await fs.mkdir(projectDir);
+    const git = spawnSync("git", ["init", "--quiet"], { cwd: projectDir });
+    expect(git.status).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    let prompts = 0;
+    let writtenBeforeAsk = "";
+    let getWritten = () => "";
+    const asked: string[] = [];
+    const setup = createIo({
+      ask: async (question) => {
+        writtenBeforeAsk = getWritten();
+        prompts += 1;
+        asked.push(question);
+        return "yes";
+      },
+    });
+    getWritten = setup.getWritten;
+    const { io } = setup;
+    const enabled = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      io,
+    );
+    expect(JSON.parse(enabled.stdout).questionText).toBe("on");
+    const first = await readConsent(targetConsentPath);
+    expect(first.state).toBe("enabled");
+    if (first.state !== "enabled") throw new Error("expected enabled consent");
+    const firstChoice = first.record.textChoices?.[0];
+    if (!firstChoice) throw new Error("expected first text choice");
+
+    const repeated = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      createIo().io,
+    );
+    expect(JSON.parse(repeated.stdout).changed).toBe(false);
+    expect(prompts).toBe(1);
+    expect(asked[0]).toBe('Type "yes" to turn it on: ');
+    const design = await fs.readFile(
+      path.join(PACKAGE_ROOT, "..", "docs", "srs", "srs-session-record.md"),
+      "utf8",
+    );
+    const promptSection = design
+      .split("\n`text-on` prints this before it asks:\n")[1]
+      ?.split("\n\n## Technical Requirements")[0];
+    if (!promptSection)
+      throw new Error("SRS text-on prompt contract not found.");
+    const expectedPrompt =
+      promptSection
+        .split("\n")
+        .filter((line) => line.startsWith("> "))
+        .map((line) =>
+          line
+            .slice(2)
+            .replace("<name>", firstChoice.name)
+            .replace("<folder>", projectDir),
+        )
+        .join("\n") + " ";
+    expect(writtenBeforeAsk).toBe(expectedPrompt);
+    expect(getWritten()).toBe(expectedPrompt);
+
+    const off = await runRetrospectiveCli(
+      ["text-off", "--id", firstChoice.projectId.slice(0, 12)],
+      createIo({ isTTY: false }).io,
+    );
+    expect(JSON.parse(off.stdout).projects).toEqual([
+      { name: firstChoice.name, id: firstChoice.projectId.slice(0, 12) },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const onAgain = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      io,
+    );
+    expect(JSON.parse(onAgain.stdout).questionText).toBe("on");
+    const final = await readConsent(targetConsentPath);
+    expect(final.state).toBe("enabled");
+    if (final.state !== "enabled") throw new Error("expected enabled consent");
+    const finalChoice = final.record.textChoices?.[0];
+    expect(finalChoice?.choiceId).not.toBe(firstChoice.choiceId);
+    expect(Date.parse(finalChoice?.onSince ?? "")).toBeGreaterThan(
+      Date.parse(firstChoice.onSince ?? ""),
+    );
+  });
+
+  it("text-off changes one project to off with a new choice ID", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "text-off-rotates-choice");
+    await fs.mkdir(projectDir);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+    ).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      createIo().io,
+    );
+    const before = await readConsent(targetConsentPath);
+    if (before.state !== "enabled") throw new Error("expected enabled consent");
+    const choiceBefore = before.record.textChoices?.[0];
+    if (!choiceBefore) throw new Error("expected text choice");
+
+    const off = await runRetrospectiveCli(
+      ["text-off", "--project", projectDir],
+      createIo({ isTTY: false }).io,
+    );
+    expect(off.code).toBe(0);
+
+    const after = await readConsent(targetConsentPath);
+    if (after.state !== "enabled") throw new Error("expected enabled consent");
+    const choiceAfter = after.record.textChoices?.find(
+      (choice) => choice.projectId === choiceBefore.projectId,
+    );
+    expect(choiceAfter?.text).toBe("off");
+    expect(choiceAfter?.choiceId).not.toBe(choiceBefore.choiceId);
+    expect(choiceAfter?.onSince).toBeNull();
+  });
+
+  it.each(["project", "id"] as const)(
+    "text-off leaves the other project unchanged when selected by %s",
+    async (selector) => {
+      const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+        await setupHarness();
+      const firstFolder = path.join(tempHome, "first-project");
+      const secondFolder = path.join(tempHome, "second-project");
+      await Promise.all(
+        [firstFolder, secondFolder].map((folder) => fs.mkdir(folder)),
+      );
+      for (const folder of [firstFolder, secondFolder])
+        expect(
+          spawnSync("git", ["init", "--quiet"], { cwd: folder }).status,
+        ).toBe(0);
+      await runRetrospectiveCli(
+        ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+        createIo().io,
+      );
+      const io = createIo().io;
+      await runRetrospectiveCli(["text-on", "--project", firstFolder], io);
+      await runRetrospectiveCli(["text-on", "--project", secondFolder], io);
+      const before = await readConsent(targetConsentPath);
+      if (before.state !== "enabled")
+        throw new Error("expected enabled consent");
+      const firstBefore = before.record.textChoices?.find(
+        (choice) => choice.name === path.basename(firstFolder),
+      );
+      const secondBefore = before.record.textChoices?.find(
+        (choice) => choice.name === path.basename(secondFolder),
+      );
+      if (!firstBefore || !secondBefore)
+        throw new Error("expected both project choices");
+      expect(firstBefore.projectId.slice(0, 12)).not.toBe(
+        secondBefore.projectId.slice(0, 12),
+      );
+
+      const args =
+        selector === "project"
+          ? ["text-off", "--project", firstFolder]
+          : ["text-off", "--id", firstBefore.projectId.slice(0, 12)];
+      const off = await runRetrospectiveCli(
+        args,
+        createIo({ isTTY: false }).io,
+      );
+      expect(off.code).toBe(0);
+
+      const after = await readConsent(targetConsentPath);
+      if (after.state !== "enabled")
+        throw new Error("expected enabled consent");
+      const firstAfter = after.record.textChoices?.find(
+        (choice) => choice.projectId === firstBefore.projectId,
+      );
+      const secondAfter = after.record.textChoices?.find(
+        (choice) => choice.projectId === secondBefore.projectId,
+      );
+      expect(firstAfter?.text).toBe("off");
+      expect(secondAfter).toEqual(secondBefore);
+    },
+  );
+
+  it("does not overwrite consent changed while enable is prompting", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const { io, getWritten } = createIo({
+      ask: async () => {
+        const original = await readConsent(targetConsentPath);
+        if (original.state !== "enabled") throw new Error("expected original");
+        await writeConsent(
+          { ...original.record, grantId: "f".repeat(32) },
+          targetConsentPath,
+        );
+        return "yes";
+      },
+    });
+    const outcome = await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+    expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_CHANGED");
+    expect(getWritten()).toContain(
+      "settings or the folder changed in the meantime.",
+    );
+    const current = await readConsent(targetConsentPath);
+    expect(current.state).toBe("enabled");
+    if (current.state === "enabled")
+      expect(current.record.grantId).toBe("f".repeat(32));
+  });
+  it("enable resets old project choices and creates a new grant", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const original = {
+      schemaVersion: 1 as const,
+      consentTextVersion: CONSENT_TEXT_VERSION,
+      grantId: "1".repeat(32),
+      grantedAt: "2026-11-01T12:00:00.000Z",
+      storeRoot: storeDir,
+      allowedSourceRoots: [sourceDir],
+      allowedAgentRecordRoots: [],
+      storageRiskAcknowledged: true as const,
+      textChoices: [
+        {
+          projectId: "a".repeat(64),
+          name: "old-project",
+          text: "off" as const,
+          choiceId: "b".repeat(32),
+          onSince: null,
+          changedAt: "2026-11-01T12:00:00.000Z",
+        },
+      ],
+    };
+    await writeConsent(original, targetConsentPath);
+    const { io, getWritten } = createIo();
+    const outcome = await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+    expect(outcome.code).toBe(0);
+    expect(getWritten()).toContain(
+      "Question text will be off for every project.",
+    );
+    const current = await readConsent(targetConsentPath);
+    expect(current.state).toBe("enabled");
+    if (current.state === "enabled") {
+      expect(current.record.grantId).not.toBe(original.grantId);
+      expect(current.record.textChoices).toEqual([]);
+    }
+  });
+
+  it("rejects text-on when the Git clone is replaced while answering", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "replaced-clone");
+    await fs.mkdir(projectDir);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+    ).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const bytesBefore = await fs.readFile(targetConsentPath);
+    const { io } = createIo({
+      ask: async () => {
+        await fs.rm(projectDir, { recursive: true, force: true });
+        await fs.mkdir(projectDir);
+        expect(
+          spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+        ).toBe(0);
+        return "yes";
+      },
+    });
+
+    const outcome = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      io,
+    );
+
+    expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_CHANGED");
+    expect(await fs.readFile(targetConsentPath)).toEqual(bytesBefore);
+  });
+
+  it("does not write text-on when consent changes during its prompt", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const projectDir = path.join(tempHome, "project-race");
+    await fs.mkdir(projectDir);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: projectDir }).status,
+    ).toBe(0);
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const { io, getWritten } = createIo({
+      ask: async () => {
+        const current = await readConsent(targetConsentPath);
+        if (current.state !== "enabled")
+          throw new Error("expected enabled consent");
+        await writeConsent(
+          { ...current.record, grantId: "e".repeat(32) },
+          targetConsentPath,
+        );
+        return "yes";
+      },
+    });
+    const outcome = await runRetrospectiveCli(
+      ["text-on", "--project", projectDir],
+      io,
+    );
+    expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_CHANGED");
+    expect(getWritten()).toContain(
+      "settings or the folder changed in the meantime.",
+    );
+    const current = await readConsent(targetConsentPath);
+    expect(current.state).toBe("enabled");
+    if (current.state === "enabled")
+      expect(current.record.textChoices).toEqual([]);
+  });
   it.skipIf(process.platform === "win32")(
     "consent-status for a permissive file reports disabled with reason permissive",
     async () => {
@@ -999,6 +1798,71 @@ describe("retrospective CLI consent commands", () => {
       });
     },
   );
+});
+
+describe("concurrent retrospective CLI consent changes", () => {
+  it("keeps both project changes when separate processes turn text off", async () => {
+    const root = await temporaryDirectory();
+    const config = path.join(root, "config");
+    const sessions = path.join(root, "sessions");
+    const firstFolder = path.join(root, "first-project");
+    const secondFolder = path.join(root, "second-project");
+    await Promise.all(
+      [config, sessions, firstFolder, secondFolder].map((dir) => fs.mkdir(dir)),
+    );
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: firstFolder }).status,
+    ).toBe(0);
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: secondFolder }).status,
+    ).toBe(0);
+    const first = await identifyProject(
+      firstFolder,
+      new AbortController().signal,
+    );
+    const second = await identifyProject(
+      secondFolder,
+      new AbortController().signal,
+    );
+    if (!first || !second) throw new Error("expected temporary Git projects");
+    const env = { ...process.env, XDG_CONFIG_HOME: config };
+    const consentPath = consentFilePath(env, process.platform, root);
+    await writeConsent(
+      {
+        schemaVersion: 1,
+        consentTextVersion: CONSENT_TEXT_VERSION,
+        grantId: "a".repeat(32),
+        grantedAt: "2026-11-01T12:00:00.000Z",
+        storeRoot: path.join(root, "store"),
+        allowedSourceRoots: [sessions],
+        allowedAgentRecordRoots: [],
+        storageRiskAcknowledged: true,
+        textChoices: [first, second].map((project, index) => ({
+          projectId: project.id,
+          name: project.name,
+          text: "on" as const,
+          choiceId: index.toString(16).padStart(32, "0"),
+          onSince: "2026-11-01T12:00:00.000Z",
+          changedAt: "2026-11-01T12:00:00.000Z",
+        })),
+      },
+      consentPath,
+    );
+
+    const results = await Promise.all([
+      runCliAsync(["text-off", "--project", firstFolder], env),
+      runCliAsync(["text-off", "--project", secondFolder], env),
+    ]);
+    expect(results.map((result) => result.status)).toEqual([0, 0]);
+    const final = await readConsent(consentPath);
+    expect(final.state).toBe("enabled");
+    if (final.state === "enabled") {
+      expect(final.record.textChoices?.map((choice) => choice.text)).toEqual([
+        "off",
+        "off",
+      ]);
+    }
+  });
 });
 
 describe("retrospective CLI index", () => {
@@ -1222,6 +2086,7 @@ describe("explicit local session selection", () => {
       {
         schemaVersion: 1,
         consentTextVersion: CONSENT_TEXT_VERSION,
+        grantId: "a".repeat(32),
         grantedAt: "2026-11-01T12:00:00.000Z",
         storeRoot: store,
         allowedSourceRoots: [sessions],
@@ -1252,5 +2117,211 @@ describe("explicit local session selection", () => {
     expect(payload.state).toBe("prepared");
     expect(payload.evidenceMode).toBe("native-files");
     expect(payload.sessions).toBe(1);
+  });
+});
+
+describe("retrospective consent lock with built processes", () => {
+  it("waits for an in-process text section before built text-off succeeds", async () => {
+    const project = await createTextProject();
+    const marker = "BUILT-TEXT-OFF-WAIT-MARKER";
+    let release = () => {};
+    const heldSection = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = () => {};
+    const sectionEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let runPromise: ReturnType<TextProject["prepare"]> | undefined;
+    try {
+      const session = await project.writeSession({
+        forms: [{ question: marker, options: ["one", "two"], chosen: 0 }],
+      });
+      const sectionRun = project.prepare(session, {
+        insideSection: async () => {
+          entered();
+          await heldSection;
+        },
+      });
+      runPromise = sectionRun;
+      await sectionEntered;
+      const offPromise = runCliAsync(
+        ["text-off", "--all"],
+        makeBuiltEnv(project),
+      );
+      let offFinished = false;
+      void offPromise.then(() => {
+        offFinished = true;
+      });
+      for (let turn = 0; turn < 5; turn += 1)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      expect(offFinished).toBe(false);
+      release();
+      const [run, off] = await Promise.all([sectionRun, offPromise]);
+      expect(run.state).toBe("prepared");
+      expect(off.status).toBe(0);
+      expect(await project.filesHolding(marker)).toHaveLength(2);
+    } finally {
+      release();
+      if (runPromise) await runPromise.catch(() => undefined);
+      await project.dispose();
+    }
+  });
+
+  it("returns CONSENT_CHANGED when built text-off wins before publishing", async () => {
+    const project = await createTextProject();
+    const marker = "BUILT-TEXT-OFF-BEFORE-PUBLISH-MARKER";
+    try {
+      const session = await project.writeSession({
+        forms: [{ question: marker, options: ["one", "two"], chosen: 0 }],
+      });
+      const result = await project.prepare(session, {
+        afterSnapshot: async () => {
+          const off = await runCliAsync(
+            ["text-off", "--project", project.clone],
+            makeBuiltEnv(project),
+          );
+          expect(off.status).toBe(0);
+        },
+      });
+      expect(result).toMatchObject({
+        state: "failed",
+        code: "CONSENT_CHANGED",
+      });
+      expect(await project.filesHolding(marker)).toEqual([]);
+    } finally {
+      await project.dispose();
+    }
+  });
+
+  it("keeps permitted text only in the record and report from the built stdio server", async () => {
+    const project = await createTextProject();
+    const marker = "BUILT-STDIO-QUESTION-MARKER";
+    const optionMarker = "BUILT-STDIO-OPTION-MARKER";
+    const answerMarker = "BUILT-STDIO-ANSWER-MARKER";
+    const serverStderr: string[] = [];
+    let stderrEnded: Promise<void> | undefined;
+    let client: Client | undefined;
+    try {
+      const consent = await readConsent(project.consentPath);
+      if (consent.state !== "enabled")
+        throw new Error("expected enabled consent");
+      const onSince = Date.parse(
+        consent.record.textChoices?.[0]?.onSince ?? "",
+      );
+      const session = await project.writeSession({
+        startedMs: Math.max(Date.now() - 2_000, onSince + 1),
+        forms: [
+          {
+            question: marker,
+            options: ["one", optionMarker],
+            chosen: 1,
+            typed: answerMarker,
+          },
+        ],
+      });
+      const server = await startBuiltServer(
+        project.clone,
+        project.home,
+        session,
+        serverStderr,
+      );
+      client = server.client;
+      stderrEnded = server.stderrEnded;
+      await bindServerSession(client, session);
+      const response = await client.callTool({
+        name: "prepare_retrospective",
+        arguments: {},
+      });
+      const toolText = responseText(response);
+      expect(response.isError).not.toBe(true);
+      const markers = [marker, optionMarker, answerMarker];
+      for (const value of markers) {
+        expect(toolText).not.toContain(value);
+        expect(JSON.stringify(response)).not.toContain(value);
+      }
+      const ledgerPath = toolText.match(/(?:- )?Ledger:\s*(\S+)/)?.[1];
+      if (!ledgerPath)
+        throw new Error("Built server did not return its ledger path.");
+      const ledger = JSON.parse(await fs.readFile(ledgerPath, "utf8")) as {
+        questionForms: { items: Array<{ text?: string }> };
+      };
+      expect(
+        ledger.questionForms.items.some((item) => item.text === "included"),
+      ).toBe(true);
+      const ledgerText = await fs.readFile(ledgerPath, "utf8");
+      for (const value of markers) expect(ledgerText).toContain(value);
+      const held = await project.filesHolding(marker);
+      expect(held).toHaveLength(2);
+      const report = held.find((file) => path.basename(file) === "report.html");
+      if (!report)
+        throw new Error("Built server did not store its report page.");
+      const reportText = await fs.readFile(
+        path.join(project.storeRoot, report),
+        "utf8",
+      );
+      for (const value of markers) expect(reportText).toContain(value);
+      if (client) {
+        await client.close();
+        client = undefined;
+      }
+      await stderrEnded;
+      const stderrText = serverStderr.join("");
+      expect(stderrText).toContain("[ags-mcp] stdio transport connected");
+      for (const value of markers) expect(stderrText).not.toContain(value);
+    } finally {
+      if (client) await client.close().catch(() => undefined);
+      await project.dispose();
+    }
+  });
+
+  it("marks a session folder-changed when the built server starts elsewhere", async () => {
+    const project = await createTextProject();
+    const marker = "BUILT-STDIO-OTHER-FOLDER-MARKER";
+    let client: Client | undefined;
+    try {
+      const consent = await readConsent(project.consentPath);
+      if (consent.state !== "enabled")
+        throw new Error("expected enabled consent");
+      const onSince = Date.parse(
+        consent.record.textChoices?.[0]?.onSince ?? "",
+      );
+      const session = await project.writeSession({
+        startedMs: Math.max(Date.now() - 2_000, onSince + 1),
+        forms: [{ question: marker, options: ["one", "two"], chosen: 0 }],
+      });
+      const otherFolder = path.join(project.home, "different-start-folder");
+      await fs.mkdir(otherFolder);
+      const server = await startBuiltServer(
+        otherFolder,
+        project.home,
+        session,
+        [],
+      );
+      client = server.client;
+      await bindServerSession(client, session);
+      const response = await client.callTool({
+        name: "prepare_retrospective",
+        arguments: {},
+      });
+      const toolText = responseText(response);
+      expect(toolText).not.toContain(marker);
+      const ledgerPath = toolText.match(/(?:- )?Ledger:\s*(\S+)/)?.[1];
+      if (!ledgerPath)
+        throw new Error("Built server did not return its ledger path.");
+      const ledger = JSON.parse(await fs.readFile(ledgerPath, "utf8")) as {
+        questionForms: { items: Array<{ text?: string }> };
+      };
+      expect(
+        ledger.questionForms.items.some(
+          (item) => item.text === "folder-changed",
+        ),
+      ).toBe(true);
+      expect(await project.filesHolding(marker)).toEqual([]);
+    } finally {
+      if (client) await client.close().catch(() => undefined);
+      await project.dispose();
+    }
   });
 });

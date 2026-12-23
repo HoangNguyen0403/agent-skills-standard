@@ -32,7 +32,7 @@ roots; commit messages, file names, and hashes are never stored); the full table
 > `ags retrospective prepare --manifest` is unreleased source using the same consent, store and verifier.
 > The automatic completion-preparation extension through `get_session_cost` is a separate
 > unreleased source capability tracked in PR #295.
-> This diagnostic-signals plan is also **unreleased source work**: consent version 6,
+> This diagnostic-signals plan is also **unreleased source work**: consent version 7,
 > agent-record flags, local `record_outcome` records, ledger version 2, new diagnostic signals, `record_decision`, and the
 > native secure-ingress package/CI candidate are not part of the released 0.8.1 capability.
 > Darwin arm64/x64 and GNU/Linux glibc arm64/x64 are planned artifact targets; configuration or
@@ -90,29 +90,90 @@ separately from transcript roots, and records only the roots that the human appr
 - The prompt names only the roots recorded in the consent file; nothing outside them is scanned.
 - stdout is exactly `{"schemaVersion":1,"enabled":true}`.
 
-**An agent can never enable this.** There is no tool, no flag and no non-interactive route, so a
-model cannot turn collection on for itself.
+**Enabling requires a terminal.** There is no tool, flag or non-interactive route to turn collection
+on. `ags retrospective enable` requires a person to type the exact word `yes` in an interactive
+terminal. AGS cannot tell who typed it; a program controlling that terminal could do so.
 
 `ags retrospective disable` needs no terminal and prints
-`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`.
+`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, it waits
+for the consent lock before checking for the settings file; a leftover lock returns `CONSENT_BUSY`
+even when the settings file is absent. With no settings folder, it returns `removed:false` at once.
 
 `ags retrospective status` prints `{"schemaVersion":1,"state":"enabled"}` with `storeRoot`
 and `allowedSourceRoots` when enabled, or `{"schemaVersion":1,"state":"disabled"}` with an optional
 `reason` otherwise (forwarded as `consent-status` in the underlying package). A missing record is a normal `disabled`.
+When reports are off, it also writes the command to turn them on: `ags retrospective enable`.
 
 The record is `retrospective-consent.json`: POSIX
 `$XDG_CONFIG_HOME/agent-skills-standard/retrospective-consent.json` when `XDG_CONFIG_HOME` is set
 and absolute, else `~/.config/agent-skills-standard/retrospective-consent.json`; on Windows
 `%APPDATA%\agent-skills-standard\retrospective-consent.json`.
 
-Consent text is version `6`. Version 6 permits optional Paseo agent-record roots, records four
-agent fields only (`id`, `provider`, `persistence.sessionId`, and
-`labels["paseo.parent-agent-id"]`), and permits local agent-declared outcome records written through
-`record_outcome`. Outcome records keep hashed session, check and attempt references plus a
-passed/failed declaration and optional explicit retry/verification references; no command, message,
-output, label, path or raw identifier is stored. Existing version 1–5 records are disabled with
-reason `version`; the human must run `ags retrospective enable` again. Consent is not upgraded
-automatically.
+Consent text is version `7`. Version 7 keeps version 6's optional Paseo agent-record roots, four agent
+fields (`id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]`), and local
+agent-declared outcome records written through `record_outcome`. Outcome records keep hashed session,
+check and attempt references plus a passed/failed declaration and optional explicit retry/verification
+references; no command, message, output, label, path or raw identifier is stored. Older consent
+records are disabled with reason `version`; run `ags retrospective enable` again. Consent is not
+upgraded automatically.
+
+### Question text (off by default)
+
+Question text is optional and off by default. It lets a person read the questions, options and answers
+in prepared reports. It does not include chat messages or explanations around a question.
+
+Use `ags retrospective text-on [--project <folder>]` to turn it on for one project. It needs an
+interactive terminal and the typed word `yes`. AGS cannot tell who typed it; a program controlling
+that terminal could do so. A project is one Git clone and its registered worktrees. Use
+`ags retrospective text-off [--project <folder> | --id <id> | --all]` to turn it off.
+`status` shows each project name, short ID, whether text is on or off, and since when.
+
+`text-on` asks before changing the setting and prints JSON with `questionText`, `changed`, the project name
+and short ID, and `since`. If it is already on, it asks nothing and reports `changed: false`. `text-off`
+prints JSON with `questionText: "off"`, `changed`, and the projects changed. `status` prints the consent
+state and a `questionText` list with each project's name, short ID, setting and start time. Successful
+command results are JSON on stdout; errors print a stable code on stderr.
+
+Only eligible sessions that start after text was last turned on can contribute text. A record can keep each question, its
+options, which options were preselected or recommended, which options were chosen, an answer in the
+person's own words, and the short field name. It does not keep chat messages or explanations around a
+question. Question text is stored in owner-only `ledger.json` and `report.html`; see the
+[privacy guide](./session-retrospective-privacy.md) for who can read it there.
+
+| Why text is missing | What the page says | What to do |
+| --- | --- | --- |
+| Text is off | Off: question text is not turned on for this project. | Turn it on with `text-on`. Only eligible sessions that start after the setting was last turned on can keep text. |
+| The session started before text was last turned on | Started earlier: the session started before question text was last turned on for this project. | Nothing in this version. The record still has its counts. |
+| The project is unknown | Project unknown: AGS could not tell which project the session belongs to. | Work in a normal Git clone or a registered worktree. A session chosen with `--session` or a manifest always gives this reason in this version. |
+| The session belongs to another project | Another project: this helper worked in another project than the main session. | Nothing. A record keeps only text of the main session's project, also when text is on for the other one. |
+| The folder changed | Folder changed: the folder of the session was replaced after it started, or AGS was not started in it. | Start the agent, and with it AGS, in the folder of the project. For this record nothing can be done. |
+| The session was moved | Session moved: the session was moved here from another folder. | Nothing in this version. The record still has its counts. |
+| Text could not be read | Not readable: AGS could not read this question or its answer. | Nothing. The question is still counted. |
+| Text exceeded a limit | Too long: the text was left out because of its size. | Nothing. The question is still counted. |
+| The record predates question text | Not recorded. | Preparing the session again adds the counts. Text stays out, because the session started before text was turned on. |
+
+A record also says "may have been sent automatically" when the chosen options match the preselected
+options and no answer was typed. For the older question layout it says "Preselected: not recorded".
+Truncated fields say "Shortened".
+
+Limits: 20 questions per form, 12 options per question, 2,000 characters per question or answer,
+300 characters per option, and 256 KiB of question text per record. Longer or unreadable text is
+left out or marked as shortened. Counts can cover more forms than the listed form limit of 1,000.
+
+After `text-off` reports success, no new copies of question or answer text are made under that setting.
+Existing records keep their text until a person deletes them.
+
+If settings stay locked after a crash, the lock file named by the error may remain. Stop all AGS
+processes, delete that named lock file, then run `text-off` or `disable` if that is what you wanted,
+and start AGS again. AGS never deletes the lock file by itself.
+Do not move, replace or restore the settings folder while AGS is running. The lock stands in that
+folder, so it would be lost.
+
+### What a record can miss
+
+Two limits can make session evidence incomplete without saying so in the record: a linked session
+moved to another folder, and a fork of a fork whose folder lists it before its parent. Questions,
+turns and cost from that session are missing.
 
 ### The nudge
 
@@ -190,20 +251,20 @@ Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) 
 An explicit or host-selected source that is absent, cannot be opened, or exceeds candidate limits returns
 `unavailable-session`; conflicting identities, multiple matches or a truncated ID search return
 `ambiguous-session`. Automatic preparation with no selector evidence returns `no-native-evidence`; failed explicit
-or host selection keeps its selector result. Current version-6 consent is required; earlier consent versions fail closed
-and require interactive re-consent.
+or host selection keeps its selector result. Current version-7 consent is required; older consent versions fail closed
+with reason `version` and require interactive `ags retrospective enable`.
 
 
 | State | What it tells the operator |
 | --- | --- |
 | `prepared` | A new generation was published; the result carries coverage, counts, artifact id, and paths. Manual preparation without native selection may be explicitly labelled `tracker-only` when tracker activity is substantive. |
 | `already-prepared` | A committed ledger already existed for this session; the result reports those published numbers instead of publishing again. |
-| `disabled` | Consent is missing, outdated or unreadable (fail-closed); current version-6 consent requires interactive `ags retrospective enable`. |
+| `disabled` | Consent is missing, outdated or unreadable (fail-closed); current version-7 consent requires interactive `ags retrospective enable`. |
 | `unavailable-session` | An explicit or host-selected source was absent, could not be opened, or exceeded candidate limits; or manual preparation had no selector and no substantive tracker activity. Nothing is published. |
 | `ambiguous-session` | Conflicting identities, multiple matches, or a truncated ID search prevented unique selection. Nothing is published. |
 | `child-session` | The caller's session file belongs to a nested worker; nothing is published, because this tool is orchestrator-only. |
 | `no-native-evidence` | Automatic preparation had no selector evidence to bind a native main; it does not fall back to tracker-only. Failed explicit or host selection returns its selector result instead. |
-| `failed` | The run aborted with a stable code; nothing is published. |
+| `failed` | The run aborted; nothing was published. `CONSENT_CHANGED`: settings changed while preparing; prepare again. `CONSENT_BUSY`: another process is using settings; try again; delete the named lock file only after all AGS processes have stopped. `RUN_ACTIVE`: a preparation is still running or was interrupted; retry when no AGS process is preparing it. |
 
 A published result contains only numbers, fixed words, the artifact id and the three file paths. It
 never carries transcript text, claim sentences or the report body. One honest limitation: the tool
@@ -345,8 +406,8 @@ Then fixed second-level sections:
   known; estimated linkage and tracker-binding limitations otherwise, if present.
 - `## Limits` — fixed caveats: counts show where to look, not why; question-form counts leave out
   sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms
-  that could not be read, and no question or answer text is kept; cost is an estimate from a price
-  table.
+  that could not be read; question and answer text appears only when a person enabled it and the
+  session passes the text checks; cost is an estimate from a price table.
 
 `## Scorecards` carries one `Question forms` line after `Decisions`: `39 question forms: 23 answered,
 16 cancelled`, plus `, 2 not readable` when above zero and the incomplete sentence when the count
@@ -662,7 +723,7 @@ When running `ags retrospective`:
 | `1` | refusal or failure (absent consent, unsafe root, invalid date/range/folder on index) |
 | `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte) |
 
-Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code.
+Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code. `PROJECT_UNKNOWN`: AGS could not identify the project; use a normal Git clone or registered worktree. `PROJECT_ID_AMBIGUOUS`: the short ID matches more than one project; pass a longer unique ID. `TEXT_CHOICES_FULL`: the project-choice limit is reached; disable and enable consent to start a fresh list.
 
 ## Triggering a retrospective
 

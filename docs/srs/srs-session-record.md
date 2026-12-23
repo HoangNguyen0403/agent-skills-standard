@@ -1,6 +1,6 @@
 # Technical Design (SRS/FRS): Session record, slice 1
 
-**Status**: Approved, with corrections C-1 to C-10; step 1 and correction C-7 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-22
+**Status**: Approved, with corrections C-1 to C-10; steps 1 and 2 and correction C-7 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-23
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Sensitive: yes, it changes which private text is kept
 
@@ -256,11 +256,12 @@ These lines are added to the text that `enable` prints. The rest of that text st
 - **Checks for its helpers (C-6),** also in this order: if the main session failed a check, the helper gets the same reason. Then check 1. Then, if its project is not the main session's: "another-project". Then checks 3 to 5, without the start folder.
 - **Details of these checks (C-10):** AGS reads the device and file number of its start folder once, when the process starts, as big integers. A later look through the path would see the new folder. They are compared after Git has named the project. "Created" is the creation time of the folder's own Git folder: for a worktree, its folder inside the shared Git folder; for the main checkout, the clone's Git folder. The report gives each reason in plain words. Until step 3 exists, it names no command for confirming a session.
 - **NFR / security impact:** a `.git` file that points at someone else's clone is refused, because that clone does not list the folder. A clone created again at the same path has a new creation time, so it does not inherit permission. A clone or worktree put into the folder of the main session is detected as long as the same AGS process runs. No raw path is stored in a record.
-- **Known limits (C-10).** These cases are not detected. All are rare, and each needs a project that has text on:
-  - The folder is replaced by an older worktree or clone of that project, and AGS is started again before the record is prepared.
+- **Known limits (C-10).** These cases are not detected. All are rare, because a folder must be replaced or a clock set back, and each needs a project that has text on:
+  - The folder is replaced by an older worktree or clone of that project, and AGS is started again before the record is prepared. Checked with OMP 19.8.9: OMP starts AGS in the session's folder, stops it after about five minutes without use, and starts it again on the next call. So the check of the start folder helps only while AGS is in use.
   - A helper's folder is replaced by an older worktree of the main session's project.
   - A session starts while the computer's clock is ahead, the clock is set back, and then text is turned on or the session is forked.
-- **Verification:** integration with temporary clones and worktrees, `mcp/test/retrospective-project-identity.spec.ts` (new), one case per rule above, for the main session and for a helper. Creating a clone again was not tried for this design, because this host blocks the command. Step 2 starts with that test.
+  - The folder of the main session is deleted and created again, the file system gives it the same file number (for example ext4), and the contents of an older worktree of that project are moved into it by hand. Found while building step 2.
+- **Verification:** integration with temporary clones and worktrees, `mcp/test/retrospective-project-identity.spec.ts` (new), one case per rule above, for the main session and for a helper, and a clone created again at the same path.
 
 ### SRS-005: The locked section
 
@@ -276,7 +277,7 @@ These lines are added to the text that `enable` prints. The rest of that text st
   - From step 2, every run that saves a record uses this section, with or without text: one session, a manifest, and counters only. Step 1 keeps today's order of saving.
 - **Failure / fallback:** if consent changed in either direction, nothing is stored, and the result says that choices changed and to run it again. If the lock is busy for 5 seconds or cannot be created, the result is `CONSENT_BUSY`, and nothing is stored. Forms whose rows pass 4 MiB get "limit". A run claims its session only inside the section, so an unfinished claim found there comes from a crash or an older AGS version. It is not waited for: the lock is released and the result is `RUN_ACTIVE`. A finished record with the same evidence ID is returned after the same consent check.
 - **NFR / security impact:** this is the only code that extracts question or answer text from a session. The consent folder must be writable, which `enable` already needs.
-- **Verification:** integration, `mcp/test/retrospective-text-consent.spec.ts` (new): text turned off before, during and after the section; `disable` during the section; an unfinished claim; a first row that changes before the full read; a file from another project whose rows must not be kept; and a linked fork whose copied rows hold marker text, which must be in no record or page.
+- **Verification:** integration, `mcp/test/retrospective-text-lock.spec.ts`, `mcp/test/retrospective-text-record.spec.ts` and `mcp/test/retrospective-text-consent.spec.ts`; unit, `mcp/test/retrospective-question-text-rule.spec.ts` (all new): text turned off before, during and after the section; `disable` during the section; an unfinished claim; a first row that changes before the full read; a file from another project whose rows must not be kept; and a linked fork whose copied rows hold marker text, which must be in no record or page.
 
 ### SRS-006: Turning text off
 
@@ -285,8 +286,8 @@ These lines are added to the text that `enable` prints. The rest of that text st
 - **Source:** REQ-002; AC-013, AC-014.
 - **Behavior:** both commands take the consent lock, so they wait for a running section. They save the change with a new `choiceId` and then report success. A section that starts later compares its grant and stops.
 - **Failure / fallback:** a crash can leave the lock file behind. AGS never removes a lock by its age. While it is there, no section can run, so no text is extracted or saved. The error names the file. The guide says: stop all AGS processes, delete the lock file, run `text-off` or `disable`, then start again. Files written before the change stay until the person deletes them. That includes leftovers of a crash, which deleting a single record does not remove.
-- **NFR / security impact:** the promise covers the consent file the command used. A second configuration folder has its own choices. The wait uses a clock that cannot jump.
-- **Verification:** integration, `mcp/test/retrospective-text-consent.spec.ts` (new), with two processes, both orders forced, a changed store folder, and a lock left behind.
+- **NFR / security impact:** the promise covers the consent file the command used. A second configuration folder has its own choices. The wait uses a clock that cannot jump. The lock stands next to the consent file. If somebody moves or replaces that folder by hand while a record is being saved, the lock is lost with it, and the promise does not hold for that one record. AGS compares the choices once more directly before it saves, so only the save itself remains. The guide says not to do this while AGS is running.
+- **Verification:** integration, `mcp/test/retrospective-text-lock.spec.ts` (new), with two processes, both orders forced, a changed store folder, and a lock left behind.
 
 ### SRS-007: A changed choice makes a new record
 
@@ -296,7 +297,7 @@ These lines are added to the text that `enable` prints. The rest of that text st
 - **Behavior:** from step 2, the evidence ID includes the `grantId` and, for each session file, whether its text is allowed and, if not, why (C-9). If Git names a project that has a choice, it also includes the project ID and the `choiceId`, even if a later check fails. The stored `project` follows the same rule. Returning a finished record uses the same ID, so a run never receives a record made under other rules. This also holds after `enable` has emptied the list.
 - **Failure / fallback:** same rules and same evidence return the existing record, as today. After `enable`, a session that is prepared again gets one new record.
 - **NFR / security impact:** old records are never rewritten. Each change can add one record per session that is prepared again, towards the store limit of 256.
-- **Verification:** integration, `mcp/test/retrospective-run.spec.ts`: off to on, on to off, on, off, on, `enable` in between, two different sets of confirmed files, and a session that started before text was last turned on: after `text-on` it gets a new record that gives this reason.
+- **Verification:** integration, `mcp/test/retrospective-text-record.spec.ts` and `mcp/test/retrospective-text-consent.spec.ts`: off to on, on to off, on, off, on, `enable` in between, two different sets of confirmed files, and a session that started before text was last turned on: after `text-on` it gets a new record that gives this reason.
 
 ### SRS-008: Reading questions and answers
 
@@ -311,17 +312,17 @@ These lines are added to the text that `enable` prints. The rest of that text st
   - Only the first result of a form with status "answered" can give an answer. A cancelled form never does.
 - **Failure / fallback:** anything else gives text "unreadable". The form keeps its status. Error messages never contain the input.
 - **NFR / security impact:** a small hand-written reader, no new dependency. Work grows in line with the input. It never runs or loads anything. Limits: 20 questions per form, 12 options per question, 64 KiB of input per field, then 2,000 characters per question or answer and 300 per option. The longest whole form seen is 1,662 characters.
-- **Verification:** unit, `mcp/test/retrospective-question-forms.spec.ts` (new), one made-up case per layout. Before this reader is built, step 2 checks one made-up session from the current OMP version for structured answers in the row. If they exist, they are used first.
+- **Verification:** unit, `mcp/test/retrospective-question-forms.spec.ts` (new), one made-up case per layout. The answers are read from the JSON map in the text of the result, because it holds the exact values. If there is no readable map, the structured answers in the row are used, which hold the visible labels.
 
 ### SRS-009: Cleaning, limits and showing text
 
 - **Statement:** stored text shall be plain text with known secrets removed, within a fixed size, and only the owner-only record and pages shall hold it.
 - **Priority:** Must. **Status:** Approved.
 - **Source:** REQ-003; AC-017, AC-019, AC-020, AC-021.
-- **Behavior:** for each field: remove tags, decode entities, join spaces, remove secrets with the existing patterns, then cut and mark "shortened". The patterns run on the whole field, before any cut; today `redactCommand` cuts first, so that part is separated. A field name that is not a short plain word is replaced by its position. The record page says "may have been sent automatically" only when at least one option was chosen, the chosen options are exactly the preselected ones, and nothing was typed.
+- **Behavior:** for each field: remove tags, decode entities, join spaces, remove secrets with the existing patterns, then cut and mark "shortened". Answers and the list layout are plain text already. There, no tag is removed and no entity is decoded, so an answer such as `Map<string, number>` stays as the person wrote it. The patterns run on the whole field, before any cut; today `redactCommand` cuts first, so that part is separated. A field name that is not a short plain word is replaced by its position. The record page says "may have been sent automatically" only when at least one option was chosen, the chosen options are exactly the preselected ones, and nothing was typed.
 - **Failure / fallback:** text of all forms together is at most 256 KiB. Forms after that, in time order, get "limit". The size check in SRS-002 applies after this.
 - **NFR / security impact:** both pages escape the text and keep their content policy, with no script. `summary.md`, tool responses, logs and terminal output get counts only. The code that reads records for receipts and trends drops this part.
-- **Verification:** integration, `mcp/test/retrospective-question-forms.spec.ts` (new) and `mcp/test/retrospective-report-html.spec.ts`: secrets split by tags, by entities and at the cut, hostile markup, and a record at the size limit.
+- **Verification:** integration, `mcp/test/retrospective-question-forms.spec.ts`, `mcp/test/retrospective-question-storage.spec.ts` (both new) and `mcp/test/retrospective-report-html.spec.ts`: secrets split by tags, by entities and at the cut, hostile markup, and a record at the size limit.
 
 ### SRS-010: Preparing chosen sessions
 
@@ -393,6 +394,10 @@ These lines are added to the text that `enable` prints. The rest of that text st
 | Item | Value | Basis |
 | --- | --- | --- |
 | Lock wait | 5 seconds | Same as the existing store lock |
+| Time the consent lock is held | At most 0.7 seconds in these trials | One machine, made-up data: 0.14 seconds for a normal session, 0.21 for one with 1,100 questions, 0.46 with a full store, 0.66 for the cross-session page over 242 records (10 MiB) |
+| Time to turn 4 MiB of question rows into text | At most 0.45 seconds | One machine, ten made-up kinds of input, also hostile ones |
+| Options AGS reads per question | 1,000 | Protection against hostile forms. With more, the text of the form is "limit" |
+| Comparisons of answers with labels | 200,000 per form | The same protection; a real form needs a few hundred. The slowest of 1,412 made-up forms took 7 ms |
 | Rows kept in memory | 4 MiB | About 29,000 characters is the most seen in one session |
 | Form text per record | 256 KiB | Stays well under the 1 MiB that AGS reads back |
 | Questions per cross-session page | 2,000 | One trial on this machine took about 0.25 seconds for 2,000 made-up questions. The time under the lock is not measured yet; step 5 measures it |
@@ -420,7 +425,11 @@ Step 2 adds this to `ARCHITECTURE.md` under the next free ADR number:
 ## Blockers And References
 
 - No blocker for the design. OD-2 is approved and OD-3 is confirmed.
-- To check first in step 2: a clone created again at the same path (SRS-004), structured answers in the session row (SRS-008), and the rows of made-up sessions that were forked, taken back to an earlier point, moved, or both (C-7, C-8). So far, moves are known from OMP's documentation only. If a first row differs from this design, step 2 stops and the maintainer decides.
+- Checked first in step 2 (2026-12-22), with made-up sessions that OMP 19.8.9 wrote with a fake model: the first rows are as this design says. A fork names the ID of its parent. Going back in a session writes a new file that names the file of its parent. A move keeps the ID and the start time, changes the folder and lists the earlier file. In every file, the copied rows are older than the start and stand before the new rows, and every row has a time.
+- A clone created again at the same path gets a new project ID (SRS-004).
+- Structured answers exist in the session row, but they are not used first (SRS-008). They hold the visible labels, joined by commas. The JSON map in the text of the result holds the exact values.
+- Step 2 differs from the approved text in two places: the order of the two sources of an answer (SRS-008), and plain text that keeps its angle brackets (SRS-009). Without the second one, the record would have dropped parts of the person's own answer without saying so.
+- **Found while checking step 2, older than this plan, not fixed here:** OMP 19.8.9 runs its MCP servers in one background service for the user, and sessions in the same folder share one AGS process. AGS then prepares the session of the agent that started the process. In a trial with two agents in one folder, the second agent got a record of the first agent's session. No text goes to a wrong place, because the text rule looks at the session that is really read. In the same trial, naming `PASEO_AGENT_ID` in the `env` of the server entry gave each agent its own process and its own record.
 - No product code was written or run for this design. The 525 existing tests around it pass at the inspected revision.
 - Code read: `aggregate.ts:982-1000,1192-1266,1419-1446,2114-2245`; `run.ts:144,655-663,764-832,1066-1310,1409-1493,1657-1810`; `prepare.ts:40-140`; `store.ts:126-136,500-625,1219-1296,1545-1700`; `consent.ts:16-257`; `outcome.ts:49-72`; `permission-requests.ts:70-82`; `index-report.ts:680-1060`; `ledger.ts:326-372,3912-3960`; `mcp/src/retrospective-cli.ts:454-770`; `mcp/src/tools/retrospective.ts:235-420`; `cli/src/commands/retrospective.ts:90-125`.
 
@@ -432,12 +441,15 @@ Step 2 adds this to `ARCHITECTURE.md` under the next free ADR number:
 - Added between the first two: the reason "started-earlier" for sessions covered by DD-6, and the step in which the page lock arrives (step 2). Neither changes what is kept or the consent wording.
 - Commit of step 1: approved(requesting maintainer, 2026-12-22); scope: this branch only, no push and no pull request.
 - Fourth approval: approved(requesting maintainer, 2026-12-22); scope: C-6 to C-10 with the new consent sentence; code for C-7 and then for step 2, built by sub-agents and reviewed; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision (SHA-256 before the approval was recorded): `16737c1653a0820c1326bd3c74eae398ff546c752a0f1d2dee92cbb5395f4067`
-- `feature_status`: `partially_implemented` (step 1 of 5 with correction C-7, not merged).
+- `feature_status`: `partially_implemented` (steps 1 and 2 of 5 with correction C-7, not merged).
 - Independent design review and security review: rounds 1 to 3 each asked for changes. Round 4 (2026-12-22, at the maintainer's direction, on SHA-256 `ba8c2c7803a1e7948ded0829d247dad84357b3cb3dfeaf4f7dcedca4b1314e61`): both approve step 1; both ask for changes in the rules of step 2. The answers are C-1 to C-3.
 - Check of C-1 and C-2 (2026-12-22) by two other reviewers, design and security: both asked for changes. The answers are C-6 to C-10. After three rounds, the security reviewer approves all of them. The design reviewer approves all but C-7, and asked for two more sentences there; both are now in SRS-001 in the reviewer's words. The code review of C-7 checks them again.
 - Step 1 (2026-12-22): built by sub-agents, checked by two independent reviewers, both "ready" at the end. The security review covers the version before C-4 and C-5. The code review also covers those two; after it, only two tests and one comment changed. All `retrospective-*` tests pass, with no type errors and no new lint errors. All data in these checks is made up; nobody has run it on real sessions yet.
 - Correction C-7 (2026-12-22): built by sub-agents, checked by two independent reviewers. The code reviewer says "ready"; after that, only two tests were added. The security reviewer has no security objection and one open remark, which is not followed: a result without any time that belongs to a copied call is skipped silently, as the rule says, and not counted as an unreadable line. All `retrospective-*` tests pass. Each deliberate break of the new rules makes a test fail. It was also tried on session files that OMP 19.8.9 wrote with a fake model: an original, a fork, a session taken back to an earlier request, and a fork of that. Seven questions were asked; step 1 counted 13, this version counts 7. Two older limits of the search showed up and are not fixed here. A linked session that OMP moved to another folder is not found. A fork of a fork is not found when the folder lists it before its parent; that happened in 2 of 5 runs. In both cases the questions of that session are missing, with and without C-7, and the record does not say so.
+- Step 2 (2026-12-23): built by sub-agents, checked by two independent reviewers, code and security. The first three rounds asked for changes. Among the findings: one hostile form could keep the settings locked for 11 seconds, `disable` could report success while a record was still being saved, and a wrong option could be marked when two values differ only in spaces. All of them are fixed and have tests. In round 4, the code reviewer says "ready", and the security reviewer says "ready except for the open remark". That remark is not followed: a person who moves the settings folder away during a save, puts the same file back without its lock, and runs `disable` in that moment can still get one record with text. The promise covers the commands, not changes by hand in the folder of AGS (SRS-006).
+- After round 4, no product code changed. A last comparison of all test names with the version before found two storage tests that a worker had removed by mistake. Both are back, word for word, and pass.
+- Checks of step 2: all 58 test files of the server pass (1,802 tests, 4 skipped; 35 files are `retrospective-*`), with Node 26 and Node 22; no type errors and no new lint errors in the product code. 94 deliberate breaks of single rules each make a test fail. In 290 trials with random timing, no text was saved after `text-off` or `disable` had reported success; with single checks removed, the same trial found such cases. With the real OMP 19.8.9 and a fake model, OMP started the built server, and the record kept the question with its project. All data in these checks is made up; nobody has run it on real sessions yet. Not tested: Windows and Linux.
 
 ## Next Workflow
 
-Step 1 and correction C-7 are on a branch and not merged. Next, with `implement-feature`: step 2. It starts with the tests listed under "Blockers And References".
+Steps 1 and 2 and correction C-7 are on a branch and not merged. Next, with `implement-feature`: step 3, records of earlier sessions. Before a release: the `ags` command needs a newer pinned version of the MCP server, otherwise `text-on` and `text-off` are unknown there.

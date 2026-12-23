@@ -37,6 +37,7 @@ import {
   outcomeTreeRef,
 } from "../src/retrospective/outcome-store";
 import { loadPreviousReports } from "../src/retrospective/trend";
+import { rulesForChosenSessions } from "../src/retrospective/question-text-rule";
 
 vi.mock("../src/retrospective/outcome", () => ({
   readGitOutcome: vi.fn(async () => ({
@@ -185,6 +186,7 @@ function createConsentRecord(
   allowedSourceRoots: string[],
 ): ConsentRecord {
   return {
+    grantId: "a".repeat(32),
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
     grantedAt: new Date().toISOString(),
@@ -379,6 +381,14 @@ async function publishManualGeneration(
       },
     },
     unlinked: discovery.unlinkedAgents,
+    grantId: fixture.consentRecord.grantId,
+    textRules: rulesForChosenSessions(discovery.childSessions.length + 1).map(
+      (rule) => ({
+        text: rule.text,
+        projectId: rule.choice?.projectId ?? null,
+        choiceId: rule.choice?.choiceId ?? null,
+      }),
+    ),
   });
   await prepareV2(
     {
@@ -1619,7 +1629,11 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     };
 
     const res = await runRetrospective(deps, new AbortController().signal);
-    expect(res).toEqual({ resultVersion: 1, state: "disabled" });
+    expect(res).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "CONSENT_CHANGED",
+    });
 
     for (const candidate of [fx.storeRoot, movedRoot]) {
       const exists = await fsp
@@ -4601,9 +4615,11 @@ describe("question forms through the run", () => {
           status: "answered",
           openSeconds: 6,
           node: 0,
+          text: "project-unknown",
         },
       ],
       itemsOmitted: 0,
+      project: null,
     });
     const summary = await fsp.readFile(result.viewPaths.summary, "utf8");
     expect(summary).toContain("1 question form: 1 answered, 0 cancelled.");
@@ -4935,6 +4951,7 @@ describe("question forms through the run", () => {
       status: "answered",
       openSeconds: null,
       node: 0,
+      text: "project-unknown",
     });
     await expect(loadCommittedLedger(result.viewPaths.ledger)).resolves.toBeDefined();
   });

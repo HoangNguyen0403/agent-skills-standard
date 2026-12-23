@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { timestampSchema } from "./contracts";
-import { MAX_LISTED_QUESTION_FORMS } from "./question-forms";
+import { FORM_TEXTS, MAX_LISTED_QUESTION_FORMS } from "./question-forms";
 
 export type TreeCoverage = {
   state: "complete" | "partial" | "not-measured";
@@ -403,12 +403,41 @@ const storedCandidatesSchema = z
   .max(32)
   .optional();
 
-const storedQuestionFormItemSchema = z.strictObject({
-  at: timestampSchema.nullable(),
-  node: count,
-  status: z.enum(["answered", "cancelled", "unreadable"]),
-  openSeconds: count.nullable(),
+const storedFormQuestionSchema = z.strictObject({
+  key: z.string().max(40),
+  question: z.string().max(2_001),
+  options: z
+    .array(
+      z.strictObject({
+        label: z.string().max(301),
+        preselected: z.boolean().nullable(),
+        recommended: z.boolean(),
+        chosen: z.boolean(),
+      }),
+    )
+    .max(12),
+  typed: z.string().max(2_001).nullable(),
+  shortened: z.boolean(),
 });
+
+const storedQuestionFormItemSchema = z
+  .strictObject({
+    at: timestampSchema.nullable(),
+    node: count,
+    status: z.enum(["answered", "cancelled", "unreadable"]),
+    openSeconds: count.nullable(),
+    text: z.enum(FORM_TEXTS).optional(),
+    questions: z.array(storedFormQuestionSchema).max(20).optional(),
+  })
+  .superRefine((item, context) => {
+    if ((item.text === "included") !== (item.questions !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        message: "Questions are present exactly when text is included",
+        path: ["questions"],
+      });
+    }
+  });
 
 const storedQuestionFormsSchema = z
   .strictObject({
@@ -422,6 +451,13 @@ const storedQuestionFormsSchema = z
     }),
     items: z.array(storedQuestionFormItemSchema).max(MAX_LISTED_QUESTION_FORMS),
     itemsOmitted: count,
+    project: z
+      .strictObject({
+        id: z.string().regex(/^[0-9a-f]{64}$/),
+        name: z.string().max(200),
+      })
+      .nullable()
+      .optional(),
   })
   .optional();
 
