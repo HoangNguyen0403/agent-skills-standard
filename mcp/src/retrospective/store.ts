@@ -127,9 +127,9 @@ const PREPARATION_WAIT_MAX_MS = 30_000;
  * Age guard for abandoned publication staging. Staging directories are
  * written only while the root and session locks are held, so a directory
  * observed under those locks has no live writer; the margin keeps collection
- * away from a just-interrupted publish that is recovered manually. This is
- * not lock reclamation: a stale lock is refused as STORE_BUSY and is never
- * removed automatically.
+ * away from a just-interrupted publish that is recovered manually. Lock
+ * reclamation is separate: a lock names its owner, and an abandoned one is
+ * removed only by the process that holds the right to do so.
  */
 const STAGING_STALE_MS = 24 * 60 * 60_000;
 
@@ -503,84 +503,127 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
   await fsp.rm(lockPath, { force: true });
 }
 
-/** A lock record with no usable pid is abandoned only after this long. */
+/** A lock record that cannot name its owner is abandoned only after this long. */
 const LOCK_ABANDONED_MS = 60_000;
-
-type LockAbandonment = "abandoned" | "held" | "gone";
+/** A token becomes part of a file name, so only this shape is ever used. */
+const LOCK_TOKEN = /^[0-9a-f]{32}$/;
 
 /**
- * Whether the holder of a lock record has gone. A record names the process
- * that wrote it; `EPERM` means that process still exists but belongs to
- * somebody else. A record that died while being written cannot be read, so
- * only its age decides, and only well after any writer would have finished.
+ * A name for what a dead process left here, or null while its owner may still
+ * be working (or the file is gone). A file that was cut off while being
+ * written has no owner to ask, so only there the age decides.
  */
-async function inspectLock(lockPath: string): Promise<LockAbandonment> {
-  const buffer = await readPrivateFileOptional(lockPath, MAX_RECORD_BYTES);
-  if (!buffer) return "gone";
+async function abandonedName(filePath: string): Promise<string | null> {
+  const buffer = await readPrivateFileOptional(filePath, MAX_RECORD_BYTES);
+  if (!buffer) return null;
   let record: unknown;
   try {
     record = JSON.parse(buffer.toString("utf8"));
   } catch {
     record = null;
   }
-  const pid =
-    record !== null &&
-    typeof record === "object" &&
-    Reflect.get(record, "pid") !== undefined
-      ? Reflect.get(record, "pid")
+  const fields =
+    record !== null && typeof record === "object"
+      ? (record as Record<string, unknown>)
       : null;
-  if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
+  const pid = fields?.pid;
+  const token = fields?.token;
+  if (
+    typeof pid === "number" &&
+    Number.isInteger(pid) &&
+    pid > 0 &&
+    typeof token === "string" &&
+    LOCK_TOKEN.test(token)
+  ) {
     try {
       process.kill(pid, 0);
-      return "held";
+      return null;
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ESRCH"
-        ? "abandoned"
-        : "held";
+      // `EPERM` means the process exists but belongs to somebody else.
+      return (error as NodeJS.ErrnoException).code === "ESRCH" ? token : null;
     }
   }
-  const stats = await lstatOrNull(lockPath);
-  if (!stats) return "gone";
-  return Date.now() - Number(stats.mtimeMs) > LOCK_ABANDONED_MS
-    ? "abandoned"
-    : "held";
+  // Cut off while being written, or a record that cannot name its owner.
+  const stats = await lstatOrNull(filePath);
+  if (!stats) return null;
+  if (Date.now() - Number(stats.mtimeMs) <= LOCK_ABANDONED_MS) return null;
+  return `unreadable-${Math.trunc(Number(stats.mtimeMs))}`;
 }
 
 /**
- * Delete a lock whose process has gone. Two waiters may see it at once, and
- * both deleting it could delete the new owner's lock, so only the holder of
- * `<lock>.takeover` removes anything, and only after reading the lock again.
+ * Delete a lock whose owner has gone, by following the right to do so.
+ *
+ * The right to delete a lock belongs to whoever creates a file named after
+ * that lock's record. If its creator dies, the right passes on in the same
+ * way, to a file named after the creator's record. While the dead lock
+ * exists, only one living process can hold its chain: every right a caller
+ * walked past stays where it is, so the next caller meets the same chain and
+ * stops at its newest link. Once the lock is gone its name never comes back,
+ * so a late right for it deletes nothing. Age never decides, except for a
+ * file that was cut off while being written.
+ *
  * Returns true when a lock may have been removed, so the caller competes again.
  */
 async function takeOverAbandonedLock(
   lockPath: string,
   bound?: ObservationBound,
 ): Promise<boolean> {
-  if ((await inspectLock(lockPath)) !== "abandoned") return false;
-  const takeoverPath = `${lockPath}.takeover`;
-  try {
-    await writePrivateFileExclusive(
-      takeoverPath,
-      JSON.stringify({ pid: process.pid, at: new Date().toISOString() }),
-      bound ? { bound } : {},
-    );
-  } catch (error) {
-    const taken =
-      (error as NodeJS.ErrnoException).code === "EEXIST" ||
-      (error instanceof StoreError && error.code === "FILE_EXISTS");
-    if (!taken) return false;
-    const stats = await lstatOrNull(takeoverPath);
-    if (stats && Date.now() - Number(stats.mtimeMs) > LOCK_ABANDONED_MS) {
-      await fsp.rm(takeoverPath, { force: true }).catch(() => undefined);
+  const dead = await abandonedName(lockPath);
+  if (dead === null) return false;
+  const tried = new Set<string>();
+  // Rights of dead holders this caller walked past, in the order it met them.
+  const older: string[] = [];
+  let own: string;
+  let name = dead;
+  for (;;) {
+    if (tried.has(name)) return false;
+    tried.add(name);
+    const right = `${lockPath}.${name}.takeover`;
+    try {
+      await writePrivateFileExclusive(
+        right,
+        JSON.stringify({
+          schemaVersion: 1,
+          token: randomHex(16),
+          pid: process.pid,
+          at: new Date().toISOString(),
+        }),
+        bound ? { bound } : {},
+      );
+      own = right;
+      break;
+    } catch (error) {
+      const taken =
+        (error as NodeJS.ErrnoException).code === "EEXIST" ||
+        (error instanceof StoreError && error.code === "FILE_EXISTS");
+      // Its creator is at work or just finished, or the creation failed on its
+      // own: this caller has created nothing, so it leaves every file in place.
+      if (!taken) return false;
+      const next = await abandonedName(right);
+      if (next === null) return false;
+      older.push(right);
+      name = next;
     }
-    return false;
   }
+  // From here on this caller holds the right. It is the only process allowed
+  // to touch these files until its own right is gone again.
+  let removed = false;
   try {
-    if ((await inspectLock(lockPath)) !== "abandoned") return false;
+    if ((await abandonedName(lockPath)) !== dead) return false;
     await fsp.rm(lockPath, { force: true });
+    removed = true;
     return true;
   } finally {
-    await fsp.rm(takeoverPath, { force: true }).catch(() => undefined);
+    // The older rights may go only after the dead lock itself: while it
+    // exists, a missing one would let a second process claim it. However else
+    // this attempt ended, only its own right goes, so that the next caller can
+    // try again.
+    if (removed) {
+      for (const right of older) {
+        await fsp.rm(right, { force: true }).catch(() => undefined);
+      }
+    }
+    await fsp.rm(own, { force: true }).catch(() => undefined);
   }
 }
 
@@ -2101,6 +2144,14 @@ export async function resolveArtifact(
     }
   }
   if (!entry) throw new StoreError("ARTIFACT_NOT_FOUND");
+  return await resolveEntry(layout, entry);
+}
+
+/** The validated paths of an index entry that was current when the caller read the index. */
+async function resolveEntry(
+  layout: StoreLayout,
+  entry: IndexEntry,
+): Promise<ResolvedArtifact> {
   const sessionDir = path.join(layout.sessionsDir, entry.sessionToken);
   const meta = await readMeta(layout, entry.sessionToken);
   if (!meta) throw new StoreError("ARTIFACT_MISSING");
@@ -2143,6 +2194,40 @@ export async function resolveArtifact(
     bytes: entry.bytes,
     publishedAt: entry.publishedAt,
   };
+}
+
+export type PublishedLedger = {
+  readonly bytes: number;
+  /** Validates the stored files now, like `resolveArtifact`. */
+  resolve(): Promise<ResolvedArtifact>;
+};
+
+/**
+ * Every current ledger, from one read of the index.
+ *
+ * The cross-session views and the nightly sweep need all of them at once.
+ * Resolving each artifact on its own reads and validates the whole index
+ * again, which takes about 47 seconds for a store of 2,000 reports. So the
+ * index is read once here, and `resolve()` reuses the entry it found; the
+ * stored files are still validated before they are handed out. The order is
+ * the order of the index, and deleted or replaced reports stay out.
+ */
+export async function listPublishedLedgers(
+  root: string,
+): Promise<PublishedLedger[]> {
+  const layout = storeLayout(await verifyPrivateRoot(root));
+  const index = await readIndex(layout);
+  if (!index) return [];
+  const entries = await currentIndexEntries(layout, index.entries);
+  const ledgers: PublishedLedger[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "ledger") continue;
+    ledgers.push({
+      bytes: entry.bytes,
+      resolve: () => resolveEntry(layout, entry),
+    });
+  }
+  return ledgers;
 }
 
 /**

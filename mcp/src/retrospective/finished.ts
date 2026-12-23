@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_LIMITS } from "./contracts";
-import type { ConsentRecord } from "./consent";
+import { CONSENT_TEXT_VERSION, type ConsentRecord } from "./consent";
 import { isPathInside } from "./discovery";
 import { NOFOLLOW_FLAG, StoreError } from "./platform-private";
 import { countPromptSignals } from "./prompt-signals";
@@ -54,14 +54,20 @@ const STORE_FULL_CODES: Record<string, true> = Object.freeze({
   STORE_BYTE_LIMIT: true,
   INDEX_TOO_LARGE: true,
 });
-/** Another run holds this session, or was killed within the claim window. */
+/**
+ * Another run holds this session, was killed within the claim window, or
+ * stopped answering while this run waited for its publication.
+ */
 const ACTIVE_CODES: Record<string, true> = Object.freeze({
   RUN_ACTIVE: true,
   PREPARATION_WAIT_DEADLINE: true,
+  PREPARATION_WAIT_READ_LIMIT: true,
 });
 
 export const DISABLED_NOTICE =
   "Session retrospectives are disabled. Run `ags retrospective enable` in an interactive terminal to enable them.";
+export const CONSENT_TEXT_NOTICE =
+  "This command reads the first prompt of each session, and your consent doesn't cover that yet. Run `ags retrospective enable` in an interactive terminal to accept the current text.";
 export const BUSY_NOTICE =
   "Another process is writing to the report store. Run this command again later.";
 
@@ -80,6 +86,7 @@ export type FinishedCounts = {
 
 export type FinishedOutcome =
   | { state: "disabled" }
+  | { state: "needs-consent" }
   | { state: "busy" }
   | { state: "store-full"; storeRoot: string }
   | { state: "done"; counts: FinishedCounts };
@@ -332,9 +339,9 @@ function stoppedByConsent(
   counts: FinishedCounts,
   remaining: number,
 ): FinishedOutcome {
-  if (counts.prepared + counts.alreadyPrepared === 0 && remaining > 0) {
-    return { state: "disabled" };
-  }
+  // Sessions settled from the listing do not count here: this run has done
+  // nothing new yet, so the answer is the same one a disabled consent gives.
+  if (counts.prepared === 0) return { state: "disabled" };
   counts.left = remaining;
   return outcomeOf(counts);
 }
@@ -364,6 +371,11 @@ async function runWithDeadline(
 export async function prepareFinishedSessions(
   request: FinishedRequest,
 ): Promise<FinishedOutcome> {
+  // Reading a first prompt is only covered by the current consent text. An
+  // older record allows the engine but not this sweep, so nothing is listed
+  // or opened until the person accepts the text again.
+  if (request.consent.consentTextVersion !== CONSENT_TEXT_VERSION)
+    return { state: "needs-consent" };
   const deps = request.deps ?? {};
   const clock = deps.clock ?? (() => new Date());
   const startedAt = clock().getTime();
@@ -409,14 +421,11 @@ export async function prepareFinishedSessions(
   const signal = request.signal ?? new AbortController().signal;
   let reports = 0;
 
-  for (let index = 0; index < inRange.length; index += 1) {
-    const file = inRange[index];
-    if (file === undefined) break;
-    if (reports >= maxReports || clock().getTime() - startedAt >= maxMillis) {
-      counts.left = inRange.length - index;
-      return outcomeOf(counts);
-    }
-    signal.throwIfAborted();
+  // First pass: settle what the listing and the store already show, without
+  // opening anything. The rest waits in one of two lists.
+  const missing: SessionFile[] = [];
+  const outdated: SessionFile[] = [];
+  for (const file of inRange) {
     if (clock().getTime() - file.mtimeMs < finishedAfterMs) {
       counts.skipped.active += 1;
       continue;
@@ -431,18 +440,39 @@ export async function prepareFinishedSessions(
         sessionId: sessionIdFromFileName(path.basename(file.filePath)),
       }),
     );
-    if (storedAt !== undefined) {
-      const storedMs = Date.parse(storedAt);
-      if (storedMs > file.mtimeMs && storedMs > grantedAtMs) {
-        counts.alreadyPrepared += 1;
-        continue;
-      }
+    if (storedAt === undefined) {
+      missing.push(file);
+      continue;
     }
+    const storedMs = Date.parse(storedAt);
+    if (storedMs > file.mtimeMs && storedMs > grantedAtMs) {
+      counts.alreadyPrepared += 1;
+      continue;
+    }
+    outdated.push(file);
+  }
+
+  // Sessions without a report go first. After a person accepts a new consent
+  // text every stored report is older than it, so a single oldest-first order
+  // would spend every run on the same old sessions and never reach a new one.
+  // A session that is only outdated is confirmed by the engine as
+  // `already-prepared` without a new report and is looked at again next run;
+  // that is fine, because it leaves the 7-day range within a week.
+  const work = [...missing, ...outdated];
+
+  for (let index = 0; index < work.length; index += 1) {
+    const file = work[index];
+    if (file === undefined) break;
+    if (reports >= maxReports || clock().getTime() - startedAt >= maxMillis) {
+      counts.left = work.length - index;
+      return outcomeOf(counts);
+    }
+    signal.throwIfAborted();
     if (
       consentPath !== undefined &&
       !(await consentStillValid(consentPath, request.consent))
     ) {
-      return stoppedByConsent(counts, inRange.length - index);
+      return stoppedByConsent(counts, work.length - index);
     }
     const probe = await probeFirstPrompt(
       file.filePath,
@@ -493,7 +523,7 @@ export async function prepareFinishedSessions(
     } else if (result.state === "child-session") {
       counts.skipped.worker += 1;
     } else if (result.state === "disabled") {
-      return stoppedByConsent(counts, inRange.length - index);
+      return stoppedByConsent(counts, work.length - index);
     } else if (result.state === "failed" && result.code === "STORE_BUSY") {
       return { state: "busy" };
     } else if (

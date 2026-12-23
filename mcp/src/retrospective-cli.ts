@@ -28,6 +28,7 @@ import { StoreError } from "./retrospective/store";
 import { runRetrospective } from "./retrospective/run";
 import {
   BUSY_NOTICE,
+  CONSENT_TEXT_NOTICE,
   DISABLED_NOTICE,
   FINISHED_DEFAULT_WINDOW_MS,
   prepareFinishedSessions,
@@ -704,6 +705,8 @@ async function runFinishedPrepare(io: CliIo, values: Values): Promise<unknown> {
     platform: io.platform ?? process.platform,
   });
   if (outcome.state === "disabled") throw new NoticeRefusal(DISABLED_NOTICE);
+  if (outcome.state === "needs-consent")
+    throw new NoticeRefusal(CONSENT_TEXT_NOTICE);
   if (outcome.state === "busy") throw new NoticeRefusal(BUSY_NOTICE);
   if (outcome.state === "store-full") {
     throw new NoticeRefusal(

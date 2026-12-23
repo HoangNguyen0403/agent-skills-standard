@@ -68,6 +68,40 @@ async function privateFixtureRoot(): Promise<string> {
   return dir;
 }
 
+/** Lock tokens are 32 hex digits: they become part of a file name. */
+const RIGHT_A = "a".repeat(32);
+const RIGHT_B = "b".repeat(32);
+const RIGHT_C = "c".repeat(32);
+const RIGHT_D = "d".repeat(32);
+
+/** The pid of a process that has already ended. */
+function endedProcess(): number {
+  const finished = spawnSync(process.execPath, ["-e", ""], {
+    encoding: "utf8",
+  });
+  expect(finished.status).toBe(0);
+  if (finished.pid === null) throw new Error("No pid for the finished child.");
+  return finished.pid;
+}
+
+/** A record in the shape a lock and the files that carry its takeover write. */
+async function writeRecord(
+  filePath: string,
+  token: string,
+  pid: number,
+): Promise<void> {
+  await fs.writeFile(
+    filePath,
+    JSON.stringify({
+      schemaVersion: 1,
+      token,
+      pid,
+      at: new Date().toISOString(),
+    }),
+    { mode: 0o600 },
+  );
+}
+
 async function outsideDirectory(prefix: string): Promise<string> {
   const realTmp = await fs.realpath(os.tmpdir());
   const dir = await fs.mkdtemp(path.join(realTmp, `ags-${prefix}-`));
@@ -1377,21 +1411,9 @@ describe("private store claims and publication", () => {
   it("takes over a lock whose process has ended, without waiting", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);
-    const finished = spawnSync(process.execPath, ["-e", ""], {
-      encoding: "utf8",
-    });
-    expect(finished.status).toBe(0);
+    const finished = endedProcess();
     const lock = path.join(root, "locks", "root-mutation.lock");
-    await fs.writeFile(
-      lock,
-      JSON.stringify({
-        schemaVersion: 1,
-        token: "dead-owner",
-        pid: finished.pid,
-        at: new Date().toISOString(),
-      }),
-      { mode: 0o600 },
-    );
+    await writeRecord(lock, RIGHT_A, finished);
 
     const started = performance.now();
     await withSessionLock(root, MAIN, async () => undefined);
@@ -1425,29 +1447,15 @@ describe("private store claims and publication", () => {
   it("never deletes the lock of a new owner who was faster", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);
-    const finished = spawnSync(process.execPath, ["-e", ""], {
-      encoding: "utf8",
-    });
     const lock = path.join(root, "locks", "root-mutation.lock");
-    const writeLock = async (token: string, pid: number): Promise<void> =>
-      await fs.writeFile(
-        lock,
-        JSON.stringify({
-          schemaVersion: 1,
-          token,
-          pid,
-          at: new Date().toISOString(),
-        }),
-        { mode: 0o600 },
-      );
-    await writeLock("dead-owner", finished.pid);
+    await writeRecord(lock, RIGHT_A, endedProcess());
 
     // Between our look at the dead lock and our takeover, another process
     // has already taken it over.
     const realOpen = fs.open.bind(fs);
     const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
       if (String(args[0]).endsWith(".takeover"))
-        await writeLock("new-owner", process.pid);
+        await writeRecord(lock, RIGHT_D, process.pid);
       return await realOpen(...args);
     });
     try {
@@ -1460,26 +1468,174 @@ describe("private store claims and publication", () => {
     } finally {
       open.mockRestore();
     }
-    expect(await fs.readFile(lock, "utf8")).toContain("new-owner");
+    expect(await fs.readFile(lock, "utf8")).toContain(RIGHT_D);
+  });
+
+  it("passes the right to remove a dead lock on to the next caller", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const locks = path.join(root, "locks");
+    const lock = path.join(locks, "root-mutation.lock");
+    const deadLock = endedProcess();
+    const deadHolder = endedProcess();
+    const deadHolderAgain = endedProcess();
+
+    // The first holder of the right died, so the right moved to a file named
+    // after its record. Waiting a minute for that leftover is not needed.
+    await writeRecord(lock, RIGHT_A, deadLock);
+    await writeRecord(`${lock}.${RIGHT_A}.takeover`, RIGHT_B, deadHolder);
+    const started = performance.now();
+    await withSessionLock(root, MAIN, async () => undefined);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(await fs.readdir(locks)).toEqual([]);
+
+    // Two dead holders in a row: the same chain, two links longer.
+    await writeRecord(lock, RIGHT_A, deadLock);
+    await writeRecord(`${lock}.${RIGHT_A}.takeover`, RIGHT_B, deadHolder);
+    await writeRecord(`${lock}.${RIGHT_B}.takeover`, RIGHT_C, deadHolderAgain);
+    await withSessionLock(root, MAIN, async () => undefined);
+    expect(await fs.readdir(locks)).toEqual([]);
+  });
+
+  it("leaves the right of a living process alone", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const locks = path.join(root, "locks");
+    const lock = path.join(locks, "root-mutation.lock");
+    const right = `${lock}.${RIGHT_A}.takeover`;
+    await writeRecord(lock, RIGHT_A, endedProcess());
+    await writeRecord(right, RIGHT_B, process.pid);
+    const held = await fs.readFile(right, "utf8");
+
+    await expect(
+      withSessionLock(root, MAIN, async () => undefined, {
+        signal: new AbortController().signal,
+        deadline: performance.now() + 400,
+      }),
+    ).rejects.toMatchObject({ code: "DEADLINE_EXCEEDED" });
+    expect(await fs.readFile(right, "utf8")).toBe(held);
+    expect(await fs.readFile(lock, "utf8")).toContain(RIGHT_A);
+  });
+
+  it("keeps others waiting while the next holder of the right is at work", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const locks = path.join(root, "locks");
+    const lock = path.join(locks, "root-mutation.lock");
+    await writeRecord(lock, RIGHT_A, endedProcess());
+    await writeRecord(`${lock}.${RIGHT_A}.takeover`, RIGHT_B, endedProcess());
+
+    // The first caller inherits the right and stops just before it removes
+    // the dead lock. If a second one could get the right as well, the first
+    // one would then remove the lock of a caller that is already inside.
+    const stopped = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
+    let first = true;
+    const realRm = fs.rm.bind(fs);
+    const rm = vi
+      .spyOn(fs, "rm")
+      .mockImplementation(async (target, options) => {
+        if (first && String(target) === lock) {
+          first = false;
+          stopped.resolve();
+          await goOn.promise;
+        }
+        return await realRm(target, options);
+      });
+
+    let inside = 0;
+    let mostInside = 0;
+    const entered = Promise.withResolvers<void>();
+    const turn = async (): Promise<void> => {
+      inside += 1;
+      mostInside = Math.max(mostInside, inside);
+      entered.resolve();
+      await delay(300);
+      inside -= 1;
+    };
+    try {
+      const one = withSessionLock(root, MAIN, turn);
+      await stopped.promise;
+      const two = withSessionLock(root, OTHER_MAIN, turn);
+      // Half a second is enough for many tries of the second caller.
+      await Promise.race([entered.promise, delay(500)]);
+      goOn.resolve();
+      const turns = await Promise.allSettled([one, two]);
+      expect(mostInside).toBe(1);
+      expect(turns.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+    } finally {
+      goOn.resolve();
+      rm.mockRestore();
+    }
+    expect(await fs.readdir(locks)).toEqual([]);
+  });
+
+  it("keeps the older rights when the dead lock cannot be removed", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const locks = path.join(root, "locks");
+    const lock = path.join(locks, "root-mutation.lock");
+    await writeRecord(lock, RIGHT_A, endedProcess());
+    await writeRecord(`${lock}.${RIGHT_A}.takeover`, RIGHT_B, endedProcess());
+
+    // Windows refuses to delete a file that somebody else has open.
+    const realRm = fs.rm.bind(fs);
+    const rm = vi
+      .spyOn(fs, "rm")
+      .mockImplementation(async (target, options) => {
+        if (String(target) === lock)
+          throw Object.assign(new Error("in use"), { code: "EBUSY" });
+        return await realRm(target, options);
+      });
+    try {
+      await expect(
+        withSessionLock(root, MAIN, async () => undefined, {
+          signal: new AbortController().signal,
+          deadline: performance.now() + 400,
+        }),
+      ).rejects.toMatchObject({ code: "DEADLINE_EXCEEDED" });
+    } finally {
+      rm.mockRestore();
+    }
+    // Its own right is gone, so the next caller can try again.
+    expect((await fs.readdir(locks)).sort()).toEqual([
+      "root-mutation.lock",
+      `root-mutation.lock.${RIGHT_A}.takeover`,
+    ]);
+    await withSessionLock(root, MAIN, async () => undefined);
+    expect(await fs.readdir(locks)).toEqual([]);
+  });
+
+  it("never names a file outside the locks folder for an unusable token", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const locks = path.join(root, "locks");
+    const lock = path.join(locks, "root-mutation.lock");
+    await writeRecord(lock, "../../x", endedProcess());
+    // The record is unusable, so only its age can make it abandoned.
+    const old = new Date(Date.now() - 2 * 60_000);
+    await fs.utimes(lock, old, old);
+
+    await withSessionLock(root, MAIN, async () => undefined);
+    expect(await fs.readdir(locks)).toEqual([]);
+    expect((await fs.readdir(root)).sort()).toEqual([
+      "claims",
+      "fences",
+      "index",
+      "locks",
+      "sessions",
+      "state",
+    ]);
   });
 
   it("keeps ten waiting callers to one writer at a time after an abandoned lock", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);
-    const finished = spawnSync(process.execPath, ["-e", ""], {
-      encoding: "utf8",
-    });
     const lock = path.join(root, "locks", "root-mutation.lock");
-    await fs.writeFile(
-      lock,
-      JSON.stringify({
-        schemaVersion: 1,
-        token: "dead-owner",
-        pid: finished.pid,
-        at: new Date().toISOString(),
-      }),
-      { mode: 0o600 },
-    );
+    await writeRecord(lock, RIGHT_A, endedProcess());
 
     let inside = 0;
     let mostInside = 0;
@@ -1499,6 +1655,50 @@ describe("private store claims and publication", () => {
     );
     expect(turns).toBe(10);
     expect(mostInside).toBe(1);
+  });
+
+  it("never lets two callers inside when the right changes hands at once", async () => {
+    const root = await privateFixtureRoot();
+    await prepareStore(root);
+    const lock = path.join(root, "locks", "root-mutation.lock");
+    await writeRecord(lock, RIGHT_A, endedProcess());
+    await writeRecord(`${lock}.${RIGHT_A}.takeover`, RIGHT_B, endedProcess());
+
+    // Deleting the dead lock and the files that carry its right is where two
+    // winners could meet: slow every removal down, so a second caller sees the
+    // dead lock at the same moment.
+    const realRm = fs.rm.bind(fs);
+    const rm = vi.spyOn(fs, "rm").mockImplementation((async (
+      target: Parameters<typeof fs.rm>[0],
+      options?: Parameters<typeof fs.rm>[1],
+    ) => {
+      if (String(target).includes("root-mutation")) await delay(5);
+      return await realRm(target as never, options as never);
+    }) as typeof fs.rm);
+
+    let inside = 0;
+    let mostInside = 0;
+    let turns = 0;
+    try {
+      await Promise.all(
+        Array.from(
+          { length: 10 },
+          async () =>
+            await withSessionLock(root, MAIN, async () => {
+              inside += 1;
+              mostInside = Math.max(mostInside, inside);
+              await delay(5);
+              turns += 1;
+              inside -= 1;
+            }),
+        ),
+      );
+    } finally {
+      rm.mockRestore();
+    }
+    expect(turns).toBe(10);
+    expect(mostInside).toBe(1);
+    expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
   });
 
   it("replaces a stale preparation claim and retires its old owner", async () => {

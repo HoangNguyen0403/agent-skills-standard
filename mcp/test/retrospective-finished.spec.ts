@@ -11,6 +11,7 @@ import {
 } from "../src/retrospective/consent";
 import { DEFAULT_LIMITS } from "../src/retrospective/contracts";
 import {
+  CONSENT_TEXT_NOTICE,
   prepareFinishedSessions,
   type FinishedDeps,
   type FinishedOutcome,
@@ -316,6 +317,108 @@ describe("finished session sweep", () => {
     });
   });
 
+  it("stops before listing anything under a consent older than the prompt reading", async () => {
+    const fixture = await makeFixture("ags-finished-old-consent-");
+    const current = consentRecord(fixture, {
+      grantedAt: iso(Date.now() - 6 * HOUR),
+    });
+    const older: ConsentRecord = { ...current, consentTextVersion: "6" };
+    await fsp.mkdir(path.dirname(fixture.consentPath), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await fsp.writeFile(fixture.consentPath, JSON.stringify(older), {
+      mode: 0o600,
+    });
+    await writeFinishedSession(fixture, {
+      id: "session-one",
+      mtimeMs: Date.now() - 4 * HOUR,
+    });
+
+    const access = vi.spyOn(fsp, "readdir");
+    const runSession = vi.fn(realRunner(fixture));
+    const result = await sweep({
+      fixture,
+      consent: older,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { runSession },
+    });
+    expect(result).toEqual({ state: "needs-consent" });
+    // No folder listed, no session opened, nothing written.
+    expect(access).not.toHaveBeenCalled();
+    expect(runSession).not.toHaveBeenCalled();
+    await expect(fsp.readdir(fixture.storeRoot)).rejects.toThrow();
+  });
+
+  it("gives a new session its report before re-checking older stored ones", async () => {
+    const fixture = await makeFixture("ags-finished-missing-first-");
+    const grantedAt = iso(Date.now() - 6 * HOUR);
+    const consent = await enableConsent(fixture, { grantedAt });
+    const older = Date.now() - 5 * HOUR;
+    await writeFinishedSession(fixture, {
+      id: "session-oldest",
+      mtimeMs: older,
+    });
+    await writeFinishedSession(fixture, {
+      id: "session-old",
+      mtimeMs: older + 1_000,
+    });
+    await writeFinishedSession(fixture, {
+      id: "session-new",
+      mtimeMs: older + 2_000,
+    });
+    await writeFinishedSession(fixture, {
+      id: "session-newest",
+      mtimeMs: older + 3_000,
+    });
+
+    // Both old sessions store a report from before the consent, so every run
+    // wants to check them again. A run limit that cannot cover everything
+    // would spend all of it there, so the two without a report must come
+    // first.
+    const published = new Map<string, string>([
+      [storeKey("session-oldest"), iso(Date.now() - 8 * HOUR)],
+      [storeKey("session-old"), iso(Date.now() - 8 * HOUR)],
+    ]);
+    const listPrepared = async (): Promise<ReadonlyMap<string, string>> =>
+      new Map(published);
+    const prepared: string[] = [];
+    const runSession = async (sessionPath: string): Promise<RunResult> => {
+      const name = path.basename(sessionPath);
+      prepared.push(name);
+      for (const id of [
+        "session-oldest",
+        "session-old",
+        "session-new",
+        "session-newest",
+      ]) {
+        if (name.endsWith(`_${id}.jsonl`))
+          published.set(storeKey(id), new Date().toISOString());
+      }
+      return { resultVersion: 1, state: "prepared" } as RunResult;
+    };
+
+    const left: number[] = [];
+    for (let run = 0; run < 4; run += 1) {
+      const outcome = await sweep({
+        fixture,
+        consent,
+        sinceMs: Date.now() - 7 * 24 * HOUR,
+        deps: { maxReports: 1, listPrepared, runSession },
+      });
+      if (outcome.state !== "done") throw new Error("Expected a finished run.");
+      left.push(outcome.counts.left);
+    }
+
+    expect(prepared.map((name) => name.slice(name.indexOf("_") + 1))).toEqual([
+      "session-new.jsonl",
+      "session-newest.jsonl",
+      "session-oldest.jsonl",
+      "session-old.jsonl",
+    ]);
+    expect(left).toEqual([3, 2, 1, 0]);
+  });
+
   it("treats a stored report newer than the file as prepared without running the engine", async () => {
     const fixture = await makeFixture("ags-finished-second-");
     const consent = await enableConsent(fixture, {
@@ -613,6 +716,29 @@ describe("finished session sweep", () => {
     expect(runSession.mock.calls[0]?.[0]).toBe(
       path.join(fixture.sessions, sessionFileName("session-oldest")),
     );
+
+    // The next run picks up what the limit left behind.
+    const second = await sweep({
+      fixture,
+      consent,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { maxReports: 2, runSession },
+    });
+    expect(second).toEqual({
+      state: "done",
+      counts: {
+        prepared: 2,
+        alreadyPrepared: 0,
+        skipped: { active: 0, worker: 0, tooLarge: 0, unreadable: 0 },
+        left: 0,
+      },
+    });
+    expect(runSession.mock.calls[1]?.[0]).toBe(
+      path.join(fixture.sessions, sessionFileName("session-oldest")),
+    );
+    expect(runSession.mock.calls[2]?.[0]).toBe(
+      path.join(fixture.sessions, sessionFileName("session-newer")),
+    );
   });
 
   it("stops when ten minutes are spent and says how many sessions are left", async () => {
@@ -722,8 +848,18 @@ describe("finished session sweep", () => {
       id: "session-three",
       mtimeMs: older + 2,
     });
+    await writeFinishedSession(fixture, {
+      id: "session-four",
+      mtimeMs: older + 3,
+    });
 
-    const codes = ["RUN_ACTIVE", "PREPARATION_WAIT_DEADLINE"];
+    // A wait that ended because the observed run stopped answering means the
+    // session is being prepared, not that its file is unreadable.
+    const codes = [
+      "RUN_ACTIVE",
+      "PREPARATION_WAIT_DEADLINE",
+      "PREPARATION_WAIT_READ_LIMIT",
+    ];
     const runSession = vi.fn(async (): Promise<RunResult> => {
       const code = codes.shift() ?? "INTERNAL_ERROR";
       return { resultVersion: 1, state: "failed", code } as RunResult;
@@ -739,7 +875,7 @@ describe("finished session sweep", () => {
       counts: {
         prepared: 0,
         alreadyPrepared: 0,
-        skipped: { active: 2, worker: 0, tooLarge: 0, unreadable: 1 },
+        skipped: { active: 3, worker: 0, tooLarge: 0, unreadable: 1 },
         left: 0,
       },
     });
@@ -788,6 +924,35 @@ describe("finished session sweep", () => {
         left: 1,
       },
     });
+  });
+
+  it("answers disabled when consent goes before the first new report", async () => {
+    const fixture = await makeFixture("ags-finished-early-withdrawal-");
+    const consent = await enableConsent(fixture, {
+      grantedAt: iso(Date.now() - 6 * HOUR),
+    });
+    const older = Date.now() - 4 * HOUR;
+    await writeFinishedSession(fixture, { id: "session-one", mtimeMs: older });
+    await writeFinishedSession(fixture, {
+      id: "session-two",
+      mtimeMs: older + 1,
+    });
+    // One report is up to date, so the run has something to count, but
+    // consent is gone before it could prepare the other one.
+    const listPrepared = async (): Promise<ReadonlyMap<string, string>> => {
+      await removeConsent(fixture.consentPath);
+      return new Map([[storeKey("session-one"), iso(Date.now())]]);
+    };
+    const runSession = vi.fn(realRunner(fixture));
+
+    const result = await sweep({
+      fixture,
+      consent,
+      sinceMs: Date.now() - 7 * 24 * HOUR,
+      deps: { listPrepared, runSession },
+    });
+    expect(result).toEqual({ state: "disabled" });
+    expect(runSession).not.toHaveBeenCalled();
   });
 
   it("leaves a session whose file changed since the listing alone", async () => {
@@ -1016,6 +1181,39 @@ describe("prepare --finished through the CLI", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr.trimEnd().split("\n")).toHaveLength(1);
     expect(result.stderr).toContain("ags retrospective enable");
+    expect(result.stderr).not.toContain(fixture.sessions);
+    expect(result.stderr).not.toContain(sessionFile);
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it("asks for the current consent text in one line and exits 1 under an older one", async () => {
+    const fixture = await makeFixture("ags-finished-cli-consent-");
+    const current = consentRecord(fixture, {
+      grantedAt: iso(Date.now() - 6 * HOUR),
+    });
+    await fsp.mkdir(path.dirname(fixture.consentPath), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await fsp.writeFile(
+      fixture.consentPath,
+      JSON.stringify({ ...current, consentTextVersion: "6" }),
+      { mode: 0o600 },
+    );
+    const sessionFile = await writeFinishedSession(fixture, {
+      id: "session-one",
+      mtimeMs: Date.now() - 4 * HOUR,
+    });
+    const access = vi.spyOn(fsp, "readdir");
+
+    const result = await runRetrospectiveCli(
+      ["prepare", "--finished"],
+      cliIo(fixture),
+    );
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trimEnd().split("\n")).toHaveLength(1);
+    expect(result.stderr.trimEnd()).toBe(CONSENT_TEXT_NOTICE);
     expect(result.stderr).not.toContain(fixture.sessions);
     expect(result.stderr).not.toContain(sessionFile);
     expect(access).not.toHaveBeenCalled();

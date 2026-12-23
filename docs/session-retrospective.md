@@ -248,7 +248,7 @@ The report shows four numbers for the main OMP session:
 
 Go-ahead prompts and corrections are estimates based on English word lists. The prompts are read on your machine to count them, and only the numbers are stored.
 
-These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, everything else works as before and they show "not measured". So do sessions that started before 30 November 2026, because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
+These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, they show "not measured", and `prepare --finished` refuses to run; everything else works as before. So do sessions that started before 30 November 2026, because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
 
 #### How to read the counts
 
@@ -605,7 +605,8 @@ never rewrites or deletes an existing generation.
 ### Every night, automatically
 
 Your own scheduler can prepare a report for every finished session. AGS never starts this by itself,
-and without your consent the command reads nothing.
+and without your consent the command reads nothing. It needs the current consent text: if you accepted
+an older one, run `ags retrospective enable` again.
 
 **1. Catch up once.** Run this in a terminal, and repeat it until the answer ends with `"left":0`:
 

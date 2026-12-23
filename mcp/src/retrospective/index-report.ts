@@ -2,7 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
-import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
+import { listPublishedLedgers } from "./store";
 import { computeRates } from "./trend";
 import {
   CANDIDATE_RULE_LABELS,
@@ -701,38 +701,17 @@ export async function collectIndex(
   };
 
   try {
-    let cursor: string | undefined = undefined;
-    const ledgerEntries: PublishedEntry[] = [];
-    while (true) {
-      const page = await listPublished(
-        root,
-        cursor !== undefined ? { cursor } : {},
-      );
-      for (const entry of page.entries) {
-        if (entry.kind === "ledger") {
-          ledgerEntries.push(entry);
-        }
-      }
-      if (!page.nextCursor) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-
     let unreadable = 0;
     const readableReports: ScannedReport[] = [];
 
-    for (const entry of ledgerEntries) {
+    for (const ledger of await listPublishedLedgers(root)) {
       try {
-        if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
+        if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
           unreadable++;
           continue;
         }
-        const resolved = await resolveArtifact(root, entry.artifactId);
-        if (
-          resolved.kind !== "ledger" ||
-          resolved.bytes > MAX_LEDGER_FILE_BYTES
-        ) {
+        const resolved = await ledger.resolve();
+        if (resolved.bytes > MAX_LEDGER_FILE_BYTES) {
           unreadable++;
           continue;
         }
@@ -800,9 +779,9 @@ export async function collectIndex(
           sessionId,
           key:
             sessionId === null
-              ? `report:${entry.artifactId}`
+              ? `report:${resolved.artifactId}`
               : resolved.sessionToken,
-          artifactId: entry.artifactId,
+          artifactId: resolved.artifactId,
           to,
           from,
           day,

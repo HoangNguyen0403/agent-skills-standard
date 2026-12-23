@@ -2,7 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import type { Ledger, LedgerFolder } from "./ledger";
-import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
+import { listPublishedLedgers } from "./store";
 
 /**
  * Evidence provenance of a stored ledger, as far as cross-session comparison
@@ -375,36 +375,15 @@ export async function loadPreviousReports(
   }
 
   try {
-    let cursor: string | undefined = undefined;
-    const ledgerEntries: PublishedEntry[] = [];
-    while (true) {
-      const page = await listPublished(
-        root,
-        cursor !== undefined ? { cursor } : {},
-      );
-      for (const entry of page.entries) {
-        if (entry.kind === "ledger") {
-          ledgerEntries.push(entry);
-        }
-      }
-      if (!page.nextCursor) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-
     // A stored report always has its store key, so the key is not optional
     // where candidates are collected.
     const candidates: Array<SessionRates & { sessionToken: string }> = [];
-    for (const entry of ledgerEntries) {
+    for (const ledger of await listPublishedLedgers(root)) {
       try {
-        if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
+        if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
           continue;
         }
-        const resolved = await resolveArtifact(root, entry.artifactId);
-        if (resolved.kind !== "ledger") {
-          continue;
-        }
+        const resolved = await ledger.resolve();
         if (resolved.bytes > MAX_LEDGER_FILE_BYTES) {
           continue;
         }

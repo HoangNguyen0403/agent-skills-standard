@@ -972,6 +972,53 @@ describe("loadPreviousReports", () => {
     expect(reports[0].session).toBe("sess-valid");
   });
 
+  it("reads the index once however many reports are stored", async () => {
+    const root = await newRoot();
+    for (const id of ["sess-a", "sess-b", "sess-c"]) {
+      await publishTestLedger(
+        root,
+        id,
+        "cp-1",
+        JSON.stringify(
+          makeSampleLedger(id, TARGET_FOLDER, "2026-10-01T10:00:00Z"),
+        ),
+      );
+    }
+
+    const indexDir = path.join(root, "index");
+    const pointer = path.join(indexDir, "current");
+    const generations = path.join(indexDir, "generations");
+    const opened: string[] = [];
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation((async (
+      target: Parameters<typeof fs.open>[0],
+      flags?: Parameters<typeof fs.open>[1],
+      mode?: Parameters<typeof fs.open>[2],
+    ) => {
+      const name = String(target);
+      if (name.startsWith(indexDir)) opened.push(name);
+      return await realOpen(target as never, flags as never, mode as never);
+    }) as typeof fs.open);
+
+    let reports: SessionRates[] = [];
+    try {
+      reports = await loadPreviousReports(
+        root,
+        TARGET_FOLDER,
+        OTHER_SESSION,
+        10,
+      );
+    } finally {
+      open.mockRestore();
+    }
+
+    expect(reports).toHaveLength(3);
+    expect(opened.filter((name) => name === pointer)).toHaveLength(1);
+    expect(opened.filter((name) => name.startsWith(generations))).toHaveLength(
+      1,
+    );
+  });
+
   it("never throws on a missing root directory", async () => {
     const missingRoot = path.join(
       os.tmpdir(),

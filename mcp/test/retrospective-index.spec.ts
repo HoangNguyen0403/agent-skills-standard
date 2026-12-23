@@ -577,6 +577,50 @@ describe("collectIndex", () => {
     ]);
   });
 
+  it("reads the index once however many reports are stored", async () => {
+    const root = await newRoot();
+    for (const id of ["sess-a", "sess-b", "sess-c"]) {
+      await publishTestLedger(
+        root,
+        id,
+        "cp-1",
+        JSON.stringify(makeMinimalLedger({ session: id })),
+      );
+    }
+
+    const indexDir = path.join(root, "index");
+    const pointer = path.join(indexDir, "current");
+    const generations = path.join(indexDir, "generations");
+    const opened: string[] = [];
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation((async (
+      target: Parameters<typeof fs.open>[0],
+      flags?: Parameters<typeof fs.open>[1],
+      mode?: Parameters<typeof fs.open>[2],
+    ) => {
+      const name = String(target);
+      if (name.startsWith(indexDir)) opened.push(name);
+      return await realOpen(target as never, flags as never, mode as never);
+    }) as typeof fs.open);
+
+    let result: IndexResult | undefined;
+    try {
+      result = await collectIndex(root, {
+        since: "2026-09-01",
+        until: "2026-10-31",
+        folder: null,
+      });
+    } finally {
+      open.mockRestore();
+    }
+
+    expect(result?.matched).toBe(3);
+    expect(opened.filter((name) => name === pointer)).toHaveLength(1);
+    expect(opened.filter((name) => name.startsWith(generations))).toHaveLength(
+      1,
+    );
+  });
+
   it("keeps each report without a session file as a session of its own", async () => {
     const root = await newRoot();
     const first = makeMinimalLedger({
