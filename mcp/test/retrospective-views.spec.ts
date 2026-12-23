@@ -500,8 +500,12 @@ describe("retrospective summary view v3", () => {
       "Guardrails: not measured (tracker only; no session files read).",
     );
     expect(trackerSummary).toContain(
-      "Coverage: not measured (tracker only; no session files read).",
+      "Coverage: Session files were not read; read counts are not measured.",
     );
+    expect(trackerSummary).toContain(
+      "Warning: evidence coverage is partial; no session-file delegation completeness is claimed. Session files were not read; read counts are not measured.",
+    );
+    expect(trackerSummary).not.toContain("0 of 0");
     expect(trackerSummary).not.toContain("no permission-response attempts");
     expect(trackerSummary).not.toContain("0 worker files read of 0");
 
@@ -844,7 +848,10 @@ describe("retrospective summary view v3", () => {
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Coverage:")) ??
       "";
     expect(coverageLine).toMatch(/\b2 worker files read of 5\b/);
-    expect(coverageLine).toContain("2 sessions read in full");
+    expect(coverageLine).toContain(
+      "2 of 2 sessions fully read; 0 lines skipped.",
+    );
+    expect(coverageLine).not.toContain("2 sessions read in full");
     expect(coverageLine).toMatch(/estimated workers|declared workers/);
     const outcomeLine =
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Outcome:")) ??
@@ -863,6 +870,7 @@ describe("retrospective summary view v3", () => {
         agentsCreated: 2,
         sessionsLinked: 2,
         sessions: 1,
+        fullyRead: 1,
         skippedLines: 5,
       },
       agents: [
@@ -897,7 +905,10 @@ describe("retrospective summary view v3", () => {
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Coverage:")) ??
       "";
     expect(absentCoverageLine).toMatch(/\b2 worker files read of 2\b/);
-    expect(absentCoverageLine).toContain("1 session read in full");
+    expect(absentCoverageLine).toContain(
+      "1 of 1 session fully read; 5 lines skipped.",
+    );
+    expect(absentCoverageLine).not.toContain("1 session read in full");
     expect(absentCoverageLine).toMatch(/estimated workers|declared workers/);
     const outcomeLine =
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Outcome:")) ??
@@ -909,6 +920,111 @@ describe("retrospective summary view v3", () => {
     expect(summary).not.toContain("AGS routing: main");
     expect(summary).not.toContain("Edits:");
     expect(summary).not.toContain("Tracker");
+  });
+
+  it("reports session coverage conservatively when counts are partial or absent", () => {
+    const partial = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: {
+          agentsCreated: 22,
+          agentsRead: 17,
+          sessionsLinked: 17,
+          sessions: 18,
+          fullyRead: 17,
+          skippedLines: 0,
+        },
+      }),
+    );
+    expect(partial).toContain(
+      "Warning: evidence coverage is partial; no session-file delegation completeness is claimed. 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded.",
+    );
+    const partialRoster = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 18, fullyRead: 17, skippedLines: 0 },
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 22,
+          linked: 22,
+          read: 17,
+          missing: 5,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+      }),
+    );
+    expect(partialRoster).toContain(
+      "Warning: evidence coverage is partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. 17 of 22 declared actors read (5 missing). Delegation completeness is not claimed.",
+    );
+    expect(partial).toContain("17 worker files read of 22 estimated workers");
+    expect(partial).toContain("17 of 18 sessions fully read; 0 lines skipped.");
+    expect(partial).not.toContain("18 sessions read in full");
+    const skipped = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 18, fullyRead: 17, skippedLines: 5 },
+      }),
+    );
+    expect(skipped).toContain("17 of 18 sessions fully read; 5 lines skipped.");
+    expect(skipped).not.toContain("Why the rest were not fully read is not recorded.");
+    expect(partial.split("\n").length).toBeLessThanOrEqual(80);
+    expect(new TextEncoder().encode(partial).length).toBeLessThanOrEqual(8192);
+
+    const complete = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 18, fullyRead: 18, skippedLines: 0 },
+      }),
+    );
+    expect(complete).toContain(
+      "18 of 18 sessions fully read; 0 lines skipped.",
+    );
+    expect(complete).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+
+    const singular = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 1, fullyRead: 1, skippedLines: 0 },
+      }),
+    );
+    expect(singular).toContain("1 of 1 session fully read; 0 lines skipped.");
+    expect(
+      renderSummary(
+        viewLedger({
+          coverage: "partial",
+          coverageValues: { sessions: 1, fullyRead: 1, skippedLines: 1 },
+        }),
+      ),
+    ).toContain("1 of 1 session fully read; 1 line skipped.");
+
+    const unknown = renderSummary({
+      ...viewLedger(),
+      claims: [
+        viewClaim(COVERAGE_ID, "coverage", { sessions: 18 }),
+      ],
+    });
+    expect(unknown).toContain(
+      "Sessions fully read: not recorded (18 sessions found); skipped lines not recorded.",
+    );
+    expect(unknown).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+    expect(unknown).not.toContain("18 of 18 sessions fully read");
+
+    const noCoverageClaim = renderSummary({
+      ...viewLedger({ coverage: "partial" }),
+      claims: [],
+    });
+    expect(noCoverageClaim).toContain(
+      "Warning: evidence coverage is partial; no session-file delegation completeness is claimed. Session read counts are not recorded.",
+    );
   });
 
   it("renders tracker line variants for process-only with and without since", () => {

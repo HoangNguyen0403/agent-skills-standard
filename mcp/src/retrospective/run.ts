@@ -1407,6 +1407,9 @@ export async function runRetrospective(
     if (discovery.state === "unavailable-session") {
       return { resultVersion: 1, state: "unavailable-session" };
     }
+    if (discovery.state === "source-too-large") {
+      return { resultVersion: 1, state: "failed", code: "SOURCE_TOO_LARGE" };
+    }
 
     const effectiveLimits: AggregateLimits = {
       maxBytes: deps.limits?.maxBytes ?? DEFAULT_AGGREGATE_LIMITS.maxBytes,

@@ -1253,4 +1253,65 @@ describe("explicit local session selection", () => {
     expect(payload.evidenceMode).toBe("native-files");
     expect(payload.sessions).toBe(1);
   });
+
+  it("reports an oversized selected native source without publishing", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const store = path.join(root, "store");
+    const config = path.join(root, "config");
+    const sessionFile = path.join(sessions, "large-0001.jsonl");
+    await fs.mkdir(sessions, { recursive: true });
+    await fs.mkdir(config, { recursive: true });
+    const handle = await fs.open(sessionFile, "w");
+    try {
+      await handle.writeFile(
+        `${JSON.stringify({
+          type: "session",
+          version: 3,
+          id: "large-0001",
+          timestamp: "2026-11-01T12:00:00.000Z",
+          cwd: path.join(root, "workspace"),
+        })}\n`,
+      );
+      await handle.truncate(128 * 1024 * 1024 + 1);
+    } finally {
+      await handle.close();
+    }
+    const env = { XDG_CONFIG_HOME: config };
+    await writeConsent(
+      {
+        schemaVersion: 1,
+        consentTextVersion: CONSENT_TEXT_VERSION,
+        grantedAt: "2026-11-01T12:00:00.000Z",
+        storeRoot: store,
+        allowedSourceRoots: [sessions],
+        allowedAgentRecordRoots: [],
+        storageRiskAcknowledged: true,
+      },
+      consentFilePath(env, "linux", root),
+    );
+
+    const outcome = await runRetrospectiveCli(
+      ["prepare", "--session", sessionFile],
+      {
+        isTTY: false,
+        ask: async () => "",
+        write: () => {},
+        env,
+        platform: "linux",
+        home: root,
+      },
+    );
+
+    expect(outcome.code).toBe(1);
+    expect(JSON.parse(outcome.stderr)).toEqual({
+      schemaVersion: 1,
+      error: {
+        code: "SOURCE_TOO_LARGE",
+        message:
+          "Selected native session source exceeds the 134,217,728-byte (128 MiB) limit.",
+      },
+    });
+    await expect(fs.lstat(store)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });

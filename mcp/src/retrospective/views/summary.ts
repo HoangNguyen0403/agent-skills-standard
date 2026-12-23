@@ -11,11 +11,11 @@ import type { PermissionFriction } from "../permission-friction";
 import {
   formatMoney,
   formatRate,
+  formatSessionReadCoverage,
   formatSessionSignals,
   formatTokensK,
   plural,
 } from "./format";
-
 const MAX_SUMMARY_LINES = 80;
 const MAX_SUMMARY_BYTES = 8192;
 
@@ -565,10 +565,16 @@ function renderPermissionRequestsLine(
 function renderCoverageWarning(
   coverage: "complete" | "partial",
   inventory: CoverageInventory | null,
+  coverageClaim: Claim | undefined,
+  trackerOnly: boolean,
 ): string | null {
+  const sessions = formatSessionReadCoverage(
+    coverageClaim?.values,
+    trackerOnly,
+  );
   if (inventory === null) {
     return coverage === "partial"
-      ? "Warning: evidence coverage is partial; no session-file delegation completeness is claimed."
+      ? `Warning: evidence coverage is partial; no session-file delegation completeness is claimed. ${sessions}`
       : null;
   }
   const gaps =
@@ -594,7 +600,7 @@ function renderCoverageWarning(
   if (inventory.unlinked > 0)
     details.push(`${inventory.unlinked} unlinked or unproven`);
   const detailText = details.length > 0 ? ` (${details.join(", ")})` : "";
-  return `Warning: evidence coverage is partial — ${inventory.read} of ${plural(
+  return `Warning: evidence coverage is partial — ${sessions} ${inventory.read} of ${plural(
     inventory.expected,
     "declared actor",
   )} read${detailText}. Delegation completeness is not claimed.`;
@@ -714,7 +720,12 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   }
 
   // Coverage warning first: it qualifies every number that follows.
-  const warning = renderCoverageWarning(ledger.coverage, inventory);
+  const warning = renderCoverageWarning(
+    ledger.coverage,
+    inventory,
+    coverageClaim,
+    ledger.evidenceMode === "tracker-only",
+  );
   if (warning !== null) {
     lines.push("");
     lines.push(warning);
@@ -732,9 +743,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   lines.push(
     renderCandidatesLine(ledger.candidates, ledger.evidenceCoverage?.state),
   );
-  lines.push(
-    renderOutcomeEvidenceLine(ledger.outcomeEvidence),
-  );
+  lines.push(renderOutcomeEvidenceLine(ledger.outcomeEvidence));
   lines.push(formatSessionSignals(ledger.signals));
   if (ledger.outcomeStoreHealth != null) {
     lines.push(
@@ -1085,7 +1094,11 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   }
 
   // Coverage scorecard line
-  if (coverageClaim && treeIsUnmeasured(ledger)) {
+  if (ledger.evidenceMode === "tracker-only") {
+    lines.push(
+      `Coverage: ${formatSessionReadCoverage(coverageClaim?.values, true)}`,
+    );
+  } else if (coverageClaim && treeIsUnmeasured(ledger)) {
     lines.push("Coverage: not measured (tracker only; no session files read).");
   } else if (coverageClaim) {
     const observed = countOf(coverageClaim.values, "agentsRead");
@@ -1093,15 +1106,14 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     const workers = (ledger.agents ?? []).filter((a) => a.label !== "main");
     const n = workers.filter((a) => a.kind === "read-only").length;
     const m = workers.filter((a) => a.kind === "editing").length;
-    const files = countOf(coverageClaim.values, "sessions");
-    const skipped = countOf(coverageClaim.values, "skippedLines");
+    const sessionCoverage = formatSessionReadCoverage(coverageClaim.values);
     lines.push(
       `Coverage: ${observed} worker files read of ${plural(
         created,
         ledger.inventory?.known === true
           ? "declared worker"
           : "estimated worker",
-      )}; observed workers: ${n} read-only, ${m} editing; ${plural(files, "session")} read in full (${plural(skipped, "line")} skipped).`,
+      )}; observed workers: ${n} read-only, ${m} editing; ${sessionCoverage}`,
     );
   }
   // Outcome scorecard line
