@@ -118,7 +118,7 @@ export type EvidenceLimits = {
 };
 
 export const DEFAULT_LIMITS: Readonly<EvidenceLimits> = Object.freeze({
-  sourceBytes: 33_554_432,
+  sourceBytes: 134_217_728,
   lineBytes: 1_048_576,
   events: 100_000,
   nodes: 128,

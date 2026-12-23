@@ -142,6 +142,7 @@ export type Discovery =
   | { state: "ambiguous-session"; candidates: number }
   | { state: "child-session" }
   | { state: "no-evidence" }
+  | { state: "source-too-large" }
   | { state: "unavailable-session" };
 
 const MAX_TRACKED_CALL_IDS = 10_000;
@@ -178,10 +179,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 }
 
 function rethrowConsentRevoked(error: unknown): void {
-  if (
-    error instanceof RetrospectiveError &&
-    error.code === "CONSENT_REVOKED"
-  ) {
+  if (error instanceof RetrospectiveError && error.code === "CONSENT_REVOKED") {
     throw error;
   }
 }
@@ -982,7 +980,6 @@ async function findAgentSessionFiles(
     for (const sessionId of sessionIds) ambiguousIds.add(sessionId);
   }
   return { files, ambiguousIds, truncated };
-
 }
 
 const MAX_SESSION_HEADER_BYTES = 65_536;
@@ -1185,7 +1182,8 @@ async function collectSelectedTree(args: {
         result:
           | { state: "unavailable-session" }
           | { state: "ambiguous-session"; candidates: number }
-          | { state: "child-session" };
+          | { state: "child-session" }
+          | { state: "source-too-large" };
       }
   > => {
     const selectedFile =
@@ -1318,6 +1316,10 @@ async function collectSelectedTree(args: {
         return { kind: "refused", result: { state: "child-session" } };
       }
     }
+    if (stat.size > sourceBudget) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "source-too-large" } };
+    }
     const parsed = await parseCandidateFile(
       filePath,
       handle,
@@ -1380,7 +1382,9 @@ async function collectSelectedTree(args: {
     gapIds.add(gap.sessionId);
     gaps.push(gap);
   };
-  const quarantineDescendants = async (parentSessionId: string): Promise<void> => {
+  const quarantineDescendants = async (
+    parentSessionId: string,
+  ): Promise<void> => {
     const queue = [parentSessionId];
     const visited = new Set<string>();
     while (queue.length > 0) {
@@ -1967,7 +1971,10 @@ async function collectSelectedTree(args: {
     );
     skippedRows += parsed.skippedRows ?? 0;
     if (parsed.skippedRows !== 0) launchDataComplete = false;
-    if (parsed.kind !== "parsed" || parsed.candidate.sessionId !== known.sessionId) {
+    if (
+      parsed.kind !== "parsed" ||
+      parsed.candidate.sessionId !== known.sessionId
+    ) {
       launchDataComplete = false;
       continue;
     }

@@ -15,6 +15,7 @@ import {
   escapeHtml,
   formatMoney,
   formatRate,
+  formatSessionReadCoverage,
   formatSessionSignals,
   formatTokensK,
   plural,
@@ -366,11 +367,20 @@ function renderDelegationSegment(ledger: Ledger): string {
   )} read; ${taskProvenance}; ${hostProvenance})`;
 }
 
-function renderCoverageWarningHtml(ledger: ViewLedger): string {
+function renderCoverageWarningHtml(
+  ledger: ViewLedger,
+  coverageClaim: Claim | undefined,
+): string {
   const inventory = ledger.inventory ?? null;
+  const sessions = formatSessionReadCoverage(
+    coverageClaim?.values,
+    ledger.evidenceMode === "tracker-only",
+  );
   if (inventory === null) {
     return ledger.coverage === "partial"
-      ? '<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed.</p>\n'
+      ? `<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed. ${escapeHtml(
+          sessions,
+        )}</p>\n`
       : "";
   }
   const gaps =
@@ -396,7 +406,9 @@ function renderCoverageWarningHtml(ledger: ViewLedger): string {
   if (inventory.unlinked > 0)
     details.push(`${inventory.unlinked} unlinked or unproven`);
   const detailText = details.length > 0 ? ` (${details.join(", ")})` : "";
-  return `<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> ${inventory.read} of ${plural(
+  return `<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> evidence coverage is partial — ${escapeHtml(
+    sessions,
+  )} ${inventory.read} of ${plural(
     inventory.expected,
     "declared actor",
   )} read${escapeHtml(detailText)}. Delegation completeness is not claimed.</p>\n`;
@@ -547,7 +559,7 @@ function renderHeader(
     titleHtml = `<p class="title">Title: ${escapeHtml(ledger.label)} <span class="soft">(agent-supplied, unverified)</span></p>\n`;
   }
 
-  const warning = renderCoverageWarningHtml(ledger);
+  const warning = renderCoverageWarningHtml(ledger, coverageClaim);
   return `<h1>Agent retrospective</h1>\n${warning}${titleHtml}<p class="meta">${metaParts.join(" &middot; ")}</p>`;
 }
 

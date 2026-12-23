@@ -857,6 +857,13 @@ describe("retrospective MCP tools and nudge", () => {
           "Automatic retrospective preparation failed: native ingress could not be loaded (NATIVE_LOAD_FAILED); no retrospective was published.",
       },
       {
+        code: "SOURCE_TOO_LARGE",
+        manualText:
+          "Retrospective preparation failed: selected native session source exceeds the 134,217,728-byte (128 MiB) limit (SOURCE_TOO_LARGE).",
+        automaticText:
+          "Automatic retrospective preparation failed: selected native session source exceeds the 134,217,728-byte (128 MiB) limit (SOURCE_TOO_LARGE); no retrospective was published.",
+      },
+      {
         code: unsafeCode,
         manualText: "Retrospective preparation failed.",
         automaticText:
@@ -1105,6 +1112,9 @@ describe("retrospective MCP tools and nudge", () => {
     );
     expect(registeredTools["prepare_retrospective"].description).toContain(
       "Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before fallback.",
+    );
+    expect(registeredTools["prepare_retrospective"].description).toContain(
+      "A selected main source over the 128 MiB native discovery byte budget fails with `SOURCE_TOO_LARGE`; it is not treated as `unavailable-session` or replaced by tracker-only evidence.",
     );
     expect(registeredTools["prepare_retrospective"].description).toContain(
       "with no activity it returns `unavailable-session`",

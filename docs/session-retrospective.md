@@ -187,22 +187,24 @@ Manual preparation without a trusted native selector may use substantive tracker
 `tracker-only` report. It does not bind native session evidence. With no selector and no substantive tracker activity, it
 returns `unavailable-session`. An empty tracker does not prevent trusted host metadata from binding an archived session.
 Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before tracker fallback.
-An explicit or host-selected source that is absent, cannot be opened, or exceeds candidate limits returns
-`unavailable-session`; conflicting identities, multiple matches or a truncated ID search return
+An explicit or host-selected source that is absent or cannot be opened returns
+`unavailable-session`; a selected main source larger than 128 MiB fails with
+`SOURCE_TOO_LARGE` and is not published or replaced by tracker-only evidence. Child sources that
+exceed their candidate or remaining source-byte limits remain partial gaps; conflicting identities,
+multiple matches or a truncated ID search return
 `ambiguous-session`. Automatic preparation with no selector evidence returns `no-native-evidence`; failed explicit
 or host selection keeps its selector result. Version 6 remains valid for existing collection but prompt signals require version 7; older consent versions fail closed and require interactive re-consent.
-
 
 | State | What it tells the operator |
 | --- | --- |
 | `prepared` | A new generation was published; the result carries coverage, counts, artifact id, and paths. Manual preparation without native selection may be explicitly labelled `tracker-only` when tracker activity is substantive. |
 | `already-prepared` | A committed ledger already existed for this session; the result reports those published numbers instead of publishing again. |
 | `disabled` | Consent is missing, unsupported or unreadable (fail-closed). Version-6 consent remains enabled for existing collection and marks prompt signals not measured. |
-| `unavailable-session` | An explicit or host-selected source was absent, could not be opened, or exceeded candidate limits; or manual preparation had no selector and no substantive tracker activity. Nothing is published. |
+| `unavailable-session` | The selected source was absent, could not be opened, or failed candidate validation; manual preparation also returns this when there is no selector and no substantive tracker activity. Nothing is published. |
 | `ambiguous-session` | Conflicting identities, multiple matches, or a truncated ID search prevented unique selection. Nothing is published. |
 | `child-session` | The caller's session file belongs to a nested worker; nothing is published, because this tool is orchestrator-only. |
 | `no-native-evidence` | Automatic preparation had no selector evidence to bind a native main; it does not fall back to tracker-only. Failed explicit or host selection returns its selector result instead. |
-| `failed` | The run aborted with a stable code; nothing is published. |
+| `failed` | The run aborted with a stable code; nothing is published. `SOURCE_TOO_LARGE` means the selected main source exceeds the 128 MiB native discovery byte budget; CLI and MCP surfaces state the limit without exposing a path or content. |
 
 A published result contains only numbers, fixed words, the artifact id and the three file paths. It
 never carries transcript text, claim sentences or the report body. One honest limitation: the tool
@@ -608,7 +610,7 @@ Retrospective collection and storage are bounded as follows:
 
 | Limit | Value |
 | --- | --- |
-| Source bytes read | 33,554,432 (32 MiB) |
+| Native discovery source-byte budget | 134,217,728 (128 MiB) |
 | Single line | 1,048,576 (1 MiB) |
 | Events | 100,000 |
 | Elapsed time | 30,000 ms |
@@ -617,9 +619,13 @@ Retrospective collection and storage are bounded as follows:
 | Concurrent runs per session | 1 |
 | Store size / published generations | 268,435,456 bytes / 256 |
 
-Byte bounds count invalid and discarded input too. Exhausting a bound yields a labelled partial
-result plus a continuation choice — never a silent budget increase or automatic restart. Store
-caps refuse new generations; they never delete older ones to make room.
+Native discovery byte bounds count invalid and discarded input too. Exhausting a discovery bound
+normally yields a labelled partial result plus a continuation choice — never a silent budget
+increase or automatic restart. Exception: when the selected main source itself exceeds the 128 MiB
+native discovery source-byte budget, preparation fails with `SOURCE_TOO_LARGE`; nothing is
+published or replaced by tracker-only evidence. This budget is not the end-to-end aggregation
+read cap; later child aggregation behavior remains unchanged. Store caps refuse new generations;
+they never delete older ones to make room.
 
 ## Exit codes
 
@@ -631,7 +637,8 @@ When running `ags retrospective`:
 | `1` | refusal or failure (absent consent, unsafe root, invalid date/range/folder on index) |
 | `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte) |
 
-Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code.
+Failure output never echoes a filesystem or runtime message, a stack trace or file content. It
+uses a stable error code, with a fixed safe limit diagnostic for `SOURCE_TOO_LARGE`.
 
 ## Triggering a retrospective
 

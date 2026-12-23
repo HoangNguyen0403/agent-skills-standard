@@ -6,8 +6,8 @@
  *   it never carries report text, titles, excerpts or diagnostics.
  * - Consent is interactive and typed in a terminal. It is not
  *   authentication: an agent must never supply it on your behalf.
- * - Failures print a stable code only — never a filesystem message,
- *   a stack trace or file content.
+ * - Failures print a stable code, with fixed safe diagnostics for known
+ *   conditions — never a filesystem message, a stack trace or file content.
  */
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -24,6 +24,7 @@ import {
   type ConsentRecord,
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
+import { DEFAULT_LIMITS } from "./retrospective/contracts";
 import { StoreError } from "./retrospective/store";
 import { runRetrospective } from "./retrospective/run";
 import { SessionTracker } from "./services/SessionTracker";
@@ -700,6 +701,12 @@ function refusalCode(error: unknown): string {
   return code !== null && SAFE_CODE.test(code) ? code : "FAILED";
 }
 
+function refusalMessage(code: string): string | undefined {
+  if (code !== "SOURCE_TOO_LARGE") return undefined;
+  const mib = DEFAULT_LIMITS.sourceBytes / (1024 * 1024);
+  return `Selected native session source exceeds the ${DEFAULT_LIMITS.sourceBytes.toLocaleString("en-US")}-byte (${mib} MiB) limit.`;
+}
+
 function usageOutcome(message?: string): CliOutcome {
   const prefix = message === undefined ? "" : `${message}\n\n`;
   return { code: EXIT_USAGE, stdout: "", stderr: `${prefix}${USAGE}\n` };
@@ -740,12 +747,14 @@ export async function runRetrospectiveCli(
     };
   } catch (error) {
     if (error instanceof UsageError) return usageOutcome(error.message);
+    const code = refusalCode(error);
+    const message = refusalMessage(code);
     return {
       code: EXIT_REFUSED,
       stdout: "",
       stderr: `${JSON.stringify({
         schemaVersion: 1,
-        error: { code: refusalCode(error) },
+        error: { code, ...(message === undefined ? {} : { message }) },
       })}\n`,
     };
   }
