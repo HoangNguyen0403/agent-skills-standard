@@ -385,10 +385,11 @@ export async function buildServer(
 
 <aliases>"which rules did I load", "what skills are active", "show my compliance log", "did I check the right standards", "audit my work"</aliases>
 - For PR reviews, paste the loaded-skills list into the review header so the author can verify.
-- Each session's audit log is in-memory and resets when the MCP server restarts.
+- The list lives in the memory of this server process and starts anew when the process restarts. If the process can serve more than one session, the output says so first.
 </important_notes>`,
     inputSchema: auditSessionComplianceSchema,
-    handler: () => auditSessionCompliance({}, ctx),
+    handler: (_args, requestContext) =>
+      auditSessionCompliance({}, ctx, requestContext),
   });
 
   register(server, {

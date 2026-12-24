@@ -40,7 +40,7 @@ export interface ClientImplementation {
   readonly name?: unknown;
 }
 
-function clientNameOf(value: unknown): string | null {
+export function clientNameOf(value: unknown): string | null {
   if (typeof value !== "object" || value === null || !("name" in value)) {
     return null;
   }

@@ -24,7 +24,7 @@ This MCP follows the [Core Architecture](../ARCHITECTURE.md) inspired by **Rust 
 | `load_skills_for_keywords(keywords)` | Matches concept words against keyword triggers. Use for tasks that don't reference a file yet.                                            |
 | `get_skill(category, name)`          | Direct lookup for a known skill.                                                                                                          |
 | `list_categories()`                  | Returns categories, file extensions they handle, and skill counts.                                                                        |
-| `audit_session_compliance()`         | Returns which skills were loaded this session and the tool calls that loaded them.                                                        |
+| `audit_session_compliance()`         | Returns which skills this server process has loaded and the tool calls that loaded them. Says so when other sessions can be in the list.  |
 | `get_routing_status()`               | Validates the inactive local routing shadow manifest and reports absent, unsupported, invalid, stale, mismatched-project, or valid state. |
 
 The server honours the same tier model as `agent-skills-standard`'s index generator: broad globs (`**/*.dart`) only match if the skill is the registered `base_language_skills` for that category. Everything else is demoted to keyword match.
@@ -172,6 +172,14 @@ current MCP process. They do not observe edits, executed checks, compliance with
 instructions, or delivery of full bodies into another worker's outgoing request.
 Host runtime evidence is required for those claims; a reset MCP process starts a
 new consultation ledger.
+
+Claude Code starts one process for each session. OMP can give one process to
+several sessions in a folder. An MCP entry that names the agent
+(`"env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }`) prevents that for Paseo
+agents. The server cannot see whether the entry does, so on OMP
+`audit_session_compliance` and `get_session_cost` name the agent the process was
+started for. On OMP without Paseo, and with the HTTP server, they say that the
+list is not a record of your session.
 
 ## Project policy (.ags/policy.json)
 
