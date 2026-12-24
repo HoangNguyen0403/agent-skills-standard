@@ -6,6 +6,11 @@ import inquirer from 'inquirer';
 import pkg from '../../package.json';
 import { McpCommand } from './mcp';
 
+/** The part of `pnpm ls -g --json` that every pnpm version prints alike. */
+type PnpmList = Array<{
+  dependencies?: Record<string, { version?: string }>;
+}>;
+
 /**
  * Command for upgrading the `agent-skills-standard` CLI to the latest version.
  * It checks the latest version on npm and performs the upgrade using the detected package manager.
@@ -120,11 +125,7 @@ export class UpgradeCommand {
                   `⚠️  pnpm installed v${latestVersion}, but 'ags -V' still reports v${shellVersion}.`,
                 ),
             );
-            console.log(
-              pc.gray(
-                '   Your shell is still resolving a stale shim or PATH entry.',
-              ),
-            );
+            console.log(pc.gray('   Another `ags` comes first in your PATH.'));
             if (await this.detectAndFixStaleShim(latestVersion)) {
               cliVerified = this.getShellVersion() === latestVersion;
             }
@@ -161,15 +162,11 @@ export class UpgradeCommand {
             );
             console.log(
               pc.gray(
-                '   This usually means your shell is still resolving a stale shim or PATH entry.',
+                '   This usually means that another `ags` comes first in your PATH.',
               ),
             );
             console.log(pc.gray(`   Resolved binary:\n${resolvedBinary}`));
-            console.log(
-              pc.cyan(
-                `👉 Recommendation: make sure ${pc.bold('~/Library/pnpm')} comes before ${pc.bold('~/Library/pnpm/bin')} in PATH, then run ${pc.bold('hash -r')} and recheck with 'ags -V'.`,
-              ),
-            );
+            this.printShimPathHint();
           }
         } catch {
           console.log(pc.green('\n✅ Upgrade command finished.'));
@@ -298,22 +295,16 @@ export class UpgradeCommand {
     }
   }
 
+  /** Asks pnpm itself, because its global folders differ between versions. */
   private getInstalledVersionFromPnpm(): string | null {
     try {
-      const globalRoot = execSync('pnpm root -g', {
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }).trim();
-      if (!path.isAbsolute(globalRoot)) return null;
-      // The public package link follows pnpm's store layout and peer suffixes.
-      const manifest: { version?: unknown } | null = JSON.parse(
-        readFileSync(
-          path.join(globalRoot, 'agent-skills-standard', 'package.json'),
-          'utf8',
-        ),
+      const [listed]: PnpmList = JSON.parse(
+        execSync('pnpm ls -g --depth 0 --json agent-skills-standard', {
+          encoding: 'utf8',
+          stdio: 'pipe',
+        }),
       );
-      const version = manifest?.version;
-      return typeof version === 'string' && version ? version : null;
+      return listed?.dependencies?.['agent-skills-standard']?.version || null;
     } catch {
       return null;
     }
@@ -337,21 +328,24 @@ export class UpgradeCommand {
   }
 
   /**
-   * Prints the standard PATH-order fix recommendation.
+   * Prints the standard PATH-order fix recommendation. `binDir` is the folder
+   * where the package manager puts its commands, if known.
    */
-  private printShimPathHint(): void {
+  private printShimPathHint(binDir?: string): void {
+    const folder = binDir ? pc.bold(binDir) : 'the folder of the new `ags`';
     console.log(
       pc.cyan(
-        `👉 Make sure ${pc.bold('~/Library/pnpm')} comes before ${pc.bold('~/Library/pnpm/bin')} in PATH, then run ${pc.bold('hash -r')} and recheck with ${pc.bold('ags -V')}.`,
+        `👉 Make sure ${folder} comes first in PATH, then run ${pc.bold('hash -r')} and recheck with ${pc.bold('ags -V')}.`,
       ),
     );
   }
 
   /**
    * Called when the pnpm store is correct but `ags -V` still reports an old
-   * version (Case 2 — stale shim).  Attempts to locate and remove the stale
-   * shim file at <pnpm-bin>/bin/ags, which is created by older pnpm versions
-   * using a content-addressed hash path that is never updated on reinstall.
+   * version (Case 2 — stale shim). pnpm 11 keeps its commands in
+   * <pnpm-home>/bin, older versions in <pnpm-home> itself, and neither updates
+   * the other's. After an upgrade with an older pnpm, this offers to remove
+   * the shim that pnpm 11 left in <pnpm-home>/bin.
    */
   private async detectAndFixStaleShim(latestVersion: string): Promise<boolean> {
     // Show resolved binary for diagnostics
@@ -365,17 +359,17 @@ export class UpgradeCommand {
       /* non-fatal */
     }
 
+    let pnpmBin: string | undefined;
     try {
-      const pnpmBin = execSync('pnpm bin -g', {
+      pnpmBin = execSync('pnpm bin -g', {
         encoding: 'utf8',
         stdio: 'pipe',
       }).trim();
 
-      // Old pnpm shims live in <pnpm-bin>/bin/ags; new ones in <pnpm-bin>/ags
       const staleShimPath = path.join(pnpmBin, 'bin', 'ags');
 
       if (!existsSync(staleShimPath)) {
-        this.printShimPathHint();
+        this.printShimPathHint(pnpmBin);
         return false;
       }
 
@@ -383,7 +377,7 @@ export class UpgradeCommand {
 
       // If the shim already embeds the correct version tag it is not stale
       if (shimContent.includes(`agent-skills-standard@${latestVersion}`)) {
-        this.printShimPathHint();
+        this.printShimPathHint(pnpmBin);
         return false;
       }
 
@@ -395,14 +389,14 @@ export class UpgradeCommand {
             `⚠️  Correct shim not found at ${correctShimPath}. Re-run: ${pc.bold('pnpm add -g agent-skills-standard@latest')}`,
           ),
         );
-        this.printShimPathHint();
+        this.printShimPathHint(pnpmBin);
         return false;
       }
 
       console.log('\n' + pc.yellow(`🔍 Stale shim detected: ${staleShimPath}`));
       console.log(
         pc.gray(
-          '   It points to an old install path and will always report the wrong version.',
+          "   Another pnpm version installed it, and this one doesn't update it.",
         ),
       );
 
@@ -428,7 +422,7 @@ export class UpgradeCommand {
     } catch {
       // Non-fatal — fall back to manual guidance.
     }
-    this.printShimPathHint();
+    this.printShimPathHint(pnpmBin);
     return false;
   }
 

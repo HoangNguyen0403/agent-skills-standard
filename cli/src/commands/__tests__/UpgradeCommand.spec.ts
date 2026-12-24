@@ -1,8 +1,6 @@
 import { execSync } from 'child_process';
 import { existsSync, readFileSync, unlinkSync } from 'fs';
-import type * as NodeFs from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import inquirer from 'inquirer';
 
@@ -34,6 +32,10 @@ vi.mock('../../package.json', () => ({
   version: '1.0.0',
 }));
 
+/** What every pnpm version prints for `pnpm ls -g --json`, shortened. */
+const listed = (version: string): string =>
+  JSON.stringify([{ dependencies: { 'agent-skills-standard': { version } } }]);
+
 describe('UpgradeCommand', () => {
   let UpgradeCommand: any;
   let upgradeCommand: any;
@@ -56,11 +58,7 @@ describe('UpgradeCommand', () => {
     consoleLogMock = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.clearAllMocks();
     runMcp.mockReset();
-    vi.mocked(readFileSync).mockImplementation((file) =>
-      String(file).endsWith('package.json')
-        ? '{"version":"2.0.0"}'
-        : 'stale content',
-    );
+    vi.mocked(readFileSync).mockReturnValue('stale content');
   });
 
   afterEach(() => {
@@ -148,60 +146,59 @@ describe('UpgradeCommand', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32')(
-    'reads the pnpm global link when the store is relocated and has a peer suffix',
-    async () => {
-      const {
-        mkdtempSync,
-        mkdirSync,
-        rmSync,
-        symlinkSync,
-        writeFileSync,
-        readFileSync: readActualFile,
-      } = await vi.importActual<typeof NodeFs>('node:fs');
-      const root = mkdtempSync(path.join(tmpdir(), 'ags-pnpm-'));
-      try {
-        const globalRoot = path.join(root, 'node_modules');
-        const storePackage = path.join(
-          root,
-          '.pnpm',
-          'agent-skills-standard@2.0.0_encoding@0.1.13',
-          'node_modules',
-          'agent-skills-standard',
-        );
-        mkdirSync(globalRoot);
-        mkdirSync(storePackage, { recursive: true });
-        writeFileSync(
-          path.join(storePackage, 'package.json'),
-          '{"version":"2.0.0"}',
-        );
-        symlinkSync(
-          storePackage,
-          path.join(globalRoot, 'agent-skills-standard'),
-        );
-        vi.mocked(readFileSync).mockImplementation(readActualFile);
-        vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue(
-          'pnpm',
-        );
-        vi.mocked(execSync).mockImplementation((input) => {
-          if (input === 'pnpm root -g') return `${globalRoot}\n`;
-          if (
-            input === 'ags -V' ||
-            input === 'npm view agent-skills-standard version'
-          )
-            return '2.0.0\n';
-          return '';
-        });
+  it('recognizes the new version when pnpm 11 installed it', async () => {
+    vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
+    // pnpm 11 has one folder per installation, so its global root itself
+    // doesn't contain the package.
+    vi.mocked(readFileSync).mockImplementation(() => {
+      throw new Error('ENOENT');
+    });
+    vi.mocked(execSync).mockImplementation((input) => {
+      if (input === 'pnpm root -g')
+        return '/Users/test/Library/pnpm/global/v11\n';
+      if (input.startsWith('pnpm ls -g')) return listed('2.0.0');
+      if (
+        input === 'ags -V' ||
+        input === 'npm view agent-skills-standard version'
+      )
+        return '2.0.0\n';
+      return '';
+    });
 
-        await upgradeCommand.run({});
+    await upgradeCommand.run({});
 
-        expect(execSync).toHaveBeenCalledWith('ags mcp upgrade --compatible', {
-          stdio: 'inherit',
-        });
-        expect(process.exitCode).toBeUndefined();
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
+    expect(execSync).toHaveBeenCalledWith('ags mcp upgrade --compatible', {
+      stdio: 'inherit',
+    });
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it.each([
+    { pnpm: 10, bin: '/home/test/pnpm', other: '/home/test/pnpm/bin' },
+    { pnpm: 11, bin: '/home/test/pnpm/bin', other: '/home/test/pnpm' },
+  ])(
+    'recommends the folder of pnpm $pnpm when another ags comes first in PATH',
+    async ({ bin, other }) => {
+      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
+      vi.mocked(existsSync).mockReturnValue(false);
+      vi.mocked(execSync).mockImplementation((input) => {
+        if (input === 'npm view agent-skills-standard version')
+          return '2.0.0\n';
+        if (input.startsWith('pnpm ls -g')) return listed('2.0.0');
+        if (input === 'pnpm bin -g') return `${bin}\n`;
+        if (input === 'ags -V') return '1.0.0\n';
+        if (input === 'type -a ags')
+          return `ags is ${other}/ags\nags is ${bin}/ags\n`;
+        return '';
+      });
+
+      await upgradeCommand.run({});
+
+      const output = stripVTControlCharacters(
+        consoleLogMock.mock.calls.flat().join('\n'),
+      );
+      expect(output).toContain(`Make sure ${bin} comes first in PATH`);
+      expect(process.exitCode).toBe(1);
     },
   );
 
@@ -216,9 +213,7 @@ describe('UpgradeCommand', () => {
       if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0')) {
         return '' as any;
       }
-      if (text === 'pnpm root -g') {
-        return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
-      }
+      if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
       if (text === 'ags -V') {
         return '2.0.0\n' as any;
       }
@@ -249,8 +244,7 @@ describe('UpgradeCommand', () => {
         return '2.0.0\n' as any;
       if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
         return '' as any;
-      if (text === 'pnpm root -g')
-        return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+      if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
       if (text === 'ags -V') return '1.0.0\n' as any;
       if (text === 'type -a ags')
         return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -269,7 +263,7 @@ describe('UpgradeCommand', () => {
       ),
     );
     expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining('stale shim or PATH entry'),
+      expect.stringContaining('Another `ags` comes first in your PATH'),
     );
   });
 
@@ -282,8 +276,7 @@ describe('UpgradeCommand', () => {
         return '2.0.0\n' as any;
       if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
         return '' as any;
-      if (text === 'pnpm root -g')
-        return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+      if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
       if (text === 'ags -V') return '1.0.0\n' as any;
       if (text === 'type -a ags')
         return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -524,8 +517,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -560,8 +552,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -579,7 +570,7 @@ describe('UpgradeCommand', () => {
 
       expect(unlinkSync).not.toHaveBeenCalled();
       expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('comes before'),
+        expect.stringContaining('comes first in PATH'),
       );
     });
 
@@ -592,8 +583,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -606,7 +596,7 @@ describe('UpgradeCommand', () => {
       await upgradeCommand.run({});
 
       expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('comes before'),
+        expect.stringContaining('comes first in PATH'),
       );
     });
   });
@@ -621,7 +611,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g') throw new Error('pnpm root failed');
+        if (text.startsWith('pnpm ls -g')) throw new Error('pnpm ls failed');
         return '' as any;
       });
 
@@ -632,10 +622,7 @@ describe('UpgradeCommand', () => {
       );
     });
 
-    it('reports an unreadable pnpm package manifest without running MCP', async () => {
-      vi.mocked(readFileSync).mockImplementation(() => {
-        throw new Error('missing manifest');
-      });
+    it('reports a package that pnpm does not list without running MCP', async () => {
       vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
 
       vi.mocked(execSync).mockImplementation((command: unknown) => {
@@ -644,8 +631,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return '[{"dependencies":{}}]';
         return '' as any;
       });
 
@@ -670,8 +656,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags') throw new Error('type -a failed');
         if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
@@ -699,8 +684,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
         if (text === 'ags -V') return '1.0.0\n' as any;
         if (text === 'type -a ags')
           return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
@@ -710,11 +694,7 @@ describe('UpgradeCommand', () => {
 
       vi.mocked(existsSync).mockReturnValue(true);
       // Shim content has the correct version
-      vi.mocked(readFileSync).mockImplementation((file) =>
-        String(file).endsWith('package.json')
-          ? '{"version":"2.0.0"}'
-          : 'agent-skills-standard@2.0.0',
-      );
+      vi.mocked(readFileSync).mockReturnValue('agent-skills-standard@2.0.0');
 
       await upgradeCommand.run({});
 
@@ -762,6 +742,12 @@ describe('UpgradeCommand', () => {
       expect(consoleLogMock).toHaveBeenCalledWith(
         expect.stringContaining('Resolved binary:\nags is /usr/local/bin/ags'),
       );
+      expect(consoleLogMock).toHaveBeenCalledWith(
+        expect.stringContaining('comes first in PATH'),
+      );
+      expect(consoleLogMock).not.toHaveBeenCalledWith(
+        expect.stringContaining('pnpm'),
+      );
     });
 
     it('should verify silently if ags -V throws during npm upgrade verification', async () => {
@@ -796,8 +782,7 @@ describe('UpgradeCommand', () => {
           return '2.0.0\n' as any;
         if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
           return '' as any;
-        if (text === 'pnpm root -g')
-          return '/Users/test/Library/pnpm/global/5/node_modules\n' as any;
+        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
         if (text === 'ags -V') throw new Error('Command failed');
         return '' as any;
       });

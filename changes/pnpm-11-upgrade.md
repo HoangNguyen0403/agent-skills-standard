@@ -1,0 +1,6 @@
+---
+stream: cli
+type: fixed
+---
+
+With pnpm 11, `ags` no longer prints a false "stale global shim" warning before every command, and `ags upgrade` no longer reports a failure although it worked, so it also updates the MCP server. If another `ags` comes first in your `PATH`, `ags upgrade` now names the right folder.
