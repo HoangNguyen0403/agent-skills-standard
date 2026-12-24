@@ -141,6 +141,24 @@ async function aggregateRows(
   );
 }
 
+function permissionResultRows(
+  calls: Array<{ id: string }>,
+  baseMillis = Date.parse("2026-10-01T10:00:20.000Z"),
+): unknown[] {
+  return calls.map((call, index) => ({
+    type: "message",
+    id: `tr-${call.id}`,
+    timestamp: new Date(baseMillis + index).toISOString(),
+    message: {
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: "respond_to_permission",
+      isError: false,
+      content: [],
+    },
+  }));
+}
+
 async function aggregateRowsWithLimits(
   root: string,
   filename: string,
@@ -2994,6 +3012,17 @@ describe("retrospective aggregate pass", () => {
     [`skill://${"a".repeat(64)}/${"b".repeat(64)}`, null],
     ["src/a.ts", null],
     ["", null],
+    [
+      "/workspace/.agents/skills/typescript/typescript-language/SKILL.md",
+      "typescript/typescript-language",
+    ],
+    ["/home/user/.claude/skills/common-tdd/SKILL.md", "common-tdd"],
+    ["/repo/.github/skills/common/code-review/SKILL.md", "common/code-review"],
+    ["/repo/.opencode/skills/foo/SKILL.md", "foo"],
+    ["skills/common/tdd/SKILL.md", "common/tdd"],
+    ["/workspace/docs/skills/foo/SKILL.md", null],
+    ["projects/acme/skills/custom/foo/SKILL.md", null],
+    ["/workspace/.claude/skills/foo/references/skills/x/SKILL.md", null],
   ];
 
   it.each(hostSkillIdCases)(
@@ -3301,6 +3330,7 @@ describe("retrospective aggregate pass", () => {
         timestamp: "2026-10-01T10:00:10.000Z",
         calls,
       }),
+      ...permissionResultRows(calls),
     ]);
 
     expect(result.permissionAnswers.allow).toBe(13);
@@ -3358,6 +3388,7 @@ describe("retrospective aggregate pass", () => {
           },
         ],
       }),
+      ...permissionResultRows([{ id: "call-dup-1" }]),
     ]);
 
     expect(result.permissionAnswers.allow).toBe(1);
@@ -4769,6 +4800,12 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
+        ...permissionResultRows([
+          { id: "call-early-1" },
+          { id: "call-later-2" },
+          { id: "call-other-3" },
+          { id: "call-orphan-5" },
+        ]),
       ]);
 
       expect(result.permissionRequests.asked).toBe(4);
@@ -5284,7 +5321,7 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
-      ];
+      ].concat(permissionResultRows([{ id: "call-1" }, { id: "call-2" }]));
 
       const result = await aggregateRows(root, "perm-cmd-merge.jsonl", rows);
 
@@ -5586,6 +5623,7 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
+        ...permissionResultRows([{ id: "call-events-1" }]),
       ]);
 
       const events = result.permissionRequestEvents ?? [];
@@ -5816,6 +5854,7 @@ describe("retrospective aggregate pass", () => {
           },
           notification("2026-10-01T10:00:10.000Z"),
           ...(mode === "mirrored" || mode === "earliest" ? [answer] : []),
+            ...permissionResultRows([{ id: "call-join-1" }]),
         ],
         "omp",
         MAIN,
@@ -5842,6 +5881,7 @@ describe("retrospective aggregate pass", () => {
                   ? "2026-10-01T10:00:10.000Z"
                   : "2026-10-01T10:00:20.000Z",
           },
+            ...permissionResultRows([{ id: "call-join-1" }]),
         ],
         "omp",
         child,
@@ -5894,6 +5934,7 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
+        ...permissionResultRows([{ id: "call-only-1" }]),
       ]);
 
       const friction = buildPermissionFriction(rollUp([result]));
@@ -6033,6 +6074,10 @@ describe("retrospective aggregate pass", () => {
         },
         answer("2026-10-01T10:00:40.000Z", "call-late-answer", "deny"),
         answer("2026-10-01T10:00:20.000Z", "call-early-answer", "allow"),
+        ...permissionResultRows([
+          { id: "call-late-answer" },
+          { id: "call-early-answer" },
+        ]),
       ]);
 
       const event = result.permissionRequestEvents?.[0];
@@ -6531,6 +6576,12 @@ describe("retrospective permission response shapes and user-row separation", () 
             },
           ],
         }),
+        ...permissionResultRows([
+          { id: "perm-object" },
+          { id: "perm-string" },
+          { id: "perm-deny-string" },
+          { id: "perm-invalid" },
+        ]),
       ],
     );
 
@@ -6762,6 +6813,7 @@ describe("retrospective real-shaped embedded calls", () => {
                   { op: "agent_skills_standard.load_skills_for_files" },
                   { op: "agent_skills_standard.get_workflow" },
                   { op: "agent_skills_standard.list_workflows" },
+                  { op: "agent_skills_standard.record_decision" },
                 ],
               },
             ],
@@ -6781,6 +6833,7 @@ describe("retrospective real-shaped embedded calls", () => {
       load_skills_for_files: 1,
       get_workflow: 1,
       list_workflows: 1,
+      record_decision: 1,
     });
     expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
     expect(result.lookups.tools.get_workflow.calls).toBe(1);
@@ -6824,6 +6877,18 @@ describe("retrospective real-shaped embedded calls", () => {
                 mode: "execute",
                 exitCode: 0,
               },
+              {
+                tool: "mcp__agent_skills_standard_record_decision",
+                mode: "execute",
+                exitCode: 0,
+                args: {
+                  basis: "rule",
+                  impact: "low",
+                  reversible: true,
+                  label: "Synthetic embedded decision",
+                  ruleRef: "synthetic/rule",
+                },
+              },
             ],
           },
         },
@@ -6833,6 +6898,11 @@ describe("retrospective real-shaped embedded calls", () => {
     expect(result.serverToolCalls.load_skills_for_files).toBe(1);
     expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
     expect(result.skillLoad.skillLoadCalls).toBe(1);
+    expect(result.decisions?.total).toBe(1);
+    expect(result.decisions?.byBasis.rule).toBe(1);
+    expect(result.decisions?.accepted[0]?.label).toBe(
+      "Synthetic embedded decision",
+    );
   });
 });
 
@@ -6861,12 +6931,17 @@ describe("retrospective tool approval rows", () => {
         },
         second,
       );
-    const resolved = (toolCallId: string, approved: boolean, second: number) =>
+    const resolved = (
+      toolCallId: string,
+      approved: boolean,
+      second: number,
+      by?: string,
+    ) =>
       approval(
         "tool_approval_resolved",
         {
           approved,
-          by: "user",
+          ...(by === undefined ? {} : { by }),
           resolvedAt: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
           toolCallId,
           toolName: "bash",
@@ -6883,14 +6958,14 @@ describe("retrospective tool approval rows", () => {
       requested("call-1", 1),
       requested("call-2", 2),
       requested("call-3", 3),
-      resolved("call-1", true, 4),
-      resolved("call-2", true, 5),
+      resolved("call-1", true, 4, "local"),
+      resolved("call-2", true, 5, "extension"),
       resolved("call-3", false, 6),
       approval(
         "tool_approval_resolved",
         {
           approved: true,
-          by: "user",
+          by: "local",
           resolvedAt: "2026-10-01T10:00:07.000Z",
           toolCallId: "call-orphan",
           toolName: "read",
@@ -6911,6 +6986,17 @@ describe("retrospective tool approval rows", () => {
       other: 0,
       unanswered: 0,
     });
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 0,
+      toolApprovals: 3,
+      joined: 0,
+    });
+    expect(result.permissionRequests.approvers).toEqual({
+      local: 1,
+      extension: 1,
+      unknown: 1,
+    });
+    expect(result.permissionLatencySeconds).toEqual([3, 3, 3]);
     expect(result.permissionRequestEvents).toHaveLength(4);
   });
 
@@ -7006,6 +7092,91 @@ describe("retrospective tool approval rows", () => {
     expect(result.permissionAnswers.byTarget["agent-al"]).toBe(1);
   });
 
+  it("counts a permission call with no observed result as result-missing, not allow or deny", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "permission-no-result.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "perm-no-result",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-no-result",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.permissionAnswers.allow).toBe(0);
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.other).toBe(0);
+    expect(result.permissionAnswers.failed ?? 0).toBe(0);
+    expect(result.permissionAnswers.resultMissing).toBe(1);
+  });
+
+  it("counts a permission call as result-missing when a cutoff falls between the call and its result", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "permission-cutoff-result.jsonl",
+      [
+        {
+          type: "session",
+          version: 3,
+          id: MAIN.sessionId,
+          timestamp: "2026-10-01T10:00:00.000Z",
+        },
+        ompAssistantRow({
+          messageId: "m1",
+          timestamp: "2026-10-01T10:00:10.000Z",
+          calls: [
+            {
+              id: "perm-cutoff-result",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-alpha-001",
+                requestId: "req-cutoff-result",
+                response: { behavior: "deny" },
+              },
+            },
+          ],
+        }),
+        {
+          type: "message",
+          id: "tr-after-cutoff",
+          parentId: "m1",
+          timestamp: "2026-10-01T10:00:30.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "perm-cutoff-result",
+            toolName: "respond_to_permission",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+        },
+      ],
+      {
+        ...DEFAULT_LIMITS,
+        cutoffMs: Date.parse("2026-10-01T10:00:20.000Z"),
+      },
+    );
+
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.failed ?? 0).toBe(0);
+    expect(result.permissionAnswers.resultMissing).toBe(1);
+  });
+
   it("joins a permission-required notification and a tool_approval_requested/resolved pair sharing requestId so one approval counts once", async () => {
     const root = await temporaryRoot();
     const rows = [
@@ -7025,7 +7196,11 @@ describe("retrospective tool approval rows", () => {
           content: [
             {
               type: "text",
-              text: '<permission-request event="permission-required" requestId="req-shared-1" agentId="agent-alpha-001" tool="bash" kind="exec">echo hi</permission-request>',
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-shared-1","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
             },
           ],
         },
@@ -7075,6 +7250,19 @@ describe("retrospective tool approval rows", () => {
           },
         ],
       }),
+      {
+        type: "message",
+        id: "tr-shared-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:03.500Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-shared-1",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
     ];
 
     const result = await aggregateRows(root, "permission-joined.jsonl", rows);
@@ -7088,10 +7276,228 @@ describe("retrospective tool approval rows", () => {
       other: 0,
       unanswered: 0,
     });
+    expect(result.permissionRequests.programs.echo?.asked).toBe(1);
+    expect(Object.values(result.permissionRequests.commands)[0]?.text).toBe(
+      "echo hi",
+    );
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 1,
+      toolApprovals: 1,
+      joined: 1,
+    });
     expect(result.permissionRequestEvents).toHaveLength(1);
   });
 
-  it("groups provider error and aborted stops by provider and counts system-reminder rows", async () => {
+  it("keeps notification program/command when the tool-approval rows arrive first", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.000Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:01.500Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          resolvedAt: "2026-10-01T10:00:01.500Z",
+        },
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: "app-res-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-shared-1","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+            },
+          ],
+        },
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        calls: [
+          {
+            id: "perm-shared-1",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-shared-1",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-shared-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:03.500Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-shared-1",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(
+      root,
+      "permission-joined-reversed.jsonl",
+      rows,
+    );
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.programs.echo?.asked).toBe(1);
+    expect(Object.values(result.permissionRequests.commands)[0]?.text).toBe(
+      "echo hi",
+    );
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 1,
+      toolApprovals: 1,
+      joined: 1,
+    });
+  });
+
+  it("keeps request totals per source when the notification and tool-approval rows share no id", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-only-notification","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+            },
+          ],
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: "u1",
+        timestamp: "2026-10-01T10:00:01.500Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-no-shared-id",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.500Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-no-shared-id",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          resolvedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        calls: [
+          {
+            id: "perm-notification-1",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-only-notification",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-notification-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:03.500Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-notification-1",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-unshared.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(2);
+    expect(result.permissionRequests.answered).toBe(2);
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 1,
+      toolApprovals: 1,
+      joined: 0,
+    });
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 2,
+      allow: 2,
+      unanswered: 0,
+    });
+  });
+
+  it("groups provider error and aborted stops by provider and counts unattributed turns", async () => {
     const root = await temporaryRoot();
     const rows = [
       {
@@ -7142,6 +7548,19 @@ describe("retrospective tool approval rows", () => {
           content: [],
         },
       },
+      {
+        type: "message",
+        id: "a4",
+        parentId: "a3",
+        timestamp: "2026-10-01T10:00:05.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-unattributed",
+          stopReason: "error",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
     ];
 
     const result = await aggregateRows(root, "provider-errors.jsonl", rows);
@@ -7150,10 +7569,64 @@ describe("retrospective tool approval rows", () => {
       "provider-beta": { turns: 1, errorStops: 0, abortedStops: 1 },
     });
 
+    expect(result.providerUnattributedTurns).toBe(1);
+
     const tree = rollUp([result]);
     expect(tree.providerErrors).toEqual({
       "provider-alpha": { turns: 2, errorStops: 1, abortedStops: 0 },
       "provider-beta": { turns: 1, errorStops: 0, abortedStops: 1 },
     });
+    expect(tree.providerUnattributedTurns).toBe(1);
+  });
+
+  it("prefers providers with observed stops when the provider map is full", async () => {
+    const root = await temporaryRoot();
+    const rows: unknown[] = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+    ];
+    for (let i = 0; i < 50; i += 1) {
+      rows.push({
+        type: "message",
+        id: `ok-${i}`,
+        timestamp: `2026-10-01T10:00:${String(i + 1).padStart(2, "0")}.000Z`,
+        message: {
+          role: "assistant",
+          provider: `provider-${String(i).padStart(2, "0")}`,
+          model: "provider/model-ok",
+          stopReason: "stop",
+          usage: { input: 1, output: 1, cost: { total: 0 } },
+          content: [],
+        },
+      });
+    }
+    rows.push({
+      type: "message",
+      id: "failing-overflow",
+      timestamp: "2026-10-01T10:01:00.000Z",
+      message: {
+        role: "assistant",
+        provider: "provider-overflow",
+        model: "provider/model-fail",
+        stopReason: "error",
+        usage: { input: 1, output: 0, cost: { total: 0 } },
+        content: [],
+      },
+    });
+
+    const result = await aggregateRows(root, "provider-cap.jsonl", rows);
+
+    expect(result.providerErrorsTruncated).toBe(true);
+    expect(Object.keys(result.providerErrors ?? {})).toHaveLength(50);
+    expect(result.providerErrors?.["provider-overflow"]).toEqual({
+      turns: 1,
+      errorStops: 1,
+      abortedStops: 0,
+    });
+    expect(rollUp([result]).providerErrorsTruncated).toBe(true);
   });
 });

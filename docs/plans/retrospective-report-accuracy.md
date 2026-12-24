@@ -83,3 +83,29 @@ Markdown and HTML views. Update `docs/session-retrospective.md` where a label ch
 
 Out of scope: collecting new data from hosts beyond what Phase 3 lists, changing consent, and
 automatic edits to skills or instruction files.
+
+## Deferred findings
+
+A second review of a report produced by an older installed version raised these. They stay
+deferred because the cause is not a contained collector fix; none is a tiny contained fix.
+
+- **Error-stop and tool-error cause groups** (policy block, disk full, interrupted ask, edit
+  mismatch, failing test). The host records generic error/stop text, not a typed cause; grouping
+  would need new typed records, which is out of scope.
+- **One-screen actionable summary** (repeated caveats, duplicate or omitted actions, silently
+  truncated agent table, three label schemes, unassigned owner). This is a layout and labelling
+  decision requiring a UX choice and a held-out readability case, not a code fix.
+- **Ranking actions by impact.** No impact model or weights exist in the measured data; ordering
+  changes would be invented rather than evidence-backed.
+- **Rework visibility** (rejected review heads, pull requests closed unmerged). Needs forge review
+  and PR state records that the session tree does not carry.
+- **Wrong merge base of stacked pull requests.** Needs parent/base metadata from the forge; the
+  session tree records only the local checkout.
+- **Delegation forbidden but done.** Needs a policy binding and host records for the forbidden
+  action; the report cannot infer a violated instruction from prose.
+- **Per-repository commit outcomes.** The outcome collector reads one repository; multi-repository
+  discovery and linkage are a separate collection change.
+- **Low-disk surfacing.** Needs a host or system signal; session rows do not carry disk state.
+- **Unexplained difference between transcript and report tool-call totals** (possible call-id
+  dedupe). The cause is unidentified; instrumenting a transcript-versus-collector comparison is
+  a separate investigation.

@@ -242,24 +242,73 @@ describe("format helpers", () => {
 });
 
 describe("renderReportHtml", () => {
-  it("renders provider failures as a section separate from agent performance", () => {
+  it("renders observed provider stops separately from agent performance with cap and attribution notes", () => {
     const html = renderReportHtml(
       createLedgerFixture({
         providerFailures: [
           {
-            provider: "provider-alpha",
+            provider: "anthropic",
             turns: 4,
             errorStops: 2,
             abortedStops: 1,
           },
         ],
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 3,
       }),
     );
 
     expect(html).toContain(
-      "Provider failures (not agent performance): provider-alpha 2 error/1 aborted in 4 turns.",
+      "Provider stops (observed; not agent performance): anthropic 2 error/1 aborted in 4 turns.",
     );
+    expect(html).toContain("3 assistant turns had no provider attribution");
+    expect(html).toContain("capped at 20");
     expect(html).toContain("not attributed to the agents that used them");
+  });
+
+  it("labels agent kinds by what was observed, including unknown edits for codex", () => {
+    const agent = {
+      label: "worker-1",
+      kind: "commands-only" as const,
+      editsMeasured: false,
+      turns: 1,
+      costCents: 0,
+      compactions: 0,
+      cacheReadPerTurn: 0,
+      errorStops: 0,
+      toolCalls: 1,
+      toolErrors: 0,
+      editCalls: 0,
+      bashCalls: 1,
+      readCalls: 0,
+      agsLookups: 0,
+      permissionAnswers: 0,
+      model: "anthropic/model-a",
+      activeSeconds: null,
+    };
+    const html = renderReportHtml(
+      createLedgerFixture({
+        agents: [
+          agent,
+          {
+            ...agent,
+            label: "worker-2",
+            kind: "editing",
+            editsMeasured: undefined,
+          },
+          {
+            ...agent,
+            label: "worker-3",
+            kind: "read-only",
+            editsMeasured: undefined,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("shell calls; edits unknown");
+    expect(html).toContain("edit or write calls observed");
+    expect(html).toContain("no edit or shell calls observed");
   });
 
   it("shows failed permission answers in the permission tile", () => {
@@ -284,6 +333,33 @@ describe("renderReportHtml", () => {
     expect(html).toContain("2 failed");
   });
 
+  it("separates request sources and approver channels in the permission section", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+
+    expect(html).toContain(
+      "Request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(html).toContain("Approvers: 1 local, 1 extension, 0 unknown.");
+  });
+
   it("renders context reductions separately from full compactions", () => {
     const html = renderReportHtml(
       createLedgerFixture({
@@ -299,6 +375,25 @@ describe("renderReportHtml", () => {
 
     expect(html).toContain(
       "<td>Context reductions (not full compactions)</td><td>2</td>",
+    );
+  });
+
+  it("takes the worker context-reduction total from the aggregate, not the capped roster", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("cost-drivers", {
+            turnsMain: 10,
+            compactionsMain: 1,
+            contextReductionsMain: 0,
+            contextReductionsOthers: 7,
+          }),
+        ],
+      }),
+    );
+
+    expect(html).toContain(
+      "<td>Context reductions (not full compactions)</td><td>0</td><td>7</td>",
     );
   });
 
@@ -1356,7 +1451,7 @@ describe("renderReportHtml", () => {
 
       expect(html).toContain("Main agent carries 85% of measured turn cost");
       expect(html).toContain(
-        "main runs at 120k cached tokens per turn (workers 30k) with 1 compactions; it made 50 reads, 10 edits and 25 coordination calls itself.",
+        "main runs at 120k cached tokens per turn (workers 30k) with 1 compactions; it made 50 reads, 10 edit-tool calls and 25 coordination calls itself.",
       );
       expect(html).toContain(
         "Change (orchestration config): check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert.",
@@ -1390,7 +1485,7 @@ describe("renderReportHtml", () => {
 
       expect(html).toContain("5 of 10 edits ran without a file-routed lookup");
       expect(html).toContain(
-        "edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 2 file lookups vs 1 lookups by name.",
+        "edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; 2 file lookups vs 1 lookups by name.",
       );
       expect(html).toContain(
         "Change (AGS routing): check the router trigger and the brief given to agents that edit files.",

@@ -327,6 +327,20 @@ const storedPermissionRequestsSchema = z
     requestCountsBasis: z
       .enum(["deduplicated-events", "raw-observations-may-duplicate"])
       .optional(),
+    sources: z
+      .strictObject({
+        notifications: z.number().int().nonnegative(),
+        toolApprovals: z.number().int().nonnegative(),
+        joined: z.number().int().nonnegative(),
+      })
+      .optional(),
+    approvers: z
+      .strictObject({
+        local: z.number().int().nonnegative(),
+        extension: z.number().int().nonnegative(),
+        unknown: z.number().int().nonnegative(),
+      })
+      .optional(),
   })
   .nullable();
 const storedPermissionFrictionSchema = z
@@ -405,6 +419,7 @@ const storedInventorySchema = z
 const storedAgentSchema = z.strictObject({
   label: z.string().min(1),
   kind: z.enum(["read-only", "commands-only", "editing"]),
+  editsMeasured: z.boolean().optional(),
   turns: z.number().int().nonnegative(),
   costCents: z.number().int().nonnegative(),
   compactions: z.number().int().nonnegative(),

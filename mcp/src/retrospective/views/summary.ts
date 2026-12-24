@@ -26,6 +26,7 @@ const MAX_SUMMARY_BYTES = 8192;
 export type LedgerAgent = {
   label: string;
   kind: "read-only" | "commands-only" | "editing";
+  editsMeasured?: boolean;
   turns: number;
   costCents: number;
   compactions: number;
@@ -107,6 +108,16 @@ export type LedgerPermissionRequests = {
   programs: LedgerPermissionRow[];
   distinctPrograms: number;
   requestCountsBasis?: "deduplicated-events" | "raw-observations-may-duplicate";
+  sources?: {
+    notifications: number;
+    toolApprovals: number;
+    joined: number;
+  };
+  approvers?: {
+    local: number;
+    extension: number;
+    unknown: number;
+  };
 };
 
 type ViewLedger = Ledger & {
@@ -390,7 +401,7 @@ function getManagerImprovementDetails(
           ? ` ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} are excluded from that share.`
           : "";
       title = `Main agent carries ${val.sharePercent ?? 0}% of measured turn cost`;
-      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
+      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edit-tool calls and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
       change = `check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert`;
       metric = "cached tokens per main turn";
       valueStr = ctxMain;
@@ -398,7 +409,7 @@ function getManagerImprovementDetails(
     }
     case "unguarded-edits": {
       title = `${val.unguardedEdits ?? 0} of ${val.editEpisodes ?? 0} edits ran without a file-routed lookup`;
-      saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
+      saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
       change = `check the router trigger and the brief given to agents that edit files`;
       metric = "unguarded edit share";
       valueStr = `${val.unguardedPercent ?? 0}%`;
@@ -621,6 +632,18 @@ function renderPermissionRequestsLine(
     agentsAsked,
     "agent",
   )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId). Permission-response totals separately count tool-call attempts.`;
+  if (pr.sources) {
+    line += ` Request sources: ${plural(
+      pr.sources.notifications,
+      "notification row",
+    )}, ${plural(
+      pr.sources.toolApprovals,
+      "tool-approval row",
+    )}, ${pr.sources.joined} joined by shared id.`;
+  }
+  if (pr.approvers) {
+    line += ` Approvers: ${pr.approvers.local} local, ${pr.approvers.extension} extension, ${pr.approvers.unknown} unknown.`;
+  }
 
   if (unmatchedAnswers > 0) {
     line += ` ${plural(
@@ -1093,16 +1116,23 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     const abortedStops = countOf(permClaim.values, "abortedStops");
     const targetsAtLeast3 = countOf(permClaim.values, "targetsAtLeast3");
     const turns = countOf(permClaim.values, "turns");
-    const per100Tenths = turns > 0 ? Math.round((answers * 1000) / turns) : 0;
-    const per100 = formatRate(per100Tenths);
     const failed =
       typeof permClaim.values.failed === "number" ? permClaim.values.failed : 0;
+    const resultMissing =
+      typeof permClaim.values.resultMissing === "number"
+        ? permClaim.values.resultMissing
+        : 0;
+    const attempts = answers + failed + resultMissing;
+    const per100Tenths = turns > 0 ? Math.round((attempts * 1000) / turns) : 0;
+    const per100 = formatRate(per100Tenths);
     const failedSuffix = failed > 0 ? `; ${failed} failed` : "";
+    const missingSuffix =
+      resultMissing > 0 ? `; ${resultMissing} result missing` : "";
     lines.push(
       `Guardrails: ${plural(
-        answers,
+        attempts,
         "recorded permission response attempt",
-      )} (${per100} per 100 turns; ${allow} requested allow, ${deny} requested deny, ${other} other${failedSuffix}; host application is not recorded); ${plural(askCalls, "ask-tool call")}; ${plural(abortedStops, "aborted stop")}; ${targetsAtLeast3} agents were the target of 3 or more recorded response attempts.`,
+      )} (${per100} per 100 turns; ${allow} requested allow, ${deny} requested deny, ${other} other${failedSuffix}${missingSuffix}; host application is not recorded); ${plural(askCalls, "ask-tool call")}; ${plural(abortedStops, "aborted stop")}; ${targetsAtLeast3} agents were the target of 3 or more recorded response attempts.`,
     );
   } else if (treeIsUnmeasured(ledger)) {
     lines.push(
@@ -1158,7 +1188,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       countOf(costDriversClaim.values, "costCentsMainCoordination"),
     );
     lines.push(
-      `Cost: main ${plural(turnsMain, "turn")}, ${costMain} est., ${plural(compactionsMain, "compaction")}${reductionNote} (post-compaction floor ${floor}, peak ${max} cached tokens per turn); workers ${plural(turnsOthers, "turn")}, ${costOthers} est. Main made ${plural(reads, "read")}, ${plural(edits, "edit")}, ${bash} bash and ${plural(coord, "coordination call")} itself; call-share estimate: reads ${costReads}, coordination ${costCoord}.`,
+      `Cost: main ${plural(turnsMain, "turn")}, ${costMain} est., ${plural(compactionsMain, "compaction")}${reductionNote} (post-compaction floor ${floor}, peak ${max} cached tokens per turn); workers ${plural(turnsOthers, "turn")}, ${costOthers} est. Main made ${plural(reads, "read")}, ${plural(edits, "edit-tool call")}, ${bash} bash and ${plural(coord, "coordination call")} itself; call-share estimate: reads ${costReads}, coordination ${costCoord}.`,
     );
   }
   // Tool failures scorecard line
@@ -1224,8 +1254,22 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       (p) =>
         `${p.provider} ${p.errorStops} error/${p.abortedStops} aborted in ${plural(p.turns, "turn")}`,
     );
+    const notes: string[] = [];
+    if ((ledger.providerFailuresUnattributedTurns ?? 0) > 0) {
+      notes.push(
+        `${plural(
+          ledger.providerFailuresUnattributedTurns ?? 0,
+          "assistant turn",
+        )} had no provider attribution`,
+      );
+    }
+    if (ledger.providerFailuresTruncated === true) {
+      notes.push("provider list capped at 20; later providers omitted");
+    }
     lines.push(
-      `Provider failures (not agent performance): ${parts.join(", ")}.`,
+      `Provider stops (observed; not agent performance): ${parts.join(", ")}.${
+        notes.length > 0 ? ` ${notes.join("; ")}.` : ""
+      }`,
     );
   }
 
@@ -1346,7 +1390,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       countOf(routingClaim.values, "unguardedEditsMain") +
       countOf(routingClaim.values, "unguardedEditsOthers");
     lines.push(
-      `Edits: ${plural(editEpisodes, "edit or file-write call")}, ${unguarded} with no file-routed lookup since the agent's last compaction.`,
+      `Edits: ${plural(editEpisodes, "edit or file-write call")}, ${unguarded} with no file-routed lookup since the agent's last full compaction or context reduction.`,
     );
   } else if (lookupsClaim && countOf(lookupsClaim.values, "calls") > 0) {
     lines.push(renderAgsLookupsLine(lookupsClaim));
@@ -1393,8 +1437,8 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     const sessionCoverage = formatSessionReadCoverage(coverageClaim.values);
     const kindParts = [
       `${n} read-only`,
-      ...(c > 0 ? [`${c} commands-only`] : []),
-      `${m} editing`,
+      ...(c > 0 ? [`${c} shell calls only`] : []),
+      `${m} edit calls observed`,
     ];
     lines.push(
       `Coverage: ${observed} worker files read of ${plural(

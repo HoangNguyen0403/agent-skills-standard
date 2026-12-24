@@ -242,6 +242,8 @@ export type PermissionAnswers = {
   other: number;
   /** Number of respond_to_permission calls whose toolResult had isError: true. */
   failed?: number;
+  /** Number of respond_to_permission calls with no observed toolResult. */
+  resultMissing?: number;
   /** key = agentId first 8 chars when /^[A-Za-z0-9-]{8,128}$/.test(id) else `target-<sha256(id) first 8 hex>`; at most 20 keys. */
   byTarget: Record<string, number>;
   /** answers whose target key could not be added because 20 keys exist (still counted in allow/deny/other). */
@@ -270,6 +272,18 @@ export type PermissionRequestStats = {
   programs: Record<string, PermissionRequestTally>;
   commands: Record<string, PermissionCommandEntry>;
   commandsOmitted: number;
+  /** Distinct request identities by ingest source; present only when requests exist. */
+  sources?: {
+    notifications: number;
+    toolApprovals: number;
+    joined: number;
+  };
+  /** Approver channel recorded on matched approval rows; absent when none was recorded. */
+  approvers?: {
+    local: number;
+    extension: number;
+    unknown: number;
+  };
 };
 
 /**
@@ -339,6 +353,10 @@ export function clonePermissionRequestStats(
     programs,
     commands,
     commandsOmitted: stats.commandsOmitted,
+    ...(stats.sources !== undefined ? { sources: { ...stats.sources } } : {}),
+    ...(stats.approvers !== undefined
+      ? { approvers: { ...stats.approvers } }
+      : {}),
   };
 }
 
@@ -384,6 +402,10 @@ export type SessionAggregate = {
     string,
     { turns: number; errorStops: number; abortedStops: number }
   >;
+  /** True when a provider could not be retained in the bounded provider map. */
+  providerErrorsTruncated?: boolean;
+  /** Assistant turns with no recorded provider field. */
+  providerUnattributedTurns?: number;
   sideCalls: SideCalls;
   toolCalls: Record<string, number>;
   toolErrors: Record<string, number>;
@@ -539,6 +561,7 @@ export type NodeUsage = {
     humanSteering?: number;
     automaticSteering?: number;
   };
+  format?: "omp" | "codex";
   providerErrors?: Record<
     string,
     { turns: number; errorStops: number; abortedStops: number }
@@ -581,6 +604,10 @@ export type TreeAggregate = {
     string,
     { turns: number; errorStops: number; abortedStops: number }
   >;
+  /** True when a provider could not be retained in the bounded provider map. */
+  providerErrorsTruncated?: boolean;
+  /** Assistant turns with no recorded provider field. */
+  providerUnattributedTurns?: number;
   // Optional so out-of-scope TreeAggregate fixtures keep compiling; rollUp always emits it.
   sideCalls?: SideCalls;
   toolCalls: Record<string, number>;
@@ -699,11 +726,16 @@ function buildPermissionRequestStats(
       agent: string;
       kind: string;
       command: string | null;
+      source: "notification" | "approval" | "both";
     }
   >,
   verdicts: Map<
     string,
-    { verdict: "allow" | "deny" | "other"; answeredAtMs: number | null }
+    {
+      verdict: "allow" | "deny" | "other";
+      answeredAtMs: number | null;
+      by?: "local" | "extension" | "unknown";
+    }
   >,
 ): PermissionRequestStats {
   const tools: Record<string, PermissionRequestTally> = {};
@@ -713,9 +745,23 @@ function buildPermissionRequestStats(
   let commandKeysCount = 0;
 
   let answered = 0;
+  let notificationSources = 0;
+  let toolApprovalSources = 0;
+  let joinedSources = 0;
+  let approverLocal = 0;
+  let approverExtension = 0;
+  let approverUnknown = 0;
+  let hasApprovers = false;
   const distinctAgents = new Set<string>();
 
   for (const [reqId, req] of requests.entries()) {
+    if (req.source === "notification") notificationSources += 1;
+    else if (req.source === "approval") toolApprovalSources += 1;
+    else {
+      notificationSources += 1;
+      toolApprovalSources += 1;
+      joinedSources += 1;
+    }
     if (distinctAgents.size < MAX_DISTINCT_AGENTS_CAP) {
       distinctAgents.add(req.agent);
     }
@@ -724,6 +770,12 @@ function buildPermissionRequestStats(
     if (verdict !== undefined) {
       answered += 1;
       verdictKey = verdict.verdict;
+      if (verdict.by !== undefined) {
+        hasApprovers = true;
+        if (verdict.by === "local") approverLocal += 1;
+        else if (verdict.by === "extension") approverExtension += 1;
+        else approverUnknown += 1;
+      }
     } else {
       verdictKey = "unanswered";
     }
@@ -788,6 +840,24 @@ function buildPermissionRequestStats(
     programs,
     commands,
     commandsOmitted,
+    ...(requests.size > 0
+      ? {
+          sources: {
+            notifications: notificationSources,
+            toolApprovals: toolApprovalSources,
+            joined: joinedSources,
+          },
+        }
+      : {}),
+    ...(hasApprovers
+      ? {
+          approvers: {
+            local: approverLocal,
+            extension: approverExtension,
+            unknown: approverUnknown,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1169,6 +1239,7 @@ export async function aggregateSession(
         kind: string;
         command: string | null;
         requestedAtMs: number | null;
+        source: "notification" | "approval" | "both";
       }
     >();
     const permissionVerdictsMap = new Map<
@@ -1177,6 +1248,7 @@ export async function aggregateSession(
         verdict: "allow" | "deny" | "other";
         answeredAtMs: number | null;
         actorKey: string;
+        by?: "local" | "extension" | "unknown";
       }
     >();
     const pendingPermissionAnswers: Array<{
@@ -1188,6 +1260,7 @@ export async function aggregateSession(
       actorKey: string;
     }> = [];
     const pendingPermissionCallIds = new Set<string>();
+    const observedPermissionResultCallIds = new Set<string>();
     const erroredPermissionCallIds = new Set<string>();
     const permissionLatencySeconds: number[] = [];
     const activity = {
@@ -1203,6 +1276,8 @@ export async function aggregateSession(
       string,
       { turns: number; errorStops: number; abortedStops: number }
     >();
+    let providerErrorsTruncated = false;
+    let providerUnattributedTurns = 0;
     const idleGaps: number[] = [];
     let priorRowMillis: number | null = null;
     const failureRuns = new Map<
@@ -1321,6 +1396,8 @@ export async function aggregateSession(
 
     const recordEmbeddedServerCalls = (
       details: Record<string, unknown>,
+      embeddedCallId: string | undefined,
+      at: string | null,
     ): void => {
       if (Array.isArray(details.cells)) {
         for (const cell of details.cells.slice(0, 1024)) {
@@ -1333,7 +1410,9 @@ export async function aggregateSession(
         }
       }
       if (Array.isArray(details.toolCommands)) {
-        for (const command of details.toolCommands.slice(0, 1024)) {
+        for (const [index, command] of details.toolCommands
+          .slice(0, 1024)
+          .entries()) {
           if (!isObject(command) || command.mode !== "execute") continue;
           const inner = isObject(command.inner) ? command.inner : null;
           const innerName = inner?.mcpToolName;
@@ -1351,6 +1430,11 @@ export async function aggregateSession(
               : null;
           const failed =
             typeof command.exitCode === "number" && command.exitCode !== 0;
+          if (tool === "record_decision") {
+            const decisionId = `${embeddedCallId ?? "embedded"}:${index}`;
+            recordDecisionCall(tool, command.args, decisionId, at);
+            finishDecisionCall(decisionId, failed, at);
+          }
           recordEmbeddedServerCall(tool, rawContent, failed);
         }
       }
@@ -1610,13 +1694,19 @@ export async function aggregateSession(
                     kind,
                     command: null,
                     requestedAtMs,
+                    source: "approval",
                   });
-                } else if (
-                  requestedAtMs !== null &&
-                  (existing.requestedAtMs === null ||
-                    requestedAtMs < existing.requestedAtMs)
-                ) {
-                  existing.requestedAtMs = requestedAtMs;
+                } else {
+                  if (existing.source === "notification") {
+                    existing.source = "both";
+                  }
+                  if (
+                    requestedAtMs !== null &&
+                    (existing.requestedAtMs === null ||
+                      requestedAtMs < existing.requestedAtMs)
+                  ) {
+                    existing.requestedAtMs = requestedAtMs;
+                  }
                 }
               }
             } else {
@@ -1628,6 +1718,10 @@ export async function aggregateSession(
                     : "other";
               const answeredAtMs =
                 toEpochMillis(data.resolvedAt) ?? toEpochMillis(row.timestamp);
+              const by =
+                data.by === "local" || data.by === "extension"
+                  ? data.by
+                  : "unknown";
               if (
                 permissionVerdictsMap.size < MAX_REQUEST_VERDICTS_CAP ||
                 permissionVerdictsMap.has(identity)
@@ -1643,6 +1737,7 @@ export async function aggregateSession(
                     verdict,
                     answeredAtMs,
                     actorKey,
+                    by,
                   });
                 }
               }
@@ -1764,13 +1859,26 @@ export async function aggregateSession(
                     kind: parsed.kind,
                     command: parsed.command,
                     requestedAtMs,
+                    source: "notification",
                   });
-                } else if (
-                  requestedAtMs !== null &&
-                  (existing.requestedAtMs === null ||
-                    requestedAtMs < existing.requestedAtMs)
-                ) {
-                  existing.requestedAtMs = requestedAtMs;
+                } else {
+                  if (existing.source === "approval") {
+                    // The approval rows only carry tool and mode; keep the
+                    // notification's richer agent/program/command detail.
+                    existing.tool = parsed.tool;
+                    existing.program = parsed.program;
+                    existing.agent = parsed.agent;
+                    existing.kind = parsed.kind;
+                    existing.command = parsed.command;
+                    existing.source = "both";
+                  }
+                  if (
+                    requestedAtMs !== null &&
+                    (existing.requestedAtMs === null ||
+                      requestedAtMs < existing.requestedAtMs)
+                  ) {
+                    existing.requestedAtMs = requestedAtMs;
+                  }
                 }
               }
             }
@@ -1809,12 +1917,14 @@ export async function aggregateSession(
             recordFailureResult(toolName, msg.isError === true);
           }
           if (
-            msg.isError === true &&
             toolCallId &&
             (toolName === "respond_to_permission" ||
               pendingPermissionCallIds.has(toolCallId))
           ) {
-            erroredPermissionCallIds.add(toolCallId);
+            observedPermissionResultCallIds.add(toolCallId);
+            if (msg.isError === true) {
+              erroredPermissionCallIds.add(toolCallId);
+            }
           }
           const resultMillis = toEpochMillis(msg.timestamp ?? row.timestamp);
           finishDecisionCall(
@@ -1839,7 +1949,14 @@ export async function aggregateSession(
           }
 
           if (isObject(msg.details)) {
-            recordEmbeddedServerCalls(msg.details);
+            const embeddedAtMs = toEpochMillis(msg.timestamp ?? row.timestamp);
+            recordEmbeddedServerCalls(
+              msg.details,
+              toolCallId,
+              embeddedAtMs === null
+                ? null
+                : new Date(embeddedAtMs).toISOString(),
+            );
           }
 
           return;
@@ -1873,18 +1990,33 @@ export async function aggregateSession(
             msg.provider.trim().length > 0
           ) {
             const providerName = boundIdentifier(msg.provider);
+            const counts = {
+              turns: 1,
+              errorStops: stopReason === "error" ? 1 : 0,
+              abortedStops: stopReason === "aborted" ? 1 : 0,
+            };
             const existing = providerErrorsMap.get(providerName);
             if (existing !== undefined) {
               existing.turns += 1;
-              if (stopReason === "error") existing.errorStops += 1;
-              if (stopReason === "aborted") existing.abortedStops += 1;
+              existing.errorStops += counts.errorStops;
+              existing.abortedStops += counts.abortedStops;
             } else if (providerErrorsMap.size < 50) {
-              providerErrorsMap.set(providerName, {
-                turns: 1,
-                errorStops: stopReason === "error" ? 1 : 0,
-                abortedStops: stopReason === "aborted" ? 1 : 0,
-              });
+              providerErrorsMap.set(providerName, counts);
+            } else {
+              // Keep observed stops over zero-failure providers; disclose the loss.
+              providerErrorsTruncated = true;
+              if (counts.errorStops > 0 || counts.abortedStops > 0) {
+                for (const [key, value] of providerErrorsMap) {
+                  if (value.errorStops === 0 && value.abortedStops === 0) {
+                    providerErrorsMap.delete(key);
+                    providerErrorsMap.set(providerName, counts);
+                    break;
+                  }
+                }
+              }
             }
+          } else {
+            providerUnattributedTurns += 1;
           }
 
           let turnCost: number | null = null;
@@ -2626,7 +2758,15 @@ export async function aggregateSession(
     }
 
     for (const entry of pendingPermissionAnswers) {
-      if (entry.toolCallId && erroredPermissionCallIds.has(entry.toolCallId)) {
+      if (
+        entry.toolCallId === undefined ||
+        !observedPermissionResultCallIds.has(entry.toolCallId)
+      ) {
+        permissionAnswers.resultMissing =
+          (permissionAnswers.resultMissing ?? 0) + 1;
+        continue;
+      }
+      if (erroredPermissionCallIds.has(entry.toolCallId)) {
         permissionAnswers.failed = (permissionAnswers.failed ?? 0) + 1;
         continue;
       }
@@ -2801,6 +2941,8 @@ export async function aggregateSession(
       ...(providerErrorsMap.size > 0
         ? { providerErrors: providerErrorsRecord }
         : {}),
+      ...(providerErrorsTruncated ? { providerErrorsTruncated: true } : {}),
+      ...(providerUnattributedTurns > 0 ? { providerUnattributedTurns } : {}),
       failureRuns: failureRunRecord,
       failureRunsTruncated,
       idleGaps,
@@ -2872,6 +3014,8 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     { turns: number; errorStops: number; abortedStops: number }
   > = Object.create(null);
   let hasProviderErrors = false;
+  let providerErrorsTruncated = false;
+  let providerUnattributedTurns = 0;
   const sideCalls: SideCalls = {
     calls: 0,
     stopReasons: {},
@@ -2944,6 +3088,8 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     for (const [k, v] of Object.entries(agg.stopReasons)) {
       stopReasons[k] = (stopReasons[k] ?? 0) + v;
     }
+    if (agg.providerErrorsTruncated === true) providerErrorsTruncated = true;
+    providerUnattributedTurns += agg.providerUnattributedTurns ?? 0;
     if (agg.providerErrors) {
       for (const [provider, counts] of Object.entries(agg.providerErrors)) {
         if (Object.hasOwn(providerErrors, provider)) {
@@ -3048,6 +3194,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
         ...(agg.contextReductions !== undefined
           ? { contextReductions: agg.contextReductions }
           : {}),
+        format: agg.format,
         tokens: { ...agg.tokens },
         errorStops: agg.stopReasons.error ?? 0,
         abortedStops: agg.stopReasons.aborted ?? 0,
@@ -3068,6 +3215,9 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
           other: agg.permissionAnswers.other,
           ...(agg.permissionAnswers.failed !== undefined
             ? { failed: agg.permissionAnswers.failed }
+            : {}),
+          ...(agg.permissionAnswers.resultMissing !== undefined
+            ? { resultMissing: agg.permissionAnswers.resultMissing }
             : {}),
           byTarget: { ...agg.permissionAnswers.byTarget },
           untrackedTargets: agg.permissionAnswers.untrackedTargets,
@@ -3199,6 +3349,8 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     models,
     stopReasons,
     ...(hasProviderErrors ? { providerErrors } : {}),
+    ...(providerErrorsTruncated ? { providerErrorsTruncated: true } : {}),
+    ...(providerUnattributedTurns > 0 ? { providerUnattributedTurns } : {}),
     sideCalls,
     toolCalls,
     toolErrors,

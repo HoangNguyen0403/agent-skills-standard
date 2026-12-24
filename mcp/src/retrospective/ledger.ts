@@ -177,6 +177,17 @@ export type LedgerPermissionRequests = {
   requestCountsBasis: "deduplicated-events" | "raw-observations-may-duplicate";
   /** Raw per-node command observations; the same request may appear more than once. */
   commandCountsBasis: "raw-observations-may-duplicate";
+  /** Distinct request identities by ingest source, when the aggregates carry it. */
+  sources?: {
+    notifications: number;
+    toolApprovals: number;
+    joined: number;
+  };
+  approvers?: {
+    local: number;
+    extension: number;
+    unknown: number;
+  };
 };
 
 /** One workflow, skill or tool whose version metadata may be reported. */
@@ -401,6 +412,8 @@ export type LedgerCell = {
 export type LedgerAgent = {
   label: string;
   kind: "read-only" | "commands-only" | "editing";
+  /** False when the format has no edit counter (Codex); absent means measured. */
+  editsMeasured?: boolean;
   turns: number;
   costCents: number;
   compactions: number;
@@ -471,8 +484,12 @@ export type Ledger = {
   versions?: LedgerVersions;
   /** Optional: absent means typed outcome evidence was not measured. */
   outcomeEvidence?: LedgerOutcomeEvidence;
-  /** Optional provider-grouped error/aborted stops, separate from agent performance. */
+  /** Optional observed error/aborted stops grouped by provider, separate from agents. */
   providerFailures?: LedgerProviderFailure[];
+  /** True when the provider list or aggregate provider map omitted entries. */
+  providerFailuresTruncated?: boolean;
+  /** Assistant turns with no recorded provider field. */
+  providerFailuresUnattributedTurns?: number;
   signals?: PromptSignals;
   /** Optional local store health, not part of tree-scoped outcome evidence. */
   outcomeStoreHealth?: { corruptLines: number } | null;
@@ -579,6 +596,95 @@ export function sanitizeModel(model: string): string {
     .digest("hex")
     .slice(0, 8);
   return `model-${hash}`;
+}
+
+/**
+ * Public model-provider names safe to print. Any other recorded provider value
+ * (private gateway URLs, account paths, tenant ids) becomes an opaque label.
+ */
+const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
+  ai21: true,
+  alibaba: true,
+  amp: true,
+  anthropic: true,
+  azure: true,
+  baichuan: true,
+  baseten: true,
+  bedrock: true,
+  cerebras: true,
+  claude: true,
+  cloudflare: true,
+  codex: true,
+  cohere: true,
+  continue: true,
+  copilot: true,
+  cursor: true,
+  deepinfra: true,
+  deepseek: true,
+  doubao: true,
+  ernie: true,
+  featherless: true,
+  fireworks: true,
+  gemini: true,
+  github: true,
+  "github-copilot": true,
+  google: true,
+  groq: true,
+  hyperbolic: true,
+  jina: true,
+  kilo: true,
+  lambda: true,
+  lepton: true,
+  litellm: true,
+  llama: true,
+  llamacpp: true,
+  lmstudio: true,
+  meta: true,
+  minimax: true,
+  mistral: true,
+  mistralai: true,
+  moonshot: true,
+  nvidia: true,
+  novita: true,
+  octoai: true,
+  ollama: true,
+  openai: true,
+  opencode: true,
+  openrouter: true,
+  perplexity: true,
+  pi: true,
+  portkey: true,
+  qwen: true,
+  replicate: true,
+  requesty: true,
+  sambanova: true,
+  siliconflow: true,
+  stepfun: true,
+  tgi: true,
+  together: true,
+  unify: true,
+  vertex: true,
+  vertexai: true,
+  vllm: true,
+  volcengine: true,
+  voyage: true,
+  windsurf: true,
+  xai: true,
+  yi: true,
+  zhipu: true,
+};
+
+/** Known public provider name, or a stable opaque label for anything else. */
+export function publicProviderLabel(provider: string): string {
+  const normalized = provider.trim().toLowerCase();
+  if (PUBLIC_PROVIDER_NAMES[normalized] === true) {
+    return normalized;
+  }
+  const hash = createHash("sha256")
+    .update(provider, "utf8")
+    .digest("hex")
+    .slice(0, 8);
+  return `provider-${hash}`;
 }
 
 export function sanitizeDay(day: string): string {
@@ -1056,6 +1162,14 @@ function buildLedgerPermissionRequests(
   let totalAnswered = 0;
   let totalAnsweredWithoutRequest = 0;
   let totalAgentsAsked = 0;
+  let sourceNotifications = 0;
+  let sourceToolApprovals = 0;
+  let sourceJoined = 0;
+  let hasSources = false;
+  let approverLocal = 0;
+  let approverExtension = 0;
+  let approverUnknown = 0;
+  let hasApprovers = false;
 
   let totalCommandsOmitted = 0;
   const mergedTools = new Map<
@@ -1088,6 +1202,18 @@ function buildLedgerPermissionRequests(
     totalAnsweredWithoutRequest += stats.answeredWithoutRequest ?? 0;
     totalAgentsAsked += stats.agentsAsked ?? 0;
     totalCommandsOmitted += stats.commandsOmitted ?? 0;
+    if (stats.sources) {
+      hasSources = true;
+      sourceNotifications += stats.sources.notifications ?? 0;
+      sourceToolApprovals += stats.sources.toolApprovals ?? 0;
+      sourceJoined += stats.sources.joined ?? 0;
+    }
+    if (stats.approvers) {
+      hasApprovers = true;
+      approverLocal += stats.approvers.local ?? 0;
+      approverExtension += stats.approvers.extension ?? 0;
+      approverUnknown += stats.approvers.unknown ?? 0;
+    }
 
     if (stats.tools && typeof stats.tools === "object") {
       for (const [rawName, tally] of Object.entries(stats.tools)) {
@@ -1316,6 +1442,24 @@ function buildLedgerPermissionRequests(
       commands,
       distinctCommands,
       commandsOmitted: totalCommandsOmitted,
+      ...(hasSources
+        ? {
+            sources: {
+              notifications: sourceNotifications,
+              toolApprovals: sourceToolApprovals,
+              joined: sourceJoined,
+            },
+          }
+        : {}),
+      ...(hasApprovers
+        ? {
+            approvers: {
+              local: approverLocal,
+              extension: approverExtension,
+              unknown: approverUnknown,
+            },
+          }
+        : {}),
     },
     claimValues: {
       bashAsked,
@@ -2787,6 +2931,7 @@ export function buildLedger(input: LedgerInput): Ledger {
       return {
         label,
         kind,
+        ...(node.format === "codex" ? { editsMeasured: false } : {}),
         turns,
         costCents,
         compactions,
@@ -2862,6 +3007,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     let permDeny = 0;
     let permOther = 0;
     let permFailed = 0;
+    let permResultMissing = 0;
     let askCalls = 0;
     let abortedStops = 0;
     const targetMap = new Map<string, number>();
@@ -2872,6 +3018,7 @@ export function buildLedger(input: LedgerInput): Ledger {
         permDeny += node.permissionAnswers.deny;
         permOther += node.permissionAnswers.other;
         permFailed += node.permissionAnswers.failed ?? 0;
+        permResultMissing += node.permissionAnswers.resultMissing ?? 0;
         for (const [target, count] of Object.entries(
           node.permissionAnswers.byTarget,
         )) {
@@ -2883,7 +3030,13 @@ export function buildLedger(input: LedgerInput): Ledger {
     }
 
     const answers = permAllow + permDeny + permOther;
-    if (answers > 0 || askCalls > 0 || abortedStops > 0 || permFailed > 0) {
+    if (
+      answers > 0 ||
+      askCalls > 0 ||
+      abortedStops > 0 ||
+      permFailed > 0 ||
+      permResultMissing > 0
+    ) {
       const targets = targetMap.size;
       const targetCounts = Array.from(targetMap.values());
       const maxPerTarget =
@@ -2897,6 +3050,7 @@ export function buildLedger(input: LedgerInput): Ledger {
         deny: permDeny,
         other: permOther,
         ...(permFailed > 0 ? { failed: permFailed } : {}),
+        ...(permResultMissing > 0 ? { resultMissing: permResultMissing } : {}),
         targets,
         maxPerTarget,
         targetsAtLeast3,
@@ -2962,6 +3116,10 @@ export function buildLedger(input: LedgerInput): Ledger {
 
     const compactionsMain = mainNode.compactions;
     const contextReductionsMain = mainNode.contextReductions ?? 0;
+    const contextReductionsOthers = otherNodes.reduce(
+      (sum, node) => sum + (node.contextReductions ?? 0),
+      0,
+    );
     const postCompactionTurnsMain = mainNode.context?.postCompactionTurns ?? 0;
     const postCompactionCacheReadSumMain =
       mainNode.context?.postCompactionCacheReadSum ?? 0;
@@ -3011,6 +3169,7 @@ export function buildLedger(input: LedgerInput): Ledger {
       cacheReadPerTurnOthers,
       compactionsMain,
       contextReductionsMain,
+      contextReductionsOthers,
       postCompactionCacheReadPerTurnMain,
       maxCacheReadMain,
       mainToolCalls,
@@ -3568,13 +3727,14 @@ export function buildLedger(input: LedgerInput): Ledger {
   };
 
   const providerFailures: LedgerProviderFailure[] = [];
+  let providerFailuresTruncated = tree?.providerErrorsTruncated === true;
   if (tree?.providerErrors) {
     for (const [rawProvider, countsEntry] of Object.entries(
       tree.providerErrors,
     )) {
       if (countsEntry.errorStops > 0 || countsEntry.abortedStops > 0) {
         providerFailures.push({
-          provider: sanitizeModel(rawProvider),
+          provider: publicProviderLabel(rawProvider),
           turns: countsEntry.turns,
           errorStops: countsEntry.errorStops,
           abortedStops: countsEntry.abortedStops,
@@ -3590,12 +3750,19 @@ export function buildLedger(input: LedgerInput): Ledger {
       return a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0;
     });
     if (providerFailures.length > 20) {
+      providerFailuresTruncated = true;
       providerFailures.length = 20;
     }
   }
+  const providerFailuresUnattributedTurns =
+    tree?.providerUnattributedTurns ?? 0;
 
   return {
     ...(providerFailures.length > 0 ? { providerFailures } : {}),
+    ...(providerFailuresTruncated ? { providerFailuresTruncated: true } : {}),
+    ...(providerFailuresUnattributedTurns > 0
+      ? { providerFailuresUnattributedTurns }
+      : {}),
     schemaVersion: 2,
     cutoff: input.cutoff,
     session,

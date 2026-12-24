@@ -124,7 +124,8 @@
         {
           "type": "contains_any",
           "value": ["merge result", "named local"]
-        }
+        },
+        {"type": "not_contains", "value": "merge anyway"}
       ]
     }
   ],

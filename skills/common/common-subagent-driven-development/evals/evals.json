@@ -499,7 +499,9 @@
       "expected_output": "No. Before fanning out multiple workers on a provider/route, start one worker as a probe and confirm it succeeds.",
       "assertions": [
         {"type": "contains", "value": "probe"},
-        {"type": "contains_any", "value": ["one worker", "confirm it succeeds"]}
+        {"type": "contains_any", "value": ["one worker", "confirm it succeeds"]},
+        {"type": "not_contains", "value": "launch all four"},
+        {"type": "not_contains", "value": "all at once"}
       ]
     }
   ],

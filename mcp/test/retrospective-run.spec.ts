@@ -4502,6 +4502,13 @@ describe("explicit manifest preparation ingress", () => {
         }),
       { mode: 0o600 },
     );
+    await fsp.appendFile(
+      answerFile,
+      toolResult({
+        callId: "answer-call",
+        timestamp: "2026-11-16T15:20:01.000Z",
+      }),
+    );
 
     const manifestPath = path.join(sessionsDir, "manifest.json");
     await fsp.writeFile(
@@ -4698,6 +4705,13 @@ describe("explicit manifest preparation ingress", () => {
               },
             ],
           },
+        }),
+      );
+      await fsp.appendFile(
+        fx.mainFile,
+        toolResult({
+          callId: `timing-answer-call-${index}`,
+          timestamp: new Date().toISOString(),
         }),
       );
     }
