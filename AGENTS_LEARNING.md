@@ -472,7 +472,7 @@ Two pull requests changed what several report numbers count but left `EVIDENCE_S
 ### Better Approach
 Raise the revision in the same pull request. Prepare one unchanged session with the old version and then with the new one: it has to get a new report.
 
-**Verification update**: `mcp/test/retrospective-revision.spec.ts` now pins the counts of one made-up session for each revision. Run against older versions, it fails for #441 and #444 and passes for the changes that didn't touch the counts.
+**Verification update**: `mcp/test/retrospective-revision.spec.ts` now pins the counts of one made-up session for each revision. With the counts of the version before as its table, it fails for #441 and #444 and passes for #440 and #442, which didn't change any count.
 
 ---
 

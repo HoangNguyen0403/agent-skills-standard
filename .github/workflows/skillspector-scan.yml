@@ -361,6 +361,9 @@ jobs:
     name: Tag Verified Release
     runs-on: ubuntu-latest
     needs: scan-skills
+    # One at a time, so that two runs never pick the same tag name.
+    concurrency:
+      group: skillspector-verified-tag
     # Only this job needs write access to push tags and create releases.
     permissions:
       contents: write
@@ -390,7 +393,7 @@ jobs:
         run: |
           # Tags can't be deleted or moved in this repository. So another
           # verified commit on the same day gets its own tag: -2, -3 and so on.
-          # A re-run for the same commit keeps its tag.
+          # A second scan of a commit on the same day keeps its tag.
           DAY="skillspector-verified-v$(date -u +%Y%m%d)"
           TAG="${DAY}"
           N=1
