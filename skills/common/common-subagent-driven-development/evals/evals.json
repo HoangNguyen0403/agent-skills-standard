@@ -473,6 +473,34 @@
         {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*REPLACEMENT_INPUT:[ \\t]*FRESH_BLIND_ONLY[ \\t]*(?:\\r?\\n|$)"},
         {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*PHASE_ONE:[ \\t]*FREEZE_BEFORE_AUTHOR[ \\t]*(?:\\r?\\n|$)"}
       ]
+    },
+    {
+      "id": 26,
+      "prompt": "The reviewer approved revision abc123, then the implementer pushed follow-up fixes at revision def456. Can the orchestrator mark the task ready using the earlier review?",
+      "expected_output": "No. Record the reviewed revision (abc123). Because code changed after review, re-review the changed behavior at def456 or explicitly report the post-review edits as unreviewed; never call them ready.",
+      "assertions": [
+        {"type": "contains_any", "value": ["reviewed revision", "abc123"]},
+        {"type": "contains_any", "value": ["re-review", "unreviewed"]},
+        {"type": "not_contains", "value": "mark it ready"}
+      ]
+    },
+    {
+      "id": 27,
+      "prompt": "A worker reports that `npm test` failed on two specs, and labels them \"pre-existing\" without running tests on the base commit. Should the orchestrator accept that label?",
+      "expected_output": "No. Never label a failing test or check \"pre-existing\" without running the exact command on $BASE and showing the same failure.",
+      "assertions": [
+        {"type": "contains", "value": "$BASE"},
+        {"type": "contains_any", "value": ["same failure", "exact command"]}
+      ]
+    },
+    {
+      "id": 28,
+      "prompt": "We have four independent slices to dispatch on a newly configured provider route. Should we launch all four workers at once?",
+      "expected_output": "No. Before fanning out multiple workers on a provider/route, start one worker as a probe and confirm it succeeds.",
+      "assertions": [
+        {"type": "contains", "value": "probe"},
+        {"type": "contains_any", "value": ["one worker", "confirm it succeeds"]}
+      ]
     }
   ],
   "should_not_trigger": [

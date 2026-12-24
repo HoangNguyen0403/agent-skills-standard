@@ -106,14 +106,15 @@ Requested capability and effort follow `common-task-complexity-routing`; the sel
      - Quality failure (defective implementation, AC failure): Follow the active host/user policy for corrective turns (e.g. one bounded corrective follow-up with concrete findings). If unresolved after authorized turns, escalate that slice to the next authorized implementation route per account policy.
      - Quota failure (429, usage limit, provider exhaustion): Advance immediately to the next authorized route for remaining slices; do not burn attempts or re-poll the exhausted provider.
      - Other provider runtime errors (glitches, timeouts, mid-turn disconnections): Confirm terminal state and writer acknowledgement before failover or transferring write ownership. Never auto-escalate to premium models without explicit human approval.
-   - Re-prompt the same worker with concrete failed ACs; regenerate the cumulative package from original `$BASE` and identical owned paths. Re-review open findings against the latest cumulative `BASE..WORKSPACE` state. This artifact is not a fix-only diff; report regressions in the cumulative task-owned result without claiming they were introduced only by the latest round.
+   - **Pre-existing failure proof:** Never label a test or check failure "pre-existing" without running the exact command on `$BASE` and showing the same failure.
+   - Re-prompt the same worker with concrete failed ACs; regenerate the cumulative package from original `$BASE` and identical owned paths. Record the reviewed revision; re-review changed behavior against the latest cumulative `BASE..WORKSPACE` state, or explicitly report post-review edits as unreviewed (never call them ready). This artifact is not a fix-only diff; report regressions in the cumulative task-owned result without claiming they were introduced only by the latest round.
 7. **Integrate:**
    - Orchestrator verifies the diff, runs required covering checks, and commits.
    - Timeout, cancellation or partial output is not successful completion.
 
 ### Batching
 
-Dispatch disjoint, dependency-ready slices concurrently with one owner each only when independent parallel work is the recorded benefit. Sequence work on a real dependency, shared write target, or producer receipt. Under a single-context placement, run slices sequentially and load only the standards each slice needs. Do not fan out unrelated specialist lenses or duplicate ownership to appear parallel.
+Dispatch disjoint, dependency-ready slices concurrently with one owner each only when independent parallel work is the recorded benefit. Before fanning out multiple workers on a provider or route, start one worker as a probe and confirm it succeeds. Sequence work on a real dependency, shared write target, or producer receipt. Under a single-context placement, run slices sequentially and load only the standards each slice needs. Do not fan out unrelated specialist lenses or duplicate ownership to appear parallel.
 
 ### Bootstrap
 
