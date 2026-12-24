@@ -75,6 +75,8 @@ export type LedgerDecisions = {
   irreversible: number;
   rejected: number;
   unconfirmed: number;
+  /** Optional: pre-field ledgers do not record eval-embedded decision payloads. */
+  unmeasuredEvalDecisions?: number;
   ruleRefs: Array<{ ref: string; count: number }>;
   otherRuleRefs: number;
   items: LedgerDecisionItem[];
@@ -187,6 +189,7 @@ const storedDecisionsSchema = z
     irreversible: count,
     rejected: count,
     unconfirmed: count,
+    unmeasuredEvalDecisions: count.optional(),
     ruleRefs: z
       .array(z.strictObject({ ref: z.string().regex(safeRuleRef), count }))
       .max(20),
@@ -531,6 +534,18 @@ export const storedQuestionFormsSchema = z
   })
   .optional();
 
+const storedProviderFailuresSchema = z
+  .array(
+    z.strictObject({
+      provider: z.string().min(1),
+      turns: count,
+      errorStops: count,
+      abortedStops: count,
+    }),
+  )
+  .max(20)
+  .optional();
+
 /** Strict version-2 fields shared by every stored-ledger reader. */
 const storedOutcomeStoreHealthSchema = z.strictObject({
   corruptLines: z.number().int().nonnegative(),
@@ -550,4 +565,7 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   signals: storedSignalsSchema,
   outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),
   candidates: storedCandidatesSchema,
+  providerFailures: storedProviderFailuresSchema,
+  providerFailuresTruncated: z.boolean().optional(),
+  providerFailuresUnattributedTurns: count.optional(),
 });

@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { decisionInputSchema, type DecisionInput } from "./decision-contract";
+import { SKILL_DIR_CANDIDATES } from "../config";
 
 /**
  * Structural identity of this MCP server's own tool calls, shared by session
@@ -59,6 +61,14 @@ export function extractEmbeddedServerToolName(op: unknown): string | null {
 /** URI prefix of the host's own skill-loading reads (`read skill://<name>`). */
 export const HOST_SKILL_URI_PREFIX = "skill://";
 
+/** Editor install roots (without the trailing `/skills`) that a direct read may name. */
+const EDITOR_SKILL_ROOTS: Record<string, true> = Object.fromEntries(
+  SKILL_DIR_CANDIDATES.filter((dir) => dir !== "skills").map((dir) => [
+    dir.slice(0, -"/skills".length),
+    true,
+  ]),
+);
+
 const SKILL_ID_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_HOST_SKILL_ID_LENGTH = 96;
 // Skill package layout directories: a second segment naming one of these is a
@@ -97,27 +107,59 @@ export function extractHostSkillId(
   if (typeof args !== "object" || args === null) return null;
   if (!("path" in args) || typeof args.path !== "string") return null;
   const targetPath = args.path;
-  if (!targetPath.startsWith(HOST_SKILL_URI_PREFIX)) return null;
 
-  const remainder = targetPath.slice(HOST_SKILL_URI_PREFIX.length);
-  const cutIndex = remainder.search(/[?#]/);
-  const rest = cutIndex >= 0 ? remainder.slice(0, cutIndex) : remainder;
+  if (targetPath.startsWith(HOST_SKILL_URI_PREFIX)) {
+    const remainder = targetPath.slice(HOST_SKILL_URI_PREFIX.length);
+    const cutIndex = remainder.search(/[?#]/);
+    const rest = cutIndex >= 0 ? remainder.slice(0, cutIndex) : remainder;
 
-  const segments = rest.split("/");
-  // A trailing slash names the same package; every other empty segment is invalid.
-  if (segments[segments.length - 1] === "") segments.pop();
-  if (segments.length === 0) return null;
-  for (const segment of segments) {
-    if (!SKILL_ID_SEGMENT.test(segment)) return null;
+    const segments = rest.split("/");
+    // A trailing slash names the same package; every other empty segment is invalid.
+    if (segments[segments.length - 1] === "") segments.pop();
+    if (segments.length === 0) return null;
+    for (const segment of segments) {
+      if (!SKILL_ID_SEGMENT.test(segment)) return null;
+    }
+
+    const firstSegment = segments[0];
+    const skillId =
+      segments.length >= 2 && isSkillNameSegment(segments[1])
+        ? `${firstSegment}/${segments[1]}`
+        : firstSegment;
+    if (skillId.length > MAX_HOST_SKILL_ID_LENGTH) return null;
+    return skillId;
   }
 
-  const firstSegment = segments[0];
-  const skillId =
-    segments.length >= 2 && isSkillNameSegment(segments[1])
-      ? `${firstSegment}/${segments[1]}`
-      : firstSegment;
+  // Direct reads of installed SKILL.md files (e.g. .agents/skills/<cat>/<skill>/SKILL.md
+  // or .claude/skills/<skill>/SKILL.md).
+  const cutIndex = targetPath.search(/[?#]/);
+  const cleanPath = (cutIndex >= 0 ? targetPath.slice(0, cutIndex) : targetPath)
+    .replace(/\\/g, "/")
+    // A read selector (`:1-20`, `:raw`, `:raw:2-4`) slices the file; it is not
+    // part of the last path segment.
+    .replace(/(SKILL\.md):[0-9A-Za-z_:,+-]{1,64}$/, "$1");
+  const parts = cleanPath.split("/");
+  if (parts[parts.length - 1] !== "SKILL.md") return null;
+  const skillsIdx = parts.lastIndexOf("skills");
+  if (skillsIdx < 0) return null;
+  const isRegistryRoot = skillsIdx === 0;
+  const isEditorRoot =
+    skillsIdx > 0 && EDITOR_SKILL_ROOTS[parts[skillsIdx - 1]] === true;
+  if (!isRegistryRoot && !isEditorRoot) return null;
+  const rel = parts.slice(skillsIdx + 1, parts.length - 1);
+  if (rel.length < 1 || rel.length > 2) return null;
+  for (const segment of rel) {
+    if (!SKILL_ID_SEGMENT.test(segment) || !isSkillNameSegment(segment)) {
+      return null;
+    }
+  }
+  const skillId = rel.join("/");
   if (skillId.length > MAX_HOST_SKILL_ID_LENGTH) return null;
-  return skillId;
+  // The direct-file path names a private install location, so only the same
+  // stable hash the ledger uses for unsafe ids is kept; no path fragment is
+  // stored. A `skill://` read of the same skill folds onto this entry there.
+  const hash = createHash("sha256").update(skillId, "utf8").digest("hex");
+  return `skill-${hash.slice(0, 8)}`;
 }
 
 /**

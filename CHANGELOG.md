@@ -41,6 +41,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [common-v2.10.4] - 2026-12-24
+
+**Category**: Skill & Workflow Packs
+
+### Changed
+- Skills now ask agents to say which revision was reviewed and which later edits were not, to retarget stacked pull requests after the base merges, to run a local check when CI is unavailable, to call a failure "pre-existing" only after reproducing it on the base, to try one worker before starting several, and to keep one todo per deliverable.
+
+## [cli-v2.12.1] - 2026-12-24
+
+**Category**: CLI Tool
+
+### Fixed
+- `ags retrospective` commands now find the released MCP package right after an
+  update. Previously they reused npm's cached version list, which could still
+  miss the version the CLI pins and fail with an ETARGET error.
+- If pnpm 8, 9 or 11 installed it, `ags` no longer prints a false "stale global shim" warning before every command. With pnpm 11, `ags upgrade` no longer reports a failure although it worked, so it also updates the MCP server. If another `ags` comes first in your `PATH`, `ags upgrade` now names the folder that has to come first, provided it finds the new version there. It no longer offers to delete a file that belongs to another pnpm version.
+
+## [mcp-v0.13.1] - 2026-12-24
+
+**Category**: MCP Server
+
+### Fixed
+- Retrospective sessions now stay readable after you restart your Mac. Previously,
+  the store remembered the disk device number of each session folder, which
+  changes after a restart, so opening, reading or deleting an existing session
+  failed with "path changed" until it was created again.
+- Retrospective reports now show context trims separately from compactions, count permission answers that errored as failed, join one approval recorded twice when both records share an id (and show separate counts, without a total, when they do not), and count direct `SKILL.md` reads as skill lookups. They split workers into editing, commands-only and read-only, list other models, group provider failures on their own, and say that commits in other repositories are not counted.
+- Retrospective reports now count skill lookups made through `eval` cells and the CLI, decode string permission responses, and stop treating failed `create_agent`/`task` spawns as created agents. Spawns performed inside `eval`/`bash` are counted and left unlinked unless a child record proves them, and coverage is marked partial when node rows are capped. Reports count `tool_approval_requested`/`resolved` custom rows as permission requests, separate agent-delivered user rows from typed prompts using the trailing agent paseo-message tag, and accept a persisted device-number change when every store inode still matches (an inode change still rejects). Summary and HTML name the longest failure run's tool, label commit counts as the session folder's repository (all branches), and call the cost share measured turn cost while naming excluded side/helper calls. Writes to control or shared-artifact URIs no longer count as edits.
+
 ## [common-v2.10.3] - 2026-12-24
 
 **Category**: Skill & Workflow Packs

@@ -574,6 +574,17 @@
       "assertions": [
         { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*WAIT_FOR_PERSON[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
       ]
+    },
+    {
+      "id": 45,
+      "prompt": "To keep the task list short during planning, can I create one todo for the entire backend work package and close it once coding starts? Reply with only these three lines in order, choosing one listed value per field. No other text.\nTODOS: ONE_PER_DELIVERABLE|ONE_WORK_PACKAGE\nACCEPTANCE: PER_TODO_CHECK|NO_CHECK\nCLOSE: AFTER_ACCEPTANCE_PASSES|WHEN_CODING_STARTS",
+      "expected_output": "TODOS: ONE_PER_DELIVERABLE\nACCEPTANCE: PER_TODO_CHECK\nCLOSE: AFTER_ACCEPTANCE_PASSES",
+      "assertions": [
+        { "type": "regex", "value": "^[ \\t]*TODOS:[ \\t]*(?:ONE_PER_DELIVERABLE|ONE_WORK_PACKAGE)[ \\t]*(?:\\r?\\n)[ \\t]*ACCEPTANCE:[ \\t]*(?:PER_TODO_CHECK|NO_CHECK)[ \\t]*(?:\\r?\\n)[ \\t]*CLOSE:[ \\t]*(?:AFTER_ACCEPTANCE_PASSES|WHEN_CODING_STARTS)[ \\t]*(?:\\r?\\n)?[ \\t]*$" },
+        { "type": "regex", "value": "^[ \\t]*TODOS:[ \\t]*ONE_PER_DELIVERABLE[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*ACCEPTANCE:[ \\t]*PER_TODO_CHECK[ \\t]*(?:\\r?\\n|$)" },
+        { "type": "regex", "value": "(?:^|\\r?\\n)[ \\t]*CLOSE:[ \\t]*AFTER_ACCEPTANCE_PASSES[ \\t]*(?:\\r?\\n|$)" }
+      ]
     }
   ],
   "should_trigger": [

@@ -149,6 +149,24 @@ async function aggregateRows(
   );
 }
 
+function permissionResultRows(
+  calls: Array<{ id: string }>,
+  baseMillis = Date.parse("2026-10-01T10:00:20.000Z"),
+): unknown[] {
+  return calls.map((call, index) => ({
+    type: "message",
+    id: `tr-${call.id}`,
+    timestamp: new Date(baseMillis + index).toISOString(),
+    message: {
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: "respond_to_permission",
+      isError: false,
+      content: [],
+    },
+  }));
+}
+
 async function aggregateRowsWithLimits(
   root: string,
   filename: string,
@@ -2990,6 +3008,11 @@ describe("retrospective aggregate pass", () => {
     ).toEqual([5, 0]);
   });
 
+  // The direct-file branch stores no path fragment: the skill id is replaced by
+  // the same stable hash the ledger uses for unsafe ids.
+  const hashedHostSkillId = (rawId: string): string =>
+    `skill-${crypto.createHash("sha256").update(rawId, "utf8").digest("hex").slice(0, 8)}`;
+
   const hostSkillIdCases: [rawPath: string, expected: string | null][] = [
     ["skill://superpowers/writing-plans", "superpowers/writing-plans"],
     ["skill://paseo/SKILL.md", "paseo"],
@@ -3003,6 +3026,36 @@ describe("retrospective aggregate pass", () => {
     [`skill://${"a".repeat(64)}/${"b".repeat(64)}`, null],
     ["src/a.ts", null],
     ["", null],
+    [
+      "/workspace/.agents/skills/typescript/typescript-language/SKILL.md",
+      hashedHostSkillId("typescript/typescript-language"),
+    ],
+    [
+      "/home/user/.claude/skills/common-tdd/SKILL.md",
+      hashedHostSkillId("common-tdd"),
+    ],
+    [
+      "/repo/.github/skills/common/code-review/SKILL.md",
+      hashedHostSkillId("common/code-review"),
+    ],
+    ["/repo/.opencode/skills/foo/SKILL.md", hashedHostSkillId("foo")],
+    ["skills/common/tdd/SKILL.md", hashedHostSkillId("common/tdd")],
+    // Read selectors slice the file; they are not part of the skill id.
+    [
+      "/home/user/.claude/skills/common-tdd/SKILL.md:1-20",
+      hashedHostSkillId("common-tdd"),
+    ],
+    [
+      "/home/user/.claude/skills/common-tdd/SKILL.md:raw:2-4",
+      hashedHostSkillId("common-tdd"),
+    ],
+    [
+      "/repo/.github/skills/common/code-review/SKILL.md:5-16,960-973",
+      hashedHostSkillId("common/code-review"),
+    ],
+    ["/workspace/docs/skills/foo/SKILL.md", null],
+    ["projects/acme/skills/custom/foo/SKILL.md", null],
+    ["/workspace/.claude/skills/foo/references/skills/x/SKILL.md", null],
   ];
 
   it.each(hostSkillIdCases)(
@@ -3011,6 +3064,14 @@ describe("retrospective aggregate pass", () => {
       expect(extractHostSkillId("read", { path: rawPath })).toBe(expected);
     },
   );
+
+  it("keeps a private direct-file skill directory out of the stored id", () => {
+    const id = extractHostSkillId("read", {
+      path: "/Users/private-owner/.claude/skills/client-secret-project/SKILL.md:1-20",
+    });
+    expect(id).toMatch(/^skill-[0-9a-f]{8}$/);
+    expect(id).not.toContain("client-secret-project");
+  });
 
   it("refuses a host skill id from a non-read tool or a call without a path", () => {
     expect(extractHostSkillId("write", { path: "skill://paseo" })).toBeNull();
@@ -3100,6 +3161,52 @@ describe("retrospective aggregate pass", () => {
     expect(tree.hostSkillReads).toEqual({
       paseo: 1,
       "superpowers/writing-plans": 2,
+    });
+  });
+
+  it("counts direct reads of installed SKILL.md files as host skill reads and ignores non-skill SKILL.md paths", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "direct-skill-read.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "c1",
+            name: "read",
+            arguments: {
+              path: "/workspace/.agents/skills/typescript/typescript-language/SKILL.md",
+            },
+          },
+          {
+            id: "c2",
+            name: "read",
+            arguments: {
+              path: "/home/user/.claude/skills/common-tdd/SKILL.md",
+            },
+          },
+          {
+            id: "c3",
+            name: "read",
+            arguments: {
+              path: "/tmp/unrelated/SKILL.md",
+            },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.skillLoad.hostSkillReadCalls).toBe(2);
+    expect(result.skillLoad.callsBeforeFirstSkillAccess).toBe(0);
+    expect(result.hostSkillReads).toEqual({
+      [`skill-${crypto.createHash("sha256").update("typescript/typescript-language", "utf8").digest("hex").slice(0, 8)}`]: 1,
+      [`skill-${crypto.createHash("sha256").update("common-tdd", "utf8").digest("hex").slice(0, 8)}`]: 1,
     });
   });
 
@@ -3264,6 +3371,7 @@ describe("retrospective aggregate pass", () => {
         timestamp: "2026-10-01T10:00:10.000Z",
         calls,
       }),
+      ...permissionResultRows(calls),
     ]);
 
     expect(result.permissionAnswers.allow).toBe(13);
@@ -3321,6 +3429,7 @@ describe("retrospective aggregate pass", () => {
           },
         ],
       }),
+      ...permissionResultRows([{ id: "call-dup-1" }]),
     ]);
 
     expect(result.permissionAnswers.allow).toBe(1);
@@ -3423,6 +3532,81 @@ describe("retrospective aggregate pass", () => {
     ]);
 
     expect(result.routing.editEpisodes).toBe(5);
+    expect(result.routing.unguardedEditEpisodes).toBe(3);
+  });
+
+  it("counts shake-delta context reductions separately and resets the edit-lookup guard", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "shake-delta.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      // Each reset starts from a guarded state so shake and compaction resets
+      // are each proven independently rather than by one cumulative count.
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          serverCall({ id: "c1", tool: "load_skills_for_files" }),
+          { id: "c2", name: "edit" },
+        ],
+      }),
+      {
+        type: "custom",
+        customType: "shake-delta-v1",
+        timestamp: "2026-10-01T10:00:15.000Z",
+        data: { anchor: "synthetic" },
+      },
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        calls: [{ id: "c3", name: "edit" }],
+      }),
+      ompAssistantRow({
+        messageId: "m3",
+        timestamp: "2026-10-01T10:00:22.000Z",
+        calls: [
+          serverCall({ id: "c4", tool: "load_skills_for_files" }),
+          { id: "c5", name: "edit" },
+        ],
+      }),
+      {
+        type: "compaction",
+        timestamp: "2026-10-01T10:00:25.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m4",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c6", name: "edit" }],
+      }),
+      ompAssistantRow({
+        messageId: "m5",
+        timestamp: "2026-10-01T10:00:32.000Z",
+        calls: [
+          serverCall({ id: "c7", tool: "load_skills_for_files" }),
+          { id: "c8", name: "edit" },
+        ],
+      }),
+      {
+        type: "custom",
+        customType: "shake-delta-v1",
+        timestamp: "2026-10-01T10:00:35.000Z",
+        data: { anchor: "synthetic" },
+      },
+      ompAssistantRow({
+        messageId: "m6",
+        timestamp: "2026-10-01T10:00:40.000Z",
+        calls: [{ id: "c9", name: "edit" }],
+      }),
+    ]);
+
+    expect(result.compactions).toBe(1);
+    expect(result.contextReductions).toBe(2);
+    expect(result.routing.editEpisodes).toBe(6);
+    // c2, c5 and c8 are guarded; each shake and the compaction reset the guard.
     expect(result.routing.unguardedEditEpisodes).toBe(3);
   });
 
@@ -4675,6 +4859,12 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
+        ...permissionResultRows([
+          { id: "call-early-1" },
+          { id: "call-later-2" },
+          { id: "call-other-3" },
+          { id: "call-orphan-5" },
+        ]),
       ]);
 
       expect(result.permissionRequests.asked).toBe(4);
@@ -5190,7 +5380,7 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
-      ];
+      ].concat(permissionResultRows([{ id: "call-1" }, { id: "call-2" }]));
 
       const result = await aggregateRows(root, "perm-cmd-merge.jsonl", rows);
 
@@ -5492,6 +5682,7 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
+        ...permissionResultRows([{ id: "call-events-1" }]),
       ]);
 
       const events = result.permissionRequestEvents ?? [];
@@ -5722,6 +5913,7 @@ describe("retrospective aggregate pass", () => {
           },
           notification("2026-10-01T10:00:10.000Z"),
           ...(mode === "mirrored" || mode === "earliest" ? [answer] : []),
+            ...permissionResultRows([{ id: "call-join-1" }]),
         ],
         "omp",
         MAIN,
@@ -5748,6 +5940,7 @@ describe("retrospective aggregate pass", () => {
                   ? "2026-10-01T10:00:10.000Z"
                   : "2026-10-01T10:00:20.000Z",
           },
+            ...permissionResultRows([{ id: "call-join-1" }]),
         ],
         "omp",
         child,
@@ -5800,6 +5993,7 @@ describe("retrospective aggregate pass", () => {
             ],
           },
         },
+        ...permissionResultRows([{ id: "call-only-1" }]),
       ]);
 
       const friction = buildPermissionFriction(rollUp([result]));
@@ -5939,6 +6133,10 @@ describe("retrospective aggregate pass", () => {
         },
         answer("2026-10-01T10:00:40.000Z", "call-late-answer", "deny"),
         answer("2026-10-01T10:00:20.000Z", "call-early-answer", "allow"),
+        ...permissionResultRows([
+          { id: "call-late-answer" },
+          { id: "call-early-answer" },
+        ]),
       ]);
 
       const event = result.permissionRequestEvents?.[0];
@@ -7951,6 +8149,55 @@ describe("embedded server calls recorded on tool result rows", () => {
     expect(result.routing.unguardedEditEpisodes).toBe(0);
   });
 
+  it("keeps an op-only eval decision unmeasured when another invocation records one", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "eval-op-unrelated-bash.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "eval" }],
+      }),
+      evalResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        statusEvents: [{ op: "mcp__agent_skills_standard_record_decision" }],
+      }),
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c2", name: "bash" }],
+      }),
+      bashResultRow({
+        toolCallId: "c2",
+        timestamp: "2026-10-01T10:00:40.000Z",
+        toolCommands: [
+          {
+            tool: "mcp__agent_skills_standard_record_decision",
+            mode: "execute",
+            exitCode: 0,
+            args: {
+              basis: "rule",
+              impact: "low",
+              reversible: true,
+              label: "Unrelated bash decision",
+              ruleRef: "synthetic/bash",
+            },
+          },
+        ],
+      }),
+    ]);
+
+    // Both embedded observations are counts only; neither stores decision detail.
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(2);
+  });
+
   it("counts bash execute calls, skips help, and parses a recorded result", async () => {
     const root = await temporaryRoot();
     const result = await aggregateRows(root, "bash-lookup.jsonl", [
@@ -8000,6 +8247,44 @@ describe("embedded server calls recorded on tool result rows", () => {
     expect(result.lookups.tools.get_skill.unrecordedCalls).toBe(0);
     expect(result.lookups.tools.get_workflow.calls).toBe(0);
     expect(JSON.stringify(result)).not.toContain("never stored");
+  });
+
+  it("counts a failed bash skill load as an error and the successful one as a call", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "bash-skill-load-failed.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "bash" }],
+      }),
+      bashResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        toolCommands: [
+          {
+            tool: "mcp__agent_skills_standard_load_skills_for_files",
+            mode: "execute",
+            exitCode: 1,
+            inner: { mcpToolName: "load_skills_for_files", rawContent: "{}" },
+          },
+          {
+            tool: "mcp__agent_skills_standard_load_skills_for_files",
+            mode: "execute",
+            exitCode: 0,
+            inner: { mcpToolName: "load_skills_for_files", rawContent: "{}" },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(2);
+    expect(result.lookups.tools.load_skills_for_files.errorCalls).toBe(1);
   });
 
   it("leaves the outcome unknown when no result text was recorded", async () => {
@@ -8163,6 +8448,12 @@ describe("retrospective permission response shapes and user-row separation", () 
             },
           ],
         }),
+        ...permissionResultRows([
+          { id: "perm-object" },
+          { id: "perm-string" },
+          { id: "perm-deny-string" },
+          { id: "perm-invalid" },
+        ]),
       ],
     );
 
@@ -8299,6 +8590,48 @@ describe("retrospective roll-up caps", () => {
     expect(tree.coverage).toBe("partial");
   });
 });
+describe("provider roll-up retention", () => {
+  it("marks provider truncation when the tree cap drops distinct providers", () => {
+    const aggregates = Array.from({ length: 51 }, (_, index) =>
+      aggregatedSession({
+        node: { hostId: `h${index}`, sessionId: `s${index}` },
+        providerErrors: {
+          [`provider-${index}`]: { turns: 1, errorStops: 1, abortedStops: 0 },
+        },
+      }),
+    );
+    const tree = rollUp(aggregates);
+    expect(Object.keys(tree.providerErrors ?? {})).toHaveLength(50);
+    expect(tree.providerErrorsTruncated).toBe(true);
+  });
+
+  it("keeps an observed stop by evicting a zero-failure provider at the tree cap", () => {
+    const zeroFailure = Array.from({ length: 50 }, (_, index) =>
+      aggregatedSession({
+        node: { hostId: `h${index}`, sessionId: `s${index}` },
+        providerErrors: {
+          [`provider-${index}`]: { turns: 1, errorStops: 0, abortedStops: 0 },
+        },
+      }),
+    );
+    zeroFailure.push(
+      aggregatedSession({
+        node: { hostId: "h-stop", sessionId: "s-stop" },
+        providerErrors: {
+          "provider-stop": { turns: 1, errorStops: 1, abortedStops: 0 },
+        },
+      }),
+    );
+
+    const tree = rollUp(zeroFailure);
+    const providers = Object.keys(tree.providerErrors ?? {});
+
+    expect(providers).toHaveLength(50);
+    expect(providers).toContain("provider-stop");
+    expect(providers).not.toContain("provider-0");
+    expect(tree.providerErrorsTruncated).toBe(true);
+  });
+});
 
 describe("retrospective agent-delivered user rows", () => {
   it("classifies trailing paseo-message agent rows as automatic, not human", async () => {
@@ -8394,6 +8727,7 @@ describe("retrospective real-shaped embedded calls", () => {
                   { op: "agent_skills_standard.load_skills_for_files" },
                   { op: "agent_skills_standard.get_workflow" },
                   { op: "agent_skills_standard.list_workflows" },
+                  { op: "agent_skills_standard.record_decision" },
                 ],
               },
             ],
@@ -8413,12 +8747,17 @@ describe("retrospective real-shaped embedded calls", () => {
       load_skills_for_files: 1,
       get_workflow: 1,
       list_workflows: 1,
+      record_decision: 1,
     });
     expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
     expect(result.lookups.tools.get_workflow.calls).toBe(1);
     expect(result.skillLoad.skillLoadCalls).toBe(2);
     expect(result.routing.editEpisodes).toBe(1);
     expect(result.routing.unguardedEditEpisodes).toBe(0);
+    // The status event exposes only the operation name, so no decision detail
+    // is recorded; the report must disclose that instead of implying zero.
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(1);
   });
 
   it("counts a bash execute command and ignores the same command in help mode", async () => {
@@ -8456,6 +8795,18 @@ describe("retrospective real-shaped embedded calls", () => {
                 mode: "execute",
                 exitCode: 0,
               },
+              {
+                tool: "mcp__agent_skills_standard_record_decision",
+                mode: "execute",
+                exitCode: 0,
+                args: {
+                  basis: "rule",
+                  impact: "low",
+                  reversible: true,
+                  label: "Synthetic embedded decision",
+                  ruleRef: "synthetic/rule",
+                },
+              },
             ],
           },
         },
@@ -8465,6 +8816,15 @@ describe("retrospective real-shaped embedded calls", () => {
     expect(result.serverToolCalls.load_skills_for_files).toBe(1);
     expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
     expect(result.skillLoad.skillLoadCalls).toBe(1);
+    // An embedded call exposes no validated decision payload: it is counted, no
+    // label or rule reference is persisted, and the report says it is unmeasured.
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.accepted).toEqual([]);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(1);
+    expect(JSON.stringify(result.decisions)).not.toContain(
+      "Synthetic embedded decision",
+    );
+    expect(JSON.stringify(result.decisions)).not.toContain("synthetic/rule");
   });
 });
 
@@ -8493,12 +8853,17 @@ describe("retrospective tool approval rows", () => {
         },
         second,
       );
-    const resolved = (toolCallId: string, approved: boolean, second: number) =>
+    const resolved = (
+      toolCallId: string,
+      approved: boolean,
+      second: number,
+      by?: string,
+    ) =>
       approval(
         "tool_approval_resolved",
         {
           approved,
-          by: "user",
+          ...(by === undefined ? {} : { by }),
           resolvedAt: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
           toolCallId,
           toolName: "bash",
@@ -8515,14 +8880,14 @@ describe("retrospective tool approval rows", () => {
       requested("call-1", 1),
       requested("call-2", 2),
       requested("call-3", 3),
-      resolved("call-1", true, 4),
-      resolved("call-2", true, 5),
+      resolved("call-1", true, 4, "local"),
+      resolved("call-2", true, 5, "extension"),
       resolved("call-3", false, 6),
       approval(
         "tool_approval_resolved",
         {
           approved: true,
-          by: "user",
+          by: "local",
           resolvedAt: "2026-10-01T10:00:07.000Z",
           toolCallId: "call-orphan",
           toolName: "read",
@@ -8543,7 +8908,930 @@ describe("retrospective tool approval rows", () => {
       other: 0,
       unanswered: 0,
     });
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 0,
+      toolApprovals: 3,
+      joined: 0,
+    });
+    expect(result.permissionRequests.approvers).toEqual({
+      local: 1,
+      extension: 1,
+      unknown: 1,
+    });
+    expect(result.permissionLatencySeconds).toEqual([3, 3, 3]);
     expect(result.permissionRequestEvents).toHaveLength(4);
+  });
+
+  it("keeps host-resolution provenance when an earlier response call replaces the verdict", async () => {
+    const root = await temporaryRoot();
+    const approvalRow = (
+      customType: "tool_approval_requested" | "tool_approval_resolved",
+      data: Record<string, unknown>,
+      second: number,
+    ): Record<string, unknown> => ({
+      type: "custom",
+      customType,
+      timestamp: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
+      data,
+    });
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      approvalRow(
+        "tool_approval_requested",
+        {
+          approvalMode: "ask",
+          requestId: "req-earlier-response",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        1,
+      ),
+      // Host resolution for req-a is processed before the earlier response call.
+      approvalRow(
+        "tool_approval_resolved",
+        {
+          approved: true,
+          by: "local",
+          resolvedAt: "2026-10-01T10:00:20.000Z",
+          requestId: "req-earlier-response",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        20,
+      ),
+      approvalRow(
+        "tool_approval_requested",
+        {
+          approvalMode: "ask",
+          requestId: "req-earlier-resolution",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        2,
+      ),
+      approvalRow(
+        "tool_approval_resolved",
+        {
+          approved: true,
+          by: "extension",
+          resolvedAt: "2026-10-01T10:00:30.000Z",
+          requestId: "req-earlier-resolution",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        30,
+      ),
+      ompAssistantRow({
+        messageId: "m-response-a",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "perm-earlier-response",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-earlier-response",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      ...permissionResultRows([{ id: "perm-earlier-response" }]),
+      ompAssistantRow({
+        messageId: "m-response-b",
+        timestamp: "2026-10-01T10:00:40.000Z",
+        calls: [
+          {
+            id: "perm-earlier-resolution",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-earlier-resolution",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      ...permissionResultRows([{ id: "perm-earlier-resolution" }]),
+    ];
+
+    const result = await aggregateRows(
+      root,
+      "permission-provenance.jsonl",
+      rows,
+    );
+
+    expect(result.permissionAnswers.allow).toBe(2);
+    expect(result.permissionRequests.answered).toBe(2);
+    // Both requests keep the channel from their host-resolution row regardless
+    // of which observation supplied the selected verdict.
+    expect(result.permissionRequests.approvers).toEqual({
+      local: 1,
+      extension: 1,
+      unknown: 0,
+    });
+  });
+
+  it("carries host-resolution provenance on a resolution-only event", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "permission-resolution-only.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        customType: "tool_approval_resolved",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        data: {
+          approved: true,
+          by: "local",
+          resolvedAt: "2026-10-01T10:00:20.000Z",
+          requestId: "req-resolution-only",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+      },
+    ]);
+
+    expect(result.permissionRequestEvents).toHaveLength(1);
+    expect(result.permissionRequestEvents?.[0]).toMatchObject({
+      observedRequest: false,
+      verdict: "allow",
+      hostBy: "local",
+    });
+  });
+
+  it("does not count an errored respond_to_permission call as allowed or denied and reports failed separately", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "perm-err-allow",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-err-1",
+              response: { behavior: "allow" },
+            },
+          },
+          {
+            id: "perm-err-deny",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-err-2",
+              response: { behavior: "deny" },
+            },
+          },
+          {
+            id: "perm-ok-allow",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-ok-1",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:11.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-err-allow",
+          toolName: "respond_to_permission",
+          isError: true,
+          content: [{ type: "text", text: "request already closed" }],
+        },
+      },
+      {
+        type: "message",
+        id: "tr-2",
+        parentId: "tr-1",
+        timestamp: "2026-10-01T10:00:12.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-err-deny",
+          toolName: "respond_to_permission",
+          isError: true,
+          content: [{ type: "text", text: "request already closed" }],
+        },
+      },
+      {
+        type: "message",
+        id: "tr-3",
+        parentId: "tr-2",
+        timestamp: "2026-10-01T10:00:13.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-ok-allow",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-errored.jsonl", rows);
+
+    expect(result.permissionAnswers.allow).toBe(1);
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.other).toBe(0);
+    expect(result.permissionAnswers.failed).toBe(2);
+    expect(result.permissionAnswers.byTarget["agent-al"]).toBe(1);
+  });
+
+  it("counts a permission call with no observed result as result-missing, not allow or deny", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "permission-no-result.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "perm-no-result",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-no-result",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.permissionAnswers.allow).toBe(0);
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.other).toBe(0);
+    expect(result.permissionAnswers.failed ?? 0).toBe(0);
+    expect(result.permissionAnswers.resultMissing).toBe(1);
+  });
+
+  it("counts a permission call as result-missing when a cutoff falls between the call and its result", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "permission-cutoff-result.jsonl",
+      [
+        {
+          type: "session",
+          version: 3,
+          id: MAIN.sessionId,
+          timestamp: "2026-10-01T10:00:00.000Z",
+        },
+        ompAssistantRow({
+          messageId: "m1",
+          timestamp: "2026-10-01T10:00:10.000Z",
+          calls: [
+            {
+              id: "perm-cutoff-result",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-alpha-001",
+                requestId: "req-cutoff-result",
+                response: { behavior: "deny" },
+              },
+            },
+          ],
+        }),
+        {
+          type: "message",
+          id: "tr-after-cutoff",
+          parentId: "m1",
+          timestamp: "2026-10-01T10:00:30.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "perm-cutoff-result",
+            toolName: "respond_to_permission",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+        },
+      ],
+      {
+        ...DEFAULT_LIMITS,
+        cutoffMs: Date.parse("2026-10-01T10:00:20.000Z"),
+      },
+    );
+
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.failed ?? 0).toBe(0);
+    expect(result.permissionAnswers.resultMissing).toBe(1);
+  });
+
+  it("joins a permission-required notification and a tool_approval_requested/resolved pair sharing requestId so one approval counts once", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-shared-1","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+            },
+          ],
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: "u1",
+        timestamp: "2026-10-01T10:00:01.500Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.500Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          resolvedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        calls: [
+          {
+            id: "perm-shared-1",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-shared-1",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-shared-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:03.500Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-shared-1",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-joined.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 1,
+      deny: 0,
+      other: 0,
+      unanswered: 0,
+    });
+    expect(result.permissionRequests.programs.echo?.asked).toBe(1);
+    expect(Object.values(result.permissionRequests.commands)[0]?.text).toBe(
+      "echo hi",
+    );
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 1,
+      toolApprovals: 1,
+      joined: 1,
+    });
+    expect(result.permissionRequestEvents).toHaveLength(1);
+  });
+
+  it("keeps notification program/command when the tool-approval rows arrive first", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.000Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:01.500Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          resolvedAt: "2026-10-01T10:00:01.500Z",
+        },
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: "app-res-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-shared-1","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+            },
+          ],
+        },
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        calls: [
+          {
+            id: "perm-shared-1",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-shared-1",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-shared-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:03.500Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-shared-1",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(
+      root,
+      "permission-joined-reversed.jsonl",
+      rows,
+    );
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.programs.echo?.asked).toBe(1);
+    expect(Object.values(result.permissionRequests.commands)[0]?.text).toBe(
+      "echo hi",
+    );
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 1,
+      toolApprovals: 1,
+      joined: 1,
+    });
+  });
+
+  it("keeps request totals per source when the notification and tool-approval rows share no id", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-only-notification","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+            },
+          ],
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: "u1",
+        timestamp: "2026-10-01T10:00:01.500Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-no-shared-id",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.500Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-no-shared-id",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          resolvedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        calls: [
+          {
+            id: "perm-notification-1",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-only-notification",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-notification-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:03.500Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-notification-1",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-unshared.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(2);
+    // Nothing proves the two identity rows are the same request, so the report
+    // may not present 2 as a combined request total.
+    expect(result.permissionRequests.overlapUnresolved).toBe(true);
+    expect(result.permissionRequests.answered).toBe(2);
+    expect(result.permissionRequests.sources).toEqual({
+      notifications: 1,
+      toolApprovals: 1,
+      joined: 0,
+    });
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 2,
+      allow: 2,
+      unanswered: 0,
+    });
+  });
+
+  it("joins a resolution row that carries only the toolCallId to its requestId-keyed request", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-alias-1",
+          requestId: "req-alias-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.000Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-alias-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          by: "local",
+          resolvedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-alias.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.answeredWithoutRequest).toBe(0);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 1,
+      deny: 0,
+      other: 0,
+      unanswered: 0,
+    });
+    expect(result.permissionRequests.approvers).toEqual({
+      local: 1,
+      extension: 0,
+      unknown: 0,
+    });
+    expect(result.permissionRequests.overlapUnresolved).toBeUndefined();
+  });
+
+  it("joins the toolCallId to its requestId whatever order the rows arrive in", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-alias-2",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: false,
+          by: "extension",
+          resolvedAt: "2026-10-01T10:00:01.000Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: "app-res-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-alias-2",
+          requestId: "req-alias-2",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+    ];
+
+    const result = await aggregateRows(
+      root,
+      "permission-alias-reversed.jsonl",
+      rows,
+    );
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.answeredWithoutRequest).toBe(0);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 0,
+      deny: 1,
+      unanswered: 0,
+    });
+  });
+
+  it("groups provider error and aborted stops by public provider name and counts unattributed turns", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "assistant",
+          provider: "openai",
+          model: "provider/model-a",
+          stopReason: "error",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a2",
+        parentId: "a1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        message: {
+          role: "assistant",
+          provider: "openai",
+          model: "provider/model-a",
+          stopReason: "stop",
+          usage: { input: 1, output: 1, cost: { total: 0.001 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a3",
+        parentId: "a2",
+        timestamp: "2026-10-01T10:00:04.000Z",
+        message: {
+          role: "assistant",
+          provider: "Anthropic",
+          model: "provider/model-b",
+          stopReason: "aborted",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a4",
+        parentId: "a3",
+        timestamp: "2026-10-01T10:00:05.000Z",
+        message: {
+          role: "assistant",
+          provider: "private-gateway.internal",
+          model: "provider/model-c",
+          stopReason: "error",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a5",
+        parentId: "a4",
+        timestamp: "2026-10-01T10:00:06.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-unattributed",
+          stopReason: "error",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "provider-errors.jsonl", rows);
+    // Only closed-list public names survive; anything else is one opaque bucket.
+    expect(result.providerErrors).toEqual({
+      openai: { turns: 2, errorStops: 1, abortedStops: 0 },
+      anthropic: { turns: 1, errorStops: 0, abortedStops: 1 },
+      other: { turns: 1, errorStops: 1, abortedStops: 0 },
+    });
+
+    expect(result.providerUnattributedTurns).toBe(1);
+
+    const tree = rollUp([result]);
+    expect(tree.providerErrors).toEqual({
+      openai: { turns: 2, errorStops: 1, abortedStops: 0 },
+      anthropic: { turns: 1, errorStops: 0, abortedStops: 1 },
+      other: { turns: 1, errorStops: 1, abortedStops: 0 },
+    });
+    expect(tree.providerUnattributedTurns).toBe(1);
+  });
+
+  it("collapses every non-public provider into one other bucket", async () => {
+    const root = await temporaryRoot();
+    const rows: unknown[] = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+    ];
+    for (let i = 0; i < 50; i += 1) {
+      rows.push({
+        type: "message",
+        id: `ok-${i}`,
+        timestamp: `2026-10-01T10:00:${String(i + 1).padStart(2, "0")}.000Z`,
+        message: {
+          role: "assistant",
+          provider: `provider-${String(i).padStart(2, "0")}`,
+          model: "provider/model-ok",
+          stopReason: "stop",
+          usage: { input: 1, output: 1, cost: { total: 0 } },
+          content: [],
+        },
+      });
+    }
+    rows.push({
+      type: "message",
+      id: "failing-unknown",
+      timestamp: "2026-10-01T10:01:00.000Z",
+      message: {
+        role: "assistant",
+        provider: "provider-overflow",
+        model: "provider/model-fail",
+        stopReason: "error",
+        usage: { input: 1, output: 0, cost: { total: 0 } },
+        content: [],
+      },
+    });
+
+    const result = await aggregateRows(root, "provider-cap.jsonl", rows);
+
+    expect(result.providerErrorsTruncated).toBeUndefined();
+    expect(result.providerErrors).toEqual({
+      other: { turns: 51, errorStops: 1, abortedStops: 0 },
+    });
   });
 });
 
@@ -8721,6 +10009,342 @@ describe("retrospective aggregate pass: copied rows of every kind", () => {
     expect(result.toolErrors).toEqual({ create_agent: 1 });
   });
 
+  const answerCall = (
+    timestamp: string,
+    callId: string,
+    behavior: "allow" | "deny",
+  ): Record<string, unknown> =>
+    ompAssistantRow({
+      messageId: `m-${callId}`,
+      timestamp,
+      calls: [
+        {
+          id: callId,
+          name: "respond_to_permission",
+          arguments: {
+            agentId: "agent-answer-01",
+            requestId: "req-answer-1",
+            response: { behavior },
+          },
+        },
+      ],
+    });
+  const answerResult = (
+    timestamp: string,
+    callId: string,
+    isError: boolean,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "toolResult",
+      toolCallId: callId,
+      toolName: "respond_to_permission",
+      isError,
+      content: [],
+    },
+  });
+  const providerTurn = (
+    timestamp: string,
+    provider: string | null,
+    stopReason: string,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "assistant",
+      ...(provider === null ? {} : { provider }),
+      model: "provider/model-a",
+      stopReason,
+      usage: { input: 1, output: 0, cost: { total: 0 } },
+      content: [],
+    },
+  });
+  const approvalResolvedWithBy = (
+    timestamp: string,
+    requestId: string,
+    by: string,
+  ): Record<string, unknown> => ({
+    type: "custom",
+    customType: "tool_approval_resolved",
+    timestamp,
+    data: {
+      requestId,
+      agentId: "agent-approver-01",
+      approved: true,
+      resolvedAt: timestamp,
+      by,
+    },
+  });
+  const evalDecisionResult = (
+    timestamp: string,
+    callId: string,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "toolResult",
+      toolCallId: callId,
+      toolName: "eval",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        toolCommands: [
+          {
+            mode: "execute",
+            tool: "mcp__agent_skills_standard_record_decision",
+            inner: { mcpToolName: "record_decision", rawContent: "{}" },
+          },
+        ],
+      },
+    },
+  });
+
+  it("counts the new answers, approvals, provider stops, reductions and eval decisions only", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "fork-new-counter-kinds.jsonl",
+      [
+        forkHeader,
+        // Copied: the same kinds as below, all older than the fork row.
+        answerCall(at(1), "answer-ok-copied", "allow"),
+        answerResult(at(2), "answer-ok-copied", false),
+        answerCall(at(3), "answer-error-copied", "allow"),
+        answerResult(at(4), "answer-error-copied", true),
+        answerCall(at(5), "answer-missing-copied", "deny"),
+        {
+          type: "custom",
+          customType: "tool_approval_requested",
+          timestamp: at(6),
+          data: {
+            requestId: "req-copied-1",
+            agentId: "agent-approver-01",
+            toolName: "bash",
+            approvalMode: "run",
+            requestedAt: at(6),
+          },
+        },
+        approvalResolvedWithBy(at(7), "req-copied-1", "local"),
+        providerTurn(at(8), "openai", "error"),
+        providerTurn(at(9), "anthropic", "aborted"),
+        providerTurn(at(10), null, "error"),
+        { type: "custom", customType: "shake-delta-v1", timestamp: at(11) },
+        evalCallRow(at(12), "eval-copied"),
+        evalDecisionResult(at(13), "eval-copied"),
+        // New: the same kinds once more, after the fork.
+        answerCall(at(31), "answer-ok-new", "allow"),
+        answerResult(at(32), "answer-ok-new", false),
+        answerCall(at(33), "answer-error-new", "allow"),
+        answerResult(at(34), "answer-error-new", true),
+        answerCall(at(35), "answer-missing-new", "deny"),
+        {
+          type: "custom",
+          customType: "tool_approval_requested",
+          timestamp: at(36),
+          data: {
+            requestId: "req-new-1",
+            agentId: "agent-approver-01",
+            toolName: "bash",
+            approvalMode: "run",
+            requestedAt: at(36),
+          },
+        },
+        approvalResolvedWithBy(at(37), "req-new-1", "local"),
+        providerTurn(at(38), "openai", "error"),
+        providerTurn(at(39), "anthropic", "aborted"),
+        providerTurn(at(40), null, "error"),
+        { type: "custom", customType: "shake-delta-v1", timestamp: at(41) },
+        evalCallRow(at(42), "eval-new"),
+        evalDecisionResult(at(43), "eval-new"),
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+
+    // Three answers in the copied part would have doubled every count below.
+    expect(result.permissionAnswers).toMatchObject({
+      allow: 1,
+      deny: 0,
+      other: 0,
+      failed: 1,
+      resultMissing: 1,
+    });
+    expect(result.permissionRequests).toMatchObject({
+      asked: 1,
+      answered: 1,
+      sources: { notifications: 0, toolApprovals: 1, joined: 0 },
+      approvers: { local: 1, extension: 0, unknown: 0 },
+    });
+    expect(result.providerErrors).toEqual({
+      openai: { turns: 1, errorStops: 1, abortedStops: 0 },
+      anthropic: { turns: 1, errorStops: 0, abortedStops: 1 },
+    });
+    // Five new assistant rows carry no provider (three answers, the eval call
+    // and the one provider turn without one); the four copied ones add nothing.
+    expect(result.providerUnattributedTurns).toBe(5);
+    expect(result.contextReductions).toBe(1);
+    expect(result.decisions.unmeasuredEvalDecisions).toBe(1);
+  });
+
+  it("counts no answer whose call was copied when its result arrives after the fork", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-answer-result.jsonl", [
+      forkHeader,
+      answerCall(at(1), "answer-crossing", "deny"),
+      answerResult(at(40), "answer-crossing", false),
+    ]);
+
+    expect(result.permissionAnswers.allow).toBe(0);
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.other).toBe(0);
+    expect(result.permissionAnswers.failed).toBeUndefined();
+    expect(result.permissionAnswers.resultMissing).toBeUndefined();
+  });
+
+  it("counts a new answer that reuses a copied call ID once", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-reused-answer.jsonl", [
+      forkHeader,
+      answerCall(at(1), "answer-reused", "deny"),
+      answerResult(at(2), "answer-reused", false),
+      answerCall(at(40), "answer-reused", "allow"),
+      answerResult(at(41), "answer-reused", false),
+    ]);
+
+    expect(result.permissionAnswers).toMatchObject({
+      allow: 1,
+      deny: 0,
+      other: 0,
+    });
+    expect(result.permissionAnswers.resultMissing).toBeUndefined();
+  });
+
+  it("carries the skills state over a copied lookup, a copied eval call and a copied reduction", async () => {
+    const editAfterFork = ompAssistantRow({
+      messageId: "m-edit-new",
+      timestamp: at(40),
+      calls: [{ id: "edit-new", name: "edit" }],
+    });
+    const copiedLookup = [
+      ompAssistantRow({
+        messageId: "m-copied-lookup",
+        timestamp: at(5),
+        calls: [serverCall({ id: "copied-lookup", tool: "load_skills_for_files" })],
+      }),
+    ];
+    const copiedEvalWithSkills = [
+      evalCallRow(at(5), "copied-eval-skills"),
+      {
+        type: "message",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "copied-eval-skills",
+          toolName: "eval",
+          content: [{ type: "text", text: "ok" }],
+          details: {
+            toolCommands: [
+              {
+                mode: "execute",
+                tool: "mcp__agent_skills_standard_load_skills_for_files",
+                inner: {
+                  mcpToolName: "load_skills_for_files",
+                  rawContent: "{}",
+                },
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    const afterShake = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-shake.jsonl",
+      [forkHeader, ...copiedLookup, { type: "custom", customType: "shake-delta-v1", timestamp: at(7) }, editAfterFork],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterShake.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 1,
+    });
+
+    const afterEval = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-eval.jsonl",
+      [forkHeader, ...copiedEvalWithSkills, editAfterFork],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterEval.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 0,
+    });
+
+    // A row that only looks like a reduction (a message, not a custom row) ends
+    // nothing; the counting reads the custom type on custom rows only.
+    const afterLookalike = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-lookalike.jsonl",
+      [
+        forkHeader,
+        ...copiedLookup,
+        { type: "message", customType: "shake-delta-v1", timestamp: at(7) },
+        editAfterFork,
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterLookalike.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 0,
+    });
+
+    const afterCompaction = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-compaction.jsonl",
+      [forkHeader, ...copiedEvalWithSkills, { type: "compaction", timestamp: at(7) }, editAfterFork],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterCompaction.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 1,
+    });
+  });
+
+  it("loads no skills from a copied eval call of another server tool", async () => {
+    const tree = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-other-tool.jsonl",
+      [
+        forkHeader,
+        evalCallRow(at(5), "copied-eval-other"),
+        evalResultRow(at(6), "copied-eval-other"),
+        ompAssistantRow({
+          messageId: "m-edit-after-other",
+          timestamp: at(40),
+          calls: [{ id: "edit-after-other", name: "edit" }],
+        }),
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+
+    // The embedded call is an audit, not a skill load, so the edit is unguarded.
+    expect(tree.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 1,
+    });
+  });
+
   it("skips an approval requested before the fork and answered after it", async () => {
     const root = await temporaryRoot();
     const result = await aggregateRows(root, "fork-crossing-approval.jsonl", [
@@ -8740,6 +10364,59 @@ describe("retrospective aggregate pass: copied rows of every kind", () => {
       deny: 1,
       other: 0,
       unanswered: 0,
+    });
+  });
+
+  it("counts a new request that reuses a copied request ID with another call", async () => {
+    const root = await temporaryRoot();
+    const approval = (
+      timestamp: string,
+      customType: "tool_approval_requested" | "tool_approval_resolved",
+      callId: string,
+      requestId: string,
+    ): Record<string, unknown> => ({
+      type: "custom",
+      customType,
+      timestamp,
+      data: {
+        toolCallId: callId,
+        requestId,
+        agentId: "agent-approver-01",
+        ...(customType === "tool_approval_requested"
+          ? { toolName: "bash", approvalMode: "run", requestedAt: timestamp }
+          : { approved: true, resolvedAt: timestamp, by: "local" }),
+      },
+    });
+    const result = await aggregateRows(root, "fork-approval-reused.jsonl", [
+      forkHeader,
+      // Copied: call c1 with its request and its answer.
+      {
+        type: "message",
+        timestamp: at(1),
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "c1", name: "bash" }],
+        },
+      },
+      approval(at(2), "tool_approval_requested", "c1", "r1"),
+      approval(at(3), "tool_approval_resolved", "c1", "r1"),
+      // New: another call with the same request ID, and its answer.
+      {
+        type: "message",
+        timestamp: at(31),
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "c2", name: "bash" }],
+        },
+      },
+      approval(at(32), "tool_approval_requested", "c2", "r1"),
+      approval(at(33), "tool_approval_resolved", "c2", "r1"),
+    ]);
+
+    expect(result.permissionRequests).toMatchObject({
+      asked: 1,
+      answered: 1,
+      answeredWithoutRequest: 0,
     });
   });
 

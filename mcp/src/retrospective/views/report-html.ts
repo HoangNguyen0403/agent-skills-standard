@@ -31,6 +31,7 @@ import {
   actionEvidenceSection,
   errorStopExposureCount,
   escapeHtml,
+  formatAgentKind,
   formatEvidenceCoverageSummary,
   formatMoney,
   formatOpenSeconds,
@@ -154,9 +155,21 @@ export type LedgerPermissionRequests = {
   distinctPrograms: number;
   commandCountsBasis?: "raw-observations-may-duplicate";
   requestCountsBasis?: "deduplicated-events" | "raw-observations-may-duplicate";
+  /** Request totals may count one request twice; no combined total is shown. */
+  overlapUnresolved?: boolean;
   commands: LedgerPermissionCommand[];
   distinctCommands: number;
   commandsOmitted: number;
+  sources?: {
+    notifications: number;
+    toolApprovals: number;
+    joined: number;
+  };
+  approvers?: {
+    local: number;
+    extension: number;
+    unknown: number;
+  };
 };
 
 type ViewLedger = Ledger & {
@@ -484,14 +497,24 @@ function renderPermissionFriction(
   if (!friction) return null;
   const optional = (value: number | null, unit: string): string =>
     value === null ? "not measured" : `${value} ${unit}`;
-  let body = `<p>${plural(friction.requests, "request")} observed; ${friction.answered} answered, ${friction.unanswered} unanswered, ${plural(friction.repeatedRequests, "repeat request")} in the same tool category; safety and avoidability are unknown. Coverage: ${escapeHtml(friction.coverage)}.</p>\n`;
-  body += `<p>Human answers: ${escapeHtml(optional(friction.humanAnswers, ""))} &middot; orchestrator answers: ${escapeHtml(optional(friction.orchestratorAnswers, ""))} &middot; wait: ${escapeHtml(optional(friction.waitMs, "ms"))} across ${plural(friction.waitMeasuredRequests, "measured request")}.</p>\n`;
+  const repeatsAssessed = friction.overlapUnresolved !== true;
+  let body =
+    friction.overlapUnresolved === true
+      ? `<p>No combined request total: notification-only and tool-approval-only rows may describe the same request, so the ${plural(friction.requests, "counted identity row")} may include a repeat; repeats and wait time are not assessed. ${friction.answered} answered, ${friction.unanswered} unanswered. Safety and avoidability are unknown. Coverage: ${escapeHtml(friction.coverage)}.</p>\n`
+      : `<p>${plural(friction.requests, "request")} observed; ${friction.answered} answered, ${friction.unanswered} unanswered, ${plural(friction.repeatedRequests, "repeat request")} in the same tool category; safety and avoidability are unknown. Coverage: ${escapeHtml(friction.coverage)}.</p>\n`;
+  body += repeatsAssessed
+    ? `<p>Human answers: ${escapeHtml(optional(friction.humanAnswers, ""))} &middot; orchestrator answers: ${escapeHtml(optional(friction.orchestratorAnswers, ""))} &middot; wait: ${escapeHtml(optional(friction.waitMs, "ms"))} across ${plural(friction.waitMeasuredRequests, "measured request")}.</p>\n`
+    : `<p>Human answers: ${escapeHtml(optional(friction.humanAnswers, ""))} &middot; orchestrator answers: ${escapeHtml(optional(friction.orchestratorAnswers, ""))} &middot; wait: not assessed (permission rows may be the same request).</p>\n`;
   if (friction.byTool.length > 0) {
     body += `<h4>By tool</h4>
 <div class="table-wrap">
-<table><thead><tr><th>Tool</th><th>Requests</th><th>Repeated</th></tr></thead><tbody>\n`;
+<table><thead><tr><th>Tool</th><th>Requests</th>${
+      repeatsAssessed ? "<th>Repeated</th>" : ""
+    }</tr></thead><tbody>\n`;
     for (const row of friction.byTool.slice(0, 15)) {
-      body += `<tr><td>${escapeHtml(row.tool)}</td><td>${row.requests}</td><td>${row.repeatedRequests}</td></tr>\n`;
+      body += `<tr><td>${escapeHtml(row.tool)}</td><td>${row.requests}</td>${
+        repeatsAssessed ? `<td>${row.repeatedRequests}</td>` : ""
+      }</tr>\n`;
     }
     body += `</tbody></table>
 </div>\n`;
@@ -499,9 +522,13 @@ function renderPermissionFriction(
   if (friction.byAgent.length > 0) {
     body += `<h4>By actor</h4>
 <div class="table-wrap">
-<table><thead><tr><th>Actor</th><th>Requests</th><th>Answered</th><th>Unanswered</th><th>Repeated</th></tr></thead><tbody>\n`;
+<table><thead><tr><th>Actor</th><th>Requests</th><th>Answered</th><th>Unanswered</th>${
+      repeatsAssessed ? "<th>Repeated</th>" : ""
+    }</tr></thead><tbody>\n`;
     for (const row of friction.byAgent.slice(0, 20)) {
-      body += `<tr><td>${escapeHtml(row.label)}</td><td>${row.requests}</td><td>${row.answered}</td><td>${row.unanswered}</td><td>${row.repeatedRequests}</td></tr>\n`;
+      body += `<tr><td>${escapeHtml(row.label)}</td><td>${row.requests}</td><td>${row.answered}</td><td>${row.unanswered}</td>${
+        repeatsAssessed ? `<td>${row.repeatedRequests}</td>` : ""
+      }</tr>\n`;
     }
     body += `</tbody></table>
 </div>\n`;
@@ -521,7 +548,10 @@ function renderPermissionFriction(
     nav: {
       id: "sec-friction",
       label: "Friction",
-      badge: String(friction.requests),
+      // Overlapping rows are not a request total, so the nav pill carries no count.
+      ...(friction.overlapUnresolved === true
+        ? {}
+        : { badge: String(friction.requests) }),
       alert: friction.unanswered > 0,
     },
   };
@@ -656,7 +686,7 @@ function renderBottomLine(
     const answers = countOf(permClaim.values, "answers");
     const deny = countOf(permClaim.values, "deny");
     bottomLineParts.push(
-      `${plural(answers, "recorded permission response attempt")} (${deny} requested deny).`,
+      `${plural(answers, "successful permission response")} (${deny} requested deny).`,
     );
   }
 
@@ -713,11 +743,21 @@ function renderTiles(
         ? permClaim.values.other
         : Math.max(0, answers - countOf(permClaim.values, "allow") - deny);
     const asks = countOf(permClaim.values, "askCalls");
-    permAnswersFormatted = String(answers);
-    if (answers === 0) {
+    const failed =
+      typeof permClaim.values.failed === "number" ? permClaim.values.failed : 0;
+    const resultMissing =
+      typeof permClaim.values.resultMissing === "number"
+        ? permClaim.values.resultMissing
+        : 0;
+    const attempts = answers + failed + resultMissing;
+    const failedSuffix = failed > 0 ? `, ${failed} failed` : "";
+    const missingSuffix =
+      resultMissing > 0 ? `, ${resultMissing} result missing` : "";
+    permAnswersFormatted = String(attempts);
+    if (attempts === 0) {
       permDetailText = "none observed";
     } else {
-      permDetailText = `${deny} requested deny, ${other} other, ${plural(
+      permDetailText = `${deny} requested deny, ${other} other${failedSuffix}${missingSuffix}, ${plural(
         asks,
         "ask-tool call",
       )}`;
@@ -850,11 +890,11 @@ function getManagerImprovementFields(
               0,
               (val.answers ?? 0) - (val.allow ?? 0) - (val.deny ?? 0),
             );
-      title = `Permission response attempts: ${val.answers ?? 0} (${val.allow ?? 0} requested allow, ${val.deny ?? 0} requested deny, ${other} other)`;
-      saw = `the report recorded ${val.answers ?? 0} respond_to_permission call attempts; answering actor and human provenance are not measured, and host application is not recorded; ${val.targetsAtLeast3 ?? 0} agents were the target of 3 or more recorded attempts; ${val.deny ?? 0} were requested denials.`;
+      title = `Recorded permission responses: ${val.answers ?? 0} (${val.allow ?? 0} requested allow, ${val.deny ?? 0} requested deny, ${other} other)`;
+      saw = `the report recorded ${val.answers ?? 0} successful respond_to_permission results; answering actor and human provenance are not measured, and host application is not recorded; ${val.targetsAtLeast3 ?? 0} agents were the target of 3 or more successful recorded responses; ${val.deny ?? 0} were requested denials.`;
       change =
         "review repeated requested-allow entries and inspect each requested-deny entry under the existing approval policy; counts alone do not establish safety or justify allowlisting";
-      metric = "permission response attempts per 100 turns";
+      metric = "successful permission responses per 100 turns";
       valueStr = per100;
       break;
     }
@@ -868,7 +908,7 @@ function getManagerImprovementFields(
           ? ` ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} are excluded from that share.`
           : "";
       title = `Main agent carries ${val.sharePercent ?? 0}% of measured turn cost`;
-      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
+      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edit-tool calls and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
       change =
         "check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert";
       metric = "cached tokens per main turn";
@@ -876,8 +916,8 @@ function getManagerImprovementFields(
       break;
     }
     case "unguarded-edits": {
-      title = `${val.unguardedEdits ?? 0} of ${val.editEpisodes ?? 0} edits ran without a file lookup`;
-      saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
+      title = `${val.unguardedEdits ?? 0} of ${val.editEpisodes ?? 0} edits ran without a file-routed lookup`;
+      saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
       change =
         "check the router trigger and the brief given to agents that edit files";
       metric = "unguarded edit share";
@@ -1173,6 +1213,7 @@ function renderPermissionRequests(
     ? countOf(permissionRequestsClaim.values, "otherVerdict")
     : permissionRequests.tools.reduce((sum, r) => sum + r.other, 0);
 
+  const overlapUnresolved = permissionRequests.overlapUnresolved === true;
   let body =
     "<p>Captured permission requests and their recorded response categories. Categories are observed request/response intents, not verified host enforcement. Commands are shown after best-effort removal of secrets (tokens, keys, passwords, credentials in URLs). Review before sharing this report.</p>\n";
   if (permissionRequests.requestCountsBasis !== undefined) {
@@ -1182,8 +1223,24 @@ function renderPermissionRequests(
         : "Event capture was incomplete, so request totals and tool/program breakdowns use raw observations and may include duplicates; cross-node matching is unavailable.";
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
-  body += `<p>Request totals combine tool_approval_requested/resolved custom rows (keyed by toolCallId) and permission-required notifications (keyed by actor+requestId); the two sources are not joined, so one logical approval recorded in both counts twice.</p>\n`;
-  body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
+  if (overlapUnresolved) {
+    body += `<p>There is no combined request total: notification-only and tool-approval-only rows share no id, so they may describe the same request and the tool and program breakdowns below may count one request twice.</p>\n`;
+  } else {
+    body += `<p>Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId).</p>\n`;
+  }
+  const rawBasis =
+    permissionRequests.requestCountsBasis !== "deduplicated-events";
+  if (permissionRequests.sources) {
+    const sources = permissionRequests.sources;
+    body += `<p>${rawBasis ? "Raw-observation request sources" : "Request sources"}: ${plural(sources.notifications, "notification row")}, ${plural(sources.toolApprovals, "tool-approval row")}, ${sources.joined} joined by shared id.</p>\n`;
+  }
+  if (permissionRequests.approvers) {
+    const approvers = permissionRequests.approvers;
+    body += `<p>${rawBasis ? "Raw-observation approvers" : "Approvers"}: ${approvers.local} local, ${approvers.extension} extension, ${approvers.unknown} unknown.</p>\n`;
+  }
+  body += overlapUnresolved
+    ? `<p>Identity rows (not distinct requests): ${plural(asked, "row")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered. These breakdowns may count one request twice.</p>\n`
+    : `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
 <div class="table-wrap">
 <table>
@@ -1311,10 +1368,12 @@ function renderPermissionRequests(
   body +=
     "<p>Programs are the first word of the command (after wrappers such as rtk proxy and env). Redaction is best effort: check the commands before sharing this report.</p>\n";
 
-  const headline = `${plural(
-    asked,
-    "request",
-  )}, ${denied} requested deny, ${other} other, ${unanswered} unanswered`;
+  const headline = overlapUnresolved
+    ? `${plural(asked, "request identity row")} (sources may overlap), ${denied} requested deny, ${other} other, ${unanswered} unanswered`
+    : `${plural(
+        asked,
+        "request",
+      )}, ${denied} requested deny, ${other} other, ${unanswered} unanswered`;
   const shouldOpen = denied > 0 || unanswered > 0 || hasGuardrailAct;
   const badge =
     denied > 0
@@ -1388,9 +1447,11 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
     const wall =
       time.wallSeconds === null ? "not measured" : `${time.wallSeconds}s`;
     const latency =
-      time.permissionLatency === null
-        ? "Not measured: no valid matched request/response pairs."
-        : `${time.permissionLatency.timed} matched pairs; median ${time.permissionLatency.medianSeconds}s; max ${time.permissionLatency.maxSeconds}s.`;
+      ledger.permissionFriction?.overlapUnresolved === true
+        ? "Not assessed: permission rows may be the same request, so matched pairs and their timing are not summed."
+        : time.permissionLatency === null
+          ? "Not measured: no valid matched request/response pairs."
+          : `${time.permissionLatency.timed} matched pairs; median ${time.permissionLatency.medianSeconds}s; max ${time.permissionLatency.maxSeconds}s.`;
     const mainTime =
       time.main === null
         ? "Main-session idle timing: not measured."
@@ -1739,7 +1800,11 @@ function renderDecisionRecords(ledger: Ledger): RenderedSection | null {
   const body = `<p>Agent-declared and unverified records. The tool does not approve actions or prove authorization. ${decisions.total} recorded; ${decisions.irreversible} marked irreversible; ${decisions.rejected} rejected; ${decisions.unconfirmed} unconfirmed.</p>
 <h4>Basis by impact</h4><div class="table-wrap"><table><thead><tr><th>Impact</th><th>Named rule</th><th>Pending-review default</th></tr></thead><tbody>${rows}</tbody></table></div>
 <h4>Named rules</h4>${refs.length > 0 ? `<div class="table-wrap"><table><thead><tr><th>Rule reference</th><th>Count</th></tr></thead><tbody>${refs}</tbody></table></div>` : "<p>No named-rule decisions.</p>"}
-<h4>Pending-review defaults (first 50)</h4>${pendingItems.length > 0 ? `<ol>${pendingItems}</ol>` : "<p>None recorded; unrecorded decisions are not counted.</p>"}<p>${decisions.itemsOmitted} decision items omitted by storage cap.</p>`;
+<h4>Pending-review defaults (first 50)</h4>${pendingItems.length > 0 ? `<ol>${pendingItems}</ol>` : "<p>None recorded; unrecorded decisions are not counted.</p>"}<p>${decisions.itemsOmitted} decision items omitted by storage cap.</p>${
+    (decisions.unmeasuredEvalDecisions ?? 0) > 0
+      ? `<p>${decisions.unmeasuredEvalDecisions} eval-embedded record_decision call${decisions.unmeasuredEvalDecisions === 1 ? "" : "s"} exposed only an operation name; the decision details are unmeasured.</p>`
+      : ""
+  }`;
   return {
     html: wrapCollapsed(
       "<h3>Decision records</h3>",
@@ -1813,7 +1878,7 @@ function renderOutcome(outcome: LedgerOutcome | undefined): RenderedSection {
 </tbody>
 </table>
 </div>
-<p class="mt">Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
+<p class="mt">Commits are counted across all branches of the session folder's repository in the session window (other repositories are excluded) and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
     headline = `${plural(effectiveOutcome.commits, "commit")}, ${plural(effectiveOutcome.filesChanged, "file")} changed`;
   }
 
@@ -1910,6 +1975,22 @@ function renderCostAndModels(
     const compactionsOthers = (ledger.agents ?? [])
       .filter((a) => a.label !== "main")
       .reduce((sum, a) => sum + (a.compactions ?? 0), 0);
+    const contextReductionsMeasured = Object.hasOwn(
+      costDriversClaim.values,
+      "contextReductionsMain",
+    );
+    const contextReductionsMain = countOf(
+      costDriversClaim.values,
+      "contextReductionsMain",
+    );
+    const contextReductionsOthers = Object.hasOwn(
+      costDriversClaim.values,
+      "contextReductionsOthers",
+    )
+      ? countOf(costDriversClaim.values, "contextReductionsOthers")
+      : (ledger.agents ?? [])
+          .filter((a) => a.label !== "main")
+          .reduce((sum, a) => sum + (a.contextReductions ?? 0), 0);
 
     const reads = countOf(costDriversClaim.values, "mainReadCalls");
     const edits = countOf(costDriversClaim.values, "mainEditCalls");
@@ -1936,10 +2017,10 @@ function renderCostAndModels(
 <tr><td>Cost</td><td>${escapeHtml(formatMoney(costCentsMain))} est.</td><td>${escapeHtml(formatMoney(costCentsOthers))} est.</td></tr>
 <tr><td>Cached tokens per turn</td><td>${escapeHtml(formatTokensK(cacheReadPerTurnMain))}</td><td>${escapeHtml(turnsOthers > 0 ? formatTokensK(cacheReadPerTurnOthers) : "none")}</td></tr>
 <tr><td>Compactions</td><td>${compactionsMain}</td><td>${compactionsOthers}</td></tr>
-</tbody>
+${contextReductionsMeasured ? `<tr><td>Context reductions (not full compactions)</td><td>${contextReductionsMain}</td><td>${contextReductionsOthers}</td></tr>\n` : ""}</tbody>
 </table>
 </div>
-<p>Main made ${escapeHtml(plural(reads, "read"))}, ${escapeHtml(plural(edits, "edit"))}, ${bash} bash and ${escapeHtml(plural(coord, "coordination call"))} itself; call-share estimate: reads ${escapeHtml(costReads)}, coordination ${escapeHtml(costCoord)} (estimate).</p>\n`;
+<p>Main made ${escapeHtml(plural(reads, "read"))}, ${escapeHtml(plural(edits, "edit-tool call"))}, ${bash} bash and ${escapeHtml(plural(coord, "coordination call"))} itself; call-share estimate: reads ${escapeHtml(costReads)}, coordination ${escapeHtml(costCoord)} (estimate).</p>\n`;
   }
 
   if (models.length > 0) {
@@ -2760,7 +2841,7 @@ function renderTrend(
           : formatMoney(r.costCentsPer100Turns),
     },
     {
-      label: "Permission response attempts per 100 turns",
+      label: "Successful permission responses per 100 turns",
       formatter: (r) =>
         r.permissionAnswersPer100TurnsTenths === null ||
         r.permissionAnswersPer100TurnsTenths === undefined
@@ -2854,6 +2935,41 @@ ${rows}</tbody>
   };
 }
 
+function renderProviderFailures(ledger: ViewLedger): RenderedSection | null {
+  const failures = ledger.providerFailures ?? [];
+  const truncated = ledger.providerFailuresTruncated === true;
+  if (failures.length === 0 && !truncated) return null;
+  const parts = failures.map(
+    (p) =>
+      `${escapeHtml(p.provider)} ${p.errorStops} error/${p.abortedStops} aborted in ${escapeHtml(plural(p.turns, "turn"))}`,
+  );
+  const notes: string[] = [];
+  const unattributed = ledger.providerFailuresUnattributedTurns ?? 0;
+  if (unattributed > 0) {
+    notes.push(
+      `${escapeHtml(plural(unattributed, "assistant turn"))} had no provider attribution`,
+    );
+  }
+  if (truncated) {
+    notes.push("provider list capped at 20; later providers omitted");
+  }
+  return {
+    html: wrapCollapsed(
+      "<h3>Provider stops</h3>",
+      `${failures.length} provider${failures.length === 1 ? "" : "s"}`,
+      `<p>Provider stops (observed; not agent performance): ${parts.join(", ") || "no retained provider rows"}.${
+        notes.length > 0 ? ` ${notes.join("; ")}.` : ""
+      } Grouped by provider; these are not attributed to the agents that used them. Aborted turns are stops, not confirmed provider failures.</p>`,
+      { id: "sec-provider-failures", open: false },
+    ),
+    nav: {
+      id: "sec-provider-failures",
+      label: "Provider stops",
+      badge: `${failures.length}`,
+    },
+  };
+}
+
 function renderAgentsTable(
   agents: LedgerAgent[] | undefined,
   otherAgents: ViewLedger["otherAgents"],
@@ -2876,7 +2992,7 @@ function renderAgentsTable(
 <th>Cached/turn</th>
 <th>Compactions</th>
 <th>Tool errors/calls</th>
-<th>Permission response attempts</th>
+<th>Successful permission responses</th>
 </tr>
 </thead>
 <tbody>\n`;
@@ -2885,7 +3001,7 @@ function renderAgentsTable(
   for (const a of displayed) {
     const trClass = a.label === "main" ? ' class="main"' : "";
     const activeSpan = a.activeSeconds === null ? "n/a" : `${a.activeSeconds}s`;
-    body += `<tr${trClass}><td>${escapeHtml(a.label)}</td><td>${escapeHtml(a.kind)}</td><td>${escapeHtml(a.model)}</td><td>${a.turns}</td><td>${escapeHtml(activeSpan)}</td><td>${escapeHtml(formatMoney(a.costCents))}</td><td>${escapeHtml(formatTokensK(a.cacheReadPerTurn))}</td><td>${a.compactions}</td><td>${a.toolErrors}/${a.toolCalls}</td><td>${a.permissionAnswers}</td></tr>\n`;
+    body += `<tr${trClass}><td>${escapeHtml(a.label)}</td><td>${escapeHtml(formatAgentKind(a))}</td><td>${escapeHtml(a.model)}</td><td>${a.turns}</td><td>${escapeHtml(activeSpan)}</td><td>${escapeHtml(formatMoney(a.costCents))}</td><td>${escapeHtml(formatTokensK(a.cacheReadPerTurn))}</td><td>${a.compactions}</td><td>${a.toolErrors}/${a.toolCalls}</td><td>${a.permissionAnswers}</td></tr>\n`;
   }
 
   if (otherAgents && otherAgents.count > 0) {
@@ -3120,6 +3236,7 @@ export function renderReportHtml(
       vLedger.inventory,
       hasAct("agent-error-concentration") || hasAct("human-intervention"),
     ),
+    renderProviderFailures(vLedger),
     renderLimits(inventory, friction),
     renderMaintainerImprovements(
       vLedger.improvements,

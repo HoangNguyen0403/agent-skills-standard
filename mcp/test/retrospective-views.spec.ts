@@ -206,6 +206,11 @@ type ViewLedgerInput = {
   candidates?: Ledger["candidates"];
   outcomeEvidence?: Ledger["outcomeEvidence"];
   outcomeStoreHealth?: Ledger["outcomeStoreHealth"];
+  providerFailures?: Ledger["providerFailures"];
+  providerFailuresTruncated?: Ledger["providerFailuresTruncated"];
+  providerFailuresUnattributedTurns?: Ledger["providerFailuresUnattributedTurns"];
+  signals?: Ledger["signals"];
+  decisions?: Ledger["decisions"];
 };
 
 function viewLedger(input: ViewLedgerInput = {}): Ledger {
@@ -271,7 +276,8 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     activity: input.activity ?? null,
     failureRuns: input.failureRuns ?? null,
     time: input.time ?? null,
-    decisions: null,
+    decisions: input.decisions ?? null,
+    signals: input.signals,
     otherAgents: input.otherAgents ?? null,
     evidenceCoverage: input.evidenceCoverage,
     questionForms: input.questionForms,
@@ -287,6 +293,9 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     outcome: input.outcome ?? { source: "unavailable", reason: "not-measured" },
     permissionRequests: input.permissionRequests ?? null,
     permissionFriction: input.permissionFriction ?? null,
+    providerFailures: input.providerFailures,
+    providerFailuresTruncated: input.providerFailuresTruncated,
+    providerFailuresUnattributedTurns: input.providerFailuresUnattributedTurns,
   } as unknown as Ledger;
 }
 
@@ -365,6 +374,161 @@ describe("retrospective summary view v3", () => {
     );
 
     expect(summary).toContain("the session folder's repository");
+    expect(summary).toContain("other repositories excluded");
+  });
+
+  it("renders observed provider stops separately from agent performance with cap and attribution notes", () => {
+    const summary = renderSummary(
+      viewLedger({
+        providerFailures: [
+          {
+            provider: "anthropic",
+            turns: 4,
+            errorStops: 2,
+            abortedStops: 1,
+          },
+        ],
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 3,
+      }),
+    );
+
+    expect(summary).toContain(
+      "Provider stops (observed; not agent performance): anthropic 2 error/1 aborted in 4 turns.",
+    );
+    expect(summary).toContain("3 assistant turns had no provider attribution");
+    expect(summary).toContain("capped at 20");
+  });
+
+  it("keeps the provider cap warning when no provider row is retained", () => {
+    const summary = renderSummary(
+      viewLedger({
+        providerFailures: [],
+        providerFailuresTruncated: true,
+      }),
+    );
+
+    expect(summary).toContain("Provider stops");
+    expect(summary).toContain("capped at 20");
+    expect(summary).toContain("no retained provider rows");
+  });
+
+  it("counts failed and result-missing permission calls as response attempts", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:perm", "permission-answers", {
+            answers: 1,
+            allow: 1,
+            deny: 0,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+            resultMissing: 3,
+          }),
+        ],
+      }),
+    );
+
+    expect(summary).toContain("6 recorded permission response attempts");
+    expect(summary).toContain("2 failed");
+    expect(summary).toContain("3 result missing");
+  });
+
+  it("separates request sources and approver channels in the permission line", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+
+    expect(summary).toContain(
+      "Raw-observation request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(summary).toContain(
+      "Raw-observation approvers: 1 local, 1 extension, 0 unknown.",
+    );
+  });
+
+  it("labels deduplicated source and approver channels without the raw prefix", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          requestCountsBasis: "deduplicated-events",
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+
+    expect(summary).toContain(
+      "Request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(summary).toContain("Approvers: 1 local, 1 extension, 0 unknown.");
+    expect(summary).not.toContain("Raw-observation request sources");
+  });
+
+  it("reports context reductions separately from full compactions", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:cost", "cost-drivers", {
+            turnsMain: 10,
+            compactionsMain: 1,
+            contextReductionsMain: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(summary).toContain(
+      "Cost: main 10 turns, $0.00 est., 1 compaction, 2 context reductions without a full compaction",
+    );
+  });
+
+  it("reports failed permission answers separately from allowed and denied", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:perm", "permission-answers", {
+            answers: 0,
+            allow: 0,
+            deny: 0,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(summary).toContain("0 successful permission response");
+    expect(summary).toContain("2 failed");
   });
 
   it("labels capped failure counts and missing main timing as partial measurements", () => {
@@ -389,6 +553,39 @@ describe("retrospective summary view v3", () => {
       "Partial measurement: counts are observed lower bounds.",
     );
     expect(summary).toContain("1800s wall; main idle timing: not measured");
+  });
+
+  it("does not sum permission waits when the source rows may repeat", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionFriction: {
+          requests: 2,
+          answered: 2,
+          unanswered: 0,
+          repeatedRequests: 0,
+          waitMs: 2_000,
+          waitMeasuredRequests: 2,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          coverage: "partial",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+          overlapUnresolved: true,
+        },
+        time: {
+          wallSeconds: 60,
+          main: null,
+          permissionLatency: { timed: 2, medianSeconds: 1, maxSeconds: 1 },
+        },
+      }),
+    );
+
+    expect(summary).toContain("repeats and wait time are not assessed");
+    expect(summary).not.toContain("2000 ms");
+    expect(summary).not.toContain("2 measured requests");
+    expect(summary).toContain("permission response timing: not assessed");
+    expect(summary).not.toContain("2 matched");
   });
 
   it("renders summary within 80 lines and 8192 bytes on a 200-cell fixture", () => {
@@ -654,9 +851,11 @@ describe("retrospective summary view v3", () => {
         ],
       }),
     );
-    expect(summary).toContain("- 5 of 10 edits ran without a file lookup");
+    expect(summary).toContain(
+      "- 5 of 10 edits ran without a file-routed lookup",
+    );
     expect(summary).not.toContain(
-      "[5 of 10 edits ran without a file lookup](report.html#",
+      "[5 of 10 edits ran without a file-routed lookup](report.html#",
     );
   });
 
@@ -727,7 +926,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(guardrailSummary).toContain(
-      "[Permission response attempts: 4 (0 requested allow, 0 requested deny, 4 other)](report.html#sec-permissions)",
+      "[Recorded permission responses: 4 (0 requested allow, 0 requested deny, 4 other)](report.html#sec-permissions)",
     );
 
     const mismatchedGuardrail = renderSummary(
@@ -747,7 +946,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(mismatchedGuardrail).toContain(
-      "Permission response attempts: 9 (0 requested allow",
+      "Recorded permission responses: 9 (0 requested allow",
     );
     expect(mismatchedGuardrail).not.toContain("report.html#sec-permissions");
 
@@ -939,6 +1138,75 @@ describe("retrospective summary view v3", () => {
     );
   });
 
+  it("labels worker kinds by observed evidence, matching the HTML table", () => {
+    const summary = renderSummary(
+      viewLedger({
+        coverageValues: { agentsCreated: 3, agentsRead: 3 },
+        agents: [
+          {
+            label: "main",
+            kind: "editing",
+            turns: 10,
+            costCents: 100,
+            compactions: 0,
+            cacheReadPerTurn: 5000,
+            errorStops: 0,
+            toolCalls: 5,
+            toolErrors: 0,
+            editCalls: 2,
+            bashCalls: 0,
+            readCalls: 3,
+            agsLookups: 0,
+            permissionAnswers: 0,
+            model: "anthropic/model-a",
+          },
+          {
+            label: "worker-1",
+            kind: "commands-only",
+            editsMeasured: false,
+            turns: 5,
+            costCents: 50,
+            compactions: 0,
+            cacheReadPerTurn: 1000,
+            errorStops: 0,
+            toolCalls: 3,
+            toolErrors: 0,
+            editCalls: 0,
+            bashCalls: 3,
+            readCalls: 0,
+            agsLookups: 0,
+            permissionAnswers: 0,
+            model: "openai/codex",
+          },
+          {
+            label: "worker-2",
+            kind: "read-only",
+            turns: 4,
+            costCents: 40,
+            compactions: 0,
+            cacheReadPerTurn: 1000,
+            errorStops: 0,
+            toolCalls: 2,
+            toolErrors: 0,
+            editCalls: 0,
+            bashCalls: 0,
+            readCalls: 2,
+            agsLookups: 0,
+            permissionAnswers: 0,
+            model: "anthropic/model-b",
+          },
+        ],
+      }),
+    );
+    const coverageLine =
+      summary.split("\n").find((line) => line.startsWith("Coverage:")) ?? "";
+
+    expect(coverageLine).toContain("1 shell calls; edits unknown");
+    expect(coverageLine).toContain("1 no edit or shell calls observed");
+    expect(coverageLine).not.toContain("read-only");
+    expect(coverageLine).not.toContain("shell calls only");
+  });
+
   it("renders exact bottom line with all claims present", () => {
     const ledger = viewLedger({
       coverageValues: { agentsCreated: 5, sessionsLinked: 3 },
@@ -1052,7 +1320,7 @@ describe("retrospective summary view v3", () => {
     expect(bottomLine).toMatch(/^Observed: main \+ 2 workers/);
     expect(bottomLine).toContain("2 worker files read of 5 estimated workers");
     expect(bottomLine).toContain(
-      "5 recorded permission response attempts (1 requested deny).",
+      "5 successful permission responses (1 requested deny).",
     );
     expect(bottomLine).toContain("AGS lookups: 12 by main, 4 by workers.");
   });
@@ -1109,7 +1377,7 @@ describe("retrospective summary view v3", () => {
       "0 worker files read of 0 estimated workers",
     );
     expect(lines[bottomLineIdx + 1]).toContain(
-      "2 recorded permission response attempts (0 requested deny).",
+      "2 successful permission responses (0 requested deny).",
     );
   });
 
@@ -1243,13 +1511,13 @@ describe("retrospective summary view v3", () => {
     expect(guardrailsLine).toContain("2 ask-tool calls");
     expect(guardrailsLine).not.toContain("to a human");
     expect(lines[scoreIdx + 2]).toBe(
-      "Cost: main 100 turns, $15.50 est., 2 compactions (post-compaction floor 12k, peak 45k cached tokens per turn); workers 50 turns, $9.50 est. Main made 30 reads, 10 edits, 5 bash and 15 coordination calls itself; call-share estimate: reads $7.75, coordination $3.88.",
+      "Cost: main 100 turns, $15.50 est., 2 compactions (post-compaction floor 12k, peak 45k cached tokens per turn); workers 50 turns, $9.50 est. Main made 30 reads, 10 edit-tool calls, 5 bash and 15 coordination calls itself; call-share estimate: reads $7.75, coordination $3.88.",
     );
     expect(summary).toContain(
       "AGS routing: main 12 lookups (12.0 per 100 turns), workers 4 (8.0 per 100 turns); 2 of 3 agents looked something up; 8 by file, 3 by keyword, 1 by name; 2 ceremony calls; 0 host skill reads (counted, not named).",
     );
     expect(summary).toContain(
-      "Edits: 15 edit or file-write calls, 5 with no file lookup since the agent's last compaction.",
+      "Edits: 15 edit or file-write calls, 5 with no file-routed lookup since the agent's last full compaction or context reduction.",
     );
     expect(summary).toContain(
       "Tracker (this session): 1 of 3 lookups matched nothing; 2 skill bodies returned.",
@@ -1552,11 +1820,11 @@ describe("retrospective summary view v3", () => {
 
     // Rule 1: guardrail-answers
     const guardrailTitle = lines[doNextIdx + 1] ?? "";
-    expect(guardrailTitle).toContain("Permission response attempts: 10");
+    expect(guardrailTitle).toContain("Recorded permission responses: 10");
     expect(guardrailTitle).toContain("8 requested allow, 2 requested deny");
     expect(guardrailTitle).toContain("other");
     const guardrailSaw = lines[doNextIdx + 2] ?? "";
-    expect(guardrailSaw).toContain("respond_to_permission call attempts");
+    expect(guardrailSaw).toContain("successful respond_to_permission results");
     expect(guardrailSaw).toMatch(
       /actor.*not measured|provenance.*not measured/i,
     );
@@ -1571,7 +1839,7 @@ describe("retrospective summary view v3", () => {
       "- Main agent carries 65% of measured turn cost",
     );
     expect(lines[doNextIdx + 5]).toBe(
-      "   Saw: main runs at 30k cached tokens per turn (workers 8k) with 4 compactions; it made 25 reads, 12 edits and 18 coordination calls itself.",
+      "   Saw: main runs at 30k cached tokens per turn (workers 8k) with 4 compactions; it made 25 reads, 12 edit-tool calls and 18 coordination calls itself.",
     );
     expect(lines[doNextIdx + 6]).toBe(
       "   Change (orchestration config): check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert. Next time: cached tokens per main turn (now 30k).",
@@ -1579,10 +1847,10 @@ describe("retrospective summary view v3", () => {
 
     // Rule 3: unguarded-edits
     expect(lines[doNextIdx + 7]).toBe(
-      "- 10 of 20 edits ran without a file lookup",
+      "- 10 of 20 edits ran without a file-routed lookup",
     );
     expect(lines[doNextIdx + 8]).toBe(
-      "   Saw: edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 15 file lookups vs 2 lookups by name.",
+      "   Saw: edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; 15 file lookups vs 2 lookups by name.",
     );
     expect(lines[doNextIdx + 9]).toBe(
       "   Change (AGS routing): check the router trigger and the brief given to agents that edit files. Next time: unguarded edit share (now 50%).",
@@ -1689,7 +1957,9 @@ describe("retrospective summary view v3", () => {
     expect(lines[doNextIdx + 10]).toContain(
       "2 additional actions; see report.html.",
     );
-    expect(summary).not.toContain("5 of 10 edits ran without a file lookup");
+    expect(summary).not.toContain(
+      "5 of 10 edits ran without a file-routed lookup",
+    );
     expect(summary).not.toContain(
       "Main agent carries 61% of measured turn cost",
     );
@@ -3204,7 +3474,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 4 commits in the session window from the session folder's repository, all branches (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
+        "Outcome: 4 commits in the session window from the session folder's repository, all branches, other repositories excluded (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
       );
     });
 
@@ -3225,7 +3495,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches, other repositories excluded (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
       );
     });
 
@@ -3246,7 +3516,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 2 commits in the session window from the session folder's repository, all branches (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 2 commits in the session window from the session folder's repository, all branches, other repositories excluded (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 
@@ -3267,7 +3537,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 3 commits in the session window from the session folder's repository, all branches (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
+        "Outcome: 3 commits in the session window from the session folder's repository, all branches, other repositories excluded (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
       );
     });
 
@@ -3392,7 +3662,7 @@ describe("retrospective summary view v3", () => {
       expect(summary).toContain("Edits:");
       expect(summary).toContain("Coverage:");
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches, other repositories excluded (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 
@@ -3560,7 +3830,7 @@ describe("retrospective summary view v3", () => {
       );
       expect(requestsLine).toContain("1 unanswered");
       expect(requestsLine).toContain(
-        "Permission-response totals separately count tool-call attempts",
+        "Permission-response totals separately count successful tool-call results",
       );
     });
 
@@ -3760,7 +4030,7 @@ describe("retrospective summary view v3", () => {
 
       // Card must not report 0 other when the improvement carried no `other` value.
       const cardTitle =
-        lines.find((line) => line.includes("Permission response attempts:")) ??
+        lines.find((line) => line.includes("Recorded permission responses:")) ??
         "";
       expect(cardTitle).toMatch(/\b47\b.*\b41\b.*other/);
     });
@@ -3794,6 +4064,48 @@ describe("retrospective summary view v3", () => {
           .find((l) => l.startsWith("Permission requests:")) ?? "";
       expect(requestsLine).toMatch(/^Permission requests: 19 requests? from/);
       expect(requestsLine).toMatch(/19 unanswered/);
+    });
+
+    it("refuses a combined request total when the sources may overlap", () => {
+      const ledger = viewLedger({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [
+            {
+              name: "bash",
+              asked: 2,
+              allow: 2,
+              deny: 0,
+              other: 0,
+              unanswered: 0,
+            },
+          ],
+          programs: [],
+          distinctPrograms: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+          overlapUnresolved: true,
+        },
+      });
+
+      const requestsLine =
+        renderSummary(ledger)
+          .split("\n")
+          .find((l) => l.startsWith("Permission requests:")) ?? "";
+      expect(requestsLine).toContain("no combined request total");
+      expect(requestsLine).toContain("not distinct requests");
+      expect(requestsLine).not.toContain("2 requests");
+      expect(requestsLine).toContain("1 notification row");
+      expect(requestsLine).toContain("1 tool-approval row");
+      expect(requestsLine).toContain("0 joined by shared id");
+      expect(requestsLine).toMatch(/may describe the same request/i);
+      expect(requestsLine).toMatch(/may count one request twice/i);
+      expect(requestsLine).not.toMatch(
+        /^Permission requests: 2 requests? from/,
+      );
     });
 
     it("omits By tool and Top programs sentences when the lists are empty", () => {
@@ -4391,5 +4703,206 @@ describe("question forms in summary.md", () => {
     expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
     expect(summary).toContain("39 question forms: 23 answered, 16 cancelled");
     expect(summary).toContain("Tree:");
+  });
+
+  it("keeps the same budget when everything of both sides is in one record", () => {
+    // Every provider key of the closed list, so the section is at its longest.
+    const providers = [
+      "anthropic",
+      "openai",
+      "openai-codex",
+      "google",
+      "google-antigravity",
+      "antigravity",
+      "xai",
+      "openrouter",
+      "deepseek",
+      "mistral",
+      "groq",
+      "amazon-bedrock",
+      "azure",
+      "ollama",
+      "other",
+    ];
+    const summary = renderSummary(
+      viewLedger({
+        questionForms: formsPart({
+          total: 1200,
+          answered: 1000,
+          cancelled: 200,
+          unreadable: 2,
+        }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 18,
+          linked: 18,
+          read: 18,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 5,
+          actors: [],
+        },
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: null,
+          workflows: [{ id: "build", version: null }],
+          skills: [],
+          tools: [{ id: "read", version: "1.0.0" }],
+        },
+        signals: {
+          prompts: {
+            state: "measured",
+            typedPrompts: 1200,
+            goAheadPrompts: 700,
+            corrections: 40,
+          },
+          finishChecks: {
+            state: "measured",
+            passed: 300,
+            reminded: 200,
+            notVerified: 100,
+            last: "reminded",
+          },
+        },
+        decisions: {
+          total: 1200,
+          byBasis: { rule: 1000, defaultPendingReview: 200 },
+          byImpact: {
+            high: { rule: 100, defaultPendingReview: 100 },
+            medium: { rule: 400, defaultPendingReview: 100 },
+            low: { rule: 500, defaultPendingReview: 0 },
+          },
+          irreversible: 100,
+          rejected: 200,
+          unconfirmed: 100,
+          unmeasuredEvalDecisions: 3,
+        },
+        claims: [
+          viewClaim("claim:perm", "permission-answers", {
+            turns: 5000,
+            answers: 4000,
+            allow: 3000,
+            deny: 500,
+            other: 500,
+            failed: 200,
+            resultMissing: 100,
+            askCalls: 700,
+            abortedStops: 300,
+            targetsAtLeast3: 200,
+          }),
+          viewClaim("claim:cost", "cost-drivers", {
+            turnsMain: 4000,
+            compactionsMain: 200,
+            contextReductionsMain: 300,
+            costCentsMain: 12345,
+          }),
+        ],
+        permissionRequests: {
+          asked: 4000,
+          answered: 3900,
+          unanswered: 100,
+          answeredWithoutRequest: 0,
+          requestCountsBasis: "deduplicated-events",
+          agentsAsked: 400,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          sources: { notifications: 3000, toolApprovals: 1000, joined: 500 },
+          approvers: { local: 2000, extension: 1500, unknown: 500 },
+          overlapUnresolved: true,
+        },
+        permissionFriction: {
+          requests: 4000,
+          answered: 3900,
+          unanswered: 100,
+          repeatedRequests: 0,
+          overlapUnresolved: true,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          waitMs: null,
+          waitMeasuredRequests: 0,
+          coverage: "complete",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+        },
+        providerFailures: providers.map((provider) => ({
+          provider,
+          turns: 1000,
+          errorStops: 1000,
+          abortedStops: 1000,
+        })),
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 1000,
+        agents: [
+          {
+            label: "main",
+            kind: "editing",
+            turns: 1000,
+            costCents: 10000,
+            compactions: 100,
+            cacheReadPerTurn: 1000,
+            errorStops: 100,
+            toolCalls: 1000,
+            toolErrors: 100,
+            editCalls: 100,
+            bashCalls: 0,
+            readCalls: 100,
+            agsLookups: 100,
+            permissionAnswers: 100,
+            model: "anthropic/model-a",
+          },
+          {
+            label: "worker-1",
+            kind: "commands-only",
+            editsMeasured: false,
+            turns: 1000,
+            costCents: 10000,
+            compactions: 100,
+            cacheReadPerTurn: 1000,
+            errorStops: 100,
+            toolCalls: 1000,
+            toolErrors: 100,
+            editCalls: 0,
+            bashCalls: 100,
+            readCalls: 0,
+            agsLookups: 100,
+            permissionAnswers: 100,
+            model: "openai/codex",
+          },
+          {
+            label: "worker-2",
+            kind: "read-only",
+            turns: 1000,
+            costCents: 10000,
+            compactions: 100,
+            cacheReadPerTurn: 1000,
+            errorStops: 100,
+            toolCalls: 1000,
+            toolErrors: 100,
+            editCalls: 0,
+            bashCalls: 0,
+            readCalls: 1000,
+            agsLookups: 100,
+            permissionAnswers: 100,
+            model: "anthropic/model-b",
+          },
+        ],
+      }),
+    );
+    const lines = summary.split("\n");
+    // Both sections and every count of ours are present before the budget is read.
+    expect(summary).toContain("1200 question forms: ");
+    expect(summary).toContain("Provider stops");
+    expect(summary).toMatch(/^## Limits$/m);
+    expect(summary).toContain("1200 typed, 700 go-ahead, 40 corrections");
+    expect(summary).toContain("300 passed, 200 reminded, 100 not verified");
+    expect(lines.length).toBeLessThanOrEqual(80);
+    expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
   });
 });

@@ -1,6 +1,6 @@
 # Feature Plan: Session record, slice 1 (decisions and repeated questions)
 
-**Status**: Approved, with the changes from the design; steps 1 to 5, the corrections C-7 and C-13 and the additions C-11 and C-12 and the changes of `develop` (C-14 to C-18) built and checked | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-24
+**Status**: Approved, with the changes from the design; steps 1 to 5, the corrections C-7 and C-13 and the additions C-11 and C-12 and the changes of `develop` (C-14 to C-19) built and checked | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-24
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Profile: hybrid | Lane: both
 
@@ -284,7 +284,8 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 - Ninth approval: approved(requesting maintainer, 2026-12-24); scope: taking the 21 new commits of `develop` into this branch, only on this machine: both sets of features keep working, consent text version 8 with both additions, `prepare --finished` and `prepare --session` work together, all tests and a new independent review; built by sub-agents; the maintainer reads the full consent text before the merge is committed; one local commit; never push, pull request, merge into `develop`, release, spend, or a consent change on any machine. OD-5 and OD-6 were decided on the same day. Revision of this file before the approval was recorded (SHA-256): `78942b862b9c380c8763f1c2ab6f3483319cb17751d33b0f50dfed8a6c3e276a`
 - Tenth approval: approved(requesting maintainer, 2026-12-24); scope: option C of OD-6 (C-18 in the design), built and reviewed together with the merge, under the limits of the ninth approval. Revision of this file before the approval was recorded (SHA-256): `57129fabff81d8ed92d8786ff948118e3ab570d6c1b6b005a10b12e96c94c3d6`
 - Eleventh approval: approved(requesting maintainer, 2026-12-24); scope: the whole consent text version 8 (in the design), and one local commit of the merge on this branch; never push, pull request, merge into `develop`, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `e37721af9f531d87b21e421225f50afcf704efd93c1772a8187b8b88bdfb4fa4`
-- `feature_status`: `implemented` (steps 1 to 5 with C-7, C-11, C-12 and C-13, and the changes of `develop` with C-14 to C-18; not merged into `develop`; the maintainer's own checks AC-031, AC-032 and AC-041 are open).
+- Twelfth approval: approved(requesting maintainer, 2026-12-24); scope: taking 11 more commits of `develop`, up to `cb69a0df2` (mcp 0.13.1), into this branch in the same way: only on this machine, with all tests and a new independent review, built by sub-agents; one local commit; never push, pull request, merge into `develop`, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `58f3c59d6c220a2d3592229ea07582f700b46cf3d18c5562f1ee182b002a9b94`
+- `feature_status`: `implemented` (steps 1 to 5 with C-7, C-11, C-12 and C-13, and the changes of `develop` with C-14 to C-19; not merged into `develop`; the maintainer's own checks AC-031, AC-032 and AC-041 are open).
 - Independent plan review, round 1 (2026-12-22): changes requested, with 2 blockers, 4 major findings and 1 minor. All seven led to changes in this version.
 - Independent plan review, round 2 (2026-12-22): two of the seven closed. Per-session confirmation, repeated results, turning text on again, the cross-session page exception, one evidence row and the scope of older sessions are changed in this version.
 - Independent plan review, round 3 (2026-12-22): changes requested on two points; the other five were closed. Both are fixed in this version: when AC-042 applies, and AC-021 split so that steps 2 and 5 can each finish their own check (AC-043).
@@ -299,4 +300,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Steps 1 to 5 with C-7, C-11, C-12 and C-13 are on a branch. The changes of `develop` up to mcp 0.13.0 are taken over, with C-14 to C-18 (see the design); newer commits are not included yet. The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are open. A push, a pull request and a release each need their own approval.
+Steps 1 to 5 with C-7, C-11, C-12 and C-13 are on a branch. The changes of `develop` up to mcp 0.13.1 are taken over, with C-14 to C-19 (see the design). The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are open. A push, a pull request and a release each need their own approval.

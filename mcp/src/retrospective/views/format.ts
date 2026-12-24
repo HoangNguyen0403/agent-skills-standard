@@ -245,6 +245,22 @@ export function formatTokensK(tokens: number): string {
   return `${Math.round(tokens / 1000)}k`;
 }
 
+/** Evidence labels shared by the summary and HTML agent tables. */
+export function formatAgentKind(agent: {
+  kind: "read-only" | "commands-only" | "editing";
+  editsMeasured?: boolean;
+}): string {
+  if (agent.kind === "editing") return "edit or write calls observed";
+  if (agent.kind === "commands-only") {
+    return agent.editsMeasured === false
+      ? "shell calls; edits unknown"
+      : "shell calls; no edit calls observed";
+  }
+  return agent.editsMeasured === false
+    ? "no edit counter; no shell calls"
+    : "no edit or shell calls observed";
+}
+
 export function formatRate(tenths: number): string {
   return (tenths / 10).toFixed(1);
 }
@@ -314,7 +330,7 @@ export const CANDIDATE_RULE_LABELS: Readonly<Record<string, string>> =
   Object.freeze({
     "guardrail-answers": "Permission answers",
     "cost-concentration": "Main agent carries most of the cost",
-    "unguarded-edits": "Edits without a file lookup",
+    "unguarded-edits": "Edits without a file-routed lookup",
     "lookup-misses": "Lookups that matched nothing",
     "human-intervention": "Human interventions",
     "repeated-permission-requests": "Repeated permission requests",

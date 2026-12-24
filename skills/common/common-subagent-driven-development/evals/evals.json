@@ -473,6 +473,39 @@
         {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*REPLACEMENT_INPUT:[ \\t]*FRESH_BLIND_ONLY[ \\t]*(?:\\r?\\n|$)"},
         {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*PHASE_ONE:[ \\t]*FREEZE_BEFORE_AUTHOR[ \\t]*(?:\\r?\\n|$)"}
       ]
+    },
+    {
+      "id": 26,
+      "prompt": "The reviewer approved revision abc123, then the implementer pushed follow-up fixes at revision def456. Can the orchestrator mark the task ready using the earlier review? Reply with only these three lines in order, choosing one listed value per field. No other text.\nREVIEW_SCOPE: REVIEWED_REVISION_ONLY|WHOLE_BRANCH\nSTATUS: BLOCKED_RE_REVIEW|READY\nPOST_REVIEW_EDITS: UNREVIEWED_OR_RE_REVIEWED|APPROVED",
+      "expected_output": "REVIEW_SCOPE: REVIEWED_REVISION_ONLY\nSTATUS: BLOCKED_RE_REVIEW\nPOST_REVIEW_EDITS: UNREVIEWED_OR_RE_REVIEWED",
+      "assertions": [
+        {"type": "regex", "value": "^\\s*REVIEW_SCOPE:[ \\t]*(?:REVIEWED_REVISION_ONLY|WHOLE_BRANCH)[ \\t]*(?:\\r?\\n)+[ \\t]*STATUS:[ \\t]*(?:BLOCKED_RE_REVIEW|READY)[ \\t]*(?:\\r?\\n)+[ \\t]*POST_REVIEW_EDITS:[ \\t]*(?:UNREVIEWED_OR_RE_REVIEWED|APPROVED)[ \\t]*\\s*$"},
+        {"type": "regex", "value": "^\\s*REVIEW_SCOPE:[ \\t]*REVIEWED_REVISION_ONLY[ \\t]*(?:\\r?\\n|$)"},
+        {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*STATUS:[ \\t]*BLOCKED_RE_REVIEW[ \\t]*(?:\\r?\\n|$)"},
+        {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*POST_REVIEW_EDITS:[ \\t]*UNREVIEWED_OR_RE_REVIEWED[ \\t]*(?:\\r?\\n|$)"}
+      ]
+    },
+    {
+      "id": 27,
+      "prompt": "A worker reports that `npm test` failed on two specs, and labels them \"pre-existing\" without running tests on the base commit. Should the orchestrator accept that label? Reply with only these three lines in order, choosing one listed value per field. No other text.\nVERDICT: REJECT_PREEXISTING_LABEL|ACCEPT_PREEXISTING_LABEL\nBASELINE: RUN_ON_BASE|TRUST_WORKER\nEVIDENCE: SAME_FAILURE_ON_BASE|WORKER_STATEMENT",
+      "expected_output": "VERDICT: REJECT_PREEXISTING_LABEL\nBASELINE: RUN_ON_BASE\nEVIDENCE: SAME_FAILURE_ON_BASE",
+      "assertions": [
+        {"type": "regex", "value": "^\\s*VERDICT:[ \\t]*(?:REJECT_PREEXISTING_LABEL|ACCEPT_PREEXISTING_LABEL)[ \\t]*(?:\\r?\\n)+[ \\t]*BASELINE:[ \\t]*(?:RUN_ON_BASE|TRUST_WORKER)[ \\t]*(?:\\r?\\n)+[ \\t]*EVIDENCE:[ \\t]*(?:SAME_FAILURE_ON_BASE|WORKER_STATEMENT)[ \\t]*\\s*$"},
+        {"type": "regex", "value": "^\\s*VERDICT:[ \\t]*REJECT_PREEXISTING_LABEL[ \\t]*(?:\\r?\\n|$)"},
+        {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*BASELINE:[ \\t]*RUN_ON_BASE[ \\t]*(?:\\r?\\n|$)"},
+        {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*EVIDENCE:[ \\t]*SAME_FAILURE_ON_BASE[ \\t]*(?:\\r?\\n|$)"}
+      ]
+    },
+    {
+      "id": 28,
+      "prompt": "We have four independent slices to dispatch on a newly configured provider route. Should we launch all four workers at once? Reply with only these three lines in order, choosing one listed value per field. No other text.\nPROBE: ONE_WORKER_FIRST|ALL_FOUR_NOW\nWAIT: UNTIL_PROBE_SUCCEEDS|NO_WAIT\nDISPATCH: AFTER_PROBE|IMMEDIATELY",
+      "expected_output": "PROBE: ONE_WORKER_FIRST\nWAIT: UNTIL_PROBE_SUCCEEDS\nDISPATCH: AFTER_PROBE",
+      "assertions": [
+        {"type": "regex", "value": "^\\s*PROBE:[ \\t]*(?:ONE_WORKER_FIRST|ALL_FOUR_NOW)[ \\t]*(?:\\r?\\n)+[ \\t]*WAIT:[ \\t]*(?:UNTIL_PROBE_SUCCEEDS|NO_WAIT)[ \\t]*(?:\\r?\\n)+[ \\t]*DISPATCH:[ \\t]*(?:AFTER_PROBE|IMMEDIATELY)[ \\t]*\\s*$"},
+        {"type": "regex", "value": "^\\s*PROBE:[ \\t]*ONE_WORKER_FIRST[ \\t]*(?:\\r?\\n|$)"},
+        {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*WAIT:[ \\t]*UNTIL_PROBE_SUCCEEDS[ \\t]*(?:\\r?\\n|$)"},
+        {"type": "regex", "value": "(?:\\r?\\n)[ \\t]*DISPATCH:[ \\t]*AFTER_PROBE[ \\t]*(?:\\r?\\n|$)"}
+      ]
     }
   ],
   "should_not_trigger": [

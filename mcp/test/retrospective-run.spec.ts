@@ -1760,6 +1760,277 @@ ${lineJson({
     }
   });
 
+  it("publishes a new generation when the previous report used semantics v5 and keeps it", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-semantics-v5-",
+      "session-semantics-v5",
+    );
+    const deps: RunDeps = {
+      tracker: fixture.tracker,
+      workspace: fixture.workspaceDir,
+      consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
+    };
+    vi.doMock("../src/retrospective/contracts", () => ({
+      ...contracts,
+      EVIDENCE_SEMANTICS_REVISION: "retro-diagnostics-v5",
+    }));
+    try {
+      vi.resetModules();
+      // Static imports cannot observe mocked revisions across module-load
+      // boundaries, so this test loads the module twice on purpose.
+      const previousRun = (await import("../src/retrospective/run"))
+        .runRetrospective;
+      const previous = await previousRun(deps, new AbortController().signal);
+      expect(previous.state).toBe("prepared");
+      if (previous.state !== "prepared") return;
+      const previousLedger = await fsp.readFile(
+        previous.viewPaths.ledger,
+        "utf8",
+      );
+
+      vi.doUnmock("../src/retrospective/contracts");
+      vi.resetModules();
+      const currentRun = (await import("../src/retrospective/run"))
+        .runRetrospective;
+      const current = await currentRun(deps, new AbortController().signal);
+      expect(current.state).toBe("prepared");
+      if (current.state !== "prepared") return;
+      expect(current.artifactId).not.toBe(previous.artifactId);
+      // The v5 generation stays readable under its own store entry.
+      expect(await fsp.readFile(previous.viewPaths.ledger, "utf8")).toBe(
+        previousLedger,
+      );
+    } finally {
+      vi.doUnmock("../src/retrospective/contracts");
+      vi.resetModules();
+    }
+  });
+
+  it("keeps a private direct-file skill directory out of the ledger, summary and report", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-private-skill-",
+      "session-private-skill",
+    );
+    const deps: RunDeps = {
+      tracker: fixture.tracker,
+      workspace: fixture.workspaceDir,
+      consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
+    };
+    const privateDir = "client-secret-project";
+    await fsp.appendFile(
+      fixture.mainFile,
+      lineJson({
+        type: "message",
+        id: "a-private-skill",
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [
+            {
+              type: "toolCall",
+              id: "call-private-skill",
+              name: "read",
+              arguments: {
+                path: `/Users/private-owner/.claude/skills/${privateDir}/SKILL.md:1-20`,
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const result = await runRetrospective(deps, new AbortController().signal);
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    for (const artifact of [
+      result.viewPaths.ledger,
+      result.viewPaths.summary,
+      result.viewPaths.reportHtml,
+    ]) {
+      const content = await fsp.readFile(artifact, "utf8");
+      expect(content).not.toContain(privateDir);
+      expect(content).not.toContain("private-owner");
+    }
+  });
+
+  it("counts one request when a resolution row carries only the toolCallId", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-permission-alias-",
+      "session-permission-alias",
+    );
+    const deps: RunDeps = {
+      tracker: fixture.tracker,
+      workspace: fixture.workspaceDir,
+      consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
+    };
+    const at = new Date(Date.now() - 5_000).toISOString();
+    const rows = [
+      {
+        type: "message",
+        id: "u-perm-alias",
+        parentId: null,
+        timestamp: at,
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-run-alias-1","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+            },
+          ],
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-alias",
+        parentId: "u-perm-alias",
+        timestamp: at,
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-run-alias-1",
+          requestId: "req-run-alias-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: at,
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-alias",
+        parentId: "app-req-alias",
+        timestamp: at,
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-run-alias-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          by: "local",
+          resolvedAt: at,
+        },
+      },
+    ];
+    await fsp.appendFile(fixture.mainFile, rows.map(lineJson).join(""));
+
+    const result = await runRetrospective(deps, new AbortController().signal);
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    ) as {
+      permissionRequests: {
+        asked: number;
+        answered: number;
+        unanswered: number;
+        answeredWithoutRequest: number;
+      };
+    };
+    expect(ledger.permissionRequests.asked).toBe(1);
+    expect(ledger.permissionRequests.answered).toBe(1);
+    expect(ledger.permissionRequests.unanswered).toBe(0);
+    expect(ledger.permissionRequests.answeredWithoutRequest).toBe(0);
+    const summary = await fsp.readFile(result.viewPaths.summary, "utf8");
+    expect(summary).not.toContain("unmatched response request-ID");
+  });
+
+  it("shows no combined request total or repeat finding when permission rows overlap", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-permission-overlap-",
+      "session-permission-overlap",
+    );
+    const deps: RunDeps = {
+      tracker: fixture.tracker,
+      workspace: fixture.workspaceDir,
+      consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
+    };
+    const at = new Date(Date.now() - 5_000).toISOString();
+    const rows: unknown[] = [1, 2, 3].map((index) => ({
+      type: "message",
+      id: `u-perm-overlap-${index}`,
+      parentId: null,
+      timestamp: at,
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `<paseo-system event="permission-required">needs permission
+<permission-request>
+{"requestId":"req-ov-${index}","agentId":"agent-alpha-001","request":{"name":"bash","description":"Command: echo hi","kind":"exec"}}
+</permission-request>
+</paseo-system>`,
+          },
+        ],
+      },
+    }));
+    rows.push({
+      type: "custom",
+      id: "app-req-overlap",
+      parentId: "u-perm-overlap-1",
+      timestamp: at,
+      customType: "tool_approval_requested",
+      data: {
+        toolCallId: "call-ov-approval",
+        agentId: "agent-alpha-001",
+        toolName: "bash",
+        approvalMode: "exec",
+        requestedAt: at,
+      },
+    });
+    await fsp.appendFile(fixture.mainFile, rows.map(lineJson).join(""));
+
+    const result = await runRetrospective(deps, new AbortController().signal);
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    ) as {
+      permissionFriction: { overlapUnresolved?: boolean; requests: number };
+      improvements: Array<{ rule: string }>;
+    };
+    expect(ledger.permissionFriction.overlapUnresolved).toBe(true);
+    expect(
+      ledger.improvements.some(
+        (item) => item.rule === "repeated-permission-requests",
+      ),
+    ).toBe(false);
+
+    const summary = await fsp.readFile(result.viewPaths.summary, "utf8");
+    const summaryFriction =
+      summary.split("\n").find((l) => l.startsWith("Permission friction:")) ??
+      "";
+    expect(summaryFriction).toContain("no combined request total");
+    expect(summaryFriction).toContain("may describe the same request");
+    expect(summaryFriction).toContain("repeats and wait time are not assessed");
+    expect(summaryFriction).not.toContain("repeat request");
+    const summaryPermissions =
+      summary.split("\n").find((l) => l.startsWith("Permission requests:")) ??
+      "";
+    expect(summaryPermissions).toContain("no combined request total");
+    expect(summaryPermissions).toContain("not distinct requests");
+
+    const html = await fsp.readFile(result.viewPaths.reportHtml, "utf8");
+    expect(html).toContain("There is no combined request total");
+    expect(html).toContain("No combined request total");
+    expect(html).toContain("repeats and wait time are not assessed");
+    expect(html).toContain("Identity rows (not distinct requests)");
+    expect(html).not.toContain("<th>Repeated</th>");
+  });
+
   it("publishes tracker skill usage and keeps the committed numbers on a later call", async () => {
     const fx = await setupBoundSession(
       "ags-run-skill-usage-",
@@ -4762,6 +5033,13 @@ describe("explicit manifest preparation ingress", () => {
         }),
       { mode: 0o600 },
     );
+    await fsp.appendFile(
+      answerFile,
+      toolResult({
+        callId: "answer-call",
+        timestamp: "2026-11-16T15:20:01.000Z",
+      }),
+    );
 
     const manifestPath = path.join(sessionsDir, "manifest.json");
     await fsp.writeFile(
@@ -4958,6 +5236,13 @@ describe("explicit manifest preparation ingress", () => {
               },
             ],
           },
+        }),
+      );
+      await fsp.appendFile(
+        fx.mainFile,
+        toolResult({
+          callId: `timing-answer-call-${index}`,
+          timestamp: new Date().toISOString(),
         }),
       );
     }
@@ -5740,6 +6025,113 @@ describe("copied rows through the run (AC-045)", () => {
       costCents: 100,
     });
     expect(ledger.treeCoverage.hostAgents.created).toBe(1);
+  });
+
+  it("counts an answered permission request and a provider error of the copied part once", async () => {
+    const fixture = await setupFork("ags-run-fork-perm-045-");
+    const usage = {
+      input: 100,
+      output: 10,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: { total: 1 },
+    };
+    const originalRows = [
+      sessionHeader({ id: "original-perm-045", cwd: fixture.workspaceDir }),
+      lineJson({
+        type: "message",
+        id: "msg-perm-045",
+        timestamp: at(5),
+        message: {
+          role: "assistant",
+          model: "made-up/m",
+          provider: "openai",
+          stopReason: "toolUse",
+          usage,
+          content: [
+            {
+              type: "toolCall",
+              id: "perm-045",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-made-up-1",
+                requestId: "req-045",
+                response: { behavior: "allow" },
+              },
+            },
+          ],
+        },
+      }),
+      lineJson({
+        type: "message",
+        id: "res-perm-045",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-045",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [],
+        },
+      }),
+      lineJson({
+        type: "message",
+        id: "msg-provider-045",
+        timestamp: at(7),
+        message: {
+          role: "assistant",
+          model: "made-up/m",
+          provider: "openai",
+          stopReason: "error",
+          usage,
+          content: [],
+        },
+      }),
+    ];
+    await fsp.writeFile(fixture.mainFile, originalRows.join(""), {
+      mode: 0o600,
+    });
+    // The fork copies the whole part above, so a counted copy would double both.
+    await fsp.writeFile(
+      fixture.forkFile,
+      [
+        lineJson({
+          type: "session",
+          version: 3,
+          id: "fork-perm-045",
+          timestamp: at(30),
+          cwd: fixture.workspaceDir,
+          parentSession: "original-perm-045",
+          forkTrigger: "fork",
+        }),
+        ...originalRows.slice(1),
+      ].join(""),
+      { mode: 0o600 },
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fixture.tracker,
+        workspace: fixture.workspaceDir,
+        consentPath: fixture.consentPath,
+        sessionPath: fixture.mainFile,
+      },
+      new AbortController().signal,
+    );
+    expect(result.state).toBe("prepared");
+    if (result.state !== "prepared") return;
+
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
+    const answers = (ledger.claims as Array<{
+      template: string;
+      values: Record<string, number | string>;
+    }>).find((claim) => claim.template === "permission-answers");
+    expect(answers?.values).toMatchObject({ allow: 1, deny: 0 });
+    expect(ledger.providerFailures).toEqual([
+      { provider: "openai", turns: 2, errorStops: 1, abortedStops: 0 },
+    ]);
   });
 
   it("counts a question open at the fork and answered after it once", async () => {

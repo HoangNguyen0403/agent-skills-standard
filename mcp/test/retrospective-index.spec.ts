@@ -3117,6 +3117,81 @@ describe("questions that came back on the cross-session page", () => {
     expect(html).toContain("2 questions · 2 sessions");
   });
 
+  it("reads a record with the newer fields of both sides and keeps its questions", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publishTestLedger(
+      root,
+      "session-both",
+      "cp-1",
+      JSON.stringify({
+        ...makeMinimalLedger({
+          session: "session-both",
+          to: AT,
+          turns: 12,
+          costCents: 250,
+        }),
+        questionForms: part([withText(AT, "Deploy the database today?")]),
+        providerFailures: [
+          { provider: "anthropic", turns: 2, errorStops: 1, abortedStops: 1 },
+        ],
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 1,
+        permissionRequests: {
+          asked: 2,
+          answered: 1,
+          unanswered: 1,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          requestCountsBasis: "deduplicated-events",
+          commandCountsBasis: "raw-observations-may-duplicate",
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+          approvers: { local: 1, extension: 0, unknown: 0 },
+          overlapUnresolved: true,
+        },
+        decisions: {
+          total: 3,
+          byBasis: { rule: 2, defaultPendingReview: 1 },
+          byImpact: {
+            high: { rule: 1, defaultPendingReview: 0 },
+            medium: { rule: 1, defaultPendingReview: 0 },
+            low: { rule: 0, defaultPendingReview: 1 },
+          },
+          irreversible: 1,
+          rejected: 0,
+          unconfirmed: 1,
+          unmeasuredEvalDecisions: 2,
+        },
+      }),
+    );
+
+    // A second session asks the same thing, so the page has a group to show.
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+
+    const { result } = await scanned(root);
+    expect(result.rows).toHaveLength(2);
+    const first = result.rows.find((row) => row.session === "session-both");
+    expect(first?.turns).toBe(12);
+    expect(first?.costCents).toBe(250);
+
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).toContain("2 questions · 2 sessions");
+  });
+
   it("follows the text choice and leaves the stored records as they were", async () => {
     const { root, consentPath } = await setup([[PROJECT, "ags", "off"]]);
     await publish(

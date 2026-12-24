@@ -244,6 +244,322 @@ describe("format helpers", () => {
 });
 
 describe("renderReportHtml", () => {
+  it("renders observed provider stops separately from agent performance with cap and attribution notes", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        providerFailures: [
+          {
+            provider: "anthropic",
+            turns: 4,
+            errorStops: 2,
+            abortedStops: 1,
+          },
+        ],
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 3,
+      }),
+    );
+
+    expect(html).toContain(
+      "Provider stops (observed; not agent performance): anthropic 2 error/1 aborted in 4 turns.",
+    );
+    expect(html).toContain("3 assistant turns had no provider attribution");
+    expect(html).toContain("capped at 20");
+    expect(html).toContain("not attributed to the agents that used them");
+  });
+
+  it("shows provider truncation coverage even when no provider row survives", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        providerFailures: [],
+        providerFailuresTruncated: true,
+      }),
+    );
+
+    expect(html).toContain("Provider stops");
+    expect(html).toContain(
+      "provider list capped at 20; later providers omitted",
+    );
+    expect(html).toContain("no retained provider rows");
+  });
+
+  it("labels agent kinds by what was observed, including unknown edits for codex", () => {
+    const agent = {
+      label: "worker-1",
+      kind: "commands-only" as const,
+      editsMeasured: false,
+      turns: 1,
+      costCents: 0,
+      compactions: 0,
+      cacheReadPerTurn: 0,
+      errorStops: 0,
+      toolCalls: 1,
+      toolErrors: 0,
+      editCalls: 0,
+      bashCalls: 1,
+      readCalls: 0,
+      agsLookups: 0,
+      permissionAnswers: 0,
+      model: "anthropic/model-a",
+      activeSeconds: null,
+    };
+    const html = renderReportHtml(
+      createLedgerFixture({
+        agents: [
+          agent,
+          {
+            ...agent,
+            label: "worker-2",
+            kind: "editing",
+            editsMeasured: undefined,
+          },
+          {
+            ...agent,
+            label: "worker-3",
+            kind: "read-only",
+            editsMeasured: undefined,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("shell calls; edits unknown");
+    expect(html).toContain("edit or write calls observed");
+    expect(html).toContain("no edit or shell calls observed");
+    expect(html).toContain("<th>Successful permission responses</th>");
+  });
+
+  it("labels successful permission responses separately from attempts", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("permission-answers", {
+            answers: 4,
+            allow: 3,
+            deny: 1,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+            resultMissing: 1,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "guardrail-answers",
+            level: "act",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: ["c_permission-answers"],
+            evidence: [],
+            values: {
+              answers: 4,
+              allow: 3,
+              deny: 1,
+              targetsAtLeast3: 0,
+              per100Tenths: 40,
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("Recorded permission responses: 4");
+    expect(html).toContain("successful permission responses per 100 turns");
+    // The tile still counts every observed attempt, including failures.
+    expect(html).toContain("Permission response attempts</span><b>7</b>");
+    expect(html).not.toContain("Permission response attempts: 4");
+  });
+
+  it("shows failed permission answers in the permission tile", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("permission-answers", {
+            answers: 0,
+            allow: 0,
+            deny: 0,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(html).toContain("2 failed");
+  });
+
+  it("separates request sources and approver channels in the permission section", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+
+    expect(html).toContain(
+      "Raw-observation request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(html).toContain(
+      "Raw-observation approvers: 1 local, 1 extension, 0 unknown.",
+    );
+
+    const deduplicated = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          requestCountsBasis: "deduplicated-events",
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+    expect(deduplicated).toContain(
+      "Request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(deduplicated).toContain(
+      "Approvers: 1 local, 1 extension, 0 unknown.",
+    );
+    expect(deduplicated).not.toContain("Raw-observation request sources");
+  });
+
+  it("refuses a combined request total when the sources may overlap", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+          overlapUnresolved: true,
+        },
+      }),
+    );
+
+    expect(html).toContain("no combined request total");
+    expect(html).toContain("Identity rows (not distinct requests)");
+    expect(html).not.toContain("2 requests");
+    expect(html).toContain("1 notification row");
+    expect(html).toContain("1 tool-approval row");
+    expect(html).toContain("0 joined by shared id");
+    expect(html).toMatch(/may describe the same request/i);
+    expect(html).toMatch(/may count one request twice/i);
+    expect(html).not.toMatch(/<p>2 requests? from 1 agent/);
+  });
+
+  it("does not sum permission waits or count overlap in the nav when rows may repeat", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionFriction: {
+          requests: 2,
+          answered: 2,
+          unanswered: 0,
+          repeatedRequests: 0,
+          waitMs: 2_000,
+          waitMeasuredRequests: 2,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          coverage: "partial",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+          overlapUnresolved: true,
+        },
+        time: {
+          wallSeconds: 60,
+          main: null,
+          permissionLatency: { timed: 2, medianSeconds: 1, maxSeconds: 1 },
+        },
+      }),
+    );
+
+    expect(html).toContain("repeats and wait time are not assessed");
+    expect(html).toContain(
+      "wait: not assessed (permission rows may be the same request)",
+    );
+    expect(html).not.toContain("2000 ms");
+    expect(html).not.toContain("2 measured requests");
+    expect(html).not.toContain("Friction (2)");
+    expect(html).toContain(
+      "Not assessed: permission rows may be the same request",
+    );
+    expect(html).not.toContain("2 matched pairs");
+  });
+
+  it("renders context reductions separately from full compactions", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("cost-drivers", {
+            turnsMain: 10,
+            compactionsMain: 1,
+            contextReductionsMain: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(html).toContain(
+      "<td>Context reductions (not full compactions)</td><td>2</td>",
+    );
+  });
+
+  it("takes the worker context-reduction total from the aggregate, not the capped roster", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("cost-drivers", {
+            turnsMain: 10,
+            compactionsMain: 1,
+            contextReductionsMain: 0,
+            contextReductionsOthers: 7,
+          }),
+        ],
+      }),
+    );
+
+    expect(html).toContain(
+      "<td>Context reductions (not full compactions)</td><td>0</td><td>7</td>",
+    );
+  });
+
   it("leads partial coverage warning with session read counts without claiming unread reasons", () => {
     const partial = renderReportHtml(
       createLedgerFixture({
@@ -1027,7 +1343,7 @@ describe("renderReportHtml", () => {
         ],
       }),
     );
-    expect(mismatched).toContain("Permission response attempts: 9");
+    expect(mismatched).toContain("Recorded permission responses: 9");
     expect(mismatched).not.toContain('href="#sec-permissions">Evidence');
 
     const matchedError = renderReportHtml(
@@ -1257,9 +1573,9 @@ describe("renderReportHtml", () => {
       const ledger = createLedgerFixture({ improvements: [imp] });
       const html = renderReportHtml(ledger);
 
-      expect(html).toContain("Permission response attempts: 4");
+      expect(html).toContain("Recorded permission responses: 4");
       expect(html).toContain("3 requested allow, 1 requested deny");
-      expect(html).toContain("respond_to_permission call attempts");
+      expect(html).toContain("successful respond_to_permission results");
       expect(html).toContain(
         "answering actor and human provenance are not measured",
       );
@@ -1268,7 +1584,7 @@ describe("renderReportHtml", () => {
         "counts alone do not establish safety or justify allowlisting",
       );
       expect(html).toContain(
-        "Next time: permission response attempts per 100 turns (now 1.5).",
+        "Next time: successful permission responses per 100 turns (now 1.5).",
       );
       expect(html).toContain(
         "Unknown: whether each command was safe: read the commands in Permission requests.",
@@ -1298,7 +1614,7 @@ describe("renderReportHtml", () => {
 
       expect(html).toContain("Main agent carries 85% of measured turn cost");
       expect(html).toContain(
-        "main runs at 120k cached tokens per turn (workers 30k) with 1 compactions; it made 50 reads, 10 edits and 25 coordination calls itself.",
+        "main runs at 120k cached tokens per turn (workers 30k) with 1 compactions; it made 50 reads, 10 edit-tool calls and 25 coordination calls itself.",
       );
       expect(html).toContain(
         "Change (orchestration config): check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert.",
@@ -1330,9 +1646,9 @@ describe("renderReportHtml", () => {
       const ledger = createLedgerFixture({ improvements: [imp] });
       const html = renderReportHtml(ledger);
 
-      expect(html).toContain("5 of 10 edits ran without a file lookup");
+      expect(html).toContain("5 of 10 edits ran without a file-routed lookup");
       expect(html).toContain(
-        "edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 2 file lookups vs 1 lookups by name.",
+        "edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; 2 file lookups vs 1 lookups by name.",
       );
       expect(html).toContain(
         "Change (AGS routing): check the router trigger and the brief given to agents that edit files.",
@@ -1341,7 +1657,7 @@ describe("renderReportHtml", () => {
       expect(html).toContain(
         "Unknown: whether the edited files needed a skill.",
       );
-      expect(html).toContain("5 of 10 edits ran without a file lookup");
+      expect(html).toContain("5 of 10 edits ran without a file-routed lookup");
       expect(html).not.toContain(">Evidence</a>");
     });
 
@@ -1969,7 +2285,7 @@ describe("renderReportHtml", () => {
       );
       // Card must not report 0 other when the improvement carried no `other` value.
       expect(html).toMatch(
-        /Permission response attempts: 47[^<]*\b41\b[^<]*other/,
+        /Recorded permission responses: 47[^<]*\b41\b[^<]*other/,
       );
     });
 
@@ -2430,7 +2746,7 @@ describe("renderReportHtml", () => {
         "<td>2026-10-01T08:00:00.000Z to 2026-10-01T12:00:00.000Z</td>",
       );
       expect(html).toContain(
-        "Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.",
+        "Commits are counted across all branches of the session folder's repository in the session window (other repositories are excluded) and may include other work; the branch is the current one, not necessarily the session's.",
       );
     });
 
@@ -3312,7 +3628,9 @@ describe("renderReportHtml", () => {
 
       // 7 metrics
       expect(html).toContain("<td>Cost per 100 turns</td>");
-      expect(html).toMatch(/<td>Permission [^<]*per 100 turns<\/td>/);
+      expect(html).toContain(
+        "<td>Successful permission responses per 100 turns</td>",
+      );
       expect(html).toContain("<td>Error stops per 100 turns</td>");
       expect(html).toContain("<td>Tool errors per 100 calls</td>");
       expect(html).toContain("<td>Lookups matching nothing</td>");
@@ -4144,6 +4462,34 @@ describe("renderReportHtml", () => {
       expect(pendingList?.[1].match(/<li>/g)).toHaveLength(50);
     });
 
+    it("discloses unmeasured eval-embedded decision details", () => {
+      const html = renderReportHtml(
+        createLedgerFixture({
+          decisions: {
+            total: 0,
+            byBasis: { rule: 0, defaultPendingReview: 0 },
+            byImpact: {
+              high: { rule: 0, defaultPendingReview: 0 },
+              medium: { rule: 0, defaultPendingReview: 0 },
+              low: { rule: 0, defaultPendingReview: 0 },
+            },
+            irreversible: 0,
+            rejected: 0,
+            unconfirmed: 0,
+            ruleRefs: [],
+            otherRuleRefs: 0,
+            items: [],
+            itemsOmitted: 0,
+            unmeasuredEvalDecisions: 1,
+          },
+        }),
+      );
+
+      expect(html).toContain(
+        "1 eval-embedded record_decision call exposed only an operation name; the decision details are unmeasured.",
+      );
+    });
+
     it("(d) the hint line appears iff a collapsed section exists", () => {
       const { ledger, context } = createRichLedger();
       const html = renderReportHtml(ledger, context);
@@ -4668,6 +5014,49 @@ describe("question forms section", () => {
     expect(html.indexOf('id="sec-questions"')).toBeLessThan(
       html.indexOf('id="sec-decisions"'),
     );
+  });
+
+  it("shows question forms and provider stops once each, with their pills", () => {
+    const agent = {
+      label: "main",
+      kind: "editing" as const,
+      turns: 10,
+      costCents: 100,
+      compactions: 0,
+      cacheReadPerTurn: 5000,
+      errorStops: 0,
+      toolCalls: 5,
+      toolErrors: 0,
+      editCalls: 2,
+      bashCalls: 0,
+      readCalls: 3,
+      agsLookups: 0,
+      permissionAnswers: 0,
+      model: "anthropic/model-a",
+      activeSeconds: null,
+    };
+    const html = renderReportHtml(
+      createLedgerFixture({
+        agents: [agent],
+        questionForms: measuredPart,
+        evidenceCoverage: COMPLETE_EVIDENCE,
+        providerFailures: [
+          { provider: "anthropic", turns: 4, errorStops: 2, abortedStops: 1 },
+        ],
+      }),
+    );
+    const occurrences = (needle: string) => html.split(needle).length - 1;
+    expect(occurrences('id="sec-questions"')).toBe(1);
+    expect(occurrences('id="sec-provider-failures"')).toBe(1);
+    expect(html).toContain('href="#sec-questions"');
+    expect(html).toContain('href="#sec-provider-failures"');
+    // Agents, then Provider stops, then Limits: the page order of both sides.
+    const agentsAt = html.indexOf('id="sec-agents"');
+    const providerAt = html.indexOf('id="sec-provider-failures"');
+    const limitsAt = html.indexOf('id="sec-limits"');
+    expect(agentsAt).toBeGreaterThan(-1);
+    expect(providerAt).toBeGreaterThan(agentsAt);
+    expect(limitsAt).toBeGreaterThan(providerAt);
   });
 
   it("marks a measured count as possibly incomplete when reading was partial", () => {
