@@ -361,9 +361,11 @@ jobs:
     name: Tag Verified Release
     runs-on: ubuntu-latest
     needs: scan-skills
-    # One at a time, so that two runs never pick the same tag name.
+    # One at a time, so that two runs never pick the same tag name. The others
+    # wait; without `queue`, GitHub would drop all waiting runs but the last.
     concurrency:
       group: skillspector-verified-tag
+      queue: max
     # Only this job needs write access to push tags and create releases.
     permissions:
       contents: write
