@@ -41,6 +41,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [mcp-v0.13.0] - 2026-12-24
+
+**Category**: MCP Server
+
+### Added
+- `ags retrospective prepare --finished` prepares a report for every finished session, so your own scheduler can run it every night. It leaves out sessions that are still active, that another agent started, or whose report is up to date. One run stops after 50 new reports or 10 minutes, and the next one goes on from there. It needs the current consent text: if you accepted an older one, run `ags retrospective enable` again. The store now holds 2,048 reports instead of 256.
+- Session reports now count the prompts you typed, how many of them only say to go on, how many reject something, and how finish checks ended. To switch this on, run `ags retrospective enable` and accept the new consent text. For this, incoming messages are read on your machine, and only the numbers are stored.
+
+### Changed
+- The session report opens with a summary: what was read, what failed and what to do next. It no longer says the evidence is complete when agents or files are missing, shows results it did not record as not measured instead of zero, and counts AGS lookups made through `eval` and the shell.
+
+### Fixed
+- `ags retrospective disable` waits for a report that is just being saved, so nothing new appears after it has answered.
+- If a report was interrupted, for example by a shutdown, no further report could be written. The next run now cleans up and goes on.
+- The overview of your sessions shows every session again. Sessions that started within about a minute of each other could disappear behind a single row.
+- Session reports now work for sessions up to 128 MiB; the limit was 32 MiB. A larger session is refused with `SOURCE_TOO_LARGE` and the limit, instead of looking like a missing session.
+
 ## [cli-v2.11.2] - 2026-12-16
 
 **Category**: CLI Tool
