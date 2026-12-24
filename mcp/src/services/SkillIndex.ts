@@ -1174,7 +1174,8 @@ export class SkillIndex {
    * keys match the exact name or a `.<key>` suffix. `_comment` is never a
    * route. Falls back to the bare extension.
    */
-  private routeCategories(file: string): string[] {
+  routeCategories(file: string): string[] {
+    this.ensureLoaded();
     const name = path.posix.basename(file);
     let key = "";
     for (const candidate of Object.keys(this.metadata.file_routing)) {

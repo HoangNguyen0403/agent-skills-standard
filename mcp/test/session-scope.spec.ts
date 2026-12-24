@@ -360,6 +360,63 @@ describe("stdio protocol negotiation for process-sharing clients", () => {
     }
   });
 
+  it("answers a request that never asks server/discover first", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-no-discover-"));
+    try {
+      await writeReadyProject(root);
+      const { code, responses } = await runRawServer(root, [
+        {
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: {
+            name: "audit_session_compliance",
+            arguments: {},
+            _meta: envelope("omp-coding-agent"),
+          },
+        },
+      ]);
+      expect(code).toBe(0);
+      expect(responses).toHaveLength(1);
+
+      const response = responses[0];
+      expect(response.id).toBe(7);
+      expect(response.error).toBeUndefined();
+      const text = resultText(response.result);
+      expect(text).toContain("# Session compliance");
+      expect(text).toContain(NO_AGENT_ID_WARNING);
+    } finally {
+      await fs.remove(root);
+    }
+  });
+
+  it("scopes both server/discover answers with their own ids", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-two-discover-"));
+    try {
+      const { code, responses } = await runRawServer(root, [
+        discoverRequest("omp-coding-agent", 42),
+        {
+          jsonrpc: "2.0",
+          id: "42",
+          method: "server/discover",
+          params: { _meta: envelope("omp-coding-agent") },
+        },
+      ]);
+      expect(code).toBe(0);
+      expect(responses).toHaveLength(2);
+
+      for (const id of [42, "42"]) {
+        const response = responses.find((item) => item.id === id);
+        expect(response, `answer for id ${String(id)}`).toBeDefined();
+        const result = response?.result as Record<string, unknown>;
+        expect(result.supportedVersions).toContain("2025-11-25");
+        expect(result.supportedVersions).not.toContain("2026-07-28");
+      }
+    } finally {
+      await fs.remove(root);
+    }
+  });
+
   it("offers 2026-07-28 to a client that keeps one server process per session", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-other-"));
     try {

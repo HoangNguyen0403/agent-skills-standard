@@ -177,9 +177,9 @@ Claude Code starts one process for each session. OMP can give one process to
 several sessions in a folder. An MCP entry that names the agent
 (`"env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }`) prevents that for Paseo
 agents. The server cannot see whether the entry does, so on OMP
-`audit_session_compliance` and `get_session_cost` name the agent the process was
-started for. On OMP without Paseo, and with the HTTP server, they say that the
-list is not a record of your session.
+`audit_session_compliance` and `get_session_cost` name, above the list, the agent
+the process was started for. On OMP without Paseo, and with the HTTP server, they
+say there that the list is not a record of your session.
 
 ## Project policy (.ags/policy.json)
 
