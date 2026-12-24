@@ -110,7 +110,7 @@ describe('UpgradeCommand', () => {
       const verified = shellVersion === '2.0.0';
       const mcpStep = 'ags mcp upgrade --compatible';
       if (verified && !cliOnly) {
-        expect(output()).toContain('Successfully upgraded to v2.0.0!');
+        expect(output()).toContain('✅ `ags` is now v2.0.0.');
         expect(steps.slice(-3)).toEqual([
           upgradeCommand.getUpgradeCommand(pm, '2.0.0'),
           'ags -V',
@@ -143,15 +143,16 @@ describe('UpgradeCommand', () => {
     }): Promise<void> => {
       const { pm, asks, gets, bin, shellVersion } = setup;
       vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue(pm);
-      vi.mocked(execSync).mockImplementation((input) => {
+      vi.mocked(execSync).mockImplementation((input, options) => {
         if (input === 'npm view agent-skills-standard version')
           return '2.0.0\n';
         if (input === 'type -a ags') return 'ags is /old/ags\n';
         if (input === asks && gets) return `${gets}\n`;
-        if (input === `"${path.join(bin, 'ags')}" -V`) return '2.0.0\n';
+        if (input === `.${path.sep}ags -V`)
+          return options?.cwd === bin ? '2.0.0\n' : '1.0.0\n';
         if (input === 'ags -V' && shellVersion) return `${shellVersion}\n`;
         if (input === asks || input === 'ags -V') throw new Error('failed');
-        return input.endsWith(' -V') ? '1.0.0\n' : '';
+        return '';
       });
       await upgradeCommand.run({});
       expect(execSync).not.toHaveBeenCalledWith(

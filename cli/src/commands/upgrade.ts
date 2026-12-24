@@ -87,7 +87,7 @@ export class UpgradeCommand {
       cliVerified = shellVersion === latestVersion;
 
       if (cliVerified) {
-        console.log(pc.green(`✅ Successfully upgraded to v${latestVersion}!`));
+        console.log(pc.green(`✅ \`ags\` is now v${latestVersion}.`));
         console.log(
           pc.cyan(
             '\nNote: You may need to restart your terminal session for changes to take effect.',
@@ -110,9 +110,13 @@ export class UpgradeCommand {
   }
 
   /** The last line that a command prints, or null if it fails. */
-  private lastLineOf(command: string): string | null {
+  private lastLineOf(command: string, cwd?: string): string | null {
     try {
-      const output = execSync(command, { encoding: 'utf8', stdio: 'pipe' });
+      const output = execSync(command, {
+        encoding: 'utf8',
+        stdio: 'pipe',
+        cwd,
+      });
       return output.trim().split('\n').at(-1)?.trim() || null;
     } catch {
       return null;
@@ -221,7 +225,7 @@ export class UpgradeCommand {
   /**
    * Called when `ags` in the shell isn't the version that was just installed,
    * usually because another installation comes first in PATH. Runs the new one
-   * by its full path before recommending its folder.
+   * in its own folder before recommending that folder.
    */
   private explainShellVersion(
     pm: 'npm' | 'pnpm' | 'yarn',
@@ -229,8 +233,7 @@ export class UpgradeCommand {
     latestVersion: string,
   ): void {
     const binDir = this.getGlobalBinDir(pm);
-    const installed =
-      binDir && this.lastLineOf(`"${path.join(binDir, 'ags')}" -V`);
+    const installed = binDir && this.lastLineOf(`.${path.sep}ags -V`, binDir);
     if (!binDir || installed !== latestVersion) {
       const result = installed
         ? `its \`ags\` is v${installed} instead of v${latestVersion}`
