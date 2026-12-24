@@ -31,9 +31,10 @@ describe('CLI entrypoint JSON output', () => {
 
   const runEntrypoint = async (
     args: string[],
+    script = entrypoint,
   ): Promise<{ code: number | null; stdout: string; stderr: string }> => {
     const tsxCli = resolveTsxCli();
-    const child = spawn(process.execPath, [tsxCli, entrypoint, ...args], {
+    const child = spawn(process.execPath, [tsxCli, script, ...args], {
       cwd: tempDir,
       env: {
         PATH: process.env.PATH ?? '',
@@ -80,6 +81,22 @@ describe('CLI entrypoint JSON output', () => {
     expect(result.stderr).not.toContain('injected env');
   });
   
+  it('prints only its version when pnpm 11 installed it', async () => {
+    const { version } = await fs.readJson(path.join(cliRoot, 'package.json'));
+    const installed = path.join(
+      tempDir,
+      'pnpm/global/v11/122d8-1a27d40bf23/node_modules/agent-skills-standard',
+    );
+    await fs.ensureSymlink(cliRoot, installed, 'junction');
+
+    const result = await runEntrypoint(
+      ['--version'],
+      path.join(installed, 'src', 'index.ts'),
+    );
+
+    expect(result).toEqual({ code: 0, stdout: `${version}\n`, stderr: '' });
+  });
+
   it('exposes retrospective agent-record options on the real entrypoint', async () => {
     const result = await runEntrypoint([
       'retrospective',
