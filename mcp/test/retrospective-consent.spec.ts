@@ -525,7 +525,7 @@ describe("retrospective writeConsent and removeConsent", () => {
     const approvedLines = [
       "Reports count the question forms agents show you through the host's question tool: how many you answered or cancelled, how long each stayed open, and whether the host's timer sent the answer.",
       "Question text is off. You can turn it on for one project with: ags retrospective text-on",
-      "When it is on, the record and its HTML page get a copy of each question, its options, which option was preselected or recommended, its short field name, and your answer. The cross-session page shows the questions that came back in two or more sessions. Chat messages and the explanations around a question are not copied.",
+      "When it is on, the record and its HTML page get a copy of each question, its options, which option was preselected or recommended, its short field name, and your answer. The cross-session page shows the questions that came back in two or more sessions, with your answers. Chat messages and the explanations around a question are not copied.",
       "While it counts, AGS loads whole lines of the session file and whole stored records into memory, also when question text is off. When it is off, no question or answer is taken out of them.",
       "Secrets are removed on a best-effort basis; unusual secrets can remain.",
       "These files are private to your user account. An agent running as you could still open them, and a backup or sync of the folder would include them.",
