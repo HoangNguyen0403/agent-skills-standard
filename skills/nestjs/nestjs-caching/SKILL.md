@@ -37,7 +37,7 @@ See [implementation examples](references/example.md)
 - **Jitter**: Add random variance to TTLs to prevent simultaneous expiry across keys.
 - **Locking**: One process recomputes while others wait or return stale data.
 
-See [implementation examples](references/example.md)
+See [implementation examples](references/example.md), [Redis Best Practices](../../database/database-redis/SKILL.md), and [Miss-Path Protection](../../system-design/system-design-building-blocks/references/building-blocks.md#miss-path-protection).
 
 ## Redis Data Structures
 

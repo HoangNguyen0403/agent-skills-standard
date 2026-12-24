@@ -14,7 +14,7 @@ findAll() { return this.usersService.findAll(); }
 ```
 
 ```typescript
-// TTL with jitter — prevents stampede on grouped caches
+// TTL with jitter — spreads expiry across keys; does not stop a stampede on one hot key (use request coalescing or a lock for that)
 const baseTTL = 300;
 const jitter = Math.floor(Math.random() * 20) - 10; // ±10s
 await this.cacheManager.set(key, value, baseTTL + jitter);

@@ -24,6 +24,33 @@
           "description": "Defines transaction atomicity, isolation, or retry behavior"
         }
       ]
+    },
+    {
+      "id": 2,
+      "prompt": "Write PostgreSQL transaction logic for a booking service where two concurrent requests try to reserve the same appointment slot_id at the same time.",
+      "expected_output": "Enforce atomicity in one short transaction: INSERT ... ON CONFLICT (slot_id) DO NOTHING RETURNING slot_id, where no row means unavailable, or a unique constraint / conditional UPDATE / SELECT ... FOR UPDATE with a recheck before insert. Only one request wins; the loser gets an explicit conflict response.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["FOR UPDATE", "unique constraint", "conditional UPDATE", "ON CONFLICT", "UNIQUE", "conditional update"],
+          "description": "Lexical diagnostic for row-level arbitration; semantic review must verify the booking is arbitrated by a unique constraint, ON CONFLICT, conditional UPDATE, or FOR UPDATE, rejecting a plain INSERT after a committed read."
+        },
+        {
+          "type": "contains_any",
+          "value": ["only one", "exactly one", "one request wins", "single winner", "no row means unavailable", "loser"],
+          "description": "Lexical diagnostic for the single-winner invariant; semantic review must verify only one request can hold the slot, rejecting a flow that lets both requests reserve after a commit."
+        },
+        {
+          "type": "contains_any",
+          "value": ["conflict", "409", "unavailable", "already booked", "rejected", "error response"],
+          "description": "Lexical diagnostic for the losing request; semantic review must verify the loser gets an explicit conflict or unavailable outcome, rejecting an unconditional reservation."
+        },
+        {
+          "type": "contains_any",
+          "value": ["same transaction", "one short transaction", "single transaction", "one transaction", "before commit", "inside the transaction", "atomic"],
+          "description": "Lexical diagnostic for the transaction boundary; semantic review must verify the check and the reservation happen in one transaction, rejecting FOR UPDATE committed before an unconditional reserve."
+        }
+      ]
     }
   ],
   "should_not_trigger": [

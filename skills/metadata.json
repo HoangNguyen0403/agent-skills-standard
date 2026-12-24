@@ -467,13 +467,13 @@
       ]
     },
     "nestjs": {
-      "version": "1.4.10",
-      "last_updated": "2026-11-18",
+      "version": "1.4.11",
+      "last_updated": "2026-12-24",
       "tag_prefix": "nestjs-v",
       "token_metrics": {
         "total_skills": 21,
-        "total_tokens": 13850,
-        "avg_tokens_per_skill": 660,
+        "total_tokens": 13973,
+        "avg_tokens_per_skill": 665,
         "largest_skill": "nestjs-testing (1099 tokens)"
       },
       "owners": [
@@ -839,13 +839,13 @@
       ]
     },
     "system-design": {
-      "version": "1.2.9",
-      "last_updated": "2026-12-09",
+      "version": "1.2.10",
+      "last_updated": "2026-12-24",
       "tag_prefix": "system-design-v",
       "token_metrics": {
         "total_skills": 14,
-        "total_tokens": 19966,
-        "avg_tokens_per_skill": 1426,
+        "total_tokens": 20056,
+        "avg_tokens_per_skill": 1433,
         "largest_skill": "system-design-methodology (2274 tokens)"
       },
       "owners": [
@@ -867,13 +867,13 @@
       }
     },
     "database": {
-      "version": "1.4.4",
-      "last_updated": "2026-12-09",
+      "version": "1.4.5",
+      "last_updated": "2026-12-24",
       "tag_prefix": "database-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 4817,
-        "avg_tokens_per_skill": 602,
+        "total_tokens": 5099,
+        "avg_tokens_per_skill": 637,
         "largest_skill": "database-hana (920 tokens)"
       },
       "owners": [
