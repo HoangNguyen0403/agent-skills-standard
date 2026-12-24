@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.12.1] - 2026-12-24
+
+**Category**: CLI Tool
+
+### Fixed
+- `ags retrospective` commands now find the released MCP package right after an
+  update. Previously they reused npm's cached version list, which could still
+  miss the version the CLI pins and fail with an ETARGET error.
+- If pnpm 8, 9 or 11 installed it, `ags` no longer prints a false "stale global shim" warning before every command. With pnpm 11, `ags upgrade` no longer reports a failure although it worked, so it also updates the MCP server. If another `ags` comes first in your `PATH`, `ags upgrade` now names the folder that has to come first, provided it finds the new version there. It no longer offers to delete a file that belongs to another pnpm version.
+
 ## [mcp-v0.13.1] - 2026-12-24
 
 **Category**: MCP Server
