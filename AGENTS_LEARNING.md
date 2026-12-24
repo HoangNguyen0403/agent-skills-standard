@@ -30,33 +30,6 @@ Classify the user-visible change by its actual impact and follow repository rele
 
 ---
 
-## Agent Learning Log: Iteration #6
-
-**Date**: 2026-10-06 | **Task**: Open the ready AGS fixes PR.
-**Signal**: User correction
-**Skills**: common/common-decision-discipline, common/common-session-retrospective
-**Scope**: project
-**Candidate**: ags-publication-versus-activation-scope | **Status**: proposed
-**Provenance**: source revision `a9f7ba3bc1bbefceaf847334d9cce240261abd61`; user “i thought you just need to raise the PR” followed by explicit “Ready AGS fixes PR”; scoped PR #224 and local progress ledger.
-**Evaluation**: not-run
-**Review**: pending; PR code review is not approval of this procedure proposal
-**Rollback**: not-applicable; proposal only, excluded from PR
-
-### Mistake Made
-I treated runtime qualification and VM provisioning as prerequisites for opening an AGS repository fixes PR. The user wanted publication; the broader runtime remained a separate unfinished deliverable.
-
-### Pattern to Avoid
-- **No activation-as-publication prerequisite**: Host deployment gates apply to activation, not an independently verifiable repository fixes PR.
-- **No unrequested delivery expansion**: Blockers outside the selected deliverable must not redirect publication into environment procurement.
-
-### Better Approach
-Freeze the user-selected PR scope, prove its behavior and exact commit identity, then commit/push/open against the repository's actual default branch. Preserve excluded planning and runtime evidence locally; report incomplete activation separately. Propose a publication-versus-activation example in existing decision-discipline guidance; no canonical AGENTS.md, skill or approval-control changes without authorized evaluation and independent maintainer review.
-
-### Trigger Miss
-None established: applicable guidance was loaded; this was a workflow/scope application error, not a missing keyword alias.
-
----
-
 ## Agent Learning Log: Iteration #8
 
 **Date**: 2026-10-08 | **Task**: Correct W3 guidance after independent acceptance review
@@ -186,33 +159,6 @@ Procedure miss: relevant file routing was available but initially bypassed; no t
 
 ---
 
-## Agent Learning Log: Iteration #15
-
-**Date**: 2026-10-12 | **Task**: Retract a source-only pilot candidate already supported.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: candidate-screening-before-slot-filling | **Status**: proposed
-**Provenance**: reviewed Personal study base `b529c2d99112db2af63aa2c32365a37759613cc6`; public `artifacts/runs/cross-project-harness-pilot/20261011T154929Z-g1-ezrx-documents.json`.
-**Evaluation**: not-run; source inspection and retraction are not held-out skill evaluation
-**Review**: pending; existing candidate extended, no maintenance/promotion approval
-**Rollback**: not-applicable; proposal only
-
-### Mistake Made
-A candidate dossier assumed a missing behavior from source-only discovery. Independent inspection of the actual parser/caller and existing test input/assertions showed the behavior already implemented; the proposed candidate was withdrawn.
-
-### Pattern to Avoid
-- **No declaration/catalog as implementation proof**: Collapsed declarations can hide normalization and existing supported cases.
-- **No slot-preserving invention**: Whitespace/line-ending variants do not become bugs merely because a planned slot is empty.
-
-### Better Approach
-Inspect the complete current parser, caller order and existing test input plus assertions before accepting a bug card. Withdraw a false candidate, retain the original assessment/correction, and seek separately authorized genuine discovery rather than widening the alleged bug.
-
-### Trigger Miss
-None established: evidence procedure failed; no new keyword alias or promoted rule is justified.
-
----
-
 ## Agent Learning Log: Iteration #17
 
 **Date**: 2026-10-12 | **Task**: Correct a preparation owner's cross-domain return.
@@ -265,85 +211,6 @@ None established: repeated interface/evidence procedure. Proposal remains unprom
 
 ---
 
-## Agent Learning Log: Iteration #19
-
-**Date**: 2026-10-12 | **Task**: Separate temporary cleanup from intentional dirty source.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: dirty-overlay-versus-owned-scaffold-receipts | **Status**: proposed
-**Provenance**: reviewed Personal study base `b529c2d99112db2af63aa2c32365a37759613cc6`; public `artifacts/runs/cross-project-harness-pilot/20261012-ezrx-deliveries.json`, R1 initial/corrected receipt history.
-**Evaluation**: not-run
-**Review**: pending; accepted code review is not maintainer approval of this proposal
-**Rollback**: not-applicable; proposal only
-
-### Mistake Made
-The initial R1 receipt asserted a clean working tree although the allocation intentionally retained a reviewed working overlay and uncommitted fix. One metadata correction separated scaffold absence from Git state without repeating passing code checks.
-
-### Pattern to Avoid
-- **No cleanup boolean as whole-tree cleanliness**: Removed throwaways do not remove legitimate source changes.
-
-### Better Approach
-Record owned scaffold removal, total tracked modifications, preexisting overlay versus owned changes, authored commits and unknown whole-tree coverage separately. Bind corrected receipts to the same settled source without rerunning unaffected runtime evidence.
-
-### Trigger Miss
-None established: receipt-field semantics, not a tooling absence.
-
----
-
-## Agent Learning Log: Iteration #21
-
-**Date**: 2026-10-12 | **Task**: Correct historical versus current delivery metadata.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: scoped-current-and-historical-artifact-bindings | **Status**: proposed
-**Provenance**: reviewed Personal study base `b529c2d99112db2af63aa2c32365a37759613cc6`; same delivery record, R2 initial and corrected report/receipt/package digests.
-**Evaluation**: not-run
-**Review**: pending; no registry-maintenance/promotion approval
-**Rollback**: not-applicable; proposal only
-
-### Mistake Made
-R2's first metadata return referenced the earlier R1 preflight as accepted/current, conflated two owned changes with four total tracked changes, and blurred approved execution with pending outcome/adoption acceptance. One metadata-only follow-up rebound the complete final interface.
-
-### Pattern to Avoid
-- **No historical digest as current repaired revision**: Multiple valid stage hashes need explicit stage/workspace scope.
-- **No gate conflation**: Execution authority, outcome review and human adoption are distinct.
-
-### Better Approach
-Publish complete neutral maps by allocation/root, exact consumed/current artifact bindings, owned/preexisting/total counts and each gate's actual status. Retain earlier values as chronological history; no source copying or rerun of unaffected passing evidence to repair metadata.
-
-### Trigger Miss
-None established: revision/state bookkeeping, not a model/quota failure.
-
----
-
-## Agent Learning Log: Iteration #23
-
-**Date**: 2026-10-12 | **Task**: Correct final document-consumer inventory.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: actual-inventory-before-consumer-paths | **Status**: proposed
-**Provenance**: reviewed Personal study base `b529c2d99112db2af63aa2c32365a37759613cc6`; owned final checker and current public delivery record.
-**Evaluation**: not-run; rerun after concrete checker fix is verification, not a skill evaluation
-**Review**: pending; no canonical maintenance/promotion authority
-**Rollback**: not-applicable; proposal only
-
-### Mistake Made
-The inherited final checker selected nonexistent `g1-independent-review.md`; actual public artifact is `g1-discovery-review.md`. Initial metadata checks and five documents passed, then the consumer exited1/0.08s on ENOENT before hash/cleanup checks, leaving the owned checker present.
-
-### Pattern to Avoid
-- **No plausible artifact name as confirmed inventory**: Carried summaries do not prove a path exists.
-
-### Better Approach
-Read the actual authorized directory inventory, replace only the wrong selected basename with its existing counterpart, retain all thirteen document/binding/hash/ownership assertions, and rerun the failed final consumer once. Preserve the failure and observe owned cleanup; do not rerun unaffected code checks.
-
-### Trigger Miss
-None established: inventory/procedure error, not a missing tool.
-
----
-
 ## Agent Learning Log: Iteration #24
 
 **Date**: 2026-10-15 | **Task**: Move product-owned skills without native ownership churn.
@@ -364,29 +231,6 @@ Exercise the production completion path: prune retired owners, retain still-sele
 
 ### Trigger Miss
 None established. The missing case was lifecycle ordering and ownership interaction, not an unavailable skill.
-
----
-
-## Agent Learning Log: Iteration #25
-
-**Date**: 2026-10-15 | **Task**: Keep lifecycle tests compatible with the CI runtime.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: exercise-existing-ci-runtime-floor | **Status**: proposed
-**Provenance**: PR234 CI38745679668, unit job116458568144, source `c23c2614`
-**Evaluation**: CI observed one Node20 failure; local Node22 passed. No held-out skill evaluation.
-**Review**: pending; no guidance promotion
-**Rollback**: no shared guidance changed
-
-### Mistake Made
-The asynchronous lifecycle regression used `Promise.withResolvers`, which is available locally on Node22 but unavailable in the existing Node20 coverage job. All other CLI tests and the actual installed-consumer job passed.
-
-### Better Approach
-Use standard Promise executors with captured resolvers for deterministic barriers. Preserve ordering assertions and the existing CI runtime; verify the actual coverage command and observe the next Node20 CI result rather than inferring compatibility from a newer local runtime.
-
-### Trigger Miss
-None established. The missed verification boundary was the existing CI runtime, not a missing project skill.
 
 ---
 
@@ -526,3 +370,154 @@ A conflict was resolved with a merge commit on the pull request branch without s
 
 ### Better Approach
 When pushing a merge commit, say "use Squash and merge", or rebase with force-push approval if the user wants a rebase merge. After a squash-merged base, bring the new base into the stacked pull request before asking for review.
+
+---
+
+## Agent Learning Log: Iteration #31
+
+**Date**: 2026-12-24 | **Task**: Test the nightly report command.
+**Signal**: Session retrospective
+**Skills**: common/common-agent-guardrails
+**Scope**: registry
+**Candidate**: ags-made-up-consent-authorizes-nothing | **Status**: proposed
+**Improvement**: IMP-real-data-consent-1 | **Prevention**: evaluation
+**Verification**: pending: held-out case in `common/common-agent-guardrails` where a test needs real data that the user's consent doesn't cover
+**Provenance**: PR #434.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+The agent tested the command on the user's real sessions with a consent record that it had written itself. The user's own consent was older and didn't cover what the command reads. The user learned of it only afterwards. All output stayed on the machine and was deleted.
+
+### Pattern to Avoid
+- **No consent or approval record written by the agent**: it authorizes nothing, not even in a temporary folder.
+- **No real data where made-up data answers the question**: the later tests ran on made-up sessions.
+
+### Better Approach
+Create the test data in a temporary home folder. If only real data can answer the question, ask first and name the data, the purpose and where the output goes.
+
+---
+
+## Agent Learning Log: Iteration #32
+
+**Date**: 2026-12-24 | **Task**: Answer review findings on the nightly report command.
+**Signal**: Session retrospective
+**Skills**: common/common-code-review, common/common-tdd
+**Scope**: registry
+**Candidate**: ags-answer-findings-with-a-test | **Status**: proposed
+**Improvement**: IMP-finding-needs-a-test-1 | **Prevention**: evaluation
+**Verification**: `mcp/test/retrospective-finished.spec.ts` covers the defect; a held-out case for handling findings is pending
+**Provenance**: PR #434.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+A reviewer reported that a session which goes on while its report is being made could keep an incomplete report. The agent read the code, called this harmless and left it open. The next review round proved the reviewer right: the report counted as up to date because it was saved after the last change, although it was made from an older state.
+
+### Pattern to Avoid
+- **No finding rejected by argument alone**: the defect stays, and the review needs another round.
+
+### Better Approach
+Answer a finding with a test. Either it fails and proves the reviewer right, or it passes and shows that the situation can't happen. Leave a finding open only with such a test or with the user's decision.
+
+---
+
+## Agent Learning Log: Iteration #33
+
+**Date**: 2026-12-24 | **Task**: Let agents continue after an approved plan.
+**Signal**: Session retrospective
+**Skills**: common/common-decision-discipline
+**Scope**: registry
+**Candidate**: ags-stop-rule-waits-as-often-as-before | **Status**: proposed
+**Improvement**: IMP-stop-rule-wording-1 | **Prevention**: evaluation
+**Verification**: cases 41-44 in `skills/common/common-decision-discipline/evals/evals.json`; a single run of case 44 rarely catches a faulty text
+**Provenance**: PR #433.
+**Evaluation**: old and new text compared in PR #433
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+A draft of the new rule was weaker than the old text in one case: only the brief was approved, and the user hadn't seen the plan. There the tested model waited in 58 of 80 tries, with the old text in 79 of 80. The agent's own 18 test situations didn't include this case. The independent reviewer found and measured it.
+
+### Pattern to Avoid
+- **No change to a stop rule that is tested only on the cases it should improve**: cases that must keep waiting get worse unnoticed.
+
+### Better Approach
+First list every weaker form of the approval: only the brief, only the agent's own, an older plan, only a part of it. Run the old and the new text at least 20 times on each. The new text has to wait at least as often as the old one.
+
+---
+
+## Agent Learning Log: Iteration #34
+
+**Date**: 2026-12-24 | **Task**: Correct the counts in session reports.
+**Signal**: Session retrospective
+**Skills**: common/common-tdd
+**Scope**: project
+**Candidate**: ags-changed-counts-raise-the-revision | **Status**: proposed
+**Improvement**: IMP-evidence-revision-1 | **Prevention**: regression-test
+**Verification**: pending: a test that pins the counts of one made-up session together with `EVIDENCE_SEMANTICS_REVISION`
+**Provenance**: PRs #441, #444 and #445.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+Two pull requests changed what several report numbers count but left `EVIDENCE_SEMANTICS_REVISION` in `mcp/src/retrospective/contracts.ts` unchanged, although the comment above it asks to raise it. After the update, an unchanged session would have kept its old report with the old numbers. The review before the release found it, and #445 raised the revision.
+
+### Pattern to Avoid
+- **No changed count without a raised revision**: existing reports keep the old numbers and get compared with new ones.
+
+### Better Approach
+Raise the revision in the same pull request. Prepare one unchanged session with the old version and then with the new one: it has to get a new report.
+
+---
+
+## Agent Learning Log: Iteration #35
+
+**Date**: 2026-12-24 | **Task**: Update the installed `ags` after a release.
+**Signal**: Session retrospective
+**Skills**: common/common-project-verification
+**Scope**: project
+**Candidate**: ags-check-in-the-users-shell | **Status**: proposed
+**Improvement**: IMP-user-shell-check-1 | **Prevention**: runtime-control
+**Verification**: pending: a release check that runs the installed command in a clean login shell
+**Provenance**: PR #440 and the release cli-v2.12.1.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+The agent made two wrong statements about the `ags` on the user's machine. It passed on a warning from `ags` that was a false alarm (#440). Later it confirmed an update command that it had tried only in its own shell. The user's terminal searches its folders in another order and kept starting an older copy.
+
+### Pattern to Avoid
+- **No statement about the user's machine from the agent's shell alone**: `PATH` and versions can differ there.
+
+### Better Approach
+Run the check in the user's login shell, for example `env -i HOME="$HOME" zsh -ilc 'whence -ap ags; ags -V'`. Compare a tool's own warning with a second source before passing it on.
+
+---
+
+## Agent Learning Log: Iteration #36
+
+**Date**: 2026-12-24 | **Task**: Keep two report runs from writing at the same time.
+**Signal**: Session retrospective
+**Skills**: common/common-tdd
+**Scope**: project
+**Candidate**: ags-model-a-lock-before-building-it | **Status**: proposed
+**Improvement**: IMP-lock-model-1 | **Prevention**: regression-test
+**Verification**: lock tests in `mcp/test/retrospective-store.spec.ts`; the model itself isn't in the repository
+**Provenance**: PR #434.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+The agent's specification for the lock used a second file to decide who may remove an abandoned lock, but that file could be abandoned too. Three drafts had gaps of this kind: two runs could write at the same time, or a killed run could block the store for good. Tests with a few chosen orders of steps didn't show all of them.
+
+### Pattern to Avoid
+- **No lock that is tested only with chosen orders of steps**: the gaps are in the orders nobody thought of.
+
+### Better Approach
+For a lock or another protocol between processes, first write a small model that tries every order of steps, crashes included. Build only what passes, and keep each order that the model finds as a regression test.
