@@ -339,7 +339,7 @@ The principle: **the server starts even when nothing is set up**. Tools are resp
 **OMP** does neither by default ([#450](https://github.com/HoangNguyen0403/agent-skills-standard/issues/450)): it gives one process to all sessions with the same command, folder and declared `env`, and it stops a server of the stateless 2026-07-28 revision after five idle minutes.
 
 - **Idle:** when OMP asks `server/discover`, the server lists only the handshake revisions. OMP then uses the handshake and keeps the process as long as a session is attached. This works when OMP checks the server for the first time. OMP remembers the result for each command, folder and declared `env`, and does not check a server again that spoke 2026-07-28. So after an upgrade behind the same command it goes on with that revision and the five minutes, until one of the three changes. The server must keep serving these requests: with an error instead, OMP finds no tools at all.
-- **Sharing:** only the MCP entry can prevent it. When the entry names `PASEO_AGENT_ID`, OMP starts one process for each Paseo agent. The server cannot see whether it does, because OMP hands the variable down in both cases. So the audit names the agent its process was started for, and the condition.
+- **Sharing:** only the MCP entry that OMP uses can prevent it. When that entry names `PASEO_AGENT_ID`, OMP starts one process for each Paseo agent. The server cannot see whether it does, because OMP hands the variable down in both cases. So the audit names the agent its process was started for, and the condition.
 
 OMP without Paseo and the HTTP server have nothing that separates sessions. There the audit says that it is not a record of one session.
 
