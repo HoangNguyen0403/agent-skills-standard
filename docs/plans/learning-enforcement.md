@@ -37,7 +37,26 @@ Evidence table contract, so the check and the guidance agree:
 
 ### Task 2: Clear the backlog
 
-Starts after Task 1 merges. Its contract is written then, against the merged check. Criteria: AC-009 to AC-011.
+The 20 lessons active when this task started: #8, #9, #10, #11, #14, #17, #18, #24, #26, #28, #29, #30, #31, #32, #33, #34, #35, #36, #37 and #38. #4 and #27 closed after the plan was written; #37 and #38 were added.
+
+**Files:** `docs/learning/AGENTS_LEARNING_ARCHIVE.md`, `AGENTS_LEARNING.md` (only to remove entries closed after review)
+**Scope / owned write set:** the two files above only. No new checks, no code, no skills, no version numbers.
+**Inputs:** AC-009 to AC-011 in the approved plan and its "Clear the backlog" section; the evidence table format in Task 1; `scripts/freshness/learning-ledger.ts` as merged.
+**Outputs:** a `## Backlog review` table in the archive, placed before the archived entries, with one row per lesson: `Iteration | Outcome | Evidence or missing check | Owner | Improvement item`. Outcome is `ENFORCE-PROPOSED` or `KEEP-ACTIVE` before review.
+**Real Ingress:** `pnpm learning:check`, as run by CI.
+**Invariants:**
+- Positive: every listed lesson has exactly one outcome; a proposal names the check, how it was shown to reject the original mistake, and the label `failing-run:`, `fixture:` or `recreated:`; a kept lesson names the missing check and an owner; #17 and #18 point to one improvement item.
+- Negative: no lesson changes state before an independent review confirms its evidence; no entry text changes; a passing test alone never qualifies; a host setting qualifies only if a check in the repository verifies it.
+**Gate / rollback:** independent review; control: 38 lessons before and after; rollback: revert; reversibility: revertible
+**Delegated method / stop:** how you recreate a mistake is yours, in a scratch copy outside the repository. Stop when the criteria are met, or name the missing input.
+**Verification owner:** implementer via `pnpm learning:check`; evidence: the command and output that shows each proposed check rejecting the mistake.
+**Handoff / freeze:** report in the final reply, marked FINAL; no edits after it.
+**Correction route:** one evidence-backed correction naming the failed criterion; then the next authorized implementation route.
+
+- [ ] Find and test a check for each lesson
+- [ ] Record one outcome per lesson
+- [ ] Independent review of each proposal
+- [ ] Apply confirmed `ENFORCED` rows
 
 ### Task 3: Name the safety fact
 
