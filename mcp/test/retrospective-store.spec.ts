@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { NodeKey } from "../src/retrospective/contracts";
 import {
   assertDirectoryIdentity,
@@ -30,6 +30,7 @@ import {
 import {
   CLAIM_STALE_MS,
   STORE_LIMITS,
+  STORE_LOCK_TIMEOUT_MS,
   StoreError,
   acquirePreparation,
   cancelRun,
@@ -165,13 +166,6 @@ async function treeBytes(directory: string): Promise<number> {
     else if (stats.isFile()) total += Number(stats.size);
   }
   return total;
-}
-
-async function waitForEmptyDirectory(directory: string): Promise<void> {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    if ((await fs.readdir(directory)).length === 0) return;
-    await delay(25);
-  }
 }
 
 function storeErrorFrom(run: () => unknown): unknown {
@@ -1935,9 +1929,11 @@ describe("private store claims and publication", () => {
       }),
       { mode: 0o600 },
     );
+    const started = Date.now();
     await expect(claimRun(root, MAIN, "cp-locked")).rejects.toMatchObject({
       code: "STORE_BUSY",
     });
+    expect(Date.now() - started).toBeLessThan(2 * STORE_LOCK_TIMEOUT_MS);
     expect(await fs.readFile(lock, "utf8")).toContain("old-owner");
   });
 
@@ -2393,37 +2389,40 @@ describe("private store claims and publication", () => {
         }
         return await realOpen(...args);
       });
-      const controller = new AbortController();
       // How soon the observation gets to the pointer depends on the disk, so
       // the clock stands still until it is there and holds both locks.
       let now = performance.now();
       const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const settled = expect(
-          waitForPublishedPreparation(root, MAIN, "cp-pending-io", {
-            signal: controller.signal,
-            deadline: now + 100,
-            expectedRunId: access.claim.runId,
-          }),
-        ).rejects.toMatchObject({ code });
-        await Promise.race([reached.promise, settled]);
-        if (code === "PREPARATION_WAIT_ABORTED") controller.abort();
-        else {
-          now += 100;
-          await vi.advanceTimersByTimeAsync(100);
-        }
-        await settled;
-        expect(await fs.readdir(locks)).toHaveLength(2);
-
-        goOn.resolve();
-        await waitForEmptyDirectory(locks);
-        expect(await fs.readdir(locks)).toEqual([]);
-      } finally {
+      // Unlike `finally`, this also runs when the test hits its time limit.
+      onTestFinished(() => {
         goOn.resolve();
         open.mockRestore();
         clock.mockRestore();
+      });
+
+      const controller = new AbortController();
+      const settled = expect(
+        waitForPublishedPreparation(root, MAIN, "cp-pending-io", {
+          signal: controller.signal,
+          deadline: now + 100,
+          expectedRunId: access.claim.runId,
+        }),
+      ).rejects.toMatchObject({ code });
+      await Promise.race([reached.promise, settled]);
+      if (code === "PREPARATION_WAIT_ABORTED") controller.abort();
+      else {
+        now += 100;
+        await vi.advanceTimersByTimeAsync(100);
       }
+      await settled;
+      expect(await fs.readdir(locks)).toHaveLength(2);
+
+      goOn.resolve();
+      await vi.waitFor(
+        async () => expect(await fs.readdir(locks)).toEqual([]),
+        { timeout: 20_000 },
+      );
     },
   );
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
