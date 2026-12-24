@@ -461,6 +461,11 @@ export function deriveImprovements(
         costClaim.values,
         "costCentsMainCoordination",
       );
+      const sideCalls = getNumber(costClaim.values, "sideCalls");
+      const sideCallCostCents = getNumber(
+        costClaim.values,
+        "sideCallCostCents",
+      );
 
       const isAct =
         compactionsMain >=
@@ -490,6 +495,8 @@ export function deriveImprovements(
           costCentsMain,
           costCentsMainReads,
           costCentsMainCoordination,
+          sideCalls,
+          sideCallCostCents,
         },
       });
     }

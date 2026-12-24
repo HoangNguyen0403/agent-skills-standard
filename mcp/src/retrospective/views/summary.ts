@@ -348,6 +348,7 @@ interface ManagerImprovementDetails {
 
 function getManagerImprovementDetails(
   imp: LedgerImprovement,
+  failureTool?: string | null,
 ): ManagerImprovementDetails | null {
   const level = imp.level.toUpperCase();
   const destination = DESTINATION_LABELS[imp.destination] ?? imp.destination;
@@ -381,8 +382,14 @@ function getManagerImprovementDetails(
     case "cost-concentration": {
       const ctxMain = formatTokensK(val.cacheReadPerTurnMain ?? 0);
       const ctxOthers = formatTokensK(val.cacheReadPerTurnOthers ?? 0);
-      title = `Main agent carries ${val.sharePercent ?? 0}% of observed cost`;
-      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.`;
+      const sideCalls = val.sideCalls ?? 0;
+      const sideCost = val.sideCallCostCents ?? 0;
+      const sideNote =
+        sideCalls > 0
+          ? ` ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} are excluded from that share.`
+          : "";
+      title = `Main agent carries ${val.sharePercent ?? 0}% of measured turn cost`;
+      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
       change = `check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert`;
       metric = "cached tokens per main turn";
       valueStr = ctxMain;
@@ -442,7 +449,7 @@ function getManagerImprovementDetails(
     }
     case "failure-run": {
       title = `${val.runs ?? 0} same-tool failure runs; longest ${val.longest ?? 0}`;
-      saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? "an unknown tool"}.`;
+      saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? failureTool ?? "an unknown tool"}.`;
       change = `inspect the tool setup and error category before changing routing`;
       metric = "longest same-tool error run";
       valueStr = `${val.longest ?? 0}`;
@@ -612,7 +619,7 @@ function renderPermissionRequestsLine(
   let line = `Permission requests: ${plural(asked, "request")} from ${plural(
     agentsAsked,
     "agent",
-  )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Permission-response totals separately count tool-call attempts.`;
+  )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Request totals combine tool_approval_requested/resolved custom rows (keyed by toolCallId) and permission-required notifications (keyed by actor+requestId); the two sources are not joined, so one logical approval recorded in both counts twice. Permission-response totals separately count tool-call attempts.`;
 
   if (unmatchedAnswers > 0) {
     line += ` ${plural(
@@ -892,7 +899,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     );
   } else {
     selectedManager.forEach((imp) => {
-      const details = getManagerImprovementDetails(imp);
+      const details = getManagerImprovementDetails(
+        imp,
+        ledger.failureRuns?.longest?.tool ?? null,
+      );
       if (details === null) return;
       const title = details.title;
       const decision = ACTION_DECISIONS[imp.rule] ?? details.change;
@@ -934,7 +944,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     }
   } else {
     selectedManager.forEach((imp) => {
-      const details = getManagerImprovementDetails(imp);
+      const details = getManagerImprovementDetails(
+        imp,
+        ledger.failureRuns?.longest?.tool ?? null,
+      );
       if (details === null) return;
       const evidenceId = actionEvidenceSection(
         imp.rule,
@@ -1030,8 +1043,14 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
             countOf(costDriversClaim.values, "cacheReadPerTurnOthers"),
           )
         : "none";
+    const sideCalls = countOf(costDriversClaim.values, "sideCalls");
+    const sideCost = countOf(costDriversClaim.values, "sideCallCostCents");
+    const sideText =
+      sideCalls > 0
+        ? `; ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} excluded`
+        : "";
     bottomLineParts.push(
-      `Main: ${plural(turnsMain, "turn")}, ${formatMoney(costCentsMain)} est. (${share}% of observed cost) at ${ctxMain} cached tokens per turn (workers: ${ctxOthers}).`,
+      `Main: ${plural(turnsMain, "turn")}, ${formatMoney(costCentsMain)} est. (${share}% of measured turn cost${sideText}) at ${ctxMain} cached tokens per turn (workers: ${ctxOthers}).`,
     );
   }
 
@@ -1198,9 +1217,19 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       ledger.activity.userRowsPer100TurnsTenths === null
         ? "not measured"
         : `${(ledger.activity.userRowsPer100TurnsTenths / 10).toFixed(1)} per 100 main turns`;
-    lines.push(
-      `User rows: ${rows.total}; ${rows.steering} steering; ${rows.permissionNotifications} permission notifications${attribution ? `; attribution ${attribution}` : ""}; ${activityRate}.`,
-    );
+    if (typeof rows.human === "number" && typeof rows.automatic === "number") {
+      const humanSteering =
+        typeof rows.humanSteering === "number"
+          ? ` (${rows.humanSteering} human-typed)`
+          : "";
+      lines.push(
+        `User rows: ${rows.total} total (${rows.human} human-typed, ${rows.automatic} automatic); ${rows.steering} steering${humanSteering}; ${rows.permissionNotifications} permission notifications${attribution ? `; attribution ${attribution}` : ""}; ${activityRate}.`,
+      );
+    } else {
+      lines.push(
+        `User rows: ${rows.total}; ${rows.steering} steering; ${rows.permissionNotifications} permission notifications${attribution ? `; attribution ${attribution}` : ""}; ${activityRate}.`,
+      );
+    }
   } else {
     lines.push("User activity: not measured.");
   }
@@ -1356,7 +1385,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   if (outcome.source === "git") {
     const branchText = outcome.branch ?? "detached HEAD";
     lines.push(
-      `Outcome: ${plural(outcome.commits, "commit")} in the session window (${plural(
+      `Outcome: ${plural(outcome.commits, "commit")} in the session window from the session folder's repository, all branches (${plural(
         outcome.filesChanged,
         "file",
       )} changed, +${outcome.insertions} -${outcome.deletions}), ${plural(

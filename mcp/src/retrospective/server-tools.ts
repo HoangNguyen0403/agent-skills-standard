@@ -37,15 +37,22 @@ const SAFE_TOOL_NAME = /^[a-zA-Z0-9_-]+$/;
  */
 export const SERVER_TOOL_MCP_PREFIX = "mcp__agent_skills_standard_";
 
+/** Dotted form OMP uses for the same tools inside an `eval` status event. */
+export const SERVER_TOOL_DOTTED_PREFIX = "agent_skills_standard.";
+
 /**
  * Tool name from a structurally recorded embedded call (`eval` status event or
  * `bash` tool command), or `null` for unrelated operations and malformed names.
  */
 export function extractEmbeddedServerToolName(op: unknown): string | null {
-  if (typeof op !== "string" || !op.startsWith(SERVER_TOOL_MCP_PREFIX)) {
-    return null;
-  }
-  const tool = op.slice(SERVER_TOOL_MCP_PREFIX.length);
+  if (typeof op !== "string") return null;
+  const prefix = op.startsWith(SERVER_TOOL_MCP_PREFIX)
+    ? SERVER_TOOL_MCP_PREFIX
+    : op.startsWith(SERVER_TOOL_DOTTED_PREFIX)
+      ? SERVER_TOOL_DOTTED_PREFIX
+      : null;
+  if (prefix === null) return null;
+  const tool = op.slice(prefix.length);
   return tool.length > 0 && SAFE_TOOL_NAME.test(tool) ? tool : null;
 }
 
