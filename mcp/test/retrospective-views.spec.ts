@@ -439,9 +439,37 @@ describe("retrospective summary view v3", () => {
     );
 
     expect(summary).toContain(
+      "Raw-observation request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(summary).toContain(
+      "Raw-observation approvers: 1 local, 1 extension, 0 unknown.",
+    );
+  });
+
+  it("labels deduplicated source and approver channels without the raw prefix", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          requestCountsBasis: "deduplicated-events",
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+
+    expect(summary).toContain(
       "Request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
     );
     expect(summary).toContain("Approvers: 1 local, 1 extension, 0 unknown.");
+    expect(summary).not.toContain("Raw-observation request sources");
   });
 
   it("reports context reductions separately from full compactions", () => {
@@ -481,7 +509,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
 
-    expect(summary).toContain("0 recorded permission response attempt");
+    expect(summary).toContain("0 successful permission response");
     expect(summary).toContain("2 failed");
   });
 
@@ -847,7 +875,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(guardrailSummary).toContain(
-      "[Permission response attempts: 4 (0 requested allow, 0 requested deny, 4 other)](report.html#sec-permissions)",
+      "[Recorded permission responses: 4 (0 requested allow, 0 requested deny, 4 other)](report.html#sec-permissions)",
     );
 
     const mismatchedGuardrail = renderSummary(
@@ -867,7 +895,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(mismatchedGuardrail).toContain(
-      "Permission response attempts: 9 (0 requested allow",
+      "Recorded permission responses: 9 (0 requested allow",
     );
     expect(mismatchedGuardrail).not.toContain("report.html#sec-permissions");
 
@@ -1059,6 +1087,75 @@ describe("retrospective summary view v3", () => {
     );
   });
 
+  it("labels worker kinds by observed evidence, matching the HTML table", () => {
+    const summary = renderSummary(
+      viewLedger({
+        coverageValues: { agentsCreated: 3, agentsRead: 3 },
+        agents: [
+          {
+            label: "main",
+            kind: "editing",
+            turns: 10,
+            costCents: 100,
+            compactions: 0,
+            cacheReadPerTurn: 5000,
+            errorStops: 0,
+            toolCalls: 5,
+            toolErrors: 0,
+            editCalls: 2,
+            bashCalls: 0,
+            readCalls: 3,
+            agsLookups: 0,
+            permissionAnswers: 0,
+            model: "anthropic/model-a",
+          },
+          {
+            label: "worker-1",
+            kind: "commands-only",
+            editsMeasured: false,
+            turns: 5,
+            costCents: 50,
+            compactions: 0,
+            cacheReadPerTurn: 1000,
+            errorStops: 0,
+            toolCalls: 3,
+            toolErrors: 0,
+            editCalls: 0,
+            bashCalls: 3,
+            readCalls: 0,
+            agsLookups: 0,
+            permissionAnswers: 0,
+            model: "openai/codex",
+          },
+          {
+            label: "worker-2",
+            kind: "read-only",
+            turns: 4,
+            costCents: 40,
+            compactions: 0,
+            cacheReadPerTurn: 1000,
+            errorStops: 0,
+            toolCalls: 2,
+            toolErrors: 0,
+            editCalls: 0,
+            bashCalls: 0,
+            readCalls: 2,
+            agsLookups: 0,
+            permissionAnswers: 0,
+            model: "anthropic/model-b",
+          },
+        ],
+      }),
+    );
+    const coverageLine =
+      summary.split("\n").find((line) => line.startsWith("Coverage:")) ?? "";
+
+    expect(coverageLine).toContain("1 shell calls; edits unknown");
+    expect(coverageLine).toContain("1 no edit or shell calls observed");
+    expect(coverageLine).not.toContain("read-only");
+    expect(coverageLine).not.toContain("shell calls only");
+  });
+
   it("renders exact bottom line with all claims present", () => {
     const ledger = viewLedger({
       coverageValues: { agentsCreated: 5, sessionsLinked: 3 },
@@ -1172,7 +1269,7 @@ describe("retrospective summary view v3", () => {
     expect(bottomLine).toMatch(/^Observed: main \+ 2 workers/);
     expect(bottomLine).toContain("2 worker files read of 5 estimated workers");
     expect(bottomLine).toContain(
-      "5 recorded permission response attempts (1 requested deny).",
+      "5 successful permission responses (1 requested deny).",
     );
     expect(bottomLine).toContain("AGS lookups: 12 by main, 4 by workers.");
   });
@@ -1229,7 +1326,7 @@ describe("retrospective summary view v3", () => {
       "0 worker files read of 0 estimated workers",
     );
     expect(lines[bottomLineIdx + 1]).toContain(
-      "2 recorded permission response attempts (0 requested deny).",
+      "2 successful permission responses (0 requested deny).",
     );
   });
 
@@ -1672,11 +1769,11 @@ describe("retrospective summary view v3", () => {
 
     // Rule 1: guardrail-answers
     const guardrailTitle = lines[doNextIdx + 1] ?? "";
-    expect(guardrailTitle).toContain("Permission response attempts: 10");
+    expect(guardrailTitle).toContain("Recorded permission responses: 10");
     expect(guardrailTitle).toContain("8 requested allow, 2 requested deny");
     expect(guardrailTitle).toContain("other");
     const guardrailSaw = lines[doNextIdx + 2] ?? "";
-    expect(guardrailSaw).toContain("respond_to_permission call attempts");
+    expect(guardrailSaw).toContain("successful respond_to_permission results");
     expect(guardrailSaw).toMatch(
       /actor.*not measured|provenance.*not measured/i,
     );
@@ -3676,7 +3773,7 @@ describe("retrospective summary view v3", () => {
       );
       expect(requestsLine).toContain("1 unanswered");
       expect(requestsLine).toContain(
-        "Permission-response totals separately count tool-call attempts",
+        "Permission-response totals separately count successful tool-call results",
       );
     });
 
@@ -3876,7 +3973,7 @@ describe("retrospective summary view v3", () => {
 
       // Card must not report 0 other when the improvement carried no `other` value.
       const cardTitle =
-        lines.find((line) => line.includes("Permission response attempts:")) ??
+        lines.find((line) => line.includes("Recorded permission responses:")) ??
         "";
       expect(cardTitle).toMatch(/\b47\b.*\b41\b.*other/);
     });

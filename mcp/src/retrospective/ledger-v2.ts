@@ -73,6 +73,8 @@ export type LedgerDecisions = {
   irreversible: number;
   rejected: number;
   unconfirmed: number;
+  /** Optional: pre-field ledgers do not record eval-embedded decision payloads. */
+  unmeasuredEvalDecisions?: number;
   ruleRefs: Array<{ ref: string; count: number }>;
   otherRuleRefs: number;
   items: LedgerDecisionItem[];
@@ -185,6 +187,7 @@ const storedDecisionsSchema = z
     irreversible: count,
     rejected: count,
     unconfirmed: count,
+    unmeasuredEvalDecisions: count.optional(),
     ruleRefs: z
       .array(z.strictObject({ ref: z.string().regex(safeRuleRef), count }))
       .max(20),

@@ -183,6 +183,37 @@ describe("buildPermissionFriction", () => {
     ]);
   });
 
+  it("prefers notification metadata when a shared request is observed as approval first", () => {
+    const approval = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          tool: "other",
+          program: null,
+          kind: "other",
+          source: "approval",
+        }),
+      ],
+    });
+    const notification = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          tool: "bash",
+          program: "git",
+          kind: "command",
+          source: "notification",
+        }),
+      ],
+    });
+
+    expect(
+      buildPermissionFriction(treeOf([approval, notification]))?.byTool,
+    ).toEqual([{ tool: "bash", requests: 1, repeatedRequests: 0 }]);
+  });
+
   it("never turns an unmatched answer into a request", () => {
     const answerOnly = nodeWith({
       asked: 0,

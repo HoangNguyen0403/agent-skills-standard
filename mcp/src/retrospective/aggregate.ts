@@ -309,6 +309,10 @@ export type PermissionRequestEvent = {
   /** Epoch millis of the row carrying an answer record, or null. */
   answeredAtMs: number | null;
   verdict: "allow" | "deny" | "other" | null;
+  /** Request observation channels; `both` means one node saw both row types. */
+  source?: "notification" | "approval" | "both";
+  /** Host-recorded approver channel, independent of the selected verdict row. */
+  hostBy?: "local" | "extension" | "unknown";
 };
 
 export function createEmptyPermissionRequestStats(): PermissionRequestStats {
@@ -466,6 +470,8 @@ export type SessionAggregate = {
     otherRuleRefs: number;
     rejected: number;
     unconfirmed: number;
+    /** record_decision operations seen in eval status events with no readable payload. */
+    unmeasuredEvalDecisions: number;
   };
   context: ContextStats;
   routing: RoutingOrder;
@@ -734,7 +740,7 @@ function buildPermissionRequestStats(
     {
       verdict: "allow" | "deny" | "other";
       answeredAtMs: number | null;
-      by?: "local" | "extension" | "unknown";
+      hostBy?: "local" | "extension" | "unknown";
     }
   >,
 ): PermissionRequestStats {
@@ -770,10 +776,10 @@ function buildPermissionRequestStats(
     if (verdict !== undefined) {
       answered += 1;
       verdictKey = verdict.verdict;
-      if (verdict.by !== undefined) {
+      if (verdict.hostBy !== undefined) {
         hasApprovers = true;
-        if (verdict.by === "local") approverLocal += 1;
-        else if (verdict.by === "extension") approverExtension += 1;
+        if (verdict.hostBy === "local") approverLocal += 1;
+        else if (verdict.hostBy === "extension") approverExtension += 1;
         else approverUnknown += 1;
       }
     } else {
@@ -1248,7 +1254,7 @@ export async function aggregateSession(
         verdict: "allow" | "deny" | "other";
         answeredAtMs: number | null;
         actorKey: string;
-        by?: "local" | "extension" | "unknown";
+        hostBy?: "local" | "extension" | "unknown";
       }
     >();
     const pendingPermissionAnswers: Array<{
@@ -1303,7 +1309,10 @@ export async function aggregateSession(
       otherRuleRefs: 0,
       rejected: 0,
       unconfirmed: 0,
+      unmeasuredEvalDecisions: 0,
     };
+    let embeddedDecisionOps = 0;
+    let embeddedDecisionCallsAccounted = 0;
     const context: ContextStats = {
       maxCacheRead: 0,
       postCompactionTurns: 0,
@@ -1405,7 +1414,12 @@ export async function aggregateSession(
           for (const event of cell.statusEvents.slice(0, 256)) {
             if (!isObject(event)) continue;
             const tool = extractEmbeddedServerToolName(event.op);
-            if (tool !== null) recordEmbeddedServerCall(tool, null, false);
+            if (tool !== null) {
+              // Status events expose the operation name only. A decision whose
+              // payload is absent stays unmeasured rather than fabricated.
+              if (tool === "record_decision") embeddedDecisionOps += 1;
+              recordEmbeddedServerCall(tool, null, false);
+            }
           }
         }
       }
@@ -1431,6 +1445,7 @@ export async function aggregateSession(
           const failed =
             typeof command.exitCode === "number" && command.exitCode !== 0;
           if (tool === "record_decision") {
+            embeddedDecisionCallsAccounted += 1;
             const decisionId = `${embeddedCallId ?? "embedded"}:${index}`;
             recordDecisionCall(tool, command.args, decisionId, at);
             finishDecisionCall(decisionId, failed, at);
@@ -1718,7 +1733,7 @@ export async function aggregateSession(
                     : "other";
               const answeredAtMs =
                 toEpochMillis(data.resolvedAt) ?? toEpochMillis(row.timestamp);
-              const by =
+              const hostBy =
                 data.by === "local" || data.by === "extension"
                   ? data.by
                   : "unknown";
@@ -1727,17 +1742,23 @@ export async function aggregateSession(
                 permissionVerdictsMap.has(identity)
               ) {
                 const existing = permissionVerdictsMap.get(identity);
-                const shouldReplace =
+                // Host-resolution provenance is independent of which
+                // observation supplies the verdict: an earlier response call
+                // must not erase the channel recorded on a later host row.
+                if (existing !== undefined) existing.hostBy ??= hostBy;
+                if (
                   existing === undefined ||
                   (answeredAtMs !== null &&
                     (existing.answeredAtMs === null ||
-                      answeredAtMs < existing.answeredAtMs));
-                if (shouldReplace) {
+                      answeredAtMs < existing.answeredAtMs))
+                ) {
                   permissionVerdictsMap.set(identity, {
                     verdict,
                     answeredAtMs,
                     actorKey,
-                    by,
+                    ...(existing?.hostBy !== undefined
+                      ? { hostBy: existing.hostBy }
+                      : { hostBy }),
                   });
                 }
               }
@@ -2796,12 +2817,19 @@ export async function aggregateSession(
             verdict: entry.behavior,
             answeredAtMs: entry.answeredAtMs,
             actorKey: entry.actorKey,
+            ...(existing?.hostBy !== undefined
+              ? { hostBy: existing.hostBy }
+              : {}),
           });
         }
       }
     }
 
     decisions.unconfirmed += pendingDecisions.size;
+    decisions.unmeasuredEvalDecisions = Math.max(
+      0,
+      embeddedDecisionOps - embeddedDecisionCallsAccounted,
+    );
     const permissionRequests: PermissionRequestStats =
       source.format === "codex"
         ? createEmptyPermissionRequestStats()
@@ -2849,6 +2877,8 @@ export async function aggregateSession(
           requestedAtMs: req.requestedAtMs,
           answeredAtMs: answer?.answeredAtMs ?? null,
           verdict: answer?.verdict ?? null,
+          source: req.source,
+          ...(answer?.hostBy !== undefined ? { hostBy: answer.hostBy } : {}),
         });
       }
       for (const [identity, answer] of permissionVerdictsMap) {
@@ -2869,6 +2899,7 @@ export async function aggregateSession(
           requestedAtMs: null,
           answeredAtMs: answer.answeredAtMs,
           verdict: answer.verdict,
+          source: undefined,
         });
       }
     }
@@ -3054,6 +3085,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     otherRuleRefs: 0,
     rejected: 0,
     unconfirmed: 0,
+    unmeasuredEvalDecisions: 0,
   };
   for (const [index, agg] of aggregates.entries()) {
     if (agg.coverage === "complete") {
@@ -3104,6 +3136,24 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
             abortedStops: counts.abortedStops,
           };
           hasProviderErrors = true;
+        } else {
+          // Same retention policy as a single node: keep observed stops over
+          // zero-failure providers, and disclose any loss.
+          providerErrorsTruncated = true;
+          if (counts.errorStops > 0 || counts.abortedStops > 0) {
+            for (const [key, value] of Object.entries(providerErrors)) {
+              if (value.errorStops === 0 && value.abortedStops === 0) {
+                delete providerErrors[key];
+                providerErrors[provider] = {
+                  turns: counts.turns,
+                  errorStops: counts.errorStops,
+                  abortedStops: counts.abortedStops,
+                };
+                hasProviderErrors = true;
+                break;
+              }
+            }
+          }
         }
       }
     }
@@ -3176,6 +3226,8 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
       decisions.otherRuleRefs += agg.decisions.otherRuleRefs;
       decisions.rejected += agg.decisions.rejected;
       decisions.unconfirmed += agg.decisions.unconfirmed;
+      decisions.unmeasuredEvalDecisions +=
+        agg.decisions.unmeasuredEvalDecisions;
       for (const item of agg.decisions.accepted) {
         retainPrioritizedDecision(
           decisions.accepted,

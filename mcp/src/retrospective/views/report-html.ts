@@ -15,6 +15,7 @@ import {
   actionEvidenceSection,
   errorStopExposureCount,
   escapeHtml,
+  formatAgentKind,
   formatEvidenceCoverageSummary,
   formatMoney,
   formatRate,
@@ -643,7 +644,7 @@ function renderBottomLine(
     const answers = countOf(permClaim.values, "answers");
     const deny = countOf(permClaim.values, "deny");
     bottomLineParts.push(
-      `${plural(answers, "recorded permission response attempt")} (${deny} requested deny).`,
+      `${plural(answers, "successful permission response")} (${deny} requested deny).`,
     );
   }
 
@@ -847,11 +848,11 @@ function getManagerImprovementFields(
               0,
               (val.answers ?? 0) - (val.allow ?? 0) - (val.deny ?? 0),
             );
-      title = `Permission response attempts: ${val.answers ?? 0} (${val.allow ?? 0} requested allow, ${val.deny ?? 0} requested deny, ${other} other)`;
-      saw = `the report recorded ${val.answers ?? 0} respond_to_permission call attempts; answering actor and human provenance are not measured, and host application is not recorded; ${val.targetsAtLeast3 ?? 0} agents were the target of 3 or more recorded attempts; ${val.deny ?? 0} were requested denials.`;
+      title = `Recorded permission responses: ${val.answers ?? 0} (${val.allow ?? 0} requested allow, ${val.deny ?? 0} requested deny, ${other} other)`;
+      saw = `the report recorded ${val.answers ?? 0} successful respond_to_permission results; answering actor and human provenance are not measured, and host application is not recorded; ${val.targetsAtLeast3 ?? 0} agents were the target of 3 or more successful recorded responses; ${val.deny ?? 0} were requested denials.`;
       change =
         "review repeated requested-allow entries and inspect each requested-deny entry under the existing approval policy; counts alone do not establish safety or justify allowlisting";
-      metric = "permission response attempts per 100 turns";
+      metric = "successful permission responses per 100 turns";
       valueStr = per100;
       break;
     }
@@ -1180,13 +1181,15 @@ function renderPermissionRequests(
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
   body += `<p>Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId).</p>\n`;
+  const rawBasis =
+    permissionRequests.requestCountsBasis !== "deduplicated-events";
   if (permissionRequests.sources) {
     const sources = permissionRequests.sources;
-    body += `<p>Request sources: ${plural(sources.notifications, "notification row")}, ${plural(sources.toolApprovals, "tool-approval row")}, ${sources.joined} joined by shared id.</p>\n`;
+    body += `<p>${rawBasis ? "Raw-observation request sources" : "Request sources"}: ${plural(sources.notifications, "notification row")}, ${plural(sources.toolApprovals, "tool-approval row")}, ${sources.joined} joined by shared id.</p>\n`;
   }
   if (permissionRequests.approvers) {
     const approvers = permissionRequests.approvers;
-    body += `<p>Approvers: ${approvers.local} local, ${approvers.extension} extension, ${approvers.unknown} unknown.</p>\n`;
+    body += `<p>${rawBasis ? "Raw-observation approvers" : "Approvers"}: ${approvers.local} local, ${approvers.extension} extension, ${approvers.unknown} unknown.</p>\n`;
   }
   body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
@@ -1469,7 +1472,11 @@ function renderDecisionRecords(ledger: Ledger): RenderedSection | null {
   const body = `<p>Agent-declared and unverified records. The tool does not approve actions or prove authorization. ${decisions.total} recorded; ${decisions.irreversible} marked irreversible; ${decisions.rejected} rejected; ${decisions.unconfirmed} unconfirmed.</p>
 <h4>Basis by impact</h4><div class="table-wrap"><table><thead><tr><th>Impact</th><th>Named rule</th><th>Pending-review default</th></tr></thead><tbody>${rows}</tbody></table></div>
 <h4>Named rules</h4>${refs.length > 0 ? `<div class="table-wrap"><table><thead><tr><th>Rule reference</th><th>Count</th></tr></thead><tbody>${refs}</tbody></table></div>` : "<p>No named-rule decisions.</p>"}
-<h4>Pending-review defaults (first 50)</h4>${pendingItems.length > 0 ? `<ol>${pendingItems}</ol>` : "<p>None recorded; unrecorded decisions are not counted.</p>"}<p>${decisions.itemsOmitted} decision items omitted by storage cap.</p>`;
+<h4>Pending-review defaults (first 50)</h4>${pendingItems.length > 0 ? `<ol>${pendingItems}</ol>` : "<p>None recorded; unrecorded decisions are not counted.</p>"}<p>${decisions.itemsOmitted} decision items omitted by storage cap.</p>${
+    (decisions.unmeasuredEvalDecisions ?? 0) > 0
+      ? `<p>${decisions.unmeasuredEvalDecisions} eval-embedded record_decision call${decisions.unmeasuredEvalDecisions === 1 ? "" : "s"} exposed only an operation name; the decision details are unmeasured.</p>`
+      : ""
+  }`;
   return {
     html: wrapCollapsed(
       "<h3>Decision records</h3>",
@@ -2506,7 +2513,7 @@ function renderTrend(
           : formatMoney(r.costCentsPer100Turns),
     },
     {
-      label: "Permission response attempts per 100 turns",
+      label: "Successful permission responses per 100 turns",
       formatter: (r) =>
         r.permissionAnswersPer100TurnsTenths === null ||
         r.permissionAnswersPer100TurnsTenths === undefined
@@ -2601,8 +2608,9 @@ ${rows}</tbody>
 }
 
 function renderProviderFailures(ledger: ViewLedger): RenderedSection | null {
-  const failures = ledger.providerFailures;
-  if (!failures || failures.length === 0) return null;
+  const failures = ledger.providerFailures ?? [];
+  const truncated = ledger.providerFailuresTruncated === true;
+  if (failures.length === 0 && !truncated) return null;
   const parts = failures.map(
     (p) =>
       `${escapeHtml(p.provider)} ${p.errorStops} error/${p.abortedStops} aborted in ${escapeHtml(plural(p.turns, "turn"))}`,
@@ -2614,14 +2622,14 @@ function renderProviderFailures(ledger: ViewLedger): RenderedSection | null {
       `${escapeHtml(plural(unattributed, "assistant turn"))} had no provider attribution`,
     );
   }
-  if (ledger.providerFailuresTruncated === true) {
+  if (truncated) {
     notes.push("provider list capped at 20; later providers omitted");
   }
   return {
     html: wrapCollapsed(
       "<h3>Provider stops</h3>",
       `${failures.length} provider${failures.length === 1 ? "" : "s"}`,
-      `<p>Provider stops (observed; not agent performance): ${parts.join(", ")}.${
+      `<p>Provider stops (observed; not agent performance): ${parts.join(", ") || "no retained provider rows"}.${
         notes.length > 0 ? ` ${notes.join("; ")}.` : ""
       } Grouped by provider; these are not attributed to the agents that used them. Aborted turns are stops, not confirmed provider failures.</p>`,
       { id: "sec-provider-failures", open: false },
@@ -2632,18 +2640,6 @@ function renderProviderFailures(ledger: ViewLedger): RenderedSection | null {
       badge: `${failures.length}`,
     },
   };
-}
-
-function formatAgentKind(agent: LedgerAgent): string {
-  if (agent.kind === "editing") return "edit or write calls observed";
-  if (agent.kind === "commands-only") {
-    return agent.editsMeasured === false
-      ? "shell calls; edits unknown"
-      : "shell calls; no edit calls observed";
-  }
-  return agent.editsMeasured === false
-    ? "no edit counter; no shell calls"
-    : "no edit or shell calls observed";
 }
 
 function renderAgentsTable(
@@ -2668,7 +2664,7 @@ function renderAgentsTable(
 <th>Cached/turn</th>
 <th>Compactions</th>
 <th>Tool errors/calls</th>
-<th>Permission response attempts</th>
+<th>Successful permission responses</th>
 </tr>
 </thead>
 <tbody>\n`;
