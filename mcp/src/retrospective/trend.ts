@@ -262,7 +262,14 @@ export function computeRates(
 
   let permissionAnswersPer100TurnsTenths: number | null = null;
   const permClaim = claimsByTemplate.get("permission-answers");
-  if (permClaim && permClaim.values) {
+  // Only successful-response counts are comparable. A claim without the basis
+  // marker is a legacy attempt count, so its rate stays unmeasured rather than
+  // being compared with the current basis.
+  if (
+    permClaim &&
+    permClaim.values &&
+    permClaim.values.answersBasis === "successful-responses"
+  ) {
     const answers = asNumber(permClaim.values.answers);
     if (answers !== null) {
       permissionAnswersPer100TurnsTenths = Math.round(

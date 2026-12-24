@@ -278,6 +278,13 @@ export type PermissionRequestStats = {
     toolApprovals: number;
     joined: number;
   };
+  /**
+   * True when notification-only and tool-approval-only identity rows remain and
+   * no shared id proves whether they describe the same request, so `asked` and
+   * the tool/program tallies may count one request twice. Absent when no
+   * overlap is possible, so an old ledger keeps loading unchanged.
+   */
+  overlapUnresolved?: boolean;
   /** Approver channel recorded on matched approval rows; absent when none was recorded. */
   approvers?: {
     local: number;
@@ -361,8 +368,28 @@ export function clonePermissionRequestStats(
     ...(stats.approvers !== undefined
       ? { approvers: { ...stats.approvers } }
       : {}),
+    ...(stats.overlapUnresolved === true ? { overlapUnresolved: true } : {}),
   };
 }
+
+type PermissionRequestEntry = {
+  requestId: string;
+  tool: string;
+  program: string | null;
+  agent: string;
+  actorKey: string;
+  kind: string;
+  command: string | null;
+  requestedAtMs: number | null;
+  source: "notification" | "approval" | "both";
+};
+
+type PermissionVerdictEntry = {
+  verdict: "allow" | "deny" | "other";
+  answeredAtMs: number | null;
+  actorKey: string;
+  hostBy?: "local" | "extension" | "unknown";
+};
 
 export type ContextStats = {
   /** max over assistant turns of usage.cacheRead (cacheRead ?? cachedInput) */
@@ -674,6 +701,9 @@ export const MAX_TREE_NODES = 64;
 const VALID_TARGET_ID = /^[A-Za-z0-9-]{8,128}$/;
 const MAX_PERMISSION_TARGET_KEYS = 20;
 const MAX_REQUEST_VERDICTS_CAP = 20_000;
+// One row with both a requestId and a toolCallId records two aliases, so the
+// alias map must hold at least twice the request/verdict cap.
+const MAX_PERMISSION_ALIASES = MAX_REQUEST_VERDICTS_CAP * 2;
 // Event-level records kept per node; beyond this the node reports partial friction.
 const MAX_PERMISSION_EVENTS = 1_000;
 const MAX_DISTINCT_AGENTS_CAP = 500;
@@ -723,26 +753,87 @@ function recordPermissionTally(
   }
 }
 
+/** Follows a toolCallId alias chain to the identity that names the request. */
+function resolvePermissionAlias(
+  aliases: Map<string, string>,
+  requestKey: string,
+): string {
+  let current = requestKey;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const next = aliases.get(current);
+    if (next === undefined || next === current) return current;
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Folds identities that a row carrying both a requestId and a toolCallId proved
+ * to be the same request. This runs here, after ingest, so row order never
+ * decides whether a resolution-only row joins its request.
+ */
+function mergePermissionRequests(
+  requests: Map<string, PermissionRequestEntry>,
+  aliases: Map<string, string>,
+): Map<string, PermissionRequestEntry> {
+  const merged = new Map<string, PermissionRequestEntry>();
+  for (const [requestKey, request] of requests) {
+    const key = resolvePermissionAlias(aliases, requestKey);
+    const existing = merged.get(key);
+    if (existing === undefined) {
+      merged.set(key, { ...request });
+      continue;
+    }
+    // The notification carries tool/program/agent/command detail the approval
+    // rows lack, so its values win whichever row was seen first.
+    if (existing.source === "approval" && request.source !== "approval") {
+      existing.tool = request.tool;
+      existing.program = request.program;
+      existing.agent = request.agent;
+      existing.kind = request.kind;
+      existing.command = request.command;
+    }
+    if (existing.source !== request.source) existing.source = "both";
+    if (
+      request.requestedAtMs !== null &&
+      (existing.requestedAtMs === null ||
+        request.requestedAtMs < existing.requestedAtMs)
+    ) {
+      existing.requestedAtMs = request.requestedAtMs;
+    }
+  }
+  return merged;
+}
+
+/** Same fold for verdicts: the earliest timestamped answer still wins. */
+function mergePermissionVerdicts(
+  verdicts: Map<string, PermissionVerdictEntry>,
+  aliases: Map<string, string>,
+): Map<string, PermissionVerdictEntry> {
+  const merged = new Map<string, PermissionVerdictEntry>();
+  for (const [requestKey, verdict] of verdicts) {
+    const key = resolvePermissionAlias(aliases, requestKey);
+    const existing = merged.get(key);
+    if (existing === undefined) {
+      merged.set(key, { ...verdict });
+      continue;
+    }
+    const hostBy = existing.hostBy ?? verdict.hostBy;
+    const replace =
+      verdict.answeredAtMs !== null &&
+      (existing.answeredAtMs === null ||
+        verdict.answeredAtMs < existing.answeredAtMs);
+    merged.set(key, {
+      ...(replace ? verdict : existing),
+      ...(hostBy !== undefined ? { hostBy } : {}),
+    });
+  }
+  return merged;
+}
+
 function buildPermissionRequestStats(
-  requests: Map<
-    string,
-    {
-      tool: string;
-      program: string | null;
-      agent: string;
-      kind: string;
-      command: string | null;
-      source: "notification" | "approval" | "both";
-    }
-  >,
-  verdicts: Map<
-    string,
-    {
-      verdict: "allow" | "deny" | "other";
-      answeredAtMs: number | null;
-      hostBy?: "local" | "extension" | "unknown";
-    }
-  >,
+  requests: Map<string, PermissionRequestEntry>,
+  verdicts: Map<string, PermissionVerdictEntry>,
 ): PermissionRequestStats {
   const tools: Record<string, PermissionRequestTally> = {};
   const programs: Record<string, PermissionRequestTally> = {};
@@ -754,6 +845,8 @@ function buildPermissionRequestStats(
   let notificationSources = 0;
   let toolApprovalSources = 0;
   let joinedSources = 0;
+  let notificationOnly = 0;
+  let toolApprovalOnly = 0;
   let approverLocal = 0;
   let approverExtension = 0;
   let approverUnknown = 0;
@@ -761,9 +854,13 @@ function buildPermissionRequestStats(
   const distinctAgents = new Set<string>();
 
   for (const [reqId, req] of requests.entries()) {
-    if (req.source === "notification") notificationSources += 1;
-    else if (req.source === "approval") toolApprovalSources += 1;
-    else {
+    if (req.source === "notification") {
+      notificationSources += 1;
+      notificationOnly += 1;
+    } else if (req.source === "approval") {
+      toolApprovalSources += 1;
+      toolApprovalOnly += 1;
+    } else {
       notificationSources += 1;
       toolApprovalSources += 1;
       joinedSources += 1;
@@ -846,6 +943,10 @@ function buildPermissionRequestStats(
     programs,
     commands,
     commandsOmitted,
+    // Both sources remain and no shared id proves they are distinct requests.
+    ...(notificationOnly > 0 && toolApprovalOnly > 0
+      ? { overlapUnresolved: true }
+      : {}),
     ...(requests.size > 0
       ? {
           sources: {
@@ -969,6 +1070,34 @@ function isAutomaticUserText(text: string): boolean {
 function boundIdentifier(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) return "unknown";
   return value.slice(0, MAX_IDENTIFIER_LENGTH);
+}
+
+/** Public provider names that may be stored as a provider map key. */
+const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
+  anthropic: true,
+  openai: true,
+  "openai-codex": true,
+  google: true,
+  "google-antigravity": true,
+  antigravity: true,
+  xai: true,
+  openrouter: true,
+  deepseek: true,
+  mistral: true,
+  groq: true,
+  "amazon-bedrock": true,
+  azure: true,
+  ollama: true,
+};
+
+/**
+ * Provider map key: a lowercased name from the closed public list, else `other`.
+ * The recorded value is never stored, so a private gateway URL, account path or
+ * tenant id cannot reach the ledger or report.
+ */
+function providerKey(raw: string): string {
+  const normalized = raw.trim().toLowerCase();
+  return PUBLIC_PROVIDER_NAMES[normalized] === true ? normalized : "other";
 }
 
 const MAX_EPOCH_MILLIS = 8_640_000_000_000_000;
@@ -1234,29 +1363,11 @@ export async function aggregateSession(
       untrackedTargets: 0,
     };
     const permissionScope = `${source.node.hostId}\u0000${source.node.sessionId}`;
-    const permissionRequestsMap = new Map<
-      string,
-      {
-        requestId: string;
-        tool: string;
-        program: string | null;
-        agent: string;
-        actorKey: string;
-        kind: string;
-        command: string | null;
-        requestedAtMs: number | null;
-        source: "notification" | "approval" | "both";
-      }
-    >();
-    const permissionVerdictsMap = new Map<
-      string,
-      {
-        verdict: "allow" | "deny" | "other";
-        answeredAtMs: number | null;
-        actorKey: string;
-        hostBy?: "local" | "extension" | "unknown";
-      }
-    >();
+    const permissionRequestsMap = new Map<string, PermissionRequestEntry>();
+    const permissionVerdictsMap = new Map<string, PermissionVerdictEntry>();
+    // toolCallId-keyed identity -> requestId-keyed identity, recorded whenever a
+    // row carries both ids, so one approval is never counted twice.
+    const permissionAliases = new Map<string, string>();
     const pendingPermissionAnswers: Array<{
       toolCallId?: string;
       behavior: "allow" | "deny" | "other";
@@ -1403,13 +1514,10 @@ export async function aggregateSession(
 
     const recordEmbeddedServerCalls = (
       details: Record<string, unknown>,
-      embeddedCallId: string | undefined,
-      at: string | null,
     ): void => {
-      // Decisions are only accounted within the same invocation: status events
-      // carry no payload, while a tool command in the same details may.
-      let embeddedDecisionOps = 0;
-      let embeddedDecisionCallsAccounted = 0;
+      // Embedded decision calls expose no validated payload: only the count is
+      // recorded, so no label, rule reference or free-form text can be persisted.
+      let unmeasuredEmbeddedDecisions = 0;
       if (Array.isArray(details.cells)) {
         for (const cell of details.cells.slice(0, 1024)) {
           if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
@@ -1419,16 +1527,14 @@ export async function aggregateSession(
             if (tool !== null) {
               // Status events expose the operation name only. A decision whose
               // payload is absent stays unmeasured rather than fabricated.
-              if (tool === "record_decision") embeddedDecisionOps += 1;
+              if (tool === "record_decision") unmeasuredEmbeddedDecisions += 1;
               recordEmbeddedServerCall(tool, null, false);
             }
           }
         }
       }
       if (Array.isArray(details.toolCommands)) {
-        for (const [index, command] of details.toolCommands
-          .slice(0, 1024)
-          .entries()) {
+        for (const command of details.toolCommands.slice(0, 1024)) {
           if (!isObject(command) || command.mode !== "execute") continue;
           const inner = isObject(command.inner) ? command.inner : null;
           const innerName = inner?.mcpToolName;
@@ -1446,19 +1552,11 @@ export async function aggregateSession(
               : null;
           const failed =
             typeof command.exitCode === "number" && command.exitCode !== 0;
-          if (tool === "record_decision") {
-            embeddedDecisionCallsAccounted += 1;
-            const decisionId = `${embeddedCallId ?? "embedded"}:${index}`;
-            recordDecisionCall(tool, command.args, decisionId, at);
-            finishDecisionCall(decisionId, failed, at);
-          }
+          if (tool === "record_decision") unmeasuredEmbeddedDecisions += 1;
           recordEmbeddedServerCall(tool, rawContent, failed);
         }
       }
-      decisions.unmeasuredEvalDecisions += Math.max(
-        0,
-        embeddedDecisionOps - embeddedDecisionCallsAccounted,
-      );
+      decisions.unmeasuredEvalDecisions += unmeasuredEmbeddedDecisions;
     };
 
     const updateTimestamps = (ts: unknown): void => {
@@ -1687,6 +1785,19 @@ export async function aggregateSession(
               permissionScope,
             );
             const identity = permissionRequestIdentity(actorKey, keyPart);
+            if (requestId !== null && toolCallId !== null) {
+              // The row proves the toolCallId and requestId name one request.
+              if (permissionAliases.size + 2 <= MAX_PERMISSION_ALIASES) {
+                permissionAliases.set(
+                  permissionRequestIdentity(actorKey, toolCallId),
+                  identity,
+                );
+                permissionAliases.set(
+                  permissionRequestIdentity(actorKey, `approval:${toolCallId}`),
+                  identity,
+                );
+              }
+            }
             if (row.customType === "tool_approval_requested") {
               const tool =
                 typeof data.toolName === "string" &&
@@ -1976,14 +2087,7 @@ export async function aggregateSession(
           }
 
           if (isObject(msg.details)) {
-            const embeddedAtMs = toEpochMillis(msg.timestamp ?? row.timestamp);
-            recordEmbeddedServerCalls(
-              msg.details,
-              toolCallId,
-              embeddedAtMs === null
-                ? null
-                : new Date(embeddedAtMs).toISOString(),
-            );
+            recordEmbeddedServerCalls(msg.details);
           }
 
           return;
@@ -2016,7 +2120,7 @@ export async function aggregateSession(
             typeof msg.provider === "string" &&
             msg.provider.trim().length > 0
           ) {
-            const providerName = boundIdentifier(msg.provider);
+            const providerName = providerKey(msg.provider);
             const counts = {
               turns: 1,
               errorStops: stopReason === "error" ? 1 : 0,
@@ -2832,16 +2936,27 @@ export async function aggregateSession(
     }
 
     decisions.unconfirmed += pendingDecisions.size;
+    // One fold for every later use: totals, wait time and event records read the
+    // same merged identities, so an aliased pair can never reach the ledger as
+    // one unanswered request plus one unmatched answer.
+    const mergedPermissionRequests = mergePermissionRequests(
+      permissionRequestsMap,
+      permissionAliases,
+    );
+    const mergedPermissionVerdicts = mergePermissionVerdicts(
+      permissionVerdictsMap,
+      permissionAliases,
+    );
     const permissionRequests: PermissionRequestStats =
       source.format === "codex"
         ? createEmptyPermissionRequestStats()
         : buildPermissionRequestStats(
-            permissionRequestsMap,
-            permissionVerdictsMap,
+            mergedPermissionRequests,
+            mergedPermissionVerdicts,
           );
 
-    for (const [identity, request] of permissionRequestsMap) {
-      const answeredAtMs = permissionVerdictsMap.get(identity)?.answeredAtMs;
+    for (const [identity, request] of mergedPermissionRequests) {
+      const answeredAtMs = mergedPermissionVerdicts.get(identity)?.answeredAtMs;
       if (
         request.requestedAtMs !== null &&
         answeredAtMs !== undefined &&
@@ -2860,9 +2975,9 @@ export async function aggregateSession(
     const permissionRequestEvents: PermissionRequestEvent[] = [];
     if (source.format === "omp") {
       const requestKeys = new Set<string>();
-      for (const [identity, req] of permissionRequestsMap) {
+      for (const [identity, req] of mergedPermissionRequests) {
         if (permissionRequestEvents.length >= MAX_PERMISSION_EVENTS) break;
-        const answer = permissionVerdictsMap.get(identity);
+        const answer = mergedPermissionVerdicts.get(identity);
         const requestKey = crypto
           .createHash("sha256")
           .update(identity)
@@ -2883,7 +2998,7 @@ export async function aggregateSession(
           ...(answer?.hostBy !== undefined ? { hostBy: answer.hostBy } : {}),
         });
       }
-      for (const [identity, answer] of permissionVerdictsMap) {
+      for (const [identity, answer] of mergedPermissionVerdicts) {
         if (permissionRequestEvents.length >= MAX_PERMISSION_EVENTS) break;
         const requestKey = crypto
           .createHash("sha256")

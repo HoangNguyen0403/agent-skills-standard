@@ -114,6 +114,54 @@ describe("buildPermissionFriction", () => {
     expect(buildPermissionFriction(null)).toBeNull();
   });
 
+  it("marks overlap when notification-only and tool-approval-only rows remain", () => {
+    const notificationNode = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "notification-only",
+          tool: "bash",
+          source: "notification",
+        }),
+      ],
+    });
+    const approvalNode = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "approval-only",
+          tool: "bash",
+          source: "approval",
+        }),
+      ],
+    });
+
+    const friction = buildPermissionFriction(
+      treeOf([notificationNode, approvalNode]),
+    );
+    expect(friction?.overlapUnresolved).toBe(true);
+    expect(friction?.limitations).toContain(
+      "Notification-only and tool-approval-only rows may describe the same request, so no combined request total is given and repeats are not assessed.",
+    );
+  });
+
+  it("does not mark overlap when one shared id joins both channels", () => {
+    const notificationNode = nodeWith({
+      asked: 1,
+      events: [event({ requestKey: "shared", source: "notification" })],
+    });
+    const approvalNode = nodeWith({
+      asked: 1,
+      events: [event({ requestKey: "shared", source: "approval" })],
+    });
+
+    const friction = buildPermissionFriction(
+      treeOf([notificationNode, approvalNode]),
+    );
+    expect(friction?.overlapUnresolved).toBeUndefined();
+    expect(friction?.requests).toBe(1);
+  });
+
   it("counts one identity once across parent and child observations", () => {
     const parent = nodeWith({
       asked: 1,

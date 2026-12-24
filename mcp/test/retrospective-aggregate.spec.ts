@@ -2999,6 +2999,11 @@ describe("retrospective aggregate pass", () => {
     ).toEqual([5, 0]);
   });
 
+  // The direct-file branch stores no path fragment: the skill id is replaced by
+  // the same stable hash the ledger uses for unsafe ids.
+  const hashedHostSkillId = (rawId: string): string =>
+    `skill-${crypto.createHash("sha256").update(rawId, "utf8").digest("hex").slice(0, 8)}`;
+
   const hostSkillIdCases: [rawPath: string, expected: string | null][] = [
     ["skill://superpowers/writing-plans", "superpowers/writing-plans"],
     ["skill://paseo/SKILL.md", "paseo"],
@@ -3014,12 +3019,31 @@ describe("retrospective aggregate pass", () => {
     ["", null],
     [
       "/workspace/.agents/skills/typescript/typescript-language/SKILL.md",
-      "typescript/typescript-language",
+      hashedHostSkillId("typescript/typescript-language"),
     ],
-    ["/home/user/.claude/skills/common-tdd/SKILL.md", "common-tdd"],
-    ["/repo/.github/skills/common/code-review/SKILL.md", "common/code-review"],
-    ["/repo/.opencode/skills/foo/SKILL.md", "foo"],
-    ["skills/common/tdd/SKILL.md", "common/tdd"],
+    [
+      "/home/user/.claude/skills/common-tdd/SKILL.md",
+      hashedHostSkillId("common-tdd"),
+    ],
+    [
+      "/repo/.github/skills/common/code-review/SKILL.md",
+      hashedHostSkillId("common/code-review"),
+    ],
+    ["/repo/.opencode/skills/foo/SKILL.md", hashedHostSkillId("foo")],
+    ["skills/common/tdd/SKILL.md", hashedHostSkillId("common/tdd")],
+    // Read selectors slice the file; they are not part of the skill id.
+    [
+      "/home/user/.claude/skills/common-tdd/SKILL.md:1-20",
+      hashedHostSkillId("common-tdd"),
+    ],
+    [
+      "/home/user/.claude/skills/common-tdd/SKILL.md:raw:2-4",
+      hashedHostSkillId("common-tdd"),
+    ],
+    [
+      "/repo/.github/skills/common/code-review/SKILL.md:5-16,960-973",
+      hashedHostSkillId("common/code-review"),
+    ],
     ["/workspace/docs/skills/foo/SKILL.md", null],
     ["projects/acme/skills/custom/foo/SKILL.md", null],
     ["/workspace/.claude/skills/foo/references/skills/x/SKILL.md", null],
@@ -3031,6 +3055,14 @@ describe("retrospective aggregate pass", () => {
       expect(extractHostSkillId("read", { path: rawPath })).toBe(expected);
     },
   );
+
+  it("keeps a private direct-file skill directory out of the stored id", () => {
+    const id = extractHostSkillId("read", {
+      path: "/Users/private-owner/.claude/skills/client-secret-project/SKILL.md:1-20",
+    });
+    expect(id).toMatch(/^skill-[0-9a-f]{8}$/);
+    expect(id).not.toContain("client-secret-project");
+  });
 
   it("refuses a host skill id from a non-read tool or a call without a path", () => {
     expect(extractHostSkillId("write", { path: "skill://paseo" })).toBeNull();
@@ -3164,8 +3196,8 @@ describe("retrospective aggregate pass", () => {
     expect(result.skillLoad.hostSkillReadCalls).toBe(2);
     expect(result.skillLoad.callsBeforeFirstSkillAccess).toBe(0);
     expect(result.hostSkillReads).toEqual({
-      "typescript/typescript-language": 1,
-      "common-tdd": 1,
+      [`skill-${crypto.createHash("sha256").update("typescript/typescript-language", "utf8").digest("hex").slice(0, 8)}`]: 1,
+      [`skill-${crypto.createHash("sha256").update("common-tdd", "utf8").digest("hex").slice(0, 8)}`]: 1,
     });
   });
 
@@ -6426,8 +6458,9 @@ describe("embedded server calls recorded on tool result rows", () => {
       }),
     ]);
 
-    expect(result.decisions?.total).toBe(1);
-    expect(result.decisions?.unmeasuredEvalDecisions).toBe(1);
+    // Both embedded observations are counts only; neither stores decision detail.
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(2);
   });
 
   it("counts bash execute calls, skips help, and parses a recorded result", async () => {
@@ -7010,12 +7043,15 @@ describe("retrospective real-shaped embedded calls", () => {
     expect(result.serverToolCalls.load_skills_for_files).toBe(1);
     expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
     expect(result.skillLoad.skillLoadCalls).toBe(1);
-    expect(result.decisions?.total).toBe(1);
-    expect(result.decisions?.byBasis.rule).toBe(1);
-    expect(result.decisions?.accepted[0]?.label).toBe(
+    // An embedded call exposes no validated decision payload: it is counted, no
+    // label or rule reference is persisted, and the report says it is unmeasured.
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.accepted).toEqual([]);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(1);
+    expect(JSON.stringify(result.decisions)).not.toContain(
       "Synthetic embedded decision",
     );
-    expect(result.decisions?.unmeasuredEvalDecisions).toBe(0);
+    expect(JSON.stringify(result.decisions)).not.toContain("synthetic/rule");
   });
 });
 
@@ -7744,6 +7780,9 @@ describe("retrospective tool approval rows", () => {
     const result = await aggregateRows(root, "permission-unshared.jsonl", rows);
 
     expect(result.permissionRequests.asked).toBe(2);
+    // Nothing proves the two identity rows are the same request, so the report
+    // may not present 2 as a combined request total.
+    expect(result.permissionRequests.overlapUnresolved).toBe(true);
     expect(result.permissionRequests.answered).toBe(2);
     expect(result.permissionRequests.sources).toEqual({
       notifications: 1,
@@ -7757,7 +7796,126 @@ describe("retrospective tool approval rows", () => {
     });
   });
 
-  it("groups provider error and aborted stops by provider and counts unattributed turns", async () => {
+  it("joins a resolution row that carries only the toolCallId to its requestId-keyed request", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-alias-1",
+          requestId: "req-alias-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.000Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-alias-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          by: "local",
+          resolvedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-alias.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.answeredWithoutRequest).toBe(0);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 1,
+      deny: 0,
+      other: 0,
+      unanswered: 0,
+    });
+    expect(result.permissionRequests.approvers).toEqual({
+      local: 1,
+      extension: 0,
+      unknown: 0,
+    });
+    expect(result.permissionRequests.overlapUnresolved).toBeUndefined();
+  });
+
+  it("joins the toolCallId to its requestId whatever order the rows arrive in", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-alias-2",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: false,
+          by: "extension",
+          resolvedAt: "2026-10-01T10:00:01.000Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: "app-res-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-alias-2",
+          requestId: "req-alias-2",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+    ];
+
+    const result = await aggregateRows(
+      root,
+      "permission-alias-reversed.jsonl",
+      rows,
+    );
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.answeredWithoutRequest).toBe(0);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 0,
+      deny: 1,
+      unanswered: 0,
+    });
+  });
+
+  it("groups provider error and aborted stops by public provider name and counts unattributed turns", async () => {
     const root = await temporaryRoot();
     const rows = [
       {
@@ -7773,7 +7931,7 @@ describe("retrospective tool approval rows", () => {
         timestamp: "2026-10-01T10:00:02.000Z",
         message: {
           role: "assistant",
-          provider: "provider-alpha",
+          provider: "openai",
           model: "provider/model-a",
           stopReason: "error",
           usage: { input: 1, output: 0, cost: { total: 0 } },
@@ -7787,7 +7945,7 @@ describe("retrospective tool approval rows", () => {
         timestamp: "2026-10-01T10:00:03.000Z",
         message: {
           role: "assistant",
-          provider: "provider-alpha",
+          provider: "openai",
           model: "provider/model-a",
           stopReason: "stop",
           usage: { input: 1, output: 1, cost: { total: 0.001 } },
@@ -7801,7 +7959,7 @@ describe("retrospective tool approval rows", () => {
         timestamp: "2026-10-01T10:00:04.000Z",
         message: {
           role: "assistant",
-          provider: "provider-beta",
+          provider: "Anthropic",
           model: "provider/model-b",
           stopReason: "aborted",
           usage: { input: 1, output: 0, cost: { total: 0 } },
@@ -7815,6 +7973,20 @@ describe("retrospective tool approval rows", () => {
         timestamp: "2026-10-01T10:00:05.000Z",
         message: {
           role: "assistant",
+          provider: "private-gateway.internal",
+          model: "provider/model-c",
+          stopReason: "error",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a5",
+        parentId: "a4",
+        timestamp: "2026-10-01T10:00:06.000Z",
+        message: {
+          role: "assistant",
           model: "provider/model-unattributed",
           stopReason: "error",
           usage: { input: 1, output: 0, cost: { total: 0 } },
@@ -7824,22 +7996,25 @@ describe("retrospective tool approval rows", () => {
     ];
 
     const result = await aggregateRows(root, "provider-errors.jsonl", rows);
+    // Only closed-list public names survive; anything else is one opaque bucket.
     expect(result.providerErrors).toEqual({
-      "provider-alpha": { turns: 2, errorStops: 1, abortedStops: 0 },
-      "provider-beta": { turns: 1, errorStops: 0, abortedStops: 1 },
+      openai: { turns: 2, errorStops: 1, abortedStops: 0 },
+      anthropic: { turns: 1, errorStops: 0, abortedStops: 1 },
+      other: { turns: 1, errorStops: 1, abortedStops: 0 },
     });
 
     expect(result.providerUnattributedTurns).toBe(1);
 
     const tree = rollUp([result]);
     expect(tree.providerErrors).toEqual({
-      "provider-alpha": { turns: 2, errorStops: 1, abortedStops: 0 },
-      "provider-beta": { turns: 1, errorStops: 0, abortedStops: 1 },
+      openai: { turns: 2, errorStops: 1, abortedStops: 0 },
+      anthropic: { turns: 1, errorStops: 0, abortedStops: 1 },
+      other: { turns: 1, errorStops: 1, abortedStops: 0 },
     });
     expect(tree.providerUnattributedTurns).toBe(1);
   });
 
-  it("prefers providers with observed stops when the provider map is full", async () => {
+  it("collapses every non-public provider into one other bucket", async () => {
     const root = await temporaryRoot();
     const rows: unknown[] = [
       {
@@ -7866,7 +8041,7 @@ describe("retrospective tool approval rows", () => {
     }
     rows.push({
       type: "message",
-      id: "failing-overflow",
+      id: "failing-unknown",
       timestamp: "2026-10-01T10:01:00.000Z",
       message: {
         role: "assistant",
@@ -7880,13 +8055,9 @@ describe("retrospective tool approval rows", () => {
 
     const result = await aggregateRows(root, "provider-cap.jsonl", rows);
 
-    expect(result.providerErrorsTruncated).toBe(true);
-    expect(Object.keys(result.providerErrors ?? {})).toHaveLength(50);
-    expect(result.providerErrors?.["provider-overflow"]).toEqual({
-      turns: 1,
-      errorStops: 1,
-      abortedStops: 0,
+    expect(result.providerErrorsTruncated).toBeUndefined();
+    expect(result.providerErrors).toEqual({
+      other: { turns: 51, errorStops: 1, abortedStops: 0 },
     });
-    expect(rollUp([result]).providerErrorsTruncated).toBe(true);
   });
 });

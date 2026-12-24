@@ -1130,6 +1130,15 @@ describe("retrospective improvements derivation (Slice B2)", () => {
         sparse.some((i) => i.rule === "repeated-permission-requests"),
       ).toBe(false);
     });
+
+    it("does not fire when the source rows may be the same request", () => {
+      const overlapping = deriveImprovements(
+        frictionInput({ overlapUnresolved: true }),
+      );
+      expect(
+        overlapping.some((i) => i.rule === "repeated-permission-requests"),
+      ).toBe(false);
+    });
   });
 
   describe("Rule 9: permission-timing-unmeasured", () => {

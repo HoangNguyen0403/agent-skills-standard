@@ -20,7 +20,8 @@ The read boundary covers allowlisted structural fields — session and parent se
 assistant stop reason, tool name and tool-call id, the server tool name of this server's own
 `write xd://mcp__agent_skills_standard_<tool>` calls, server tool names recorded structurally on
 `eval` cell status events and `bash` tool commands, sanitized skill ids of `read skill://...`
-calls, and `<permission-request>` records inside `permission-required` notification messages (opaque
+calls (a direct `read` of an installed `SKILL.md` keeps only a hash of its skill id), and
+`<permission-request>` records inside `permission-required` notification messages (opaque
 request id, tool, kind, command text with linear-time best-effort secret redaction bounded at 2000
 chars, joined to `respond_to_permission` verdicts). It also reads folder labels `{name, parent}` from
 the session header `cwd` (no raw path stored or shown), and executes safe, bounded `execFile` git calls
@@ -301,13 +302,13 @@ ledger fields.
   or free-form label is carried. Repetition increments `observations`; it is not approval, and
   preparation never adopts a candidate. Candidates from different `scope.key` populations are not
   grouped or compared.
-- **Permission response attempts versus requests.** `permission-answers` counts recorded
-  `respond_to_permission` tool-call attempts; it does not establish that the host applied a response.
-  An attempt is counted in allow/deny/other only when its tool result was observed and did not
-  error: errored results are reported separately as `failed`, and calls with no observed result
-  (including a cutoff between call and result) as `resultMissing`. The displayed attempt total is
-  allow + deny + other + failed + resultMissing. These attempt totals are separate from
-  request-level counts.
+- **Permission responses versus requests.** `permission-answers` counts recorded
+  `respond_to_permission` calls whose tool result was observed and did not error, and marks the
+  claim with `answersBasis: "successful-responses"`; success counts responses, not host enforcement.
+  Errored results are reported separately as `failed`, and calls with no observed result (including
+  a cutoff between call and result) as `resultMissing`. These response totals are separate from
+  request-level counts. A stored claim without the basis marker is a legacy attempt count, so its
+  cross-session rate stays not measured and is never compared with a successful-response rate.
 - **Request-count basis and category selection.** With complete event capture, request totals,
   tool/program breakdowns and response categories deduplicate actor+request identities across nodes.
   The earliest valid timestamped response supplies each category; ties keep the first observed
@@ -316,7 +317,15 @@ ledger fields.
   also counted by source (`notifications`, `toolApprovals`, `joined`) so an unshared id shows two
   source totals rather than implying deduplication. When both sources carry the same id, the
   notification's tool, program, agent and command detail wins even if the approval rows arrived
-  first.
+  first. A row that carries both a `requestId` and a `toolCallId` makes the two ids one request
+  identity, so a resolution row that carries only the `toolCallId` joins its request whatever the
+  row order. If notification-only and tool-approval-only identities remain afterwards, no shared id
+  proves whether they describe the same request: the ledger sets `overlapUnresolved` (and the claim
+  records `requestTotalBasis: "unresolved-overlap"`), and summary and report print the source counts
+  without presenting a combined request total, stating that the breakdowns may count one request
+  twice. Repeats and summed wait time are then not assessed: friction withholds repeat columns, the
+  wait total and its measured-request count, the navigation pill carries no count, and permission
+  response timing is reported as not assessed rather than summed.
 - **Raw command observation rows.** Command rows always report raw per-node observation counts,
   including unmatched observations, so their units can differ from aggregate request totals.
   Unmatched observations are not unique unanswered requests.
@@ -330,7 +339,9 @@ ledger fields.
 Summary header reports `Session files:` coverage (session files only, not the worker roster), tree coverage, evidence mode, root status, delegation coverage, and cutoff. Tree coverage counts observed task calls and host-agent records or create_agent call attempts; calls may fail and do not prove successful creation. Delegation coverage uses declared worker inventory when known and labels fallback counts as estimates.
 
 The ledger distinguishes measured zero from not measured. User-role rows may include host
-notifications and are not human-turn counts. Recorded decisions are agent-declared and unverified.
+notifications and are not human-turn counts. Recorded decisions are agent-declared and unverified;
+an embedded `record_decision` call inside an `eval` cell or `bash` tool command is counted only, and
+its arguments are never read, so no label or rule reference from that path is stored.
 The `<created>` denominator is evidence-based, not confirmed process creation: task counts use
 observed task-call attempts; host counts use the descendant record graph when the root matches,
 otherwise observed `create_agent` call attempts.
@@ -402,7 +413,11 @@ external URLs, and full HTML escaping:
   while `guardrail-answers` and `agent-error-concentration` link only when the permission or
   error-stop section displays the same count; rules such as `unguarded-edits` and
   `human-intervention` keep their card and count without a link. Evidence targets sit inside native
-  `<details>` content so fragment navigation opens collapsed sections without JavaScript.
+  `<details>` content so fragment navigation opens collapsed sections without JavaScript. When
+  notification-only and tool-approval-only rows may describe the same request, no
+  `repeated-permission-requests` finding or action is emitted: repeats and summed wait time are not
+  assessed, both the permissions and permission-friction sections say so, and neither presents a
+  combined total or a measured-wait count.
 - **Native `<details>` Sections with Smart Auto-Expand** — all subsequent sections are wrapped in
   native `<details class="sec">` elements with an in-body `id="sec-..."` fragment target, each
   showing a headline summary number in its
@@ -417,7 +432,11 @@ external URLs, and full HTML escaping:
     Source totals (`notifications`, `tool-approvals`, `joined`) are printed; without a shared request
     id the two sources stay separate instead of being presented as deduplicated. `tool_approval_resolved`
     rows are joined by `toolCallId` when no request id exists; approved/denied and wait time come from
-    that row, and its `by` channel is reported separately as local, extension or unknown.
+    that row, and its `by` channel is reported separately as local, extension or unknown. When a
+    notification-only and a tool-approval-only identity remain without a shared id, no combined
+    request total is printed: the section gives the per-source counts, says they may describe the
+    same request, and marks the tool and program breakdowns as possibly counting one request twice
+    (headline: `X request identity rows (sources may overlap)`).
     Incomplete capture falls back to raw observations, which may duplicate. Command rows show raw
     per-node observation counts; unmatched observations are not unique unanswered requests. Command
     text undergoes linear-time secret redaction (2000 chars ceiling); operators are advised to check
@@ -476,10 +495,14 @@ external URLs, and full HTML escaping:
   - *Provider stops* (`#sec-provider-failures`; headline: provider count) — rendered only when the
     session recorded error or aborted assistant turns. Groups observed error and aborted stops by
     provider into a separate section stated as not agent performance. Aborted turns are stops, not
-    confirmed provider failures. Only known public provider names are printed; any other recorded
-    value becomes an opaque `provider-<hash>` label so private paths or account-like ids never reach
-    the report. The list is capped at 20 and the aggregate provider map at 50; truncation and
-    assistant turns with no recorded provider are disclosed in the section.
+    confirmed provider failures. The aggregate stores a provider key only for a closed list of public
+    provider names, lowercased (`anthropic`, `openai`, `openai-codex`, `google`,
+    `google-antigravity`, `antigravity`, `xai`, `openrouter`, `deepseek`, `mistral`, `groq`,
+    `amazon-bedrock`, `azure`, `ollama`); every other recorded value becomes `other`, so a private
+    gateway URL, account path or tenant id is never stored. A stored value outside that list is
+    still printed as an opaque `provider-<hash>` label. The list is capped at 20 (a legacy aggregate
+    provider map is capped at 50); truncation and assistant turns with no recorded provider are
+    disclosed in the section.
   - *Limits* (`#sec-limits`) — **collapsed by default**. Fixed engine bounds, disclaimers, and
     pricing table notes.
   - *For the maintainer* (`#sec-maintainer`; headline: e.g. `X items`) — **collapsed by default**.
@@ -505,7 +528,8 @@ Every numeric claim value is backed by an evidence entry:
   which the deterministic verifier checks before publication.
 - `coverage` keeps `agentsCreated`, `sessionsLinked` and `unlinkedAgents`: when inventory is known,
   worker totals derive from declared actors; otherwise they use an estimate. `permission-answers`
-  retains recorded tool-call attempt counts. `permission-requests` uses deduplicated actor+request
+  carries successful-response counts with the `answersBasis` marker; a legacy claim without it is
+  treated as attempts and left unmeasured by trend. `permission-requests` uses deduplicated actor+request
   identities across nodes only with complete event capture, selecting the earliest valid
   timestamped response (ties first seen); incomplete capture uses raw observations that may
   duplicate. Command rows remain raw observation counts. `answeredWithoutRequest` follows the
@@ -745,6 +769,9 @@ says `command not found`, use `-ilc` instead of `-lc`.
 - When the store is full, the command names its folder and stops with exit code 1. Move the folder
   away or delete it, and the next run starts a new one.
 - If a run is interrupted, the next one goes on.
+- Upgrading alone does not refresh reports that `prepare --finished` already made; their numbers keep
+  the rules they were published under. Run `ags retrospective prepare --session <file>` for a
+  corrected report of that session.
 - After you accept the consent again, the command also checks the reports you already have. If there
   are very many, `left` can stay above 0, although every session has its report.
 
