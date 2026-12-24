@@ -2463,6 +2463,20 @@ export function buildLedger(input: LedgerInput): Ledger {
               permissionNotifications:
                 tree.activity.userRows.permissionNotifications,
               byAttribution,
+              ...(tree.activity.userRows.human !== undefined
+                ? { human: tree.activity.userRows.human }
+                : {}),
+              ...(tree.activity.userRows.automatic !== undefined
+                ? { automatic: tree.activity.userRows.automatic }
+                : {}),
+              ...(tree.activity.userRows.humanSteering !== undefined
+                ? { humanSteering: tree.activity.userRows.humanSteering }
+                : {}),
+              ...(tree.activity.userRows.automaticSteering !== undefined
+                ? {
+                    automaticSteering: tree.activity.userRows.automaticSteering,
+                  }
+                : {}),
             },
             userRowsPer100TurnsTenths:
               mainNode.turns > 0
@@ -2646,12 +2660,16 @@ export function buildLedger(input: LedgerInput): Ledger {
     });
   }
   if (failureRuns !== null) {
-    const values = {
+    const values: Record<string, number | string> = {
       runs: failureRuns.runs,
       minLength: failureRuns.minLength,
       longest: failureRuns.longest?.length ?? 0,
       distinctTools: failureRuns.tools.length,
     };
+    // Name the longest run's tool so views do not render "an unknown tool".
+    if (failureRuns.longest !== null) {
+      values.tool = failureRuns.longest.tool;
+    }
     const supporting = ["agg:tree:failureRuns"];
     evidence["agg:tree:failureRuns"] = {
       kind: "aggregate",
@@ -2978,6 +2996,8 @@ export function buildLedger(input: LedgerInput): Ledger {
       mainPermissionCalls,
       costCentsMainReads,
       costCentsMainCoordination,
+      sideCalls: tree.sideCalls?.calls ?? 0,
+      sideCallCostCents: Math.round((tree.sideCalls?.cost ?? 0) * 100),
       completeness: (["toolCalls", "toolErrors"] as const).some(
         (key) =>
           tree.metricCompleteness[key] === "may-undercount-by-skipped-lines",

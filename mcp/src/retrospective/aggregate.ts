@@ -1,6 +1,7 @@
 import type { DecisionInput } from "./decision-contract";
 import {
   countPromptSignals,
+  isAgentDeliveredPromptText,
   noFinishRecords,
   notMeasuredPromptCounts,
   type PromptCounts,
@@ -400,6 +401,12 @@ export type SessionAggregate = {
     steering: number;
     permissionNotifications: number;
     byAttribution: Record<string, number>;
+    /** Human-typed rows (no automatic-marker body). Absent on older captures. */
+    humanMessages?: number;
+    /** Rows whose body is an automatic system/paseo message or only reminders. */
+    automaticMessages?: number;
+    humanSteering?: number;
+    automaticSteering?: number;
   };
   failureRuns?: Record<string, { runs: number; longest: number }>;
   failureRunsTruncated?: boolean;
@@ -517,6 +524,10 @@ export type NodeUsage = {
     steering: number;
     permissionNotifications: number;
     byAttribution: Record<string, number>;
+    humanRows?: number;
+    automaticRows?: number;
+    humanSteering?: number;
+    automaticSteering?: number;
   };
   failureRuns?: Record<string, { runs: number; longest: number }>;
   failureRunsTruncated?: boolean;
@@ -567,7 +578,17 @@ export type TreeAggregate = {
   metricCompleteness: MetricCompleteness;
   series: JointSeries;
   activity?: {
-    userRows: { total: number; steering: number; permissionNotifications: number; byAttribution: Record<string, number> };
+    userRows: {
+      total: number;
+      steering: number;
+      permissionNotifications: number;
+      byAttribution: Record<string, number>;
+      /** Absent when the capture predates automatic-message separation. */
+      human?: number;
+      automatic?: number;
+      humanSteering?: number;
+      automaticSteering?: number;
+    };
     stopReasons: Record<string, number>;
   };
   failureRuns?: Record<string, { runs: number; longest: number; agentOrdinal?: number; agent?: string }>;
@@ -793,8 +814,10 @@ function isEditEpisodeCall(
     if (
       isObject(args) &&
       typeof args.path === "string" &&
-      args.path.startsWith("xd://")
+      /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(args.path)
     ) {
+      // A URI target addresses a control surface or shared artifact
+      // (`xd://`, `proc://`, `local://`), not a file edit.
       return false;
     }
     return true;
@@ -825,6 +848,26 @@ function extractTextContent(content: unknown): string {
     return result;
   }
   return "";
+}
+
+const SYSTEM_REMINDER_BLOCK =
+  /<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>/g;
+
+/**
+ * True when a user row is machine-authored: a system notice, a paseo message,
+ * or content made only of `<system-reminder>` blocks. Human-typed steering is
+ * otherwise indistinguishable from these automatic rows in the counts.
+ */
+function isAutomaticUserText(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("<system-notice")) return true;
+  if (trimmed.startsWith("<paseo-message")) return true;
+  if (trimmed.startsWith("<paseo-system")) return true;
+  if (trimmed.startsWith("<chat-history-summary")) return true;
+  if (isAgentDeliveredPromptText(trimmed)) return true;
+  const withoutReminders = trimmed.replace(SYSTEM_REMINDER_BLOCK, "").trim();
+  return withoutReminders.length === 0;
 }
 
 function boundIdentifier(value: unknown): string {
@@ -1119,6 +1162,10 @@ export async function aggregateSession(
       steering: 0,
       permissionNotifications: 0,
       byAttribution: {} as Record<string, number>,
+      humanMessages: 0,
+      automaticMessages: 0,
+      humanSteering: 0,
+      automaticSteering: 0,
     };
     const idleGaps: number[] = [];
     let priorRowMillis: number | null = null;
@@ -1469,6 +1516,90 @@ export async function aggregateSession(
           filesLookupSeen = false;
           return;
         }
+        if (
+          (row.customType === "tool_approval_requested" ||
+            row.customType === "tool_approval_resolved") &&
+          isObject(row.data)
+        ) {
+          const data = row.data;
+          const toolCallId =
+            typeof data.toolCallId === "string" &&
+            /^[A-Za-z0-9._:-]{1,128}$/.test(data.toolCallId)
+              ? data.toolCallId
+              : null;
+          if (toolCallId !== null) {
+            const actorKey = permissionActorKey(undefined, permissionScope);
+            const identity = permissionRequestIdentity(
+              actorKey,
+              `approval:${toolCallId}`,
+            );
+            if (row.customType === "tool_approval_requested") {
+              const tool =
+                typeof data.toolName === "string" &&
+                /^[A-Za-z0-9._:-]{1,64}$/.test(data.toolName)
+                  ? data.toolName
+                  : "other";
+              const kind =
+                typeof data.approvalMode === "string" &&
+                /^[A-Za-z0-9._:-]{1,64}$/.test(data.approvalMode)
+                  ? data.approvalMode
+                  : "other";
+              const requestedAtMs =
+                toEpochMillis(data.requestedAt) ?? toEpochMillis(row.timestamp);
+              if (
+                permissionRequestsMap.size < MAX_REQUEST_VERDICTS_CAP ||
+                permissionRequestsMap.has(identity)
+              ) {
+                const existing = permissionRequestsMap.get(identity);
+                if (existing === undefined) {
+                  permissionRequestsMap.set(identity, {
+                    requestId: toolCallId,
+                    tool,
+                    program: null,
+                    agent: "approval",
+                    actorKey,
+                    kind,
+                    command: null,
+                    requestedAtMs,
+                  });
+                } else if (
+                  requestedAtMs !== null &&
+                  (existing.requestedAtMs === null ||
+                    requestedAtMs < existing.requestedAtMs)
+                ) {
+                  existing.requestedAtMs = requestedAtMs;
+                }
+              }
+            } else {
+              const verdict =
+                data.approved === true
+                  ? "allow"
+                  : data.approved === false
+                    ? "deny"
+                    : "other";
+              const answeredAtMs =
+                toEpochMillis(data.resolvedAt) ?? toEpochMillis(row.timestamp);
+              if (
+                permissionVerdictsMap.size < MAX_REQUEST_VERDICTS_CAP ||
+                permissionVerdictsMap.has(identity)
+              ) {
+                const existing = permissionVerdictsMap.get(identity);
+                const shouldReplace =
+                  existing === undefined ||
+                  (answeredAtMs !== null &&
+                    (existing.answeredAtMs === null ||
+                      answeredAtMs < existing.answeredAtMs));
+                if (shouldReplace) {
+                  permissionVerdictsMap.set(identity, {
+                    verdict,
+                    answeredAtMs,
+                    actorKey,
+                  });
+                }
+              }
+            }
+          }
+        }
         if (row.customType === "tool_execution_start" && isObject(row.data)) {
           const toolName =
             typeof row.data.toolName === "string"
@@ -1535,14 +1666,27 @@ export async function aggregateSession(
               promptCounts.corrections += signal.corrections;
             }
           }
-          if (msg.steering === true) activity.steering += 1;
+          const text = extractTextContent(msg.content);
+          const automatic = isAutomaticUserText(text);
+          if (automatic) {
+            activity.automaticMessages += 1;
+          } else {
+            activity.humanMessages += 1;
+          }
+          if (msg.steering === true) {
+            activity.steering += 1;
+            if (automatic) {
+              activity.automaticSteering += 1;
+            } else {
+              activity.humanSteering += 1;
+            }
+          }
           const rawAttribution =
             typeof msg.attribution === "string" ? msg.attribution : "other";
           const attribution = /^[a-z][a-z0-9_-]{0,31}$/.test(rawAttribution)
             ? rawAttribution
             : "other";
           recordBoundedMap(activity.byAttribution, attribution);
-          const text = extractTextContent(msg.content);
           if (text.includes("permission-required")) {
             const parsed = parsePermissionRequestMessage(text);
             if (parsed !== null) {
@@ -1873,11 +2017,22 @@ export async function aggregateSession(
                       }
                     }
 
+                    let response = args?.response;
+                    if (
+                      typeof response === "string" &&
+                      response.length <= 4096
+                    ) {
+                      try {
+                        response = JSON.parse(response);
+                      } catch {
+                        response = null;
+                      }
+                    }
                     let behavior: "allow" | "deny" | "other" = "other";
-                    if (args !== null && isObject(args.response)) {
-                      if (args.response.behavior === "allow") {
+                    if (isObject(response)) {
+                      if (response.behavior === "allow") {
                         behavior = "allow";
-                      } else if (args.response.behavior === "deny") {
+                      } else if (response.behavior === "deny") {
                         behavior = "deny";
                       }
                     }
@@ -2619,6 +2774,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
   const skillLoadNodes: NodeSkillLoad[] = [];
   const nodes: NodeUsage[] = [];
   let omittedSkillLoadNodes = 0;
+  let omittedNodeRows = 0;
   let skippedLines = 0;
   const series: JointSeries = { byDayModel: {} };
   const metricCompleteness: MetricCompleteness = {};
@@ -2805,12 +2961,28 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
           steering: agg.activity?.steering ?? 0,
           permissionNotifications: agg.activity?.permissionNotifications ?? 0,
           byAttribution: { ...(agg.activity?.byAttribution ?? {}) },
+          ...(agg.activity?.humanMessages !== undefined
+            ? { humanRows: agg.activity.humanMessages }
+            : {}),
+          ...(agg.activity?.automaticMessages !== undefined
+            ? { automaticRows: agg.activity.automaticMessages }
+            : {}),
+          ...(agg.activity?.humanSteering !== undefined
+            ? { humanSteering: agg.activity.humanSteering }
+            : {}),
+          ...(agg.activity?.automaticSteering !== undefined
+            ? { automaticSteering: agg.activity.automaticSteering }
+            : {}),
         },
         failureRuns: { ...(agg.failureRuns ?? {}) },
         idleGaps: [...(agg.idleGaps ?? [])],
         permissionLatencySeconds: [...(agg.permissionLatencySeconds ?? [])],
         decisions: agg.decisions,
       });
+    } else {
+      // Node row (and its permission/lookup tallies) would be dropped below;
+      // label the tree partial so the report never claims a complete count.
+      omittedNodeRows += 1;
     }
     for (const [k, v] of Object.entries(agg.metricCompleteness)) {
       // Worst wins: one undercounting source makes the rolled-up metric undercounting.
@@ -2840,6 +3012,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     }
   }
 
+  if (omittedNodeRows > 0) hasPartial = true;
   let partialReason:
     | "size-ceiling"
     | "time-ceiling"
@@ -2900,17 +3073,35 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     skippedLines,
     metricCompleteness,
     series,
-    activity: aggregates.length > 0
-      ? {
-          userRows: {
-            total: aggregates[0].userMessages,
-            steering: aggregates[0].activity?.steering ?? 0,
-            permissionNotifications: aggregates[0].activity?.permissionNotifications ?? 0,
-            byAttribution: { ...(aggregates[0].activity?.byAttribution ?? {}) },
-          },
-          stopReasons: { ...stopReasons },
-        }
-      : undefined,
+    activity:
+      aggregates.length > 0
+        ? {
+            userRows: {
+              total: aggregates[0].userMessages,
+              steering: aggregates[0].activity?.steering ?? 0,
+              permissionNotifications:
+                aggregates[0].activity?.permissionNotifications ?? 0,
+              byAttribution: {
+                ...(aggregates[0].activity?.byAttribution ?? {}),
+              },
+              ...(aggregates[0].activity?.humanMessages !== undefined
+                ? { human: aggregates[0].activity.humanMessages }
+                : {}),
+              ...(aggregates[0].activity?.automaticMessages !== undefined
+                ? { automatic: aggregates[0].activity.automaticMessages }
+                : {}),
+              ...(aggregates[0].activity?.humanSteering !== undefined
+                ? { humanSteering: aggregates[0].activity.humanSteering }
+                : {}),
+              ...(aggregates[0].activity?.automaticSteering !== undefined
+                ? {
+                    automaticSteering: aggregates[0].activity.automaticSteering,
+                  }
+                : {}),
+            },
+            stopReasons: { ...stopReasons },
+          }
+        : undefined,
     failureRuns: failureRunRecord,
     failureRunsTruncated,
     idleGaps,

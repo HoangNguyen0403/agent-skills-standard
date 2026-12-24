@@ -197,3 +197,43 @@ describe("prompt signal classification", () => {
     ).toMatchObject({ state: "not-measured", reason: "unknown-notice" });
   });
 });
+
+describe("agent-delivered prompt rows", () => {
+  const delivered = [
+    `Agent 123e4567-e89b-12d3-a456-426614174000 (worker) finished.\nAll checks passed.\n\n<paseo-message kind="agent-notification" message-id="m1" source-agent-id="a1" length="17"/>`,
+    `<paseo-message kind="agent-message" message-id="m2" source-agent-id="a2">Free text body</paseo-message>`,
+  ];
+
+  it("does not count a trailing paseo-message tag as a typed prompt", () => {
+    for (const text of delivered) {
+      expect(
+        countPromptSignals([{ content: [{ type: "text", text }] }]),
+      ).toEqual({
+        state: "measured",
+        typedPrompts: 0,
+        goAheadPrompts: 0,
+        corrections: 0,
+      });
+    }
+  });
+
+  it("keeps a mid-body mention as a typed prompt", () => {
+    expect(
+      countPromptSignals([
+        {
+          content: [
+            {
+              type: "text",
+              text: 'I pasted <paseo-message kind="agent-notification"/> here',
+            },
+          ],
+        },
+      ]),
+    ).toEqual({
+      state: "measured",
+      typedPrompts: 1,
+      goAheadPrompts: 0,
+      corrections: 0,
+    });
+  });
+});

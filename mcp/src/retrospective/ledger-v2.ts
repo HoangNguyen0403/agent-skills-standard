@@ -20,6 +20,11 @@ export type LedgerActivity = {
     steering: number;
     permissionNotifications: number;
     byAttribution: Array<{ key: string; count: number }>;
+    /** Absent on ledgers written before automatic-message separation. */
+    human?: number;
+    automatic?: number;
+    humanSteering?: number;
+    automaticSteering?: number;
   };
   userRowsPer100TurnsTenths: number | null;
   stopReasons: Array<{ reason: string; count: number }>;
@@ -99,6 +104,11 @@ const storedActivitySchema = z
       byAttribution: z
         .array(z.strictObject({ key: z.string().min(1).max(32), count }))
         .max(256),
+      // Optional so ledgers written before automatic-message separation stay valid.
+      human: count.optional(),
+      automatic: count.optional(),
+      humanSteering: count.optional(),
+      automaticSteering: count.optional(),
     }),
     userRowsPer100TurnsTenths: count.nullable(),
     stopReasons: z

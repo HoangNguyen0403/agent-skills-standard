@@ -198,6 +198,7 @@ type ViewLedgerInput = {
   permissionRequests?: LedgerPermissionRequests | null;
   permissionFriction?: Ledger["permissionFriction"];
   failureRuns?: Ledger["failureRuns"];
+  activity?: Ledger["activity"];
   time?: Ledger["time"];
   evidenceCoverage?: Ledger["evidenceCoverage"];
   versions?: Ledger["versions"];
@@ -266,7 +267,7 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
       },
     },
     inventory: input.inventory ?? null,
-    activity: null,
+    activity: input.activity ?? null,
     failureRuns: input.failureRuns ?? null,
     time: input.time ?? null,
     decisions: null,
@@ -288,6 +289,82 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
 }
 
 describe("retrospective summary view v3", () => {
+  it("names the tool of the longest failure run instead of an unknown tool", () => {
+    const summary = renderSummary(
+      viewLedger({
+        failureRuns: {
+          minLength: 3,
+          runs: 2,
+          longest: { length: 4, tool: "bash", agent: "main" },
+          tools: [{ tool: "bash", runs: 2, longest: 4 }],
+          truncated: false,
+        },
+        improvements: [
+          {
+            rule: "failure-run",
+            level: "watch",
+            destination: "tool-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { runs: 2, longest: 4 },
+          },
+        ],
+      }),
+    );
+
+    expect(summary).toContain("for bash.");
+    expect(summary).not.toContain("an unknown tool");
+  });
+
+  it("separates human-typed and automatic user rows in the summary", () => {
+    const summary = renderSummary(
+      viewLedger({
+        activity: {
+          userRows: {
+            total: 10,
+            steering: 4,
+            permissionNotifications: 2,
+            byAttribution: [
+              { key: "human", count: 6 },
+              { key: "system", count: 4 },
+            ],
+            human: 6,
+            automatic: 4,
+            humanSteering: 2,
+            automaticSteering: 2,
+          },
+          userRowsPer100TurnsTenths: 50,
+          stopReasons: [],
+        },
+      }),
+    );
+
+    expect(summary).toContain("10 total (6 human-typed, 4 automatic)");
+    expect(summary).toContain("4 steering (2 human-typed)");
+  });
+
+  it("labels the outcome as the session folder's repository", () => {
+    const summary = renderSummary(
+      viewLedger({
+        outcome: {
+          source: "git",
+          branch: "main",
+          commits: 2,
+          revertCommits: 0,
+          mergeCommits: 0,
+          filesChanged: 3,
+          insertions: 10,
+          deletions: 4,
+          windowFrom: "2026-10-01T10:00:00.000Z",
+          windowTo: "2026-10-01T11:00:00.000Z",
+        },
+      }),
+    );
+
+    expect(summary).toContain("the session folder's repository");
+  });
+
   it("labels capped failure counts and missing main timing as partial measurements", () => {
     const summary = renderSummary(
       viewLedger({
@@ -398,7 +475,7 @@ describe("retrospective summary view v3", () => {
       }),
     );
     expect(summary).toContain(
-      "[Main agent carries 90% of observed cost](report.html#sec-cost)",
+      "[Main agent carries 90% of measured turn cost](report.html#sec-cost)",
     );
     expect(summary).toContain(
       "4 failed tool calls and 2 error stops. These are session signals, not product or test failures.",
@@ -1489,7 +1566,7 @@ describe("retrospective summary view v3", () => {
 
     // Rule 2: cost-concentration
     expect(lines[doNextIdx + 4]).toBe(
-      "- Main agent carries 65% of observed cost",
+      "- Main agent carries 65% of measured turn cost",
     );
     expect(lines[doNextIdx + 5]).toBe(
       "   Saw: main runs at 30k cached tokens per turn (workers 8k) with 4 compactions; it made 25 reads, 12 edits and 18 coordination calls itself.",
@@ -1611,7 +1688,42 @@ describe("retrospective summary view v3", () => {
       "2 additional actions; see report.html.",
     );
     expect(summary).not.toContain("5 of 10 edits ran without a file lookup");
-    expect(summary).not.toContain("Main agent carries 61% of observed cost");
+    expect(summary).not.toContain(
+      "Main agent carries 61% of measured turn cost",
+    );
+  });
+
+  it("labels cost share as measured turn cost and names excluded side calls", () => {
+    const summary = renderSummary(
+      viewLedger({
+        improvements: [
+          {
+            rule: "cost-concentration",
+            level: "watch",
+            destination: "orchestration-config",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: {
+              sharePercent: 100,
+              cacheReadPerTurnMain: 10,
+              cacheReadPerTurnOthers: 0,
+              compactionsMain: 0,
+              mainReadCalls: 1,
+              mainEditCalls: 0,
+              mainCoordinationCalls: 0,
+              sideCalls: 3,
+              sideCallCostCents: 25,
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(summary).toContain("100% of measured turn cost");
+    expect(summary).toContain(
+      "3 side/helper calls ($0.25) are excluded from that share.",
+    );
   });
 
   it("omits ## For the maintainer when no maintainer improvements exist", () => {
@@ -3084,7 +3196,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 4 commits in the session window (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
+        "Outcome: 4 commits in the session window from the session folder's repository, all branches (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
       );
     });
 
@@ -3105,7 +3217,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
       );
     });
 
@@ -3126,7 +3238,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 2 commits in the session window (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 2 commits in the session window from the session folder's repository, all branches (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 
@@ -3147,7 +3259,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 3 commits in the session window (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
+        "Outcome: 3 commits in the session window from the session folder's repository, all branches (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
       );
     });
 
@@ -3272,7 +3384,7 @@ describe("retrospective summary view v3", () => {
       expect(summary).toContain("Edits:");
       expect(summary).toContain("Coverage:");
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 

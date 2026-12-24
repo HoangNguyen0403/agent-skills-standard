@@ -1350,6 +1350,8 @@ describe("retrospective ledger", () => {
       mainPermissionCalls: 0,
       costCentsMainReads: 500,
       costCentsMainCoordination: 0,
+      sideCalls: 0,
+      sideCallCostCents: 0,
       completeness: "complete",
     });
     expect(costClaim.denominator).toEqual({
@@ -3121,6 +3123,10 @@ describe("retrospective ledger", () => {
           steering: 1,
           permissionNotifications: 1,
           byAttribution: { human_editor: 2 },
+          human: 2,
+          automatic: 1,
+          humanSteering: 1,
+          automaticSteering: 0,
         },
         stopReasons: {
           host_notification: 2,
@@ -3139,6 +3145,10 @@ describe("retrospective ledger", () => {
     });
     const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
     expect(ledger.activity?.userRowsPer100TurnsTenths).toBe(300);
+    expect(ledger.activity?.userRows.human).toBe(2);
+    expect(ledger.activity?.userRows.automatic).toBe(1);
+    expect(ledger.activity?.userRows.humanSteering).toBe(1);
+    expect(ledger.activity?.userRows.automaticSteering).toBe(0);
     expect(ledger.activity?.userRows.byAttribution).toContainEqual({
       key: "human_editor",
       count: 2,
@@ -3161,7 +3171,12 @@ describe("retrospective ledger", () => {
       maxSeconds: 0,
     });
     expect(ledger.failureRuns?.longest?.agent).toBe("worker-1");
+    expect(ledger.failureRuns?.longest?.tool).toBe("bash");
     expect(ledger.failureRuns?.truncated).toBe(false);
+    expect(claimFor(ledger.claims, "failure-runs").values).toMatchObject({
+      tool: "bash",
+      longest: 3,
+    });
     expect(ledger.decisions?.items[0].agent).toBe("worker-1");
     expect(ledger.agents.map((agent) => agent.label)).toEqual([
       "main",
@@ -3363,6 +3378,8 @@ describe("retrospective ledger", () => {
         mainPermissionCalls: 1,
         costCentsMainReads: 400, // round(1000 * 4 / 10)
         costCentsMainCoordination: 300, // round(1000 * 3 / 10)
+        sideCalls: 0,
+        sideCallCostCents: 0,
         completeness: "complete",
       });
 
@@ -5556,6 +5573,62 @@ describe("retrospective ledger", () => {
         },
       };
       expect(checkClaimRules(tooManyCmds)).toContain("UNSAFE_VALUE");
+    });
+  });
+});
+
+describe("retrospective child permissions and side-call cost", () => {
+  it("sums permission requests observed in child nodes", () => {
+    const tally = (
+      asked: number,
+      allow: number,
+      deny: number,
+    ): PermissionRequestStats => ({
+      asked,
+      answered: allow + deny,
+      answeredWithoutRequest: 0,
+      agentsAsked: 1,
+      tools: {
+        bash: { asked, allow, deny, other: 0, unanswered: 0 },
+      },
+      programs: {},
+      commands: {},
+      commandsOmitted: 0,
+    });
+    const main = createNodeUsage(0, {
+      permissionRequests: tally(2, 1, 1),
+    });
+    const child = createNodeUsage(1, {
+      permissionRequests: tally(3, 2, 1),
+    });
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ nodes: [main, child] }),
+    });
+
+    expect(ledger.permissionRequests?.asked).toBe(5);
+    expect(ledger.permissionRequests?.answered).toBe(5);
+    expect(
+      ledger.permissionRequests?.tools.find((tool) => tool.name === "bash"),
+    ).toMatchObject({ asked: 5, allow: 3, deny: 2 });
+  });
+
+  it("carries helper and side-call cost separately from turn cost", () => {
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({
+        sideCalls: {
+          calls: 4,
+          stopReasons: { stop: 4 },
+          cost: 0.12,
+          costKnownCalls: 3,
+        },
+      }),
+    });
+
+    expect(claimFor(ledger.claims, "cost-drivers").values).toMatchObject({
+      sideCalls: 4,
+      sideCallCostCents: 12,
     });
   });
 });

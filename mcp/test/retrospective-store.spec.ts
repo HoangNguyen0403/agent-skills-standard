@@ -1296,6 +1296,70 @@ describe("private store claims and publication", () => {
     expect(remaining.isDirectory()).toBe(true);
   });
 
+  it("accepts a persisted device change when every inode still matches", async () => {
+    const root = await privateFixtureRoot();
+    const claim = await claimRun(root, MAIN, "cp-dev-change");
+    await publishRun(claim, safeArtifacts("dev-change"));
+    const metaPath = path.join(
+      root,
+      "sessions",
+      sessionToken(MAIN),
+      "meta.json",
+    );
+    const raw = JSON.parse(await fs.readFile(metaPath, "utf8")) as {
+      dev: string;
+      generations: { dev: string };
+    } & Record<string, unknown>;
+    raw.dev = (BigInt(raw.dev) + 1n).toString();
+    raw.generations.dev = (BigInt(raw.generations.dev) + 1n).toString();
+    await fs.writeFile(metaPath, JSON.stringify(raw), { mode: 0o600 });
+
+    // ensureSession path
+    const next = await claimRun(root, MAIN, "cp-dev-change-next");
+    expect(next.runId).toEqual(expect.any(String));
+    // resolveEntry path
+    await expect(
+      resolveArtifact(root, "artifact-dev-change-report"),
+    ).resolves.toBeTruthy();
+  });
+
+  it("still rejects a persisted inode change", async () => {
+    const root = await privateFixtureRoot();
+    await claimRun(root, MAIN, "cp-ino-change");
+    const metaPath = path.join(
+      root,
+      "sessions",
+      sessionToken(MAIN),
+      "meta.json",
+    );
+    const sessionRaw = JSON.parse(
+      await fs.readFile(metaPath, "utf8"),
+    ) as Record<string, unknown>;
+    sessionRaw.ino = (BigInt(sessionRaw.ino as string) + 1n).toString();
+    await fs.writeFile(metaPath, JSON.stringify(sessionRaw), { mode: 0o600 });
+    await expect(
+      claimRun(root, MAIN, "cp-ino-change-session"),
+    ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+
+    const generationRaw = JSON.parse(
+      await fs.readFile(metaPath, "utf8"),
+    ) as Record<string, unknown>;
+    generationRaw.generations = {
+      ...(generationRaw.generations as Record<string, unknown>),
+      ino: (
+        BigInt(
+          (generationRaw.generations as Record<string, unknown>).ino as string,
+        ) + 1n
+      ).toString(),
+    };
+    await fs.writeFile(metaPath, JSON.stringify(generationRaw), {
+      mode: 0o600,
+    });
+    await expect(
+      claimRun(root, MAIN, "cp-ino-change-generation"),
+    ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+  });
+
   it("normalizes a malformed persisted identity to INVALID_SESSION_META", async () => {
     const root = await privateFixtureRoot();
     await prepareStore(root);

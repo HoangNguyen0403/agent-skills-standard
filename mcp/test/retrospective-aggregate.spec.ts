@@ -6377,3 +6377,437 @@ describe("embedded server calls recorded on tool result rows", () => {
     expect(result.lookups.tools.get_skill.calls).toBe(0);
   });
 });
+describe("retrospective permission response shapes and user-row separation", () => {
+  it("decodes respond_to_permission response objects and JSON strings, keeping invalid strings other", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "permission-response-shapes.jsonl",
+      [
+        {
+          type: "session",
+          version: 3,
+          id: MAIN.sessionId,
+          timestamp: "2026-10-01T10:00:00.000Z",
+        },
+        ompAssistantRow({
+          messageId: "m1",
+          timestamp: "2026-10-01T10:00:10.000Z",
+          calls: [
+            {
+              id: "perm-object",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-alpha-001",
+                response: { behavior: "allow" },
+              },
+            },
+            {
+              id: "perm-string",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-alpha-001",
+                response: '{"behavior":"allow"}',
+              },
+            },
+            {
+              id: "perm-deny-string",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-alpha-001",
+                response: '{"behavior":"deny"}',
+              },
+            },
+            {
+              id: "perm-invalid",
+              name: "respond_to_permission",
+              arguments: {
+                agentId: "agent-alpha-001",
+                response: '{"behavior":',
+              },
+            },
+          ],
+        }),
+      ],
+    );
+
+    expect(result.permissionAnswers.allow).toBe(2);
+    expect(result.permissionAnswers.deny).toBe(1);
+    expect(result.permissionAnswers.other).toBe(1);
+  });
+
+  it("separates automatic user rows from human-typed rows", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:01.000Z",
+        message: {
+          role: "user",
+          attribution: "human",
+          steering: true,
+          content: [
+            {
+              type: "text",
+              text: '<system-notice id="n1">MCP instructions changed</system-notice>',
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "user",
+          attribution: "human",
+          steering: true,
+          content: [
+            {
+              type: "text",
+              text: '<paseo-message kind="agent-message" message-id="m1">hello</paseo-message>',
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "<system-reminder>\nContext follows.\n</system-reminder>",
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:04.000Z",
+        message: {
+          role: "user",
+          attribution: "human",
+          steering: true,
+          content: [{ type: "text", text: "Please fix the parser." }],
+        },
+      },
+    ];
+    const result = await aggregateRows(root, "user-rows.jsonl", rows);
+
+    expect(result.userMessages).toBe(4);
+    expect(result.activity?.humanMessages).toBe(1);
+    expect(result.activity?.automaticMessages).toBe(3);
+    expect(result.activity?.humanSteering).toBe(1);
+    expect(result.activity?.automaticSteering).toBe(2);
+    const activity = result.activity as unknown as Record<string, unknown>;
+    expect(JSON.stringify(activity)).not.toContain("Please fix the parser");
+    expect(JSON.stringify(activity)).not.toContain("MCP instructions changed");
+  });
+});
+
+describe("retrospective edit episodes", () => {
+  it("does not count writes to control or shared-artifact URIs as edits", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "device-writes.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "w-stop",
+            name: "write",
+            arguments: { path: "proc://job-1/stop", content: "" },
+          },
+          {
+            id: "w-brief",
+            name: "write",
+            arguments: { path: "local://briefs/task.md", content: "brief" },
+          },
+          {
+            id: "w-code",
+            name: "write",
+            arguments: { path: "src/a.ts", content: "code" },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.routing.editEpisodes).toBe(1);
+    expect(result.routing.unguardedEditEpisodes).toBe(1);
+  });
+});
+
+describe("retrospective roll-up caps", () => {
+  it("marks coverage partial when node rows are capped", () => {
+    const many = Array.from({ length: 70 }, (_, index) =>
+      aggregatedSession({
+        node: { hostId: "h1", sessionId: `s-${index}` },
+      }),
+    );
+
+    const tree = rollUp(many);
+
+    expect(tree.nodes).toHaveLength(64);
+    expect(tree.coverage).toBe("partial");
+  });
+});
+
+describe("retrospective agent-delivered user rows", () => {
+  it("classifies trailing paseo-message agent rows as automatic, not human", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:01.000Z",
+        message: {
+          role: "user",
+          attribution: "user",
+          steering: true,
+          content: [
+            {
+              type: "text",
+              text: 'Agent 123e4567-e89b-12d3-a456-426614174000 (worker) finished.\nAll checks passed.\n\n<paseo-message kind="agent-notification" message-id="m1" source-agent-id="a1" length="17"/>',
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "user",
+          attribution: "user",
+          content: [
+            {
+              type: "text",
+              text: '<paseo-message kind="agent-message" message-id="m2" source-agent-id="a2">Free text body</paseo-message>',
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        message: {
+          role: "user",
+          attribution: "user",
+          content: [
+            {
+              type: "text",
+              text: 'I pasted <paseo-message kind="agent-notification"/> here',
+            },
+          ],
+        },
+      },
+    ];
+    const result = await aggregateRows(root, "agent-delivered.jsonl", rows);
+
+    expect(result.activity?.automaticMessages).toBe(2);
+    expect(result.activity?.humanMessages).toBe(1);
+    expect(result.activity?.automaticSteering).toBe(1);
+    expect(result.activity?.humanSteering).toBe(0);
+  });
+});
+
+describe("retrospective real-shaped embedded calls", () => {
+  it("counts dotted eval status-event ops and guards a later edit", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "eval-dotted.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "eval" }],
+      }),
+      {
+        type: "message",
+        id: "r-c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "c1",
+          toolName: "eval",
+          content: [{ type: "text", text: "ok" }],
+          details: {
+            cells: [
+              {
+                statusEvents: [
+                  { op: "agent_skills_standard.load_skills_for_files" },
+                  { op: "agent_skills_standard.get_workflow" },
+                  { op: "agent_skills_standard.list_workflows" },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c2", name: "edit" }],
+      }),
+    ]);
+
+    expect(result.serverToolCalls).toEqual({
+      eval: 1,
+      edit: 1,
+      load_skills_for_files: 1,
+      get_workflow: 1,
+      list_workflows: 1,
+    });
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
+    expect(result.lookups.tools.get_workflow.calls).toBe(1);
+    expect(result.skillLoad.skillLoadCalls).toBe(2);
+    expect(result.routing.editEpisodes).toBe(1);
+    expect(result.routing.unguardedEditEpisodes).toBe(0);
+  });
+
+  it("counts a bash execute command and ignores the same command in help mode", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "bash-real-shape.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "bash" }],
+      }),
+      {
+        type: "message",
+        id: "r-c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "c1",
+          toolName: "bash",
+          content: [{ type: "text", text: "ok" }],
+          details: {
+            toolCommands: [
+              {
+                tool: "mcp__agent_skills_standard_load_skills_for_files",
+                mode: "help",
+                exitCode: 0,
+              },
+              {
+                tool: "mcp__agent_skills_standard_load_skills_for_files",
+                mode: "execute",
+                exitCode: 0,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(result.serverToolCalls.load_skills_for_files).toBe(1);
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
+    expect(result.skillLoad.skillLoadCalls).toBe(1);
+  });
+});
+
+describe("retrospective tool approval rows", () => {
+  it("counts tool_approval_requested/resolved custom rows and their verdicts", async () => {
+    const root = await temporaryRoot();
+    const approval = (
+      customType: "tool_approval_requested" | "tool_approval_resolved",
+      data: Record<string, unknown>,
+      second: number,
+    ): Record<string, unknown> => ({
+      type: "custom",
+      customType,
+      timestamp: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
+      data,
+    });
+    const requested = (toolCallId: string, second: number) =>
+      approval(
+        "tool_approval_requested",
+        {
+          approvalMode: "ask",
+          reason: "Command: npm test",
+          requestedAt: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
+          toolCallId,
+          toolName: "bash",
+        },
+        second,
+      );
+    const resolved = (toolCallId: string, approved: boolean, second: number) =>
+      approval(
+        "tool_approval_resolved",
+        {
+          approved,
+          by: "user",
+          resolvedAt: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
+          toolCallId,
+          toolName: "bash",
+        },
+        second,
+      );
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      requested("call-1", 1),
+      requested("call-2", 2),
+      requested("call-3", 3),
+      resolved("call-1", true, 4),
+      resolved("call-2", true, 5),
+      resolved("call-3", false, 6),
+      approval(
+        "tool_approval_resolved",
+        {
+          approved: true,
+          by: "user",
+          resolvedAt: "2026-10-01T10:00:07.000Z",
+          toolCallId: "call-orphan",
+          toolName: "read",
+        },
+        7,
+      ),
+    ];
+    const result = await aggregateRows(root, "tool-approvals.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(3);
+    expect(result.permissionRequests.answered).toBe(3);
+    expect(result.permissionRequests.answeredWithoutRequest).toBe(1);
+    expect(result.permissionRequests.agentsAsked).toBe(1);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 3,
+      allow: 2,
+      deny: 1,
+      other: 0,
+      unanswered: 0,
+    });
+    expect(result.permissionRequestEvents).toHaveLength(4);
+  });
+});

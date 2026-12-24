@@ -618,8 +618,14 @@ function renderBottomLine(
             countOf(costDriversClaim.values, "cacheReadPerTurnOthers"),
           )
         : "none";
+    const sideCalls = countOf(costDriversClaim.values, "sideCalls");
+    const sideCost = countOf(costDriversClaim.values, "sideCallCostCents");
+    const sideText =
+      sideCalls > 0
+        ? `; ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} excluded`
+        : "";
     bottomLineParts.push(
-      `Main: ${plural(turnsMain, "turn")}, ${formatMoney(costCentsMain)} est. (${share}% of observed cost) at ${ctxMain} cached tokens per turn (workers: ${ctxOthers}).`,
+      `Main: ${plural(turnsMain, "turn")}, ${formatMoney(costCentsMain)} est. (${share}% of measured turn cost${sideText}) at ${ctxMain} cached tokens per turn (workers: ${ctxOthers}).`,
     );
   }
 
@@ -799,6 +805,7 @@ interface ManagerImprovementFields {
 
 function getManagerImprovementFields(
   imp: LedgerImprovement,
+  failureTool?: string | null,
 ): ManagerImprovementFields | null {
   const val = imp.values;
   let title: string;
@@ -831,8 +838,14 @@ function getManagerImprovementFields(
     case "cost-concentration": {
       const ctxMain = formatTokensK(val.cacheReadPerTurnMain ?? 0);
       const ctxOthers = formatTokensK(val.cacheReadPerTurnOthers ?? 0);
-      title = `Main agent carries ${val.sharePercent ?? 0}% of observed cost`;
-      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.`;
+      const sideCalls = val.sideCalls ?? 0;
+      const sideCost = val.sideCallCostCents ?? 0;
+      const sideNote =
+        sideCalls > 0
+          ? ` ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} are excluded from that share.`
+          : "";
+      title = `Main agent carries ${val.sharePercent ?? 0}% of measured turn cost`;
+      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
       change =
         "check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert";
       metric = "cached tokens per main turn";
@@ -898,7 +911,7 @@ function getManagerImprovementFields(
     }
     case "failure-run": {
       title = `${val.runs ?? 0} same-tool failure runs; longest ${val.longest ?? 0}`;
-      saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? "an unknown tool"}.`;
+      saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? failureTool ?? "an unknown tool"}.`;
       change =
         "inspect the tool setup and error category before changing routing";
       metric = "longest same-tool error run";
@@ -938,7 +951,10 @@ function renderManagerImprovementCard(
   ledger: ViewLedger,
   availableSectionIds: ReadonlySet<string>,
 ): string {
-  const fields = getManagerImprovementFields(imp);
+  const fields = getManagerImprovementFields(
+    imp,
+    ledger.failureRuns?.longest?.tool ?? null,
+  );
   if (fields === null) return "";
   const decision = DECISION_BY_RULE[imp.rule];
   const evidenceId = actionEvidenceSection(
@@ -986,7 +1002,10 @@ function renderSummaryBlock(
       ? "<p>No actions suggested from the measured signals. This is not a judgment of session quality.</p>"
       : `<ul>${managerImps
           .map((imp) => {
-            const fields = getManagerImprovementFields(imp);
+            const fields = getManagerImprovementFields(
+              imp,
+              ledger.failureRuns?.longest?.tool ?? null,
+            );
             if (fields === null) return "";
             const decision = DECISION_BY_RULE[imp.rule]?.replace(
               /^Decide:\s*/,
@@ -1140,6 +1159,7 @@ function renderPermissionRequests(
         : "Event capture was incomplete, so request totals and tool/program breakdowns use raw observations and may include duplicates; cross-node matching is unavailable.";
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
+  body += `<p>Request totals combine tool_approval_requested/resolved custom rows (keyed by toolCallId) and permission-required notifications (keyed by actor+requestId); the two sources are not joined, so one logical approval recorded in both counts twice.</p>\n`;
   body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
 <div class="table-wrap">
@@ -1310,7 +1330,18 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
         ? "not measured"
         : `${formatRate(activity.userRowsPer100TurnsTenths)} per 100 main turns`;
     sections.push(
-      `<h4>Main-session user rows</h4><p>${activity.userRows.total} total; ${activity.userRows.steering} steering; ${activity.userRows.permissionNotifications} permission notifications. ${activityRate}.</p>${attribution}<h4>Tree stop reasons</h4>${stops}`,
+      (() => {
+        const rows = activity.userRows;
+        const rowBreakdown =
+          typeof rows.human === "number" && typeof rows.automatic === "number"
+            ? `${rows.total} total (${rows.human} human-typed, ${rows.automatic} automatic)`
+            : `${rows.total} total`;
+        const steeringBreakdown =
+          typeof rows.humanSteering === "number"
+            ? `${rows.steering} steering (${rows.humanSteering} human-typed)`
+            : `${rows.steering} steering`;
+        return `<h4>Main-session user rows</h4><p>${rowBreakdown}; ${steeringBreakdown}; ${rows.permissionNotifications} permission notifications. ${activityRate}.</p>${attribution}<h4>Tree stop reasons</h4>${stops}`;
+      })(),
     );
   } else {
     sections.push("<h4>Main-session user rows</h4><p>Not measured.</p>");
@@ -1484,7 +1515,7 @@ function renderOutcome(outcome: LedgerOutcome | undefined): RenderedSection {
 </tbody>
 </table>
 </div>
-<p class="mt">Commits are counted across all branches of the repository in the session window and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
+<p class="mt">Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
     headline = `${plural(effectiveOutcome.commits, "commit")}, ${plural(effectiveOutcome.filesChanged, "file")} changed`;
   }
 
