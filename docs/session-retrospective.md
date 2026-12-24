@@ -256,7 +256,7 @@ OMP runs MCP servers in one background service and gives a session in the same f
 "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
 ```
 
-Each agent then gets its own server process, and OMP keeps it until the session ends. Servers up to mcp 0.13.1 are stopped after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder.
+Each agent then gets its own server process, and OMP keeps it until the session ends. With mcp 0.13.1, or after an upgrade behind the same entry, OMP can still stop it after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder.
 
 The ID selects a session for OMP agents only. Codex and Claude Code ignore it, because AGS cannot
 read their session files; a record there holds counts only, also when a `codex` started in an OMP

@@ -232,8 +232,9 @@ on, or null while off), and `changedAt`. Enabling consent starts a new grant wit
 The project check has four known limits:
 
 - A replaced folder is noticed only while the same AGS process runs. OMP starts it in the session
-  folder and keeps it until the session ends. Servers up to mcp 0.13.1, and servers upgraded behind the
-  same command, it can stop after about five minutes without use and start again on the next call.
+  folder and keeps it until the session ends. With mcp 0.13.1, or after an upgrade behind the same
+  entry, it can stop the process after about five minutes without use and start a new one on the next
+  call.
 - It can miss a helper folder replaced by an older worktree of the main project.
 - It can miss a session started while the clock was ahead if the clock is set back before text is
   turned on or the session is forked.

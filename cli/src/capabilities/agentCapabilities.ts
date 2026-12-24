@@ -184,8 +184,8 @@ export interface McpSpec {
 }
 
 /**
- * Keys added to the entries of runtimes that can name a variable. OMP starts
- * one server for every session in a folder unless a named variable differs
+ * Keys added to the entries of runtimes that can name a variable. OMP shares
+ * one server between all sessions in a folder unless a named variable differs
  * between them; naming the Paseo agent ID gives each agent its own process and
  * its own record. `${VAR:-}` is required because Claude Code warns and passes
  * the raw text when the variable is unset.

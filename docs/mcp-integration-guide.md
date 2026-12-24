@@ -59,7 +59,7 @@ It then lists each configured agent with `project:` / `user:` checkmarks, and wa
 
 ### What the generated entry holds
 
-`ags` writes one entry per runtime. OMP, Claude Code and Codex get one extra key, because OMP reads all three project files and starts one server for every session in a folder unless a declared variable differs between them:
+`ags` writes one entry per runtime. OMP, Claude Code and Codex get one extra key, because OMP reads all three project files and shares one server between all sessions in a folder, unless a declared variable differs between them:
 
 | Runtime | File | Extra key |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ Without it, a second agent in the same folder reuses the first agent's server pr
 
 #### Configuring OMP by hand
 
-`ags` writes OMP's own config when `omp` is in `agents`. OMP prefers it to the files of the other runtimes. If you register AGS in `.omp/mcp.json` (project) or `~/.omp/agent/mcp.json` (user) yourself, declare the variable in the entry:
+When MCP is enabled and `omp` is in `agents`, `ags` writes OMP's own config. OMP prefers it to the files of the other runtimes. If you register AGS in `.omp/mcp.json` (project) or `~/.omp/agent/mcp.json` (user) yourself, declare the variable in the entry:
 
 ```json
 {
