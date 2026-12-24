@@ -515,7 +515,7 @@
       ]
     },
     "common": {
-      "version": "2.10.3",
+      "version": "2.10.4",
       "last_updated": "2026-12-24",
       "tag_prefix": "common-v",
       "token_metrics": {
