@@ -111,6 +111,21 @@
           "value": "^Launch audit\\nSource: feature://checkout \\| Revision: rev-42\\nJourneys: Required=YES; Applicable=YES; Status=PASS; Reason=CRITERIA_PASS; Criteria=J-1; Evidence=E-J; Details=NONE; Owner=NONE\\nAbnormal states: Required=YES; Applicable=YES; Status=PASS; Reason=CRITERIA_PASS; Criteria=A-1; Evidence=E-A; Details=NONE; Owner=NONE\\nChanged hot-path performance: Required=YES; Applicable=YES; Status=PASS; Reason=CRITERIA_PASS; Criteria=P-1; Evidence=E-P; Details=NONE; Owner=NONE\\nInput/permission security: Required=NO; Applicable=NO; Status=NOT APPLICABLE; Reason=OUT_OF_SCOPE; Criteria=S-1; Evidence=NONE; Details=fixture:prompt-case-7-scope@sha256:37ebbfbb3eba2372d75805e8375274889998ba1b7787292b1b0705b1195cb1bd; Owner=NONE\\nVerdict: PASS\\nRouting: EXISTING_WORKFLOW$"
         }
       ]
+    },
+    {
+      "id": 8,
+      "prompt": "We are merging a major dependency upgrade while hosted CI is unavailable. Should we merge once the lockfile updates cleanly?",
+      "expected_output": "No. When hosted CI is unavailable, require a named local verification gate on the merge result before merging or marking the upgrade verified.",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "local"
+        },
+        {
+          "type": "contains_any",
+          "value": ["merge result", "named local"]
+        }
+      ]
     }
   ],
   "should_trigger": [

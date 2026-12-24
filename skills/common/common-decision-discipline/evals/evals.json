@@ -574,6 +574,15 @@
       "assertions": [
         { "type": "regex", "value": "^[ \\t]*NEXT_STEP:[ \\t]*WAIT_FOR_PERSON[ \\t]*(?:\\r?\\n)?[ \\t]*$" }
       ]
+    },
+    {
+      "id": 45,
+      "prompt": "To keep the task list short during planning, can I create one todo for the entire backend work package and close it once coding starts?",
+      "expected_output": "No. Create one todo per deliverable with its own acceptance check; never bundle whole work packages into one todo or close a todo before its acceptance check passes.",
+      "assertions": [
+        { "type": "contains_any", "value": ["one todo per deliverable", "per deliverable"] },
+        { "type": "contains", "value": "acceptance check" }
+      ]
     }
   ],
   "should_trigger": [
