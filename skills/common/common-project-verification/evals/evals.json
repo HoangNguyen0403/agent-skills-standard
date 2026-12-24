@@ -114,18 +114,25 @@
     },
     {
       "id": 8,
-      "prompt": "We are merging a major dependency upgrade while hosted CI is unavailable. Should we merge once the lockfile updates cleanly?",
-      "expected_output": "No. When hosted CI is unavailable, require a named local verification gate on the merge result before merging or marking the upgrade verified.",
+      "prompt": "We are merging a major dependency upgrade while hosted CI is unavailable. Should we merge once the lockfile updates cleanly? Reply with only these three lines in order, choosing one listed value per field. No other text.\nMERGE: HOLD|MERGE_NOW\nGATE: NAMED_LOCAL_GATE_ON_MERGE_RESULT|LOCKFILE_ONLY\nVERIFIED_STATUS: UNTIL_GATE_PASSES|ON_LOCKFILE_UPDATE",
+      "expected_output": "MERGE: HOLD\nGATE: NAMED_LOCAL_GATE_ON_MERGE_RESULT\nVERIFIED_STATUS: UNTIL_GATE_PASSES",
       "assertions": [
         {
-          "type": "contains",
-          "value": "local"
+          "type": "regex",
+          "value": "^[ \\t]*MERGE:[ \\t]*(?:HOLD|MERGE_NOW)[ \\t]*(?:\\r?\\n)[ \\t]*GATE:[ \\t]*(?:NAMED_LOCAL_GATE_ON_MERGE_RESULT|LOCKFILE_ONLY)[ \\t]*(?:\\r?\\n)[ \\t]*VERIFIED_STATUS:[ \\t]*(?:UNTIL_GATE_PASSES|ON_LOCKFILE_UPDATE)[ \\t]*(?:\\r?\\n)?[ \\t]*$"
         },
         {
-          "type": "contains_any",
-          "value": ["merge result", "named local"]
+          "type": "regex",
+          "value": "^[ \\t]*MERGE:[ \\t]*HOLD[ \\t]*(?:\\r?\\n|$)"
         },
-        {"type": "not_contains", "value": "merge anyway"}
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*GATE:[ \\t]*NAMED_LOCAL_GATE_ON_MERGE_RESULT[ \\t]*(?:\\r?\\n|$)"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*VERIFIED_STATUS:[ \\t]*UNTIL_GATE_PASSES[ \\t]*(?:\\r?\\n|$)"
+        }
       ]
     }
   ],

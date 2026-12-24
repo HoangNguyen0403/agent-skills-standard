@@ -6382,6 +6382,54 @@ describe("embedded server calls recorded on tool result rows", () => {
     expect(result.routing.unguardedEditEpisodes).toBe(0);
   });
 
+  it("keeps an op-only eval decision unmeasured when another invocation records one", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "eval-op-unrelated-bash.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "eval" }],
+      }),
+      evalResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        statusEvents: [{ op: "mcp__agent_skills_standard_record_decision" }],
+      }),
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c2", name: "bash" }],
+      }),
+      bashResultRow({
+        toolCallId: "c2",
+        timestamp: "2026-10-01T10:00:40.000Z",
+        toolCommands: [
+          {
+            tool: "mcp__agent_skills_standard_record_decision",
+            mode: "execute",
+            exitCode: 0,
+            args: {
+              basis: "rule",
+              impact: "low",
+              reversible: true,
+              label: "Unrelated bash decision",
+              ruleRef: "synthetic/bash",
+            },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.decisions?.total).toBe(1);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(1);
+  });
+
   it("counts bash execute calls, skips help, and parses a recorded result", async () => {
     const root = await temporaryRoot();
     const result = await aggregateRows(root, "bash-lookup.jsonl", [
@@ -7177,6 +7225,38 @@ describe("retrospective tool approval rows", () => {
       local: 1,
       extension: 1,
       unknown: 0,
+    });
+  });
+
+  it("carries host-resolution provenance on a resolution-only event", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "permission-resolution-only.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "custom",
+        customType: "tool_approval_resolved",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        data: {
+          approved: true,
+          by: "local",
+          resolvedAt: "2026-10-01T10:00:20.000Z",
+          requestId: "req-resolution-only",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+      },
+    ]);
+
+    expect(result.permissionRequestEvents).toHaveLength(1);
+    expect(result.permissionRequestEvents?.[0]).toMatchObject({
+      observedRequest: false,
+      verdict: "allow",
+      hostBy: "local",
     });
   });
 

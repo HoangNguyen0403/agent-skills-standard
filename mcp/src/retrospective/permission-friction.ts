@@ -112,6 +112,9 @@ function mergeEvent(
   ) {
     target.requestedAtMs = incoming.requestedAtMs;
   }
+  // Approver provenance is a property of the request, not of whichever
+  // observation wins the verdict; a resolution-only node still contributes it.
+  target.hostBy ??= incoming.hostBy;
   if (incoming.verdict !== null) {
     const replace =
       target.verdict === null ||
@@ -121,7 +124,6 @@ function mergeEvent(
     if (replace) {
       target.verdict = incoming.verdict;
       target.answeredAtMs = incoming.answeredAtMs;
-      target.hostBy = incoming.hostBy ?? target.hostBy;
     }
   }
 }

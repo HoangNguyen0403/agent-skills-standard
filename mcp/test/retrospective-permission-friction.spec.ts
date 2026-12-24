@@ -6,7 +6,10 @@ import {
   type PermissionRequestEvent,
   type TreeAggregate,
 } from "../src/retrospective/aggregate";
-import { buildPermissionFriction } from "../src/retrospective/permission-friction";
+import {
+  buildPermissionFriction,
+  deduplicatePermissionEvents,
+} from "../src/retrospective/permission-friction";
 
 function event(
   overrides: Partial<PermissionRequestEvent> & { requestKey: string },
@@ -181,6 +184,43 @@ describe("buildPermissionFriction", () => {
     expect(friction?.byTool).toEqual([
       { tool: "bash", requests: 1, repeatedRequests: 0 },
     ]);
+  });
+
+  it("keeps the approver channel from a resolution-only node in either merge order", () => {
+    const requestNode = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          requestedAtMs: 1_000,
+          answeredAtMs: 5_000,
+          verdict: "allow",
+        }),
+      ],
+    });
+    const resolutionNode = nodeWith({
+      asked: 0,
+      answeredWithoutRequest: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          observedRequest: false,
+          answeredAtMs: 8_000,
+          verdict: "deny",
+          hostBy: "local",
+        }),
+      ],
+    });
+
+    for (const nodes of [
+      [requestNode, resolutionNode],
+      [resolutionNode, requestNode],
+    ]) {
+      const merged = deduplicatePermissionEvents(treeOf(nodes));
+      expect(merged).toHaveLength(1);
+      expect(merged[0].verdict).toBe("allow");
+      expect(merged[0].hostBy).toBe("local");
+    }
   });
 
   it("prefers notification metadata when a shared request is observed as approval first", () => {
