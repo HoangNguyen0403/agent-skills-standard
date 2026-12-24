@@ -520,8 +520,8 @@
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
-        "total_tokens": 61772,
-        "avg_tokens_per_skill": 1211,
+        "total_tokens": 61792,
+        "avg_tokens_per_skill": 1212,
         "largest_skill": "common-decision-discipline (3474 tokens)"
       },
       "owners": [
