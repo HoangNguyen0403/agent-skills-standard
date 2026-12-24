@@ -188,6 +188,11 @@ export type LedgerPermissionRequests = {
     extension: number;
     unknown: number;
   };
+  /**
+   * True when notification-only and tool-approval-only rows remain without a
+   * shared id, so the request and breakdown totals may count one request twice.
+   */
+  overlapUnresolved?: boolean;
 };
 
 /** One workflow, skill or tool whose version metadata may be reported. */
@@ -605,8 +610,10 @@ export function sanitizeModel(model: string): string {
 const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
   ai21: true,
   alibaba: true,
+  "amazon-bedrock": true,
   amp: true,
   anthropic: true,
+  antigravity: true,
   azure: true,
   baichuan: true,
   baseten: true,
@@ -629,6 +636,7 @@ const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
   github: true,
   "github-copilot": true,
   google: true,
+  "google-antigravity": true,
   groq: true,
   hyperbolic: true,
   jina: true,
@@ -649,6 +657,7 @@ const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
   octoai: true,
   ollama: true,
   openai: true,
+  "openai-codex": true,
   opencode: true,
   openrouter: true,
   perplexity: true,
@@ -814,6 +823,9 @@ function copySkillUsage(
   };
 }
 
+/** The stored form of a direct-file skill read: `skill-` plus 8 hex digits. */
+const HASHED_HOST_SKILL_ID = /^skill-[0-9a-f]{8}$/;
+
 /**
  * Host ids are path-derived and never checked against the registry, so an id
  * that is not plainly safe is replaced by a stable hash of itself.
@@ -851,10 +863,27 @@ function buildHostSkills(tree: TreeAggregate | null): HostSkillSummary | null {
 
   const perSkill = new Map<string, number>();
   let total = 0;
+  // A direct-file read stores only `skill-<hash of its id>`, so the same skill
+  // also read as `skill://<id>` appears under a second key. Fold the hashed reads
+  // into the named entry that produces the same hash instead of counting the
+  // skill twice.
+  const namedByHashedId = new Map<string, string>();
+  for (const [rawId, count] of Object.entries(tree.hostSkillReads)) {
+    if (!Number.isFinite(count) || count <= 0) continue;
+    if (HASHED_HOST_SKILL_ID.test(rawId)) continue;
+    namedByHashedId.set(
+      `skill-${createHash("sha256").update(rawId, "utf8").digest("hex").slice(0, 8)}`,
+      sanitizeHostSkillId(rawId),
+    );
+  }
   for (const [rawId, count] of Object.entries(tree.hostSkillReads)) {
     if (!Number.isFinite(count) || count <= 0) continue;
     const id = sanitizeHostSkillId(rawId);
-    perSkill.set(id, (perSkill.get(id) ?? 0) + count);
+    const named = HASHED_HOST_SKILL_ID.test(id)
+      ? namedByHashedId.get(id)
+      : undefined;
+    const target = named ?? id;
+    perSkill.set(target, (perSkill.get(target) ?? 0) + count);
     total += count;
   }
 
@@ -1170,6 +1199,11 @@ function buildLedgerPermissionRequests(
   let approverExtension = 0;
   let approverUnknown = 0;
   let hasApprovers = false;
+  let overlapUnresolved: boolean;
+  // Tree-wide residual identity rows per ingest channel, before any event-level
+  // deduplication replaces the raw node totals.
+  let rawNotificationOnly = 0;
+  let rawApprovalOnly = 0;
 
   let totalCommandsOmitted = 0;
   const mergedTools = new Map<
@@ -1204,9 +1238,16 @@ function buildLedgerPermissionRequests(
     totalCommandsOmitted += stats.commandsOmitted ?? 0;
     if (stats.sources) {
       hasSources = true;
-      sourceNotifications += stats.sources.notifications ?? 0;
-      sourceToolApprovals += stats.sources.toolApprovals ?? 0;
-      sourceJoined += stats.sources.joined ?? 0;
+      const notifications = stats.sources.notifications ?? 0;
+      const toolApprovals = stats.sources.toolApprovals ?? 0;
+      const joined = stats.sources.joined ?? 0;
+      sourceNotifications += notifications;
+      sourceToolApprovals += toolApprovals;
+      sourceJoined += joined;
+      // A node may hold only one source for a request whose other source lives
+      // in another node, so the residual per channel is the tree-wide evidence.
+      rawNotificationOnly += Math.max(0, notifications - joined);
+      rawApprovalOnly += Math.max(0, toolApprovals - joined);
     }
     if (stats.approvers) {
       hasApprovers = true;
@@ -1316,6 +1357,8 @@ function buildLedgerPermissionRequests(
     let dedupNotifications = 0;
     let dedupToolApprovals = 0;
     let dedupJoined = 0;
+    let dedupNotificationOnly = 0;
+    let dedupApprovalOnly = 0;
     let sourcesClassified = true;
     let dedupApproverLocal = 0;
     let dedupApproverExtension = 0;
@@ -1334,8 +1377,10 @@ function buildLedgerPermissionRequests(
         dedupJoined += 1;
       } else if (event.source === "notification") {
         dedupNotifications += 1;
+        dedupNotificationOnly += 1;
       } else if (event.source === "approval") {
         dedupToolApprovals += 1;
+        dedupApprovalOnly += 1;
       } else {
         sourcesClassified = false;
       }
@@ -1397,6 +1442,12 @@ function buildLedgerPermissionRequests(
       sourceToolApprovals = dedupToolApprovals;
       sourceJoined = dedupJoined;
       hasSources = dedupNotifications > 0 || dedupToolApprovals > 0;
+      // Unshared notification-only and tool-approval-only requests may be the
+      // same request, so no combined total may be presented for them.
+      overlapUnresolved = dedupNotificationOnly > 0 && dedupApprovalOnly > 0;
+    } else {
+      // Legacy events carry no channel: fall back to the raw node residuals.
+      overlapUnresolved = rawNotificationOnly > 0 && rawApprovalOnly > 0;
     }
     if (dedupHasApprovers) {
       approverLocal = dedupApproverLocal;
@@ -1411,6 +1462,10 @@ function buildLedgerPermissionRequests(
         tally.asked - tally.allow - tally.deny - tally.other,
       );
     }
+  } else {
+    // Incomplete event capture keeps raw node totals, where one node may hold
+    // only the notification and another only the approval of one request.
+    overlapUnresolved = rawNotificationOnly > 0 && rawApprovalOnly > 0;
   }
 
   if (totalAsked === 0 && totalAnsweredWithoutRequest === 0) {
@@ -1500,6 +1555,7 @@ function buildLedgerPermissionRequests(
             },
           }
         : {}),
+      ...(overlapUnresolved ? { overlapUnresolved: true } : {}),
     },
     claimValues: {
       bashAsked,
@@ -2052,6 +2108,24 @@ export function buildLedger(input: LedgerInput): Ledger {
   const permissionFriction = buildPermissionFriction(tree, {
     scopeIncomplete: inventoryIncomplete,
   });
+  // One decision for the whole ledger. The uncapped per-node source sums and the
+  // capped event stream can disagree, so either flag makes permission rows
+  // possibly the same request everywhere: both stored flags agree, and combined
+  // wait evidence is withheld rather than summed.
+  const permissionOverlapUnresolved =
+    permissionRequests?.overlapUnresolved === true ||
+    permissionFriction?.overlapUnresolved === true;
+  if (permissionOverlapUnresolved) {
+    if (permissionRequests !== null) {
+      permissionRequests.overlapUnresolved = true;
+    }
+    if (permissionFriction !== null) {
+      permissionFriction.overlapUnresolved = true;
+      // Withheld, not measured: one request seen on both channels is timed twice.
+      permissionFriction.waitMs = null;
+      permissionFriction.waitMeasuredRequests = 0;
+    }
+  }
   const allCells = collectCells(tree);
   // Claim-referenced cells may be appended past the cap before evidence is added.
   const cells = [...allCells].sort(compareCellTurns).slice(0, MAX_CELLS);
@@ -2737,7 +2811,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     .filter((seconds) => Number.isSafeInteger(seconds) && seconds >= 0)
     .sort((a, b) => a - b);
   const permissionLatency =
-    latencies.length === 0
+    permissionOverlapUnresolved || latencies.length === 0
       ? null
       : {
           timed: latencies.length,
@@ -3090,6 +3164,9 @@ export function buildLedger(input: LedgerInput): Ledger {
       const turns = tree.assistantTurns;
 
       const permValues: Record<string, number | string> = {
+        // Basis marker: these answers are successful responses, not attempts.
+        // A claim without it is legacy and is not compared by trend.
+        answersBasis: "successful-responses",
         answers,
         allow: permAllow,
         deny: permDeny,
@@ -3657,6 +3734,11 @@ export function buildLedger(input: LedgerInput): Ledger {
       otherVerdict: permBuildResult.claimValues.otherVerdict,
       distinctCommands: pr.distinctCommands,
       commandsShown: pr.commands.length,
+      // Marks that source rows overlap without a shared id, so no combined
+      // request total may be read from `asked`.
+      ...(pr.overlapUnresolved === true
+        ? { requestTotalBasis: "unresolved-overlap" }
+        : {}),
     };
 
     const permSupporting: EvidenceId[] = [];
@@ -3779,7 +3861,11 @@ export function buildLedger(input: LedgerInput): Ledger {
     )) {
       if (countsEntry.errorStops > 0 || countsEntry.abortedStops > 0) {
         providerFailures.push({
-          provider: publicProviderLabel(rawProvider),
+          // `other` is the aggregate's closed-list bucket, not a recorded value.
+          provider:
+            rawProvider === "other"
+              ? "other"
+              : publicProviderLabel(rawProvider),
           turns: countsEntry.turns,
           errorStops: countsEntry.errorStops,
           abortedStops: countsEntry.abortedStops,

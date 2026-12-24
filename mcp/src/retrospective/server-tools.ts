@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { decisionInputSchema, type DecisionInput } from "./decision-contract";
 import { SKILL_DIR_CANDIDATES } from "../config";
 
@@ -132,9 +133,11 @@ export function extractHostSkillId(
   // Direct reads of installed SKILL.md files (e.g. .agents/skills/<cat>/<skill>/SKILL.md
   // or .claude/skills/<skill>/SKILL.md).
   const cutIndex = targetPath.search(/[?#]/);
-  const cleanPath = (
-    cutIndex >= 0 ? targetPath.slice(0, cutIndex) : targetPath
-  ).replace(/\\/g, "/");
+  const cleanPath = (cutIndex >= 0 ? targetPath.slice(0, cutIndex) : targetPath)
+    .replace(/\\/g, "/")
+    // A read selector (`:1-20`, `:raw`, `:raw:2-4`) slices the file; it is not
+    // part of the last path segment.
+    .replace(/(SKILL\.md):[0-9A-Za-z_:,+-]{1,64}$/, "$1");
   const parts = cleanPath.split("/");
   if (parts[parts.length - 1] !== "SKILL.md") return null;
   const skillsIdx = parts.lastIndexOf("skills");
@@ -152,7 +155,11 @@ export function extractHostSkillId(
   }
   const skillId = rel.join("/");
   if (skillId.length > MAX_HOST_SKILL_ID_LENGTH) return null;
-  return skillId;
+  // The direct-file path names a private install location, so only the same
+  // stable hash the ledger uses for unsafe ids is kept; no path fragment is
+  // stored. A `skill://` read of the same skill folds onto this entry there.
+  const hash = createHash("sha256").update(skillId, "utf8").digest("hex");
+  return `skill-${hash.slice(0, 8)}`;
 }
 
 /**

@@ -450,6 +450,77 @@ describe("renderReportHtml", () => {
     expect(deduplicated).not.toContain("Raw-observation request sources");
   });
 
+  it("refuses a combined request total when the sources may overlap", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+          overlapUnresolved: true,
+        },
+      }),
+    );
+
+    expect(html).toContain("no combined request total");
+    expect(html).toContain("Identity rows (not distinct requests)");
+    expect(html).not.toContain("2 requests");
+    expect(html).toContain("1 notification row");
+    expect(html).toContain("1 tool-approval row");
+    expect(html).toContain("0 joined by shared id");
+    expect(html).toMatch(/may describe the same request/i);
+    expect(html).toMatch(/may count one request twice/i);
+    expect(html).not.toMatch(/<p>2 requests? from 1 agent/);
+  });
+
+  it("does not sum permission waits or count overlap in the nav when rows may repeat", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionFriction: {
+          requests: 2,
+          answered: 2,
+          unanswered: 0,
+          repeatedRequests: 0,
+          waitMs: 2_000,
+          waitMeasuredRequests: 2,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          coverage: "partial",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+          overlapUnresolved: true,
+        },
+        time: {
+          wallSeconds: 60,
+          main: null,
+          permissionLatency: { timed: 2, medianSeconds: 1, maxSeconds: 1 },
+        },
+      }),
+    );
+
+    expect(html).toContain("repeats and wait time are not assessed");
+    expect(html).toContain(
+      "wait: not assessed (permission rows may be the same request)",
+    );
+    expect(html).not.toContain("2000 ms");
+    expect(html).not.toContain("2 measured requests");
+    expect(html).not.toContain("Friction (2)");
+    expect(html).toContain(
+      "Not assessed: permission rows may be the same request",
+    );
+    expect(html).not.toContain("2 matched pairs");
+  });
+
   it("renders context reductions separately from full compactions", () => {
     const html = renderReportHtml(
       createLedgerFixture({

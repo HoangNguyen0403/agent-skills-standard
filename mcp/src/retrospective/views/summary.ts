@@ -109,6 +109,8 @@ export type LedgerPermissionRequests = {
   programs: LedgerPermissionRow[];
   distinctPrograms: number;
   requestCountsBasis?: "deduplicated-events" | "raw-observations-may-duplicate";
+  /** Request totals may count one request twice; no combined total is shown. */
+  overlapUnresolved?: boolean;
   sources?: {
     notifications: number;
     toolApprovals: number;
@@ -629,23 +631,36 @@ function renderPermissionRequestsLine(
       : pr.requestCountsBasis === "raw-observations-may-duplicate"
         ? "event capture is incomplete, so request totals and tool/program breakdowns use raw observations and may duplicate"
         : "request-count basis not recorded";
-  let line = `Permission requests: ${plural(asked, "request")} from ${plural(
-    agentsAsked,
-    "agent",
-  )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId). Permission-response totals separately count successful tool-call results; failed and result-missing calls are reported separately.`;
   const rawBasis = pr.requestCountsBasis !== "deduplicated-events";
   const sourceLabel = rawBasis
     ? "Raw-observation request sources"
     : "Request sources";
   const approverLabel = rawBasis ? "Raw-observation approvers" : "Approvers";
-  if (pr.sources) {
-    line += ` ${sourceLabel}: ${plural(
-      pr.sources.notifications,
-      "notification row",
-    )}, ${plural(
-      pr.sources.toolApprovals,
-      "tool-approval row",
-    )}, ${pr.sources.joined} joined by shared id.`;
+  const sourceCounts =
+    pr.sources === undefined
+      ? null
+      : `${plural(pr.sources.notifications, "notification row")}, ${plural(
+          pr.sources.toolApprovals,
+          "tool-approval row",
+        )}, ${pr.sources.joined} joined by shared id`;
+  const breakdownLine = `Identity rows (not distinct requests): ${plural(
+    asked,
+    "row",
+  )} from ${plural(
+    agentsAsked,
+    "agent",
+  )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.`;
+  // Without a shared id, notification-only and tool-approval-only rows may be
+  // the same request, so a combined total would overstate it.
+  let line =
+    sourceCounts !== null && pr.overlapUnresolved === true
+      ? `Permission requests: no combined request total (${sourceCounts}); notification-only and tool-approval-only rows share no id, so they may describe the same request and the tool and program breakdowns may count one request twice. ${breakdownLine}`
+      : `Permission requests: ${plural(asked, "request")} from ${plural(
+          agentsAsked,
+          "agent",
+        )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId). Permission-response totals separately count successful tool-call results; failed and result-missing calls are reported separately.`;
+  if (pr.sources && pr.overlapUnresolved !== true) {
+    line += ` ${sourceLabel}: ${sourceCounts}.`;
   }
   if (pr.approvers) {
     line += ` ${approverLabel}: ${pr.approvers.local} local, ${pr.approvers.extension} extension, ${pr.approvers.unknown} unknown.`;
@@ -747,7 +762,9 @@ function renderRosterLines(inventory: CoverageInventory): string[] {
 
 function renderFrictionLine(friction: PermissionFriction): string {
   const parts = [
-    `Permission friction: ${plural(friction.requests, "request")} observed; ${friction.answered} answered, ${friction.unanswered} unanswered, ${plural(friction.repeatedRequests, "repeat request")} in the same tool category; safety and avoidability are unknown.`,
+    friction.overlapUnresolved === true
+      ? `Permission friction: no combined request total; notification-only and tool-approval-only rows may describe the same request, so the ${plural(friction.requests, "counted identity row")} may include a repeat. ${friction.answered} answered, ${friction.unanswered} unanswered; repeats and wait time are not assessed; safety and avoidability are unknown.`
+      : `Permission friction: ${plural(friction.requests, "request")} observed; ${friction.answered} answered, ${friction.unanswered} unanswered, ${plural(friction.repeatedRequests, "repeat request")} in the same tool category; safety and avoidability are unknown.`,
   ];
   if (friction.humanAnswers !== null) {
     parts.push(`Human answers: ${friction.humanAnswers}.`);
@@ -755,7 +772,7 @@ function renderFrictionLine(friction: PermissionFriction): string {
   if (friction.orchestratorAnswers !== null) {
     parts.push(`Orchestrator answers: ${friction.orchestratorAnswers}.`);
   }
-  if (friction.waitMs !== null) {
+  if (friction.waitMs !== null && friction.overlapUnresolved !== true) {
     parts.push(
       `Waited ${friction.waitMs} ms across ${plural(friction.waitMeasuredRequests, "measured request")}.`,
     );
@@ -1332,8 +1349,16 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       ledger.time.main === null
         ? "main idle timing: not measured"
         : `main idle gaps >=${ledger.time.main.idleGapMinSeconds}s: ${ledger.time.main.idleGaps} (${ledger.time.main.idleSeconds}s total)`;
+    // Overlapping request rows may count one request twice, so matched pairs
+    // and their timing are not assessed rather than summed.
+    const permissionTiming =
+      ledger.permissionFriction?.overlapUnresolved === true
+        ? "not assessed (permission rows may be the same request)"
+        : timed === null
+          ? "not measured"
+          : `${timed.timed} matched, median ${timed.medianSeconds}s, max ${timed.maxSeconds}s`;
     lines.push(
-      `Time: ${ledger.time.wallSeconds === null ? "not measured" : `${ledger.time.wallSeconds}s`} wall; ${mainTime}; permission response timing: ${timed === null ? "not measured" : `${timed.timed} matched, median ${timed.medianSeconds}s, max ${timed.maxSeconds}s`}.`,
+      `Time: ${ledger.time.wallSeconds === null ? "not measured" : `${ledger.time.wallSeconds}s`} wall; ${mainTime}; permission response timing: ${permissionTiming}.`,
     );
   } else {
     lines.push("Time: not measured.");

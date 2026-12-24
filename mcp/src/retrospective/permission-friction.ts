@@ -31,8 +31,17 @@ export type PermissionFriction = {
   requests: number;
   answered: number;
   unanswered: number;
-  /** Requests whose tool category repeats one this actor already requested. */
+  /**
+   * Requests whose tool category repeats one this actor already requested. Not
+   * assessed when `overlapUnresolved` is true, so a caller must not present it.
+   */
   repeatedRequests: number;
+  /**
+   * True when notification-only and tool-approval-only identities remain across
+   * the tree: rows may describe the same request, so no combined total or repeat
+   * count may be presented.
+   */
+  overlapUnresolved?: boolean;
   /** Always null: no structured evidence identifies a human approver. */
   humanAnswers: number | null;
   /** Always null: no structured evidence identifies the answering caller. */
@@ -218,6 +227,10 @@ export function buildPermissionFriction(
   let repeatedRequests = 0;
   let unresolvedAnswers = 0;
   let unknownActorRequests = 0;
+  // Identity rows by ingest channel, after cross-node merging: both surviving
+  // means no shared id proves whether the rows are the same request.
+  let notificationOnly = 0;
+  let approvalOnly = 0;
 
   for (const event of merged) {
     if (!event.observedRequest) {
@@ -227,6 +240,8 @@ export function buildPermissionFriction(
       continue;
     }
     requests += 1;
+    if (event.source === "notification") notificationOnly += 1;
+    else if (event.source === "approval") approvalOnly += 1;
     if (event.actorKey.startsWith("unknown-")) {
       unknownActorRequests += 1;
     }
@@ -302,6 +317,7 @@ export function buildPermissionFriction(
     .slice(0, MAX_BREAKDOWN_ROWS);
 
   const waitMs = waitMeasuredRequests > 0 && !waitOverflowed ? waitSum : null;
+  const overlapUnresolved = notificationOnly > 0 && approvalOnly > 0;
 
   const limitations: string[] = [];
   if (options.scopeIncomplete === true) {
@@ -379,9 +395,15 @@ export function buildPermissionFriction(
       `Tool breakdown lists ${MAX_BREAKDOWN_ROWS} of ${toolTallies.size} tools.`,
     );
   }
-  limitations.push(
-    "Repeated requests count the same tool category requested again by the same actor; they do not prove identical commands or that a request was avoidable.",
-  );
+  if (overlapUnresolved) {
+    limitations.push(
+      "Notification-only and tool-approval-only rows may describe the same request, so no combined request total is given and repeats are not assessed.",
+    );
+  } else {
+    limitations.push(
+      "Repeated requests count the same tool category requested again by the same actor; they do not prove identical commands or that a request was avoidable.",
+    );
+  }
   limitations.push(
     "Answers are observed respond_to_permission tool-call records; no structured provenance identifies the approving agent or a human, and application of the permission is not verified.",
   );
@@ -404,5 +426,6 @@ export function buildPermissionFriction(
     limitations,
     byAgent,
     byTool,
+    ...(overlapUnresolved ? { overlapUnresolved: true } : {}),
   };
 }

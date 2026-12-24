@@ -550,6 +550,39 @@ describe("retrospective summary view v3", () => {
     expect(summary).toContain("1800s wall; main idle timing: not measured");
   });
 
+  it("does not sum permission waits when the source rows may repeat", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionFriction: {
+          requests: 2,
+          answered: 2,
+          unanswered: 0,
+          repeatedRequests: 0,
+          waitMs: 2_000,
+          waitMeasuredRequests: 2,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          coverage: "partial",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+          overlapUnresolved: true,
+        },
+        time: {
+          wallSeconds: 60,
+          main: null,
+          permissionLatency: { timed: 2, medianSeconds: 1, maxSeconds: 1 },
+        },
+      }),
+    );
+
+    expect(summary).toContain("repeats and wait time are not assessed");
+    expect(summary).not.toContain("2000 ms");
+    expect(summary).not.toContain("2 measured requests");
+    expect(summary).toContain("permission response timing: not assessed");
+    expect(summary).not.toContain("2 matched");
+  });
+
   it("renders summary within 80 lines and 8192 bytes on a 200-cell fixture", () => {
     const input: LedgerInput = {
       tree: create200CellTree(),
@@ -4020,6 +4053,48 @@ describe("retrospective summary view v3", () => {
           .find((l) => l.startsWith("Permission requests:")) ?? "";
       expect(requestsLine).toMatch(/^Permission requests: 19 requests? from/);
       expect(requestsLine).toMatch(/19 unanswered/);
+    });
+
+    it("refuses a combined request total when the sources may overlap", () => {
+      const ledger = viewLedger({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [
+            {
+              name: "bash",
+              asked: 2,
+              allow: 2,
+              deny: 0,
+              other: 0,
+              unanswered: 0,
+            },
+          ],
+          programs: [],
+          distinctPrograms: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+          overlapUnresolved: true,
+        },
+      });
+
+      const requestsLine =
+        renderSummary(ledger)
+          .split("\n")
+          .find((l) => l.startsWith("Permission requests:")) ?? "";
+      expect(requestsLine).toContain("no combined request total");
+      expect(requestsLine).toContain("not distinct requests");
+      expect(requestsLine).not.toContain("2 requests");
+      expect(requestsLine).toContain("1 notification row");
+      expect(requestsLine).toContain("1 tool-approval row");
+      expect(requestsLine).toContain("0 joined by shared id");
+      expect(requestsLine).toMatch(/may describe the same request/i);
+      expect(requestsLine).toMatch(/may count one request twice/i);
+      expect(requestsLine).not.toMatch(
+        /^Permission requests: 2 requests? from/,
+      );
     });
 
     it("omits By tool and Top programs sentences when the lists are empty", () => {

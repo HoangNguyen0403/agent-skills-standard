@@ -2325,6 +2325,37 @@ describe("retrospective ledger", () => {
     expect(verifyLedger(ledger, input)).toEqual({ ok: true });
   });
 
+  it("merges a hashed direct-file skill read into the named skill it identifies", () => {
+    const hashedId = `skill-${crypto
+      .createHash("sha256")
+      .update("nextjs/app-router", "utf8")
+      .digest("hex")
+      .slice(0, 8)}`;
+    const input: LedgerInput = {
+      ...DEFAULT_INPUT,
+      tree: hostSkillTree({
+        hostSkillReads: {
+          "nextjs/app-router": 2,
+          [hashedId]: 1,
+          "typescript/strict": 1,
+        },
+      }),
+    };
+
+    const ledger = buildLedger(input);
+
+    expect(ledger.hostSkills).toEqual({
+      total: 4,
+      unique: 2,
+      top: [
+        { id: "nextjs/app-router", reads: 3 },
+        { id: "typescript/strict", reads: 1 },
+      ],
+    });
+    expect(JSON.stringify(ledger)).not.toContain(hashedId);
+    expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+  });
+
   it("counts a session as having skill access when either route was used", () => {
     const input: LedgerInput = {
       ...DEFAULT_INPUT,
@@ -3516,6 +3547,8 @@ describe("retrospective ledger", () => {
 
       expect(permClaim.type).toBe("observation");
       expect(permClaim.values).toEqual({
+        // Basis marker: successful responses, not legacy attempts.
+        answersBasis: "successful-responses",
         answers: 5,
         allow: 3,
         deny: 1,
@@ -5518,6 +5551,174 @@ describe("retrospective ledger", () => {
       expect(ledger.permissionRequests?.programs).toEqual([
         { name: "git", asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
       ]);
+    });
+
+    it("derives tree-wide overlap when each node holds one source only", () => {
+      const requestStats = (
+        source: "notification" | "approval",
+      ): NodeUsage["permissionRequests"] => ({
+        asked: 1,
+        answered: 1,
+        answeredWithoutRequest: 0,
+        agentsAsked: 1,
+        tools: {
+          bash: { asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+        },
+        programs: {},
+        commands: {},
+        commandsOmitted: 0,
+        sources:
+          source === "notification"
+            ? { notifications: 1, toolApprovals: 0, joined: 0 }
+            : { notifications: 0, toolApprovals: 1, joined: 0 },
+      });
+      const nodes = [
+        createNodeUsage(0, {
+          permissionRequests: requestStats("notification"),
+        }),
+        createNodeUsage(1, { permissionRequests: requestStats("approval") }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.permissionRequests?.overlapUnresolved).toBe(true);
+      expect(ledger.permissionRequests?.requestCountsBasis).toBe(
+        "raw-observations-may-duplicate",
+      );
+      const claim = ledger.claims.find(
+        (c) => c.template === "permission-requests",
+      );
+      expect(claim?.values.requestTotalBasis).toBe("unresolved-overlap");
+    });
+
+    it("withholds combined timing, wait and repeats when only the uncapped source sums flag overlap", () => {
+      const node = createNodeUsage(0, {
+        // Uncapped sums keep both channels; the capped event stream keeps only
+        // the notification, so friction alone would see no overlap.
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: {
+            bash: { asked: 2, allow: 2, deny: 0, other: 0, unanswered: 0 },
+          },
+          programs: {},
+          commands: {},
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+        },
+        permissionRequestEvents: [
+          {
+            requestKey: "notification-only",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: "git",
+            kind: "command",
+            requestedAtMs: 1_000,
+            answeredAtMs: 2_000,
+            verdict: "allow",
+            source: "notification",
+          },
+        ],
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({
+          nodes: [node],
+          permissionLatencySeconds: [1, 1],
+        }),
+      });
+
+      expect(ledger.permissionRequests?.overlapUnresolved).toBe(true);
+      expect(ledger.permissionFriction?.overlapUnresolved).toBe(true);
+      expect(ledger.time?.permissionLatency).toBeNull();
+      expect(ledger.permissionFriction?.waitMs).toBeNull();
+      expect(ledger.permissionFriction?.waitMeasuredRequests).toBe(0);
+      expect(
+        (ledger.improvements ?? []).some(
+          (item) =>
+            item.rule === "repeated-permission-requests" ||
+            item.rule === "permission-timing-unmeasured",
+        ),
+      ).toBe(false);
+
+      const summary = renderSummary(ledger);
+      expect(summary).toContain("repeats and wait time are not assessed");
+      expect(summary).not.toContain("ms across");
+      expect(summary).not.toContain("matched");
+      const html = renderReportHtml(ledger);
+      expect(html).toContain(
+        "wait: not assessed (permission rows may be the same request)",
+      );
+      expect(html).toContain(
+        "Not assessed: permission rows may be the same request",
+      );
+      expect(html).not.toContain("matched pairs;");
+      expect(html).not.toContain("Friction (");
+    });
+
+    it("applies the event-derived overlap to the request stats when the raw sums do not flag it", () => {
+      const node = createNodeUsage(0, {
+        permissionCapture: "unsupported",
+        permissionRequests: {
+          asked: 1,
+          answered: 1,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: {
+            bash: { asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+          },
+          programs: {},
+          commands: {},
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 0, joined: 0 },
+        },
+        permissionRequestEvents: [
+          {
+            requestKey: "notification-only",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: "git",
+            kind: "command",
+            requestedAtMs: 1_000,
+            answeredAtMs: 2_000,
+            verdict: "allow",
+            source: "notification",
+          },
+          {
+            requestKey: "approval-only",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: null,
+            kind: "ask",
+            requestedAtMs: 3_000,
+            answeredAtMs: 4_000,
+            verdict: "allow",
+            source: "approval",
+          },
+        ],
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({
+          nodes: [node],
+          permissionLatencySeconds: [1, 1],
+        }),
+      });
+
+      expect(ledger.permissionRequests?.overlapUnresolved).toBe(true);
+      expect(ledger.permissionFriction?.overlapUnresolved).toBe(true);
+      expect(ledger.time?.permissionLatency).toBeNull();
+      expect(ledger.permissionFriction?.waitMs).toBeNull();
     });
 
     it("emits agg:permreq:command:<index>:<verdict> evidence entries and claim values", () => {

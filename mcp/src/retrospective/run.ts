@@ -327,6 +327,7 @@ const storedPermissionRequestsSchema = z
     requestCountsBasis: z
       .enum(["deduplicated-events", "raw-observations-may-duplicate"])
       .optional(),
+    overlapUnresolved: z.boolean().optional(),
     sources: z
       .strictObject({
         notifications: z.number().int().nonnegative(),
@@ -354,6 +355,7 @@ const storedPermissionFrictionSchema = z
     waitMs: z.number().int().nonnegative().nullable(),
     waitMeasuredRequests: z.number().int().nonnegative(),
     coverage: z.enum(["complete", "partial"]),
+    overlapUnresolved: z.boolean().optional(),
     limitations: z.array(z.string().min(1)),
     byAgent: z.array(
       z.strictObject({

@@ -132,6 +132,8 @@ export type LedgerPermissionRequests = {
   distinctPrograms: number;
   commandCountsBasis?: "raw-observations-may-duplicate";
   requestCountsBasis?: "deduplicated-events" | "raw-observations-may-duplicate";
+  /** Request totals may count one request twice; no combined total is shown. */
+  overlapUnresolved?: boolean;
   commands: LedgerPermissionCommand[];
   distinctCommands: number;
   commandsOmitted: number;
@@ -472,14 +474,24 @@ function renderPermissionFriction(
   if (!friction) return null;
   const optional = (value: number | null, unit: string): string =>
     value === null ? "not measured" : `${value} ${unit}`;
-  let body = `<p>${plural(friction.requests, "request")} observed; ${friction.answered} answered, ${friction.unanswered} unanswered, ${plural(friction.repeatedRequests, "repeat request")} in the same tool category; safety and avoidability are unknown. Coverage: ${escapeHtml(friction.coverage)}.</p>\n`;
-  body += `<p>Human answers: ${escapeHtml(optional(friction.humanAnswers, ""))} &middot; orchestrator answers: ${escapeHtml(optional(friction.orchestratorAnswers, ""))} &middot; wait: ${escapeHtml(optional(friction.waitMs, "ms"))} across ${plural(friction.waitMeasuredRequests, "measured request")}.</p>\n`;
+  const repeatsAssessed = friction.overlapUnresolved !== true;
+  let body =
+    friction.overlapUnresolved === true
+      ? `<p>No combined request total: notification-only and tool-approval-only rows may describe the same request, so the ${plural(friction.requests, "counted identity row")} may include a repeat; repeats and wait time are not assessed. ${friction.answered} answered, ${friction.unanswered} unanswered. Safety and avoidability are unknown. Coverage: ${escapeHtml(friction.coverage)}.</p>\n`
+      : `<p>${plural(friction.requests, "request")} observed; ${friction.answered} answered, ${friction.unanswered} unanswered, ${plural(friction.repeatedRequests, "repeat request")} in the same tool category; safety and avoidability are unknown. Coverage: ${escapeHtml(friction.coverage)}.</p>\n`;
+  body += repeatsAssessed
+    ? `<p>Human answers: ${escapeHtml(optional(friction.humanAnswers, ""))} &middot; orchestrator answers: ${escapeHtml(optional(friction.orchestratorAnswers, ""))} &middot; wait: ${escapeHtml(optional(friction.waitMs, "ms"))} across ${plural(friction.waitMeasuredRequests, "measured request")}.</p>\n`
+    : `<p>Human answers: ${escapeHtml(optional(friction.humanAnswers, ""))} &middot; orchestrator answers: ${escapeHtml(optional(friction.orchestratorAnswers, ""))} &middot; wait: not assessed (permission rows may be the same request).</p>\n`;
   if (friction.byTool.length > 0) {
     body += `<h4>By tool</h4>
 <div class="table-wrap">
-<table><thead><tr><th>Tool</th><th>Requests</th><th>Repeated</th></tr></thead><tbody>\n`;
+<table><thead><tr><th>Tool</th><th>Requests</th>${
+      repeatsAssessed ? "<th>Repeated</th>" : ""
+    }</tr></thead><tbody>\n`;
     for (const row of friction.byTool.slice(0, 15)) {
-      body += `<tr><td>${escapeHtml(row.tool)}</td><td>${row.requests}</td><td>${row.repeatedRequests}</td></tr>\n`;
+      body += `<tr><td>${escapeHtml(row.tool)}</td><td>${row.requests}</td>${
+        repeatsAssessed ? `<td>${row.repeatedRequests}</td>` : ""
+      }</tr>\n`;
     }
     body += `</tbody></table>
 </div>\n`;
@@ -487,9 +499,13 @@ function renderPermissionFriction(
   if (friction.byAgent.length > 0) {
     body += `<h4>By actor</h4>
 <div class="table-wrap">
-<table><thead><tr><th>Actor</th><th>Requests</th><th>Answered</th><th>Unanswered</th><th>Repeated</th></tr></thead><tbody>\n`;
+<table><thead><tr><th>Actor</th><th>Requests</th><th>Answered</th><th>Unanswered</th>${
+      repeatsAssessed ? "<th>Repeated</th>" : ""
+    }</tr></thead><tbody>\n`;
     for (const row of friction.byAgent.slice(0, 20)) {
-      body += `<tr><td>${escapeHtml(row.label)}</td><td>${row.requests}</td><td>${row.answered}</td><td>${row.unanswered}</td><td>${row.repeatedRequests}</td></tr>\n`;
+      body += `<tr><td>${escapeHtml(row.label)}</td><td>${row.requests}</td><td>${row.answered}</td><td>${row.unanswered}</td>${
+        repeatsAssessed ? `<td>${row.repeatedRequests}</td>` : ""
+      }</tr>\n`;
     }
     body += `</tbody></table>
 </div>\n`;
@@ -509,7 +525,10 @@ function renderPermissionFriction(
     nav: {
       id: "sec-friction",
       label: "Friction",
-      badge: String(friction.requests),
+      // Overlapping rows are not a request total, so the nav pill carries no count.
+      ...(friction.overlapUnresolved === true
+        ? {}
+        : { badge: String(friction.requests) }),
       alert: friction.unanswered > 0,
     },
   };
@@ -1171,6 +1190,7 @@ function renderPermissionRequests(
     ? countOf(permissionRequestsClaim.values, "otherVerdict")
     : permissionRequests.tools.reduce((sum, r) => sum + r.other, 0);
 
+  const overlapUnresolved = permissionRequests.overlapUnresolved === true;
   let body =
     "<p>Captured permission requests and their recorded response categories. Categories are observed request/response intents, not verified host enforcement. Commands are shown after best-effort removal of secrets (tokens, keys, passwords, credentials in URLs). Review before sharing this report.</p>\n";
   if (permissionRequests.requestCountsBasis !== undefined) {
@@ -1180,7 +1200,11 @@ function renderPermissionRequests(
         : "Event capture was incomplete, so request totals and tool/program breakdowns use raw observations and may include duplicates; cross-node matching is unavailable.";
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
-  body += `<p>Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId).</p>\n`;
+  if (overlapUnresolved) {
+    body += `<p>There is no combined request total: notification-only and tool-approval-only rows share no id, so they may describe the same request and the tool and program breakdowns below may count one request twice.</p>\n`;
+  } else {
+    body += `<p>Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId).</p>\n`;
+  }
   const rawBasis =
     permissionRequests.requestCountsBasis !== "deduplicated-events";
   if (permissionRequests.sources) {
@@ -1191,7 +1215,9 @@ function renderPermissionRequests(
     const approvers = permissionRequests.approvers;
     body += `<p>${rawBasis ? "Raw-observation approvers" : "Approvers"}: ${approvers.local} local, ${approvers.extension} extension, ${approvers.unknown} unknown.</p>\n`;
   }
-  body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
+  body += overlapUnresolved
+    ? `<p>Identity rows (not distinct requests): ${plural(asked, "row")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered. These breakdowns may count one request twice.</p>\n`
+    : `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
 <div class="table-wrap">
 <table>
@@ -1319,10 +1345,12 @@ function renderPermissionRequests(
   body +=
     "<p>Programs are the first word of the command (after wrappers such as rtk proxy and env). Redaction is best effort: check the commands before sharing this report.</p>\n";
 
-  const headline = `${plural(
-    asked,
-    "request",
-  )}, ${denied} requested deny, ${other} other, ${unanswered} unanswered`;
+  const headline = overlapUnresolved
+    ? `${plural(asked, "request identity row")} (sources may overlap), ${denied} requested deny, ${other} other, ${unanswered} unanswered`
+    : `${plural(
+        asked,
+        "request",
+      )}, ${denied} requested deny, ${other} other, ${unanswered} unanswered`;
   const shouldOpen = denied > 0 || unanswered > 0 || hasGuardrailAct;
   const badge =
     denied > 0
@@ -1396,9 +1424,11 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
     const wall =
       time.wallSeconds === null ? "not measured" : `${time.wallSeconds}s`;
     const latency =
-      time.permissionLatency === null
-        ? "Not measured: no valid matched request/response pairs."
-        : `${time.permissionLatency.timed} matched pairs; median ${time.permissionLatency.medianSeconds}s; max ${time.permissionLatency.maxSeconds}s.`;
+      ledger.permissionFriction?.overlapUnresolved === true
+        ? "Not assessed: permission rows may be the same request, so matched pairs and their timing are not summed."
+        : time.permissionLatency === null
+          ? "Not measured: no valid matched request/response pairs."
+          : `${time.permissionLatency.timed} matched pairs; median ${time.permissionLatency.medianSeconds}s; max ${time.permissionLatency.maxSeconds}s.`;
     const mainTime =
       time.main === null
         ? "Main-session idle timing: not measured."
