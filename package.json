@@ -56,6 +56,9 @@
     "metrics:github-export": "tsx scripts/metrics/github-export.ts",
     "test:cov": "pnpm -r test:cov",
     "release:manifest": "tsx scripts/release/build-manifest.ts",
+    "changes:check": "tsx scripts/release/changes.cli.ts check",
+    "changes:collect": "tsx scripts/release/changes.cli.ts collect",
+    "conflicts:generated": "tsx scripts/generation/resolve-conflicts.ts",
     "release-all-skills": "tsx scripts/release-all-skills.ts",
     "verify:release-tags": "tsx scripts/verify-release-tags.ts",
     "release-cli": "tsx scripts/release-cli.ts",
@@ -136,13 +139,13 @@
     "globals": "^17.15.0",
     "gpt-tokenizer": "^4.1.2",
     "husky": "^9.1.7",
-    "inquirer": "^15.0.0",
+    "inquirer": "^16.0.0",
     "jiti": "^2.7.0",
     "js-yaml": "^5.6.0",
     "picocolors": "^1.1.1",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.75.0"
+    "typescript-eslint": "^8.76.0"
   }
 }

@@ -515,22 +515,22 @@
       ]
     },
     "common": {
-      "version": "2.10.2",
-      "last_updated": "2026-12-12",
+      "version": "2.10.3",
+      "last_updated": "2026-12-24",
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
-        "total_tokens": 60396,
-        "avg_tokens_per_skill": 1184,
-        "largest_skill": "common-decision-discipline (3243 tokens)"
+        "total_tokens": 61406,
+        "avg_tokens_per_skill": 1204,
+        "largest_skill": "common-decision-discipline (3434 tokens)"
       },
       "owners": [
         "HoangNguyen0403"
       ]
     },
     "quality-engineering": {
-      "version": "1.6.5",
-      "last_updated": "2026-11-26",
+      "version": "1.6.6",
+      "last_updated": "2026-12-22",
       "tag_prefix": "quality-engineering-v",
       "token_metrics": {
         "total_skills": 17,
@@ -872,8 +872,8 @@
       "tag_prefix": "database-v",
       "token_metrics": {
         "total_skills": 8,
-        "total_tokens": 4406,
-        "avg_tokens_per_skill": 551,
+        "total_tokens": 4817,
+        "avg_tokens_per_skill": 602,
         "largest_skill": "database-hana (920 tokens)"
       },
       "owners": [
@@ -939,7 +939,7 @@
   },
   "releases": {
     "workflows": {
-      "version": "2.2.1",
+      "version": "2.2.2",
       "tag_prefix": "workflows-v"
     }
   },

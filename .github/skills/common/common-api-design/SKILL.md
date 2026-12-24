@@ -86,6 +86,13 @@ metadata:
 
 - For representation, retry, conditional request, pagination, evolution, and authorization rules, follow the [consumer contract](references/consumer-contract.md).
 
+## Backend Write Correctness
+- **Invariant**: at most one effect per scoped intent; a rejected operation creates none. Retries use the same intent-scoped provider operation key, but each transport attempt has a fresh attempt ID; changed parameters under that key return `409` without side effects.
+- **Local arbitration**: commit a durable unique claim on `(scope, operation ID)` plus request fingerprint before provider I/O. Only the winner may dispatch or post local effects; overlapping same-intent callers read and replay the stored result or queryable pending status, never mutate again. Owners: [idempotency contract](../../system-design/system-design-principles/references/idempotency-contract.md), [transactions](../../database/database-transactions/SKILL.md).
+- **Refunds and reservations**: reserve pending and completed refunds against captured funds atomically before the external refund; release only on definitive failure and reject only when the total would exceed captured funds. For inventory, only the reservation-claim winner may insert the reservation and decrement stock together in one transaction with an atomic stock-quantity guard; never check then write or require an inventory ledger.
+- **Payment example**: `charge_8f2c` (merchant-scoped) is the stable provider operation key; use a fresh transport attempt ID per call. Commit its unique intent claim before provider I/O; same-intent retries replay the result or queryable pending state, while a changed amount/currency fingerprint returns `409`. On timeout return `202`, reconcile a provider success with a lost reply before reissuing, and never blind-retry. Reserve refunds against captured funds; deduplicate event IDs and reject stale updates with a monotonic status/version guard ([webhooks](../../system-design/system-design-communication/references/communication-selection.md#webhook-contract-checklist)).
+- **Prove**: lose the reply after provider success; reconcile before reissue, then replay the stored result and verify one observed capture. Race distinct refunds while pending amounts count toward the captured limit; verify one winner, a capacity-specific rejection, and bounded totals. Replay inventory to the same reservation ID with one row and one decrement; race distinct orders at `stock=1` to one success, one stock-exhaustion rejection, and final stock `0` without going negative. See linked idempotency, transaction, and webhook contracts.
+
 ## References
 
 - [URL Examples, Status Codes & Pagination Envelope](references/REFERENCE.md)

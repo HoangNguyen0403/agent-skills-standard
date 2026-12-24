@@ -45,7 +45,7 @@ Goal: Turn approved ACs into an executable, traced E2E suite, and classify any f
    - Calculate Automation Health (`quality-engineering-automation-health`), carry `release_confidence`, open defects, and residual risks per `skills/quality-engineering/quality-engineering-test-plan-authoring/references/lifecycle-and-roles.md`. Technical PASS validates test suite only; route to `verify-work`.
 ## Runtime Contract
 - Use after `implement-feature` reaches GREEN, or whenever ACs have E2E/mobile lanes without executable coverage.
-- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate. Use `references/reporting.md` for this human result's presentation only.
 - Required inputs: slug, stable `AC-*` trace, a runnable build/app target.
 - Return BLOCKED (no build target, AC trace, or required driver/verifier) only when the build target cannot be established, `AC-*` is missing, or a required release obligation lacks its owning driver or named verifier.
 ## Handoff Payload
@@ -55,6 +55,12 @@ Goal: Turn approved ACs into an executable, traced E2E suite, and classify any f
 ## Output Template
 ```md
 # Test Loop Report: [Name]
+## Suite Result
+- Verdict: suite status and AC/lane scope; separate repair, real bug, quarantine, and blocked outcomes.
+- Assessed revision/build/delta: [exact build identity or unknown]; impact: [AC/platform effect].
+- Decision / authority: [required ruling and source | none].
+- Next action / owner: [evidence-selected route; named owner or unassigned].
+- Evidence / unknowns: [execution, selectors, flakes, unrun lanes].
 ## Scope
 ## Plan
 ## Generated Tests

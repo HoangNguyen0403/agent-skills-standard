@@ -13,6 +13,7 @@ import {
   type RunDeps,
   type RunResult,
 } from "../retrospective/run";
+import { DEFAULT_LIMITS } from "../retrospective/contracts";
 import type { CompletionReadiness } from "../services/WorkflowTelemetry";
 
 export const prepareRetrospectiveSchema = z.object({
@@ -115,6 +116,13 @@ function renderFailedRunResultText(
   automatic: boolean,
 ): string {
   switch (code) {
+    case "SOURCE_TOO_LARGE": {
+      const mib = DEFAULT_LIMITS.sourceBytes / (1024 * 1024);
+      const detail = `selected native session source exceeds the ${DEFAULT_LIMITS.sourceBytes.toLocaleString("en-US")}-byte (${mib} MiB) limit (SOURCE_TOO_LARGE)`;
+      return automatic
+        ? `Automatic retrospective preparation failed: ${detail}; no retrospective was published.`
+        : `Retrospective preparation failed: ${detail}.`;
+    }
     case "NATIVE_UNSUPPORTED_TARGET":
       return automatic
         ? "Automatic retrospective preparation failed: native ingress is unsupported on this runtime target (NATIVE_UNSUPPORTED_TARGET); no retrospective was published."
@@ -287,7 +295,7 @@ export async function getRetrospectiveStatus(
         content: [
           {
             type: "text",
-            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.`,
+            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.${consent.record.consentTextVersion === "6" ? " Prompt signal counts require the new consent text; run ags retrospective enable." : ""}`,
           },
         ],
       };

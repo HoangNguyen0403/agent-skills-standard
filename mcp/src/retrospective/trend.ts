@@ -2,7 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import type { Ledger, LedgerFolder } from "./ledger";
-import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
+import { listPublishedLedgers } from "./store";
 
 /**
  * Evidence provenance of a stored ledger, as far as cross-session comparison
@@ -16,7 +16,10 @@ export type SessionEvidenceState =
   "complete" | "partial" | "not-measured" | "unknown";
 
 export type SessionRates = {
+  /** The first 8 characters of the session id: for display only. */
   session: string | null;
+  /** The store key of the session, which alone tells two sessions apart. */
+  sessionToken?: string;
   to: string;
   turns: number | null;
   costCentsPer100Turns: number | null;
@@ -359,7 +362,7 @@ export function computeRates(
 export async function loadPreviousReports(
   root: string,
   folder: LedgerFolder | null,
-  currentSession: string | null,
+  currentSessionToken: string | null,
   limit: number,
 ): Promise<SessionRates[]> {
   if (
@@ -372,34 +375,15 @@ export async function loadPreviousReports(
   }
 
   try {
-    let cursor: string | undefined = undefined;
-    const ledgerEntries: PublishedEntry[] = [];
-    while (true) {
-      const page = await listPublished(
-        root,
-        cursor !== undefined ? { cursor } : {},
-      );
-      for (const entry of page.entries) {
-        if (entry.kind === "ledger") {
-          ledgerEntries.push(entry);
-        }
-      }
-      if (!page.nextCursor) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-
-    const candidates: SessionRates[] = [];
-    for (const entry of ledgerEntries) {
+    // A stored report always has its store key, so the key is not optional
+    // where candidates are collected.
+    const candidates: Array<SessionRates & { sessionToken: string }> = [];
+    for (const ledger of await listPublishedLedgers(root)) {
       try {
-        if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
+        if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
           continue;
         }
-        const resolved = await resolveArtifact(root, entry.artifactId);
-        if (resolved.kind !== "ledger") {
-          continue;
-        }
+        const resolved = await ledger.resolve();
         if (resolved.bytes > MAX_LEDGER_FILE_BYTES) {
           continue;
         }
@@ -421,7 +405,7 @@ export async function loadPreviousReports(
         ) {
           continue;
         }
-        if (data.session === currentSession) {
+        if (resolved.sessionToken === currentSessionToken) {
           continue;
         }
         let reportHref: string | null = null;
@@ -443,7 +427,11 @@ export async function loadPreviousReports(
           }
         }
 
-        candidates.push({ ...computeRates(data), reportHref });
+        candidates.push({
+          ...computeRates(data),
+          sessionToken: resolved.sessionToken,
+          reportHref,
+        });
       } catch {
         continue;
       }
@@ -455,13 +443,16 @@ export async function loadPreviousReports(
       return 0;
     });
 
-    const seenSessions = new Set<string | null>();
+    // Two OMP sessions often show the same first eight characters of their id;
+    // only the store key tells them apart, and two reports of one session are
+    // one session.
+    const seenSessions = new Set<string>();
     const results: SessionRates[] = [];
     for (const rate of candidates) {
-      if (seenSessions.has(rate.session)) {
+      if (seenSessions.has(rate.sessionToken)) {
         continue;
       }
-      seenSessions.add(rate.session);
+      seenSessions.add(rate.sessionToken);
       results.push(rate);
       if (results.length >= limit) {
         break;

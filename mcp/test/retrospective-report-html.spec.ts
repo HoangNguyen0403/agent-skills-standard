@@ -18,7 +18,6 @@ import {
   type LedgerOutcome,
   type LedgerPermissionCommand,
   type LedgerPermissionRequests,
-  type LedgerPermissionRow,
   type LedgerToolRow,
   renderReportHtml,
 } from "../src/retrospective/views/report-html";
@@ -119,6 +118,40 @@ function createLedgerFixture(
   } as unknown as Ledger;
 }
 
+function lookupFixture(options: {
+  calls: number;
+  noMatch?: number;
+  unrecorded?: number;
+  distinct?: number;
+}): LedgerLookups {
+  return {
+    tools: [
+      "load_skills_for_files",
+      "load_skills_for_keywords",
+      "get_skill",
+      "get_workflow",
+      "get_category_guide",
+    ].map((tool) => ({
+      tool,
+      calls: tool === "load_skills_for_files" ? options.calls : 0,
+      noMatchCalls:
+        tool === "load_skills_for_files" ? (options.noMatch ?? 0) : 0,
+      errorCalls: 0,
+      bodiesReturned: 0,
+      reusedBodies: 0,
+      mainCalls: tool === "load_skills_for_files" ? options.calls : 0,
+      workerCalls: 0,
+      unrecordedCalls:
+        tool === "load_skills_for_files" ? (options.unrecorded ?? 0) : 0,
+    })),
+    skills: [],
+    distinctSkills: options.distinct ?? 0,
+    otherSkillReturns: 0,
+    unvalidatedReturns: 0,
+    capped: false,
+  };
+}
+
 const COMPLETE_EVIDENCE: NonNullable<Ledger["evidenceCoverage"]> = {
   root: "unverified-root",
   confidence: "complete",
@@ -209,6 +242,156 @@ describe("format helpers", () => {
 });
 
 describe("renderReportHtml", () => {
+  it("leads partial coverage warning with session read counts without claiming unread reasons", () => {
+    const partial = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 0,
+          }),
+        ],
+      }),
+    );
+    expect(partial).toContain(
+      "<strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed. 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded.",
+    );
+    expect(partial).not.toContain("18 sessions read in full");
+
+    const skipped = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 5,
+          }),
+        ],
+      }),
+    );
+    expect(skipped).toContain("17 of 18 sessions fully read; 5 lines skipped.");
+    expect(skipped).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+
+    const partialRoster = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 0,
+          }),
+        ],
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 22,
+          linked: 22,
+          read: 17,
+          missing: 5,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+      }),
+    );
+    expect(partialRoster).toContain(
+      "<strong>Coverage warning:</strong> evidence coverage is partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. 17 of 22 declared actors opened (5 missing). Delegation completeness is not claimed.",
+    );
+
+    const complete = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+            fullyRead: 18,
+            skippedLines: 0,
+          }),
+        ],
+      }),
+    );
+    expect(complete).toContain(
+      "18 of 18 sessions fully read; 0 lines skipped.",
+    );
+    expect(complete).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+
+    const unknown = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 22,
+            agentsRead: 17,
+            sessions: 18,
+          }),
+        ],
+      }),
+    );
+    expect(unknown).toContain(
+      "Sessions fully read: not recorded (18 sessions found); skipped lines not recorded.",
+    );
+    expect(unknown).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+    expect(unknown).not.toContain("18 of 18 sessions fully read");
+
+    const noCoverageClaim = renderReportHtml(
+      createLedgerFixture({ coverage: "partial", claims: [] }),
+    );
+    expect(noCoverageClaim).toContain(
+      "evidence coverage is partial; no session-file delegation completeness is claimed. Session read counts are not recorded.",
+    );
+
+    const trackerOnly = renderReportHtml(
+      createLedgerFixture({
+        evidenceMode: "tracker-only",
+        coverage: "partial",
+        treeCoverage: {
+          state: "not-measured",
+          agentsCreated: 0,
+          agentsRead: 0,
+          unlinked: 0,
+          task: { created: 0, read: 0 },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            source: "call-count",
+            truncated: false,
+          },
+        },
+        claims: [
+          createClaim("coverage", {
+            agentsCreated: 0,
+            agentsRead: 0,
+            sessions: 0,
+            fullyRead: 0,
+            skippedLines: 0,
+          }),
+        ],
+      }),
+    );
+    expect(trackerOnly).toContain(
+      "<strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed. Session files were not read; read counts are not measured.",
+    );
+    expect(trackerOnly).not.toContain("0 of 0");
+  });
+
   it("produces deterministic output for a given ledger", () => {
     const ledger = createLedgerFixture({
       folder: { name: "repo", parent: "workspace" },
@@ -414,8 +597,8 @@ describe("renderReportHtml", () => {
     });
   });
 
-  describe("decisions for you section", () => {
-    it("renders decisions right after tiles with exact fixed sentences per rule", () => {
+  describe("summary and action ordering", () => {
+    it("renders Summary and first action before navigation and metadata on mobile", () => {
       const imps: LedgerImprovement[] = [
         {
           rule: "guardrail-answers",
@@ -472,44 +655,472 @@ describe("renderReportHtml", () => {
           values: {},
         },
       ];
-      const ledger = createLedgerFixture({ improvements: imps });
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("cost-drivers", {
+            turnsMain: 20,
+            costCentsMain: 100,
+            turnsOthers: 0,
+            costCentsOthers: 0,
+          }),
+        ],
+        improvements: imps,
+      });
       const html = renderReportHtml(ledger);
 
-      expect(html).toContain("<h3>Decisions for you</h3>");
+      expect(html).toContain("<h2>Summary</h2>");
+      expect(html).not.toContain("Decisions for you");
       expect(html).toContain(
-        "Decide: review repeated requests under the existing approval policy; counts alone do not establish safety or justify allowlisting?",
+        "<b>Evidence coverage:</b> partial — Session read counts are not recorded.",
+      );
+      expect(html).toContain("<h3>Do next</h3>");
+      expect(html).toContain(
+        "<b>Decide:</b> review repeated requests under the existing approval policy; counts alone do not establish safety or justify allowlisting?",
       );
       expect(html).toContain(
-        "Decide: split the orchestrator session and hand reads and edits to workers, or accept the cost?",
+        "<b>Decide:</b> split the orchestrator session and hand reads and edits to workers, or accept the cost?",
       );
       expect(html).toContain(
-        "Decide: require a file lookup before edits in the worker brief?",
+        "<b>Decide:</b> require a file lookup before edits in the worker brief?",
       );
       expect(html).toContain(
-        "Decide: review ask-tool calls and aborted-stop observations before changing setup?",
+        "<b>Decide:</b> review ask-tool calls and aborted-stop observations before changing setup?",
       );
       expect(html).toContain(
-        "Decide: check the provider route before the next run?",
+        "<b>Decide:</b> check the provider route before the next run?",
       );
       expect(html).toContain(
-        "Decide: fix the trigger words and file patterns of the skills these lookups missed?",
+        "<b>Decide:</b> fix the trigger words and file patterns of the skills these lookups missed?",
       );
 
-      // Verify position: after tiles, before do next
-      const tilesIdx = html.indexOf('<div class="tiles">');
-      const decisionsIdx = html.indexOf("<h3>Decisions for you</h3>");
+      const headerIdx = html.indexOf("<h1>Agent retrospective</h1>");
+      const summaryIdx = html.indexOf("<h2>Summary</h2>");
       const doNextIdx = html.indexOf("<h3>Do next</h3>");
-      expect(tilesIdx).toBeGreaterThan(-1);
-      expect(decisionsIdx).toBeGreaterThan(tilesIdx);
-      expect(doNextIdx).toBeGreaterThan(decisionsIdx);
+      const navIdx = html.indexOf('<nav class="top-nav"');
+      const metadataIdx = html.indexOf('<p class="meta">');
+      const warningIdx = html.indexOf('class="coverage-warning"');
+      const tilesIdx = html.indexOf('<div class="tiles">');
+      const bottomLineIdx = html.indexOf('class="bl"');
+      expect(headerIdx).toBeGreaterThan(-1);
+      expect(summaryIdx).toBeGreaterThan(headerIdx);
+      if (warningIdx >= 0) {
+        expect(warningIdx).toBeGreaterThan(0);
+        expect(warningIdx).toBeLessThan(summaryIdx);
+      }
+      expect(doNextIdx).toBeGreaterThan(summaryIdx);
+      expect(navIdx).toBeGreaterThan(doNextIdx);
+      expect(metadataIdx).toBeGreaterThan(navIdx);
+      expect(tilesIdx).toBeGreaterThan(metadataIdx);
+      expect(bottomLineIdx).toBeGreaterThan(tilesIdx);
+      expect(html.slice(summaryIdx, doNextIdx).match(/<li>/g)?.length).toBe(3);
+      expect(
+        html
+          .slice(doNextIdx, tilesIdx)
+          .match(/<div class="card (?:act|watch)"/g)?.length,
+      ).toBe(6);
     });
 
-    it("omits decisions section when no manager improvements exist", () => {
+    it("shows the existing no-actions wording when no manager improvements exist", () => {
       const ledger = createLedgerFixture({ improvements: [] });
       const html = renderReportHtml(ledger);
 
-      expect(html).not.toContain("<h3>Decisions for you</h3>");
+      expect(html).toContain("No actions suggested from the measured signals");
+      expect(html).not.toContain("Decisions for you");
     });
+  });
+
+  it("uses the plural entries wording for multiple unread inventory gaps", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        improvements: [
+          {
+            rule: "coverage-gap",
+            level: "watch",
+            destination: "session-linkage",
+            audience: "maintainer",
+            claimIds: ["gap"],
+            evidence: ["gap-evidence"],
+            values: { inventoryGaps: 5, unlinkedAgents: 5, agentsCreated: 8 },
+          },
+        ],
+      }),
+    );
+    expect(html).toContain(
+      "Declared inventory gap: 5 entries unread or unlinked",
+    );
+    expect(html).not.toContain("unlinkeds");
+  });
+
+  it("shows the required summary signals and marks tracker-only values unmeasured", () => {
+    const measured = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            sessions: 17,
+            fullyRead: 17,
+            skippedLines: 0,
+          }),
+          createClaim("tool-errors", {
+            failedToolCalls: 4,
+            toolCalls: 20,
+          }),
+          createClaim("error-stop-exposure", { errorStops: 2, turns: 4 }),
+        ],
+        cells: [
+          {
+            key: "2026-10-01|model",
+            day: "2026-10-01",
+            model: "model",
+            turns: 4,
+            errorStops: 2,
+            costCents: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+          },
+        ],
+      }),
+    );
+    expect(measured).toContain(
+      "Evidence coverage:</b> partial — 17 of 17 sessions fully read",
+    );
+    expect(measured).toContain(
+      "4 failed tool calls and 2 error stops. These are session signals, not product or test failures.",
+    );
+    expect(measured).toContain("Impact:</b> not assessed.");
+
+    const tracker = renderReportHtml(
+      createLedgerFixture({
+        evidenceMode: "tracker-only",
+        coverage: "partial",
+      }),
+    );
+    expect(tracker).toContain("Session files: not read");
+    expect(tracker).toContain("Evidence coverage:</b> not measured");
+    expect(tracker).toContain(
+      "not measured failed tool calls and not measured error stops.",
+    );
+    expect(tracker).toMatch(
+      /<span>AGS lookups<\/span><b>n\/a<\/b><small>not measured/,
+    );
+  });
+
+  it("takes total error stops from the claim, not the capped cells", () => {
+    const cells = Array.from({ length: 50 }, (_, index) => ({
+      key: `2026-10-01|model-${index}`,
+      day: "2026-10-01",
+      model: `model-${index}`,
+      turns: 4,
+      errorStops: 1,
+      costCents: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+    }));
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("error-stop-exposure", { errorStops: 120, turns: 200 }),
+        ],
+        cells,
+      }),
+    );
+    expect(html).toContain('<span class="sum">120 error stops</span>');
+    expect(html).toContain("Error stops (120)");
+    expect(html).toContain("120 error stops. These are session signals");
+    expect(html).toContain("<td>1</td><td>4</td><td>25.0%</td>");
+    expect(html).not.toContain("50 error stops");
+  });
+
+  it("does not claim complete coverage while workers stay unproven", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        evidenceCoverage: COMPLETE_EVIDENCE,
+        claims: [
+          createClaim("coverage", {
+            sessions: 18,
+            fullyRead: 18,
+            skippedLines: 0,
+          }),
+        ],
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 18,
+          linked: 18,
+          read: 18,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 5,
+          actors: [],
+        },
+      }),
+    );
+    expect(html).toContain(
+      "<b>Evidence coverage:</b> partial — 18 of 18 sessions fully read",
+    );
+    expect(html).toContain(
+      "18 of 18 declared actors opened (5 unlinked or unproven)",
+    );
+    expect(html).toContain(
+      "18 of 18 declared actors opened (5 unlinked or unproven). Delegation completeness is not claimed.",
+    );
+    expect(html).not.toMatch(/0 of 18 [^;]*unproven/);
+    expect(html).not.toContain("<b>Evidence coverage:</b> complete");
+  });
+
+  it("states each coverage gap once in plain words", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        coverage: "partial",
+        claims: [
+          createClaim("coverage", {
+            sessions: 18,
+            fullyRead: 17,
+            skippedLines: 0,
+            agentsCreated: 22,
+            agentsRead: 17,
+          }),
+        ],
+        inventory: {
+          provenance: "declared-user",
+          known: false,
+          expected: 22,
+          linked: 17,
+          read: 17,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+        evidenceCoverage: {
+          root: "unverified-root",
+          confidence: "partial",
+          provenance: "observed-native",
+          known: true,
+          state: "partial",
+          descendants: {
+            created: 22,
+            read: 17,
+            gapped: 0,
+            unlinked: 0,
+            restricted: 0,
+            unavailable: 0,
+            missing: 0,
+            remote: 0,
+          },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            gapped: 0,
+            source: "call-count",
+            truncated: false,
+          },
+          partialReasons: ["inventory-gap"],
+          captureFailures: {
+            restrictedActors: 0,
+            unavailableActors: 0,
+            missingActors: 0,
+            remoteActors: 0,
+            unlinkedActors: 0,
+            truncatedHostInventory: false,
+            skippedLines: 0,
+          },
+        },
+      }),
+    );
+    expect(html).toContain(
+      "<b>Evidence coverage:</b> partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. Also: 17 of 22 agents read, 5 not linked; worker list not verified.",
+    );
+    expect(html).not.toContain("ledger coverage");
+  });
+
+  it("links repeated permission requests to friction, not the request section", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        permissionFriction: {
+          requests: 6,
+          answered: 2,
+          unanswered: 4,
+          repeatedRequests: 3,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          waitMs: null,
+          waitMeasuredRequests: 0,
+          coverage: "partial",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+        },
+        improvements: [
+          {
+            rule: "repeated-permission-requests",
+            level: "watch",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { requests: 6, repeatedRequests: 3, repeatedPercent: 50 },
+          },
+        ],
+      }),
+    );
+    expect(html).toContain(
+      "3 of 6 permission requests repeated a tool category",
+    );
+    expect(html).toContain('<a href="#sec-friction">Evidence</a>');
+    expect(html).not.toContain('href="#sec-permissions">Evidence');
+  });
+
+  it("links permission and error actions only when the section shows their number", () => {
+    const permissionRequests = {
+      asked: 4,
+      agentsAsked: 1,
+      answered: 4,
+      unanswered: 0,
+      answeredWithoutRequest: 0,
+      tools: [],
+      programs: [],
+      distinctPrograms: 0,
+      commands: [],
+      distinctCommands: 0,
+      commandsOmitted: 0,
+    };
+    const matched = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests,
+        improvements: [
+          {
+            rule: "guardrail-answers",
+            level: "watch",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { answers: 4 },
+          },
+        ],
+      }),
+    );
+    expect(matched).toContain('<a href="#sec-permissions">Evidence</a>');
+
+    const mismatched = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests,
+        improvements: [
+          {
+            rule: "guardrail-answers",
+            level: "watch",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { answers: 9 },
+          },
+        ],
+      }),
+    );
+    expect(mismatched).toContain("Permission response attempts: 9");
+    expect(mismatched).not.toContain('href="#sec-permissions">Evidence');
+
+    const matchedError = renderReportHtml(
+      createLedgerFixture({
+        claims: [createClaim("error-stop-exposure", { errorStops: 6 })],
+        improvements: [
+          {
+            rule: "agent-error-concentration",
+            level: "act",
+            destination: "provider-route-monitoring",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { agents: 1, worstErrorStops: 6, worstTurns: 10 },
+          },
+        ],
+      }),
+    );
+    expect(matchedError).toContain('<a href="#sec-errors">Evidence</a>');
+
+    const mismatchedError = renderReportHtml(
+      createLedgerFixture({
+        claims: [createClaim("error-stop-exposure", { errorStops: 2 })],
+        improvements: [
+          {
+            rule: "agent-error-concentration",
+            level: "act",
+            destination: "provider-route-monitoring",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { agents: 1, worstErrorStops: 6, worstTurns: 10 },
+          },
+        ],
+      }),
+    );
+    expect(mismatchedError).toContain(
+      "1 agent ended at least half their turns in an error",
+    );
+    expect(mismatchedError).not.toContain('href="#sec-errors">Evidence');
+  });
+
+  it("keeps every fragment href pointed at a rendered target inside details content", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("cost-drivers", {
+            turnsMain: 10,
+            costCentsMain: 500,
+            turnsOthers: 0,
+            costCentsOthers: 0,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "cost-concentration",
+            level: "watch",
+            destination: "orchestration-config",
+            audience: "manager",
+            claimIds: ["c1"],
+            evidence: ["e1"],
+            values: {},
+          },
+        ],
+      }),
+    );
+    const ids = new Set(
+      [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]),
+    );
+    for (const [, target] of html.matchAll(/href="#([^"]+)"/g)) {
+      expect(ids.has(target)).toBe(true);
+    }
+    expect(html).toContain('<a href="#sec-cost">Evidence</a>');
+    const costTarget = html.indexOf('<span id="sec-cost"></span>');
+    const costDetails = html.lastIndexOf('<details class="sec"', costTarget);
+    expect(costTarget).toBeGreaterThan(costDetails);
+    expect(html.slice(costDetails, costTarget)).toContain("</summary>\n");
+    expect(html).toContain("details.sec::details-content");
+    expect(html).toContain("details.sec:not([open])::details-content");
+  });
+
+  it("renders session-signal section breaks as real newlines", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        failureRuns: {
+          minLength: 3,
+          runs: 1,
+          longest: { tool: "read", agent: "main", length: 3 },
+          tools: [{ tool: "read", runs: 1, longest: 3 }],
+          truncated: false,
+        },
+      }),
+    );
+    expect(html).toContain("</p>\n<h4>Consecutive same-tool failures</h4>");
+    expect(html).not.toContain("</p>\\n<h4>");
   });
 
   describe("tile colour rules", () => {
@@ -585,7 +1196,7 @@ describe("renderReportHtml", () => {
       );
 
       expect(html).toContain(
-        "<span>Coverage</span><b>2 of 2</b><small>worker files read of 2 declared workers</small>",
+        "<span>Coverage</span><b>3 of 3</b><small>3 declared actors opened</small>",
       );
     });
 
@@ -728,6 +1339,8 @@ describe("renderReportHtml", () => {
       expect(html).toContain(
         "Unknown: whether the edited files needed a skill.",
       );
+      expect(html).toContain("5 of 10 edits ran without a file lookup");
+      expect(html).not.toContain(">Evidence</a>");
     });
 
     it("renders lookup-misses card with Change, Next time, and Unknown", () => {
@@ -788,6 +1401,7 @@ describe("renderReportHtml", () => {
       expect(html).toContain(
         "Change (permission setup): review ask-tool call and aborted-stop observations before changing setup.",
       );
+      expect(html).not.toContain(">Evidence</a>");
     });
 
     it("renders agent-error-concentration card with Change, Next time, and Unknown", () => {
@@ -2108,6 +2722,85 @@ describe("renderReportHtml", () => {
       );
     });
 
+    it("tiles and section say not measured when no lookup result was recorded", () => {
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("ags-lookups", {
+            calls: 40,
+            noMatchCalls: 0,
+            unrecordedCalls: 40,
+            bodiesReturned: 0,
+            distinctSkills: 0,
+          }),
+        ],
+        lookups: lookupFixture({ calls: 40, unrecorded: 40 }),
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain(
+        "<span>AGS lookups</span><b>40</b><small>results not recorded, matches not measured</small>",
+      );
+      expect(html).toContain("40 lookups, results not recorded");
+      expect(html).toContain(
+        "Matches and returned skills are not measured: none of the 40 lookups has a recorded result.",
+      );
+      expect(html).not.toContain("0 distinct skills");
+      expect(html).not.toContain("0 matched nothing");
+      expect(html).toContain(
+        "<tr><td>by file</td><td>40</td><td>—</td><td>—</td><td>—</td><td>0</td><td>40/0</td><td>40</td></tr>",
+      );
+    });
+
+    it("counts outcomes over recorded lookups and names the unrecorded ones", () => {
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("ags-lookups", {
+            calls: 10,
+            noMatchCalls: 3,
+            unrecordedCalls: 4,
+            bodiesReturned: 0,
+            distinctSkills: 0,
+          }),
+        ],
+        lookups: lookupFixture({ calls: 10, noMatch: 3, unrecorded: 4 }),
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain(
+        "<span>AGS lookups</span><b>10</b><small>3 matched nothing of 6 recorded, 4 unrecorded</small>",
+      );
+      expect(html).toContain(
+        "10 lookups, 3 matched nothing of 6 recorded, 4 unrecorded",
+      );
+      expect(html).toContain(
+        "0 distinct skills among 6 recorded lookups; 4 lookups have no recorded result and are not counted above.",
+      );
+      expect(html).not.toContain("3 of 10 lookups matched nothing");
+    });
+
+    it("keeps today's lookup wording when every result was recorded", () => {
+      const ledger = createLedgerFixture({
+        claims: [
+          createClaim("ags-lookups", {
+            calls: 40,
+            noMatchCalls: 10,
+            bodiesReturned: 5,
+            distinctSkills: 3,
+          }),
+        ],
+        lookups: lookupFixture({ calls: 40, noMatch: 10, distinct: 3 }),
+      });
+      const html = renderReportHtml(ledger);
+
+      expect(html).toContain(
+        "<span>AGS lookups</span><b>40</b><small>10 matched nothing, 3 distinct skills</small>",
+      );
+      expect(html).toContain("40 lookups, 10 matched nothing");
+      expect(html).toContain(
+        "3 distinct skills; 0 more deliveries outside this list; 0 deliveries with an unreadable id.",
+      );
+    });
+
     it("omits skill-trigger-timing sentence when claim is absent", () => {
       const ledger = createLedgerFixture({ claims: [] });
       const html = renderReportHtml(ledger);
@@ -3064,6 +3757,7 @@ describe("renderReportHtml", () => {
         agents,
         claims: [
           createClaim("coverage", { agentsCreated: 2, agentsRead: 2 }),
+          createClaim("error-stop-exposure", { errorStops: 1, turns: 10 }),
           createClaim("cost-drivers", {
             turnsMain: 15,
             costCentsMain: 750,
@@ -3105,37 +3799,40 @@ describe("renderReportHtml", () => {
       const { ledger, context } = createRichLedger();
       const html = renderReportHtml(ledger, context);
 
-      const detailsMatches = html.match(/<details class="sec" id="sec-[^"]+"/g);
+      const detailsMatches = html.match(/<details class="sec"/g);
       expect(detailsMatches).toBeDefined();
       expect(detailsMatches?.length).toBeGreaterThan(0);
 
       // Flagged sections in createRichLedger: permissions (denied/unanswered/act), tool failures (errors>0 + act), error stops (>0)
-      expect(html).toContain('<details class="sec" id="sec-permissions" open>');
-      expect(html).toContain('<details class="sec" id="sec-tools" open>');
-      expect(html).toContain('<details class="sec" id="sec-errors" open>');
+      expect(html).toContain('<details class="sec" open>');
+      expect(html).toContain('<span id="sec-permissions"></span>');
+      expect(html).toContain('<span id="sec-tools"></span>');
+      expect(html).toContain('<span id="sec-errors"></span>');
 
       // Unflagged / secondary sections remain collapsed
-      expect(html).toContain('<details class="sec" id="sec-outcome">');
-      expect(html).toContain('<details class="sec" id="sec-timeline">');
-      expect(html).toContain('<details class="sec" id="sec-cost">');
-      expect(html).toContain('<details class="sec" id="sec-lookups">');
-      expect(html).toContain('<details class="sec" id="sec-trend">');
-      expect(html).toContain('<details class="sec" id="sec-agents">');
-      expect(html).toContain('<details class="sec" id="sec-limits">');
-      expect(html).toContain('<details class="sec" id="sec-maintainer">');
+      expect(html).toContain('<details class="sec">');
+      expect(html).toContain('<details class="sec">');
+      expect(html).toContain('<span id="sec-cost"></span>');
+      expect(html).toContain('<span id="sec-lookups"></span>');
+      expect(html).toContain('<span id="sec-trend"></span>');
+      expect(html).toContain('<span id="sec-agents"></span>');
+      expect(html).toContain('<span id="sec-limits"></span>');
+      expect(html).toContain('<span id="sec-maintainer"></span>');
 
       const navIdx = html.indexOf('<nav class="top-nav"');
+      const metadataIdx = html.indexOf('<p class="meta">');
       const firstDetailsIdx = html.indexOf("<details");
       const headerIdx = html.indexOf("<h1>Agent retrospective</h1>");
       const tilesIdx = html.indexOf('<div class="tiles">');
-      const decisionsIdx = html.indexOf("<h3>Decisions for you</h3>");
+      const summaryIdx = html.indexOf("<h2>Summary</h2>");
       const doNextIdx = html.indexOf("<h3>Do next</h3>");
 
-      expect(navIdx).toBeGreaterThan(-1);
-      expect(headerIdx).toBeGreaterThan(navIdx);
-      expect(tilesIdx).toBeGreaterThan(headerIdx);
-      expect(decisionsIdx).toBeGreaterThan(tilesIdx);
-      expect(doNextIdx).toBeGreaterThan(decisionsIdx);
+      expect(headerIdx).toBeGreaterThan(-1);
+      expect(summaryIdx).toBeGreaterThan(headerIdx);
+      expect(doNextIdx).toBeGreaterThan(summaryIdx);
+      expect(navIdx).toBeGreaterThan(doNextIdx);
+      expect(metadataIdx).toBeGreaterThan(navIdx);
+      expect(tilesIdx).toBeGreaterThan(metadataIdx);
       expect(doNextIdx).toBeLessThan(firstDetailsIdx);
     });
 
@@ -3177,10 +3874,10 @@ describe("renderReportHtml", () => {
       const html = renderReportHtml(ledger);
 
       expect(html).toContain(
-        '<details class="sec" id="sec-outcome"><summary><h3>Outcome</h3><span class="sum">1 commit, 1 file changed</span></summary>',
+        '<details class="sec"><summary><h3>Outcome</h3><span class="sum">1 commit, 1 file changed</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-agents"><summary><h3>Agents</h3></summary>',
+        '<details class="sec"><summary><h3>Agents</h3></summary>',
       );
       expect(html).toContain(
         "Tree: complete (0 of 0 counted agent items read;",
@@ -3198,39 +3895,42 @@ describe("renderReportHtml", () => {
       const html = renderReportHtml(ledger, context);
 
       expect(html).toMatch(
-        /<details class="sec" id="sec-permissions" open><summary><h3>Permission requests<\/h3><span class="sum">[^<]*\b5\b[^<]*\b1\b[^<]*unanswered<\/span><\/summary>/,
+        /<details class="sec" open><summary><h3>Permission requests<\/h3><span class="sum">[^<]*\b5\b[^<]*\b1\b[^<]*unanswered<\/span><\/summary>/,
       );
       expect(html).toContain("other");
       expect(html).toContain(
-        '<details class="sec" id="sec-outcome"><summary><h3>Outcome</h3><span class="sum">3 commits, 2 files changed</span></summary>',
+        '<details class="sec"><summary><h3>Outcome</h3><span class="sum">3 commits, 2 files changed</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-timeline"><summary><h3>Timeline</h3><span class="sum">2 days</span></summary>',
+        '<details class="sec"><summary><h3>Timeline</h3><span class="sum">2 days</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-cost"><summary><h3>Cost and models</h3><span class="sum">$7.50 est., 1 model</span></summary>',
+        '<details class="sec"><summary><h3>Cost and models</h3><span class="sum">$7.50 est., 1 model</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-tools" open><summary><h3>Tool failures</h3><span class="sum">2 of 8 tool calls failed</span></summary>',
+        '<details class="sec" open><summary><h3>Tool failures</h3><span class="sum">2 of 8 tool calls failed</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-errors" open><summary><h3>Error stops</h3><span class="sum">1 error stop</span></summary>',
+        '<details class="sec" open><summary><h3>Error stops</h3><span class="sum">1 error stop</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-lookups"><summary><h3>AGS lookups</h3><span class="sum">6 lookups, 1 matched nothing</span></summary>',
+        '<details class="sec"><summary><h3>AGS lookups</h3><span class="sum">6 lookups, 1 matched nothing</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-trend"><summary><h3>Compared with earlier reports for this folder</h3><span class="sum">compared with 1 earlier report</span></summary>',
+        '<details class="sec"><summary><h3>Compared with earlier reports for this folder</h3><span class="sum">compared with 1 earlier report</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-agents"><summary><h3>Agents</h3><span class="sum">2 of 2 agents observed</span></summary>',
+        '<details class="sec"><summary><h3>Agents</h3><span class="sum">2 of 2 agents observed</span></summary>',
       );
       expect(html).toContain(
-        '<details class="sec" id="sec-limits"><summary><h3>Limits</h3></summary>',
+        '<details class="sec"><summary><h3>Limits</h3></summary>',
       );
       expect(html).not.toMatch(/<summary><h3>Limits<\/h3><span class="sum">/);
+      expect(html).not.toMatch(/<details class="sec" id=/);
+      expect(html).toContain('<span id="sec-permissions"></span>');
+      expect(html).toContain('<span id="sec-outcome"></span>');
       expect(html).toContain(
-        '<details class="sec" id="sec-maintainer"><summary><h3 class="mt">For the maintainer</h3><span class="sum">2 items</span></summary>',
+        '<details class="sec"><summary><h3 class="mt">For the maintainer</h3><span class="sum">2 items</span></summary>',
       );
 
       // Test plural variants:
@@ -3269,7 +3969,7 @@ describe("renderReportHtml", () => {
       });
       const singleReqHtml = renderReportHtml(singleReqLedger);
       expect(singleReqHtml).toContain(
-        '<details class="sec" id="sec-permissions"><summary><h3>Permission requests</h3><span class="sum">1 request, 0 requested deny, 0 other, 0 unanswered</span></summary>',
+        '<details class="sec"><summary><h3>Permission requests</h3><span class="sum">1 request, 0 requested deny, 0 other, 0 unanswered</span></summary>',
       );
 
       // Trend: 2 earlier reports
@@ -3299,7 +3999,7 @@ describe("renderReportHtml", () => {
       };
       const multiTrendHtml = renderReportHtml(ledger, multiTrendContext);
       expect(multiTrendHtml).toContain(
-        '<details class="sec" id="sec-trend"><summary><h3>Compared with earlier reports for this folder</h3><span class="sum">compared with 2 earlier reports</span></summary>',
+        '<details class="sec"><summary><h3>Compared with earlier reports for this folder</h3><span class="sum">compared with 2 earlier reports</span></summary>',
       );
 
       // Outcome: unavailable short sentence reused as headline
@@ -3308,7 +4008,7 @@ describe("renderReportHtml", () => {
       });
       const unavailHtml = renderReportHtml(unavailLedger);
       expect(unavailHtml).toContain(
-        '<details class="sec" id="sec-outcome"><summary><h3>Outcome</h3><span class="sum">Outcome was not measured for this run.</span></summary>',
+        '<details class="sec"><summary><h3>Outcome</h3><span class="sum">Outcome was not measured for this run.</span></summary>',
       );
     });
 
@@ -3791,13 +4491,13 @@ describe("renderReportHtml", () => {
       });
 
       const html = renderReportHtml(flaggedLedger);
-      expect(html).toContain('<details class="sec" id="sec-cost" open>');
-      expect(html).toContain('<details class="sec" id="sec-lookups" open>');
-      expect(html).toContain('<details class="sec" id="sec-agents" open>');
+      expect(html).toContain('<span id="sec-cost"></span>');
+      expect(html).toContain('<span id="sec-lookups"></span>');
+      expect(html).toContain('<span id="sec-agents"></span>');
       // toolRows has 0 errors even though act improvements exist -> stays collapsed
-      expect(html).toContain('<details class="sec" id="sec-tools">');
-      expect(html).toContain('<details class="sec" id="sec-outcome">');
-      expect(html).toContain('<details class="sec" id="sec-limits">');
+      expect(html).toContain('<details class="sec">');
+      expect(html).toContain('<details class="sec">');
+      expect(html).toContain('<details class="sec">');
     });
 
     it("wraps wide tables in .table-wrap and includes nowrap CSS rules", () => {

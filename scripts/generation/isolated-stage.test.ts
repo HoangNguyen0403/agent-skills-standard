@@ -17,7 +17,11 @@ import {
   runIsolatedGeneration,
   type IsolatedStageResult,
 } from "./isolated-stage";
-import { sha256 } from "../../cli/src/services/LockfileService";
+import {
+  sha256,
+  type ManifestEntry,
+  type SkillsLockFile,
+} from "../../cli/src/services/LockfileService";
 import { Agent } from "../../cli/src/constants";
 import { PACKAGE_GATED_FRAMEWORKS } from "../../cli/src/constants/package-routing";
 import {
@@ -3656,6 +3660,83 @@ test("missing lock with committed bytes heals during isolated generation", async
     assert.equal(entry.source, expectedOwnership.source);
     assert.equal(entry.agent, expectedOwnership.agent);
   });
+});
+
+test("a changed skill is regenerated when two agents share its folder", async () => {
+  await withFixture({}, async (root) => {
+    const configPath = path.join(root, ".skillsrc");
+    const config = await fs.readFile(configPath, "utf8");
+    const source = path.join(root, "skills/common/common-alpha/SKILL.md");
+    const copy = ".agents/skills/common/common-alpha/SKILL.md";
+    const ruleFile = path.join(
+      root,
+      ".agents/rules/agent-skill-standard-rule.md",
+    );
+    const generate = async (
+      agents: string,
+      description: string,
+    ): Promise<string[]> => {
+      await fs.writeFile(configPath, config.replace("  - copilot", agents));
+      await fs.writeFile(source, SKILL_ALPHA.replace("Alpha skill", description));
+      await fs.remove(ruleFile);
+      const result = await runIsolatedGeneration({ repoRoot: root });
+      assert.equal(result.success, true, result.error ?? "");
+      assert.equal(
+        await fs.readFile(path.join(root, copy), "utf8"),
+        await fs.readFile(source, "utf8"),
+      );
+      assert.equal(await fs.pathExists(ruleFile), true);
+      return result.copiedBackFiles;
+    };
+
+    await generate("  - antigravity", "One agent");
+    // OMP joins later, so the ownership records still name Antigravity.
+    const both = "  - antigravity\n  - omp";
+    assert.ok((await generate(both, "Two agents")).includes(copy));
+    assert.ok((await generate(both, "Two agents, again")).includes(copy));
+  });
+});
+
+test("a lost lock gets back the owners that sync recorded for a shared folder", async () => {
+  const rulePath = ".agents/rules/agent-skill-standard-rule.md";
+  // Sync writes the shared rules file only for agents that the project uses.
+  for (const [ompInUse, ruleOwner] of [
+    [false, "antigravity"],
+    [true, "omp"],
+  ] as const) {
+    await withFixture({}, async (root) => {
+      const configPath = path.join(root, ".skillsrc");
+      const config = await fs.readFile(configPath, "utf8");
+      await fs.writeFile(
+        configPath,
+        config.replace("  - copilot", "  - antigravity\n  - omp"),
+      );
+      if (ompInUse) await fs.ensureDir(path.join(root, ".omp"));
+      const applied = await runIsolatedGeneration({ repoRoot: root });
+      assert.equal(applied.success, true, applied.error ?? "");
+      await commitFixtureBase(root);
+
+      const lockPath = path.join(root, ".skills-lock.json");
+      const sharedEntries = async (): Promise<
+        Record<string, ManifestEntry>
+      > => {
+        const { entries } = (await fs.readJson(lockPath)) as SkillsLockFile;
+        return Object.fromEntries(
+          Object.entries(entries).filter(
+            ([relPath]) =>
+              relPath === rulePath || relPath.startsWith(".agents/skills/"),
+          ),
+        );
+      };
+      const before = await sharedEntries();
+      assert.equal(before[rulePath]?.agent, ruleOwner);
+
+      await fs.remove(lockPath);
+      const healed = await runIsolatedGeneration({ repoRoot: root });
+      assert.equal(healed.success, true, healed.error ?? "");
+      assert.deepEqual(await sharedEntries(), before);
+    });
+  }
 });
 
 test("uncommitted edit differing from HEAD and stage refuses publication", async () => {

@@ -171,8 +171,7 @@ def parse_binding(raw: bytes, source: str = "<binding>") -> Binding:
     run = _parse_run(value.get("run"), f"{source}: run")
     approval = _parse_approval(value.get("approval"), f"{source}: approval")
     candidate_value = value.get("candidate")
-    _exact_keys(candidate_value, set(_CANDIDATE_KEYS), f"{source}: candidate")
-    candidate = results.parse_candidate(candidate_value, f"{source}: candidate")
+    candidate = _parse_candidate(candidate_value, f"{source}: candidate")
     pin = _digest(value.get("pin"), "pin", source)
     inventory = _digest(value.get("inventory"), "inventory", source)
 
@@ -941,8 +940,8 @@ def _parse_flutter_ndjson(raw, source):
         if not line.strip():
             continue
         try:
-            value = json.loads(line)
-        except json.JSONDecodeError as error:
+            value = json.loads(line, object_pairs_hook=results.unique_json_object)
+        except ValueError as error:
             raise HandoffError(
                 f"{source}: invalid flutter NDJSON line {line_number}: {error}"
             ) from error
@@ -1144,15 +1143,15 @@ def _validate_envelope(envelope, lane, candidate, attempt, approved):
     _exact_keys(envelope, base | {"payload" if complete else "reason"}, f"lane {lane.name!r}")
     if envelope["schema"] != results.EVIDENCE_SCHEMA:
         raise HandoffError(f"lane {lane.name!r}: artifact schema is not supported")
+    if envelope["candidate"] != results.candidate_mapping(candidate):
+        raise HandoffError(f"lane {lane.name!r}: artifact candidate does not match")
     if envelope["kind"] != lane.kind:
         raise HandoffError(f"lane {lane.name!r}: artifact kind does not match the lane")
     if envelope["target"] != lane.target or envelope["stream"] != lane.stream:
         raise HandoffError(f"lane {lane.name!r}: artifact target or stream does not match")
     if envelope["attempt"] != str(attempt):
         raise HandoffError(f"lane {lane.name!r}: artifact attempt does not match the run")
-    _exact_keys(envelope["candidate"], set(_CANDIDATE_KEYS), f"lane {lane.name!r}: candidate")
-    if envelope["candidate"] != _candidate_mapping(candidate):
-        raise HandoffError(f"lane {lane.name!r}: artifact candidate does not match")
+
     if complete:
         _validate_payload(lane.kind, envelope["payload"], lane, approved)
     elif envelope["reason"] not in _INCOMPLETE_REASONS:
@@ -1272,8 +1271,7 @@ def _parse_receipt(raw):
     _digest(value["binding"], "binding", source)
     _parse_run(value["run"], f"{source}: run")
     _parse_approval(value["approval"], f"{source}: approval")
-    _exact_keys(value["candidate"], set(_CANDIDATE_KEYS), f"{source}: candidate")
-    results.parse_candidate(value["candidate"], f"{source}: candidate")
+    _parse_candidate(value["candidate"], f"{source}: candidate")
     _digest(value["pin"], "pin", source)
     _digest(value["inventory"], "inventory", source)
     lanes = value["lanes"]
@@ -1420,12 +1418,18 @@ def _run_mapping(run):
 
 
 def _candidate_mapping(candidate):
-    return {
-        "app": candidate.app,
-        "revision": candidate.revision,
-        "build": candidate.build,
-        "catalog": candidate.catalog,
-    }
+    return results.candidate_mapping(candidate)
+
+
+def _parse_candidate(value, source):
+    expected = set(_CANDIDATE_KEYS)
+    if isinstance(value, Mapping) and "local_delta" in value:
+        expected.add("local_delta")
+    _exact_keys(value, expected, source)
+    try:
+        return results.parse_candidate(value, source)
+    except results.EvidenceError as error:
+        raise HandoffError(str(error)) from error
 
 
 def _parse_run(value, source):
@@ -1514,8 +1518,10 @@ def _read_json(path, label):
 
 def _json_loads(raw, source):
     try:
-        return json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return json.loads(
+            raw.decode("utf-8-sig"), object_pairs_hook=results.unique_json_object
+        )
+    except (UnicodeDecodeError, ValueError) as error:
         raise HandoffError(f"{source}: invalid JSON: {error}") from error
 
 

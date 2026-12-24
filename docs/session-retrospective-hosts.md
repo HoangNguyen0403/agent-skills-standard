@@ -163,7 +163,7 @@ tools, and an empty nudge leaves the output byte-identical to the output without
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four
   record fields are read. Missing or ambiguous links remain gaps and keep tree coverage partial.
-- Consent text is version 6. Existing version 1–5 records fail closed and require human re-consent;
+- Consent text version 7 enables prompt and finish signals; version 6 remains valid for existing collection but shows these signals as not measured, and versions 1–5 require human re-consent;
   approval of the wording is not consent on an actual machine.
 - `record_outcome` requires trusted `PI_SESSION_ID`; its actor reference hashes the collector's
   native host id (`local`) and session id. No raw identifier is stored. A declared check outcome is

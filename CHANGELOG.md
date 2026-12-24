@@ -41,6 +41,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [common-v2.10.3] - 2026-12-24
+
+**Category**: Skill & Workflow Packs
+
+### Changed
+- Once you approve a plan, agents run it to its finish line without asking at every step. Unless the plan says otherwise, that is a pull request ready for review. They still stop with one question before a merge, release, deploy, spending, credentials, a delete outside the project or work outside the plan, and where you told them to stop.
+- Release regression reports now put failed behavior, missing checks, links to the exact proof and the actions to take first, and can be printed. They can also pin local changes, so the results stay tied to the code that was tested.
+
+## [Repository Tooling] - 2026-12-24
+
+**Category**: Tooling
+
+### Added
+- Pull requests add one note file under `changes/` instead of editing `CHANGELOG.md`, so two pull requests no longer conflict there. Release scripts gather the notes and delete them.
+- `pnpm conflicts:generated` rebuilds conflicting generated files during a rebase. It changes nothing while a hand-written file or a category version is still in conflict.
+
+### Fixed
+- `pnpm generate-indices` works again after you change a skill. It had refused the copies in `.agents/skills` since OMP was added to this repository, because OMP and Antigravity share that folder.
+
+## [cli-v2.12.0] - 2026-12-24
+
+**Category**: CLI Tool
+
+### Added
+- `ags` now supports OMP. `ags hooks install` adds one file, `.omp/hooks/pre/ags.js`. It reminds agents to load your project's rules, and names the check that a changed file needs. If you list required checks in `.ags/policy.json`, an agent that wants to finish before they have passed is sent back, at most twice. After that, its answer is marked `NOT VERIFIED`. `ags hooks uninstall` removes the file.
+
+### Fixed
+- `ags retrospective prepare` works now. The documentation already described it, but `ags` refused the command.
+
+## [mcp-v0.13.0] - 2026-12-24
+
+**Category**: MCP Server
+
+### Added
+- `ags retrospective prepare --finished` prepares a report for every finished session, so your own scheduler can run it every night. It leaves out sessions that are still active, that another agent started, or whose report is up to date. One run stops after 50 new reports or 10 minutes, and the next one goes on from there. It needs the current consent text: if you accepted an older one, run `ags retrospective enable` again. The store now holds 2,048 reports instead of 256.
+- Session reports now count the prompts you typed, how many of them only say to go on, how many reject something, and how finish checks ended. To switch this on, run `ags retrospective enable` and accept the new consent text. For this, incoming messages are read on your machine, and only the numbers are stored.
+
+### Changed
+- The session report opens with a summary: what was read, what failed and what to do next. It no longer says the evidence is complete when agents or files are missing, shows results it did not record as not measured instead of zero, and counts AGS lookups made through `eval` and the shell.
+
+### Fixed
+- `ags retrospective disable` waits for a report that is just being saved, so nothing new appears after it has answered.
+- If a report was interrupted, for example by a shutdown, no further report could be written. The next run now cleans up and goes on.
+- The overview of your sessions shows every session again. Sessions that started within about a minute of each other could disappear behind a single row.
+- Session reports now work for sessions up to 128 MiB; the limit was 32 MiB. A larger session is refused with `SOURCE_TOO_LARGE` and the limit, instead of looking like a missing session.
+
 ## [cli-v2.11.2] - 2026-12-16
 
 **Category**: CLI Tool
@@ -57,6 +103,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Cohort comparisons now return partial reports, rather than a read error, when an oversized record or the per-journal identity cap stops decoding (#416).
+
+## [common-v2.10.2] / [quality-engineering-v1.6.6] / [workflows-v2.2.2] - 2026-12-22
+
+**Category**: Skill & Workflow Packs
+
+### Added
+- Release QA can generate an optional local HTML dashboard alongside its required Markdown report (#425).
+
+### Changed
+- Release QA and selected workflow reports lead with the recommendation, outstanding decisions, and links to supporting evidence. Reports distinguish missing proof from failed checks and technical readiness from release approval (#425).
+- Common API and verification guidance covers retryable backend writes and the evidence needed to show that retries do not repeat their effects (#420).
 
 ## [cli-v2.11.1] - 2026-12-15
 

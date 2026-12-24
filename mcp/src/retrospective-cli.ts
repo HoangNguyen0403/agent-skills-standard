@@ -6,8 +6,8 @@
  *   it never carries report text, titles, excerpts or diagnostics.
  * - Consent is interactive and typed in a terminal. It is not
  *   authentication: an agent must never supply it on your behalf.
- * - Failures print a stable code only — never a filesystem message,
- *   a stack trace or file content.
+ * - Failures print a stable code, with fixed safe diagnostics for known
+ *   conditions — never a filesystem message, a stack trace or file content.
  */
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -24,8 +24,18 @@ import {
   type ConsentRecord,
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
-import { StoreError } from "./retrospective/store";
+import { DEFAULT_LIMITS } from "./retrospective/contracts";
+import { StoreError, whileNobodyPublishes } from "./retrospective/store";
 import { runRetrospective } from "./retrospective/run";
+import {
+  BUSY_NOTICE,
+  CONSENT_TEXT_NOTICE,
+  DISABLED_NOTICE,
+  FINISHED_DEFAULT_WINDOW_MS,
+  UNSUITABLE_DISK_NOTICE,
+  prepareFinishedSessions,
+  type FinishedOutcome,
+} from "./retrospective/finished";
 import { SessionTracker } from "./services/SessionTracker";
 import { lstatOrNull } from "./retrospective/platform-private";
 import {
@@ -64,12 +74,20 @@ export const USAGE = [
   "    source root, then publishes a local summary, ledger and HTML report. A",
   "    declared actor that is missing, restricted or unavailable stays a visible",
   "    coverage gap. A manifest path outside the consented roots is refused.",
+  "  agent-skills-standard-mcp retrospective prepare --finished [--since YYYY-MM-DD]",
+  "    Prepares one current report for every finished session inside the consented",
+  "    source roots. A session is finished when its file has not changed for two",
+  "    hours. Files changed in the last 7 days are in range; --since reaches back",
+  "    to an earlier start (2026-11-30 or later). It prints one JSON line of",
+  "    counts only and stops after 50 new reports or 10 minutes.",
   "  agent-skills-standard-mcp retrospective consent-status",
   "",
   "Invoking `ags retrospective <cmd>` runs the same commands through the CLI.",
   "This tool is for a human at a terminal. Consent flags are attestations, not",
   "authentication: an agent must never supply them on your behalf. This tool is",
   "human-facing and must not be invoked automatically from a hosted tool result.",
+  "A scheduler the person sets up on their own machine may run prepare --finished;",
+  "AGS never starts it.",
   "",
   "Exit codes: 0 complete or explicitly partial publication, 1 failure or refusal,",
   "2 usage error.",
@@ -92,6 +110,7 @@ const OPTIONS = {
   "agent-record-root": { type: "string", multiple: true },
   "no-agent-records": { type: "boolean" },
   since: { type: "string" },
+  finished: { type: "boolean" },
   until: { type: "string" },
   folder: { type: "string" },
   manifest: { type: "string" },
@@ -113,7 +132,7 @@ const ALLOWED: Record<Command, readonly ValueKey[]> = {
   disable: ["help"],
   "consent-status": ["help"],
   index: ["since", "until", "folder", "help"],
-  prepare: ["manifest", "session", "help"],
+  prepare: ["manifest", "session", "finished", "since", "help"],
 };
 
 type TranscriptStoreCandidate = {
@@ -150,6 +169,60 @@ class Refusal extends Error {
 }
 
 type Invocation = { command: Command | null; values: Values };
+
+/**
+ * A refusal every person, not only a developer, has to read: one plain line
+ * that says what to do. It carries no path and no session detail, except the
+ * store folder the person must move or delete.
+ */
+class NoticeRefusal extends Error {
+  constructor(readonly notice: string) {
+    super(notice);
+    this.name = "NoticeRefusal";
+  }
+}
+
+const FINISHED_EARLIEST_DATE = "2026-11-30";
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** UTC midnight for a `YYYY-MM-DD` value, or null when it is not a real date. */
+function utcDayStart(value: string): number | null {
+  const match = DATE_ONLY.exec(value);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const parsed = new Date(ms);
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+/** The start of the `--finished` range, in UTC milliseconds. */
+function finishedSince(values: Values, now: Date): number {
+  const raw = values.since;
+  if (raw === undefined) return now.getTime() - FINISHED_DEFAULT_WINDOW_MS;
+  if (typeof raw !== "string") {
+    throw new UsageError("--since needs a date like 2026-12-01.");
+  }
+  const since = utcDayStart(raw);
+  if (since === null) {
+    throw new UsageError("--since needs a date like 2026-12-01.");
+  }
+  const earliest = utcDayStart(FINISHED_EARLIEST_DATE);
+  if (earliest !== null && since < earliest) {
+    throw new UsageError(
+      `--since must be ${FINISHED_EARLIEST_DATE} or later: older sessions don't show who wrote a message.`,
+    );
+  }
+  return since;
+}
 
 export type CliOutcome = { code: number; stdout: string; stderr: string };
 export type CliIo = {
@@ -528,7 +601,25 @@ async function runDisable(
   io: CliIo,
 ): Promise<{ schemaVersion: 1; enabled: false; removed: boolean }> {
   const targetPath = consentFilePath(io.env, io.platform, io.home);
-  const removed = await removeConsent(targetPath);
+  const consent = await readConsent(targetPath);
+  // The deletion happens under the store lock: a publication checks the
+  // consent and saves its report under the same lock, so afterwards "no
+  // consent" always means nothing more will appear.
+  let removed = false;
+  if (consent.state === "enabled") {
+    try {
+      await whileNobodyPublishes(consent.record.storeRoot, async () => {
+        removed = await removeConsent(targetPath);
+      });
+    } catch {
+      // The store cannot be waited for. Deleting without the lock still ends
+      // with the consent gone, and the answer keeps saying whether it was
+      // there; a task that already deleted it leaves `removed` true.
+      removed = removed || (await removeConsent(targetPath));
+    }
+  } else {
+    removed = await removeConsent(targetPath);
+  }
   return { schemaVersion: 1, enabled: false, removed };
 }
 
@@ -539,6 +630,7 @@ async function runConsentStatus(io: CliIo): Promise<
       storeRoot: string;
       allowedSourceRoots: string[];
       allowedAgentRecordRoots: string[];
+      notice?: string;
     }
   | {
       schemaVersion: 1;
@@ -555,6 +647,12 @@ async function runConsentStatus(io: CliIo): Promise<
       storeRoot: consent.record.storeRoot,
       allowedSourceRoots: consent.record.allowedSourceRoots,
       allowedAgentRecordRoots: consent.record.allowedAgentRecordRoots ?? [],
+      ...(consent.record.consentTextVersion === "6"
+        ? {
+            notice:
+              "Prompt signal counts require the new consent text; run ags retrospective enable.",
+          }
+        : {}),
     };
   }
   return {
@@ -603,7 +701,49 @@ async function runIndex(values: Values, io: CliIo): Promise<unknown> {
   };
 }
 
+/**
+ * `prepare --finished`: one bounded sweep, one JSON line of counts. Disabled
+ * consent and a full store print one plain line instead, because the person
+ * has to do something about either.
+ */
+async function runFinishedPrepare(io: CliIo, values: Values): Promise<unknown> {
+  if (values.manifest !== undefined || values.session !== undefined) {
+    throw new UsageError(
+      "--finished cannot be combined with --manifest or --session.",
+    );
+  }
+  const sinceMs = finishedSince(values, new Date());
+  const targetPath = consentFilePath(io.env, io.platform, io.home);
+  const consent = await readConsent(targetPath);
+  if (consent.state !== "enabled") throw new NoticeRefusal(DISABLED_NOTICE);
+
+  const outcome: FinishedOutcome = await prepareFinishedSessions({
+    consent: consent.record,
+    consentPath: targetPath,
+    workspace: process.cwd(),
+    sinceMs,
+    platform: io.platform ?? process.platform,
+  });
+  if (outcome.state === "disabled") throw new NoticeRefusal(DISABLED_NOTICE);
+  if (outcome.state === "needs-consent")
+    throw new NoticeRefusal(CONSENT_TEXT_NOTICE);
+  if (outcome.state === "busy") throw new NoticeRefusal(BUSY_NOTICE);
+  if (outcome.state === "unsuitable-disk")
+    throw new NoticeRefusal(UNSUITABLE_DISK_NOTICE);
+  if (outcome.state === "store-full") {
+    throw new NoticeRefusal(
+      `The retrospective store is full. Move or delete the folder ${outcome.storeRoot}, then run this command again.`,
+    );
+  }
+  return {
+    schemaVersion: 1,
+    state: "finished",
+    ...outcome.counts,
+  };
+}
+
 async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
+  if (values.finished === true) return await runFinishedPrepare(io, values);
   const manifest = values.manifest;
   const session = values.session;
   if (manifest !== undefined && session !== undefined) {
@@ -693,6 +833,12 @@ function refusalCode(error: unknown): string {
   return code !== null && SAFE_CODE.test(code) ? code : "FAILED";
 }
 
+function refusalMessage(code: string): string | undefined {
+  if (code !== "SOURCE_TOO_LARGE") return undefined;
+  const mib = DEFAULT_LIMITS.sourceBytes / (1024 * 1024);
+  return `Selected native session source exceeds the ${DEFAULT_LIMITS.sourceBytes.toLocaleString("en-US")}-byte (${mib} MiB) limit.`;
+}
+
 function usageOutcome(message?: string): CliOutcome {
   const prefix = message === undefined ? "" : `${message}\n\n`;
   return { code: EXIT_USAGE, stdout: "", stderr: `${prefix}${USAGE}\n` };
@@ -733,12 +879,17 @@ export async function runRetrospectiveCli(
     };
   } catch (error) {
     if (error instanceof UsageError) return usageOutcome(error.message);
+    if (error instanceof NoticeRefusal) {
+      return { code: EXIT_REFUSED, stdout: "", stderr: `${error.notice}\n` };
+    }
+    const code = refusalCode(error);
+    const message = refusalMessage(code);
     return {
       code: EXIT_REFUSED,
       stdout: "",
       stderr: `${JSON.stringify({
         schemaVersion: 1,
-        error: { code: refusalCode(error) },
+        error: { code, ...(message === undefined ? {} : { message }) },
       })}\n`,
     };
   }

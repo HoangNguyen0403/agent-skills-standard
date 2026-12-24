@@ -15,6 +15,7 @@ import { resolveManifestNodes } from "../src/retrospective/manifest-ingress";
 import { RetrospectiveError } from "../src/retrospective/errors";
 import { discoverSession } from "../src/retrospective/discovery";
 import { prepareV2 } from "../src/retrospective/prepare";
+import * as preparationStore from "../src/retrospective/store";
 import {
   evidenceCheckpointId,
   loadCommittedLedger,
@@ -34,6 +35,7 @@ import {
   outcomeTreeRef,
 } from "../src/retrospective/outcome-store";
 import { loadPreviousReports } from "../src/retrospective/trend";
+import { notMeasuredPromptSignals } from "../src/retrospective/prompt-signals";
 
 vi.mock("../src/retrospective/outcome", () => ({
   readGitOutcome: vi.fn(async () => ({
@@ -55,6 +57,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -365,6 +368,9 @@ async function publishManualGeneration(
         mtimeMs: child.mtimeMs,
       })),
       outcomeDigest,
+      ...(fixture.consentRecord.consentTextVersion === "7"
+        ? { signals: notMeasuredPromptSignals("no-records") }
+        : {}),
       enumeration: {
         coverage: discovery.coverage,
         taskAgentsCreated: discovery.taskAgentsCreatedCount,
@@ -421,6 +427,124 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       .then(() => true)
       .catch(() => false);
     expect(storeExists).toBe(false);
+  });
+
+  it("withdrawn consent during store acquisition prevents report publication", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-revoked-during-prepare-",
+      "sess-revoked-during-prepare",
+    );
+    const acquirePreparation = preparationStore.acquirePreparation;
+    let resolveAcquireStarted: () => void = () => {};
+    const acquireStarted = new Promise<void>((resolve) => {
+      resolveAcquireStarted = resolve;
+    });
+    let continueAcquire: () => void = () => {};
+    const acquireGate = new Promise<void>((resolve) => {
+      continueAcquire = resolve;
+    });
+    vi.spyOn(preparationStore, "acquirePreparation").mockImplementation(
+      async (...args) => {
+        resolveAcquireStarted();
+        await acquireGate;
+        return await acquirePreparation(...args);
+      },
+    );
+
+    const runPromise = runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+    await acquireStarted;
+    await removeConsent(fx.consentPath);
+    continueAcquire();
+
+    expect(await runPromise).toEqual({ resultVersion: 1, state: "disabled" });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(storeFiles.some((file) => path.basename(file) === "report.html")).toBe(
+      false,
+    );
+  });
+
+  it("rechecks consent under the store lock before publishing", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-revoked-before-publish-",
+      "sess-revoked-before-publish",
+    );
+    const publishRun = preparationStore.publishRun;
+    vi.spyOn(preparationStore, "publishRun").mockImplementation(
+      async (...args) => {
+        await removeConsent(fx.consentPath);
+        return await publishRun(...args);
+      },
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({ resultVersion: 1, state: "disabled" });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(storeFiles.some((file) => path.basename(file) === "report.html")).toBe(
+      false,
+    );
+  });
+
+  it("oversized selected native main returns a coded failure without publishing", async () => {
+    const root = await makeTempDir("ags-run-source-too-large-");
+    const storeRoot = path.join(root, "store");
+    const sessions = path.join(root, "sessions");
+    const sessionPath = path.join(sessions, "large-0001.jsonl");
+    const workspace = path.join(root, "workspace");
+    const sizeLimit = 128 * 1024 * 1024;
+    await fsp.mkdir(sessions, { recursive: true });
+    const handle = await fsp.open(sessionPath, "w");
+    try {
+      await handle.writeFile(
+        `${sessionHeader({ id: "large-0001", cwd: workspace })}
+${lineJson({
+  type: "message",
+  id: "turn-large",
+  timestamp: "2026-11-01T12:01:00.000Z",
+  message: { role: "assistant", content: "work" },
+})}`,
+      );
+      await handle.truncate(sizeLimit + 1);
+    } finally {
+      await handle.close();
+    }
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(createConsentRecord(storeRoot, [sessions]), consentPath);
+
+    const result = await runRetrospective(
+      {
+        tracker: new SessionTracker(),
+        workspace,
+        consentPath,
+        sessionPath,
+      },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "SOURCE_TOO_LARGE",
+    });
+    await expect(fsp.lstat(storeRoot)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("zero tracker events without a binding returns unavailable-session with no store write", async () => {
@@ -483,7 +607,8 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     const summaryContent = await fsp.readFile(result.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
     expect(firstLine).toContain("tracker only (no session files read)");
-    expect(firstLine).toContain("partial");
+    expect(firstLine).toContain("Session files: not read");
+    expect(firstLine).not.toContain("Session files: partial");
     expect(firstLine).toContain("Tree: not measured");
     const ledgerContent = await fsp.readFile(result.viewPaths.ledger, "utf8");
     const parsedLedger = JSON.parse(ledgerContent);
@@ -527,7 +652,10 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       ].join(""),
       { mode: 0o600 },
     );
-    await writeConsent(createConsentRecord(storeRoot, [sessionsDir]), consentPath);
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentPath,
+    );
 
     const result = await runRetrospective(
       {
@@ -549,6 +677,91 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(text).toContain("Observed-only counts:");
   });
 
+  it("upgrades a native checkpoint once when consent changes from version 6 to 7", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-signals-upgrade-",
+      "sess-signals",
+    );
+    const promptSecret = "PRIVATE_PROMPT_MARKER_NATIVE";
+    const existingRows = (await fsp.readFile(fx.mainFile, "utf8"))
+      .trimEnd()
+      .split("\n");
+    const header = JSON.parse(existingRows[0]) as Record<string, unknown>;
+    header.timestamp = new Date().toISOString();
+    await fsp.writeFile(
+      fx.mainFile,
+      `${[JSON.stringify(header), ...existingRows.slice(1)].join("\n")}\n`,
+      { mode: 0o600 },
+    );
+    await fsp.appendFile(
+      fx.mainFile,
+      lineJson({
+        type: "message",
+        id: "typed-prompt",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "text", text: `continue ${promptSecret}` }],
+        },
+      }),
+    );
+    const deps: RunDeps = {
+      tracker: fx.tracker,
+      workspace: fx.workspaceDir,
+      consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
+    };
+
+    await fsp.writeFile(
+      fx.consentPath,
+      JSON.stringify({
+        ...fx.consentRecord,
+        consentTextVersion: "6",
+      }),
+      { mode: 0o600 },
+    );
+    const version6 = await runRetrospective(
+      deps,
+      new AbortController().signal,
+    );
+    expect(version6.state).toBe("prepared");
+    if (version6.state !== "prepared") return;
+    const version6Ledger = JSON.parse(
+      await fsp.readFile(version6.viewPaths.ledger, "utf8"),
+    ) as { signals: { prompts: { reason: string } } };
+    expect(version6Ledger.signals.prompts.reason).toBe("needs-consent");
+
+    await writeConsent(fx.consentRecord, fx.consentPath);
+    const version7 = await runRetrospective(
+      deps,
+      new AbortController().signal,
+    );
+    expect(version7.state).toBe("prepared");
+    if (version7.state !== "prepared") return;
+    expect(version7.artifactId).not.toBe(version6.artifactId);
+    const version7Ledger = JSON.parse(
+      await fsp.readFile(version7.viewPaths.ledger, "utf8"),
+    ) as {
+      signals: {
+        prompts: {
+          state: string;
+          typedPrompts: number | null;
+          goAheadPrompts: number | null;
+        };
+      };
+    };
+    expect(version7Ledger.signals.prompts).toMatchObject({
+      state: "measured",
+      typedPrompts: 1,
+      goAheadPrompts: 1,
+    });
+    for (const viewPath of Object.values(version7.viewPaths)) {
+      expect(await fsp.readFile(viewPath, "utf8")).not.toContain(promptSecret);
+    }
+
+    const replay = await runRetrospective(deps, new AbortController().signal);
+    expect(replay.state).toBe("already-prepared");
+  });
   it("prepared then a second identical call returns already-prepared with identical artifact and paths", async () => {
     const root = await makeTempDir("ags-run-dedupe-");
     const storeRoot = path.join(root, "store");
@@ -596,7 +809,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
 
     const summaryContent = await fsp.readFile(res1.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
-    expect(firstLine).toContain("Coverage:");
+    expect(firstLine).toContain("Session files:");
     const ledgerContent = await fsp.readFile(res1.viewPaths.ledger, "utf8");
     expect(() => JSON.parse(ledgerContent)).not.toThrow();
 
@@ -993,9 +1206,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     const { evidence: checkpointOutcome } = await loadOutcomeEvidence({
       storeRoot: fx.storeRoot,
       treeRef: outcomeTreeRef("sess-outcome-evidence"),
-      boundSessions: [
-        { hostId: "local", sessionId: "sess-outcome-evidence" },
-      ],
+      boundSessions: [{ hostId: "local", sessionId: "sess-outcome-evidence" }],
       cutoff: null,
     });
     expect(checkpointOutcome.treeRef).toBe(
@@ -1598,6 +1809,35 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(storeExists).toBe(false);
   });
 
+  it("consent version changed mid-run stops publication", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-consent-version-",
+      "sess-version",
+    );
+    const deps: RunDeps = {
+      tracker: fx.tracker,
+      workspace: fx.workspaceDir,
+      consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
+      beforePublish: async () => {
+        await fsp.writeFile(
+          fx.consentPath,
+          JSON.stringify({
+            ...fx.consentRecord,
+            consentTextVersion: "6",
+          }),
+          { mode: 0o600 },
+        );
+      },
+    };
+
+    const result = await runRetrospective(deps, new AbortController().signal);
+    expect(result).toEqual({ resultVersion: 1, state: "disabled" });
+    await expect(fsp.lstat(fx.storeRoot)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("consent re-scoped to another store root mid-run stops publication", async () => {
     const fx = await setupBoundSession("ags-run-rescoped-", "sess-rescoped");
     const movedRoot = path.resolve(path.join(fx.root, "store-moved"));
@@ -1709,8 +1949,8 @@ describe("runRetrospective orchestration (Task S4b)", () => {
 
     expect(res.coverage).toBe("partial");
     const summaryText = await fsp.readFile(res.viewPaths.summary, "utf8");
-    expect(summaryText.split("\n")[0]).toContain("Coverage: partial");
-    expect(summaryText.split("\n")[0]).not.toContain("Coverage: complete");
+    expect(summaryText.split("\n")[0]).toContain("Session files: partial");
+    expect(summaryText.split("\n")[0]).not.toContain("Session files: complete");
   });
 
   it("commits host skill reads and returns already-prepared with the same numbers", async () => {
@@ -2964,6 +3204,120 @@ describe("runRetrospective orchestration (Task S4b)", () => {
 });
 
 describe("explicit manifest preparation ingress", () => {
+  it("upgrades a manifest checkpoint once when consent changes from version 6 to 7", async () => {
+    const root = await makeTempDir("ags-manifest-signals-upgrade-");
+    const storeRoot = path.join(root, "store");
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+
+    const mainId = "manifest-signals-main";
+    const start = "2026-12-20T08:00:00.000Z";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    await fsp.writeFile(
+      mainFile,
+      [
+        lineJson({
+          type: "session",
+          version: 3,
+          id: mainId,
+          timestamp: start,
+          cwd: workspaceDir,
+        }),
+        lineJson({
+          type: "message",
+          id: "typed-prompt",
+          timestamp: "2026-12-20T08:00:01.000Z",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "continue" }],
+          },
+        }),
+      ].join(""),
+      { mode: 0o600 },
+    );
+
+    const manifest = manifestFor(mainId, [
+      {
+        key: { hostId: "local", sessionId: mainId },
+        parent: null,
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: mainFile },
+      },
+    ]);
+    manifest.cutoff = "2026-12-21T00:00:00.000Z";
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(manifestPath, JSON.stringify(manifest), {
+      mode: 0o600,
+    });
+    const consentPath = consentFilePath({}, "linux", root);
+    await fsp.mkdir(path.dirname(consentPath), { recursive: true, mode: 0o700 });
+    await fsp.writeFile(
+      consentPath,
+      JSON.stringify({
+        ...createConsentRecord(storeRoot, [sessionsDir]),
+        consentTextVersion: "6",
+      }),
+      { mode: 0o600 },
+    );
+
+    const version6 = await runCli(root, [
+      "prepare",
+      "--manifest",
+      manifestPath,
+    ]);
+    expect(version6.code).toBe(0);
+    const version6Output = JSON.parse(version6.stdout) as {
+      state: string;
+      views: { ledger: string };
+    };
+    const version6Ledger = JSON.parse(
+      await fsp.readFile(version6Output.views.ledger, "utf8"),
+    ) as { signals: { prompts: { reason: string } } };
+    expect(version6Ledger.signals.prompts.reason).toBe("needs-consent");
+
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentPath,
+    );
+    const version7 = await runCli(root, [
+      "prepare",
+      "--manifest",
+      manifestPath,
+    ]);
+    expect(version7.code).toBe(0);
+    const version7Output = JSON.parse(version7.stdout) as {
+      state: string;
+      views: { ledger: string };
+    };
+    expect(version7Output.state).toBe("prepared");
+    const version7Ledger = JSON.parse(
+      await fsp.readFile(version7Output.views.ledger, "utf8"),
+    ) as {
+      signals: {
+        prompts: {
+          state: string;
+          typedPrompts: number | null;
+          goAheadPrompts: number | null;
+        };
+      };
+    };
+    expect(version7Ledger.signals.prompts).toMatchObject({
+      state: "measured",
+      typedPrompts: 1,
+      goAheadPrompts: 1,
+    });
+
+    const replay = await runCli(root, [
+      "prepare",
+      "--manifest",
+      manifestPath,
+    ]);
+    expect(replay.code).toBe(0);
+    expect(JSON.parse(replay.stdout).state).toBe("already-prepared");
+  });
+
   type ManifestNode = {
     key: { hostId: string; sessionId: string };
     parent: { hostId: string; sessionId: string } | null;
@@ -3192,7 +3546,8 @@ describe("explicit manifest preparation ingress", () => {
     ).toBe(true);
 
     const summary = await fsp.readFile(payload.views.summary, "utf8");
-    expect(summary.split("\n")[0]).toContain("Coverage: partial");
+    expect(summary.split("\n")[0]).toContain("Session files: partial");
+    expect(summary.split("\n")[0]).not.toContain("Session files: complete");
     expect(summary).toContain("Warning: evidence coverage is partial");
     expect(summary).toContain("## Delegation");
     expect(summary).toContain("Reviewer (parent main): read");
@@ -3333,9 +3688,9 @@ describe("explicit manifest preparation ingress", () => {
     expect(replayPayload.state).toBe("already-prepared");
     expect(replayPayload.artifactId).toBe(firstPayload.artifactId);
     expect(replayPayload.counts).toEqual(firstPayload.counts);
-    expect(
-      await fsp.readFile(replayPayload.views.ledger, "utf8"),
-    ).toBe(firstLedgerText);
+    expect(await fsp.readFile(replayPayload.views.ledger, "utf8")).toBe(
+      firstLedgerText,
+    );
   });
 
   it("excludes typed outcome evidence for a known but unread manifest member", async () => {
@@ -4419,7 +4774,7 @@ describe("explicit manifest preparation ingress", () => {
 
     const historicalLedger = historical as unknown as typeof ledger;
     const summary = renderSummary(historicalLedger);
-    expect(summary.split("\n")[0]).toContain("Coverage:");
+    expect(summary.split("\n")[0]).toContain("Session files:");
     expect(summary).not.toContain("undefined");
     const html = renderReportHtml(historicalLedger, { previous: [] });
     expect(html).toContain("default-src 'none'; style-src 'unsafe-inline'");

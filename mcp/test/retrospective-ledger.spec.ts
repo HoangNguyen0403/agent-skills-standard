@@ -27,6 +27,9 @@ import type { CoverageInventory } from "../src/retrospective/contracts";
 import { storedLedgerV2FieldsSchema } from "../src/retrospective/ledger-v2";
 import type { OutcomeEvidence } from "../src/retrospective/outcome-evidence";
 import type { SkillUsageSnapshot } from "../src/services/SessionTracker";
+import { renderSummary } from "../src/retrospective/views/summary";
+import { renderReportHtml } from "../src/retrospective/views/report-html";
+import type { PromptSignals } from "../src/retrospective/prompt-signals";
 
 function createZeroLookups(): LookupStats {
   return {
@@ -405,6 +408,33 @@ function skillUsageFixture(
 }
 
 describe("retrospective ledger", () => {
+  it("stores and renders prompt and finish counts without prompt text", () => {
+    const promptSignals: PromptSignals = {
+      prompts: { state: "measured", typedPrompts: 2, goAheadPrompts: 1, corrections: 0 },
+      finishChecks: { state: "measured", passed: 1, reminded: 0, notVerified: 0, last: "passed" },
+    };
+    const input = { ...DEFAULT_INPUT, promptSignals };
+    const ledger = buildLedger(input);
+    const serialized = JSON.stringify({
+      ledger,
+      summary: renderSummary(ledger),
+      html: renderReportHtml(ledger),
+    });
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        treeCoverage: ledger.treeCoverage,
+        activity: null,
+        failureRuns: null,
+        time: null,
+        decisions: null,
+        signals: ledger.signals,
+      }).success,
+    ).toBe(true);
+    expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+    expect(serialized).toContain("2 typed");
+    expect(serialized).toContain("1 passed");
+    expect(serialized).not.toContain("PRIVATE_PROMPT_MARKER");
+  });
   it("separates observed task and host creation calls in tree coverage", () => {
     const input: LedgerInput = {
       ...DEFAULT_INPUT,
@@ -3636,6 +3666,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 1,
         mainCalls: 3,
         workerCalls: 5,
+        unrecordedCalls: 0,
       });
 
       const keywordsTool = ledger.lookups.tools[1];
@@ -3648,6 +3679,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 0,
         mainCalls: 0,
         workerCalls: 4,
+        unrecordedCalls: 0,
       });
 
       const getSkillTool = ledger.lookups.tools[2];
@@ -3660,6 +3692,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 0,
         mainCalls: 2,
         workerCalls: 0,
+        unrecordedCalls: 0,
       });
 
       expect(ledger.lookups.distinctSkills).toBe(3);
@@ -3711,14 +3744,18 @@ describe("retrospective ledger", () => {
         bodiesReturned: 10, // 5 + 3 + 2
         reusedBodies: 1,
         distinctSkills: 3,
+        unrecordedCalls: 0,
         mainCalls: 5, // 3 + 2
         workerCalls: 9, // 5 + 4
         filesCalls: 8,
         filesNoMatch: 3,
+        filesUnrecorded: 0,
         keywordsCalls: 4,
         keywordsNoMatch: 1,
+        keywordsUnrecorded: 0,
         nameCalls: 2,
         nameNoMatch: 0,
+        nameUnrecorded: 0,
         workflowCalls: 0,
         guideCalls: 0,
         completeness: "complete",
