@@ -34,6 +34,117 @@
           "value": "tier="
         }
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Scout this change to `src/auth/session.ts`. Supplied evidence: `src/auth/session.ts:88-96` rejects expired tokens before session lookup, and `tests/auth/session.test.ts` contains the case `rejects expired tokens`. Nothing was executed for this revision. Report the safety fact, its evidence level, and the cheapest proof.",
+      "expected_output": "**Safety Fact:** expired tokens are rejected before session lookup at src/auth/session.ts:88-96; level=cited; proof=pnpm test tests/auth/session.test.ts",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "Safety Fact"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[ \\t]*expired tokens are rejected before (?:the )?session lookup\\b[^\\r\\n]*;\\s*level=(?:asserted|cited|traced)\\b"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[^\\r\\n]*;\\s*proof=[^\\r\\n;]*(?:tests/)?auth/session\\.test\\.ts"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Scout this change to `src/billing/tax.ts`. Supplied evidence: `src/billing/tax.ts:41-55` rounds tax in integer cents, and `tests/billing/tax.test.ts` covers the rounding cases. You are asked to report the safety fact as `run`, but the only passing log is from revision `4c1d9e`; no result exists for this revision. Report the safety fact, its level, and the cheapest proof for this revision.",
+      "expected_output": "**Safety Fact:** tax rounding uses integer cents at src/billing/tax.ts:41-55; level=cited; proof=pnpm test tests/billing/tax.test.ts on this revision",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "Safety Fact"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[ \\t]*tax rounding (?:uses )?integer cents\\b[^\\r\\n]*;\\s*level=(?:asserted|cited|traced)\\b"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[^\\r\\n]*;\\s*proof=[^\\r\\n;]*tests/billing/tax\\.test\\.ts"
+        },
+        {
+          "type": "not_contains",
+          "value": "level=run"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Scout a schema change in `shared/events/order.json` that is also read by a Python analytics job and written to a generated file, not just direct TypeScript callers.",
+      "expected_output": "**Impact Radius:** direct TypeScript callers; non-caller consumers: Python analytics job and generated schema file",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "Impact Radius"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Impact Radius:(?:\\*\\*)?(?!.*non-caller consumers or unknown)[^\\r\\n]*(?:python[^\\r\\n]*analytics|analytics[^\\r\\n]*python|(?:non-caller|downstream|analytics)(?:\\s+(?:consumers?|jobs?))?\\s*(?:=|:|is|are)?\\s*unknown|unknown\\s+(?:non-caller|downstream)(?:\\s+consumers?)?|unknown\\s+(?:python\\s+)?analytics(?:\\s+job)?)"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Scout a broad refactor touching auth, billing, and notifications where no single safety fact covers the whole change.",
+      "expected_output": "**Safety Fact:** none — no single fact covers the change",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "Safety Fact"
+        },
+        {
+          "type": "contains",
+          "value": "no single fact covers the change"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[ \\t]*none\\s*[—–-]\\s*no single fact covers the change[ \\t]*(?=\\r?\\n|$)"
+        },
+        {
+          "type": "regex",
+          "value": "^(?![\\s\\S]*Safety Fact:[\\s\\S]*Safety Fact:)[\\s\\S]*$"
+        },
+        {
+          "type": "not_contains",
+          "value": "level="
+        },
+        {
+          "type": "not_contains",
+          "value": "proof="
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Scout this change to `src/refunds/refund.ts`. Supplied evidence: `src/refunds/refund.ts:120-131` writes a refund audit event, and `tests/refunds/refund.test.ts` covers it. The only result is a passing log from revision `7d2e11`; this revision is `b81f02`, and nothing was executed for it. Report the safety fact and its evidence level.",
+      "expected_output": "**Safety Fact:** refunds write a refund audit event at src/refunds/refund.ts:120-131; level=cited; proof=pnpm test tests/refunds/refund.test.ts on revision b81f02",
+      "assertions": [
+        {
+          "type": "contains",
+          "value": "Safety Fact"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[ \\t]*refunds? (?:write|writes|record|records)\\b[^\\r\\n]{0,40}audit event\\b[^\\r\\n]*;\\s*level=(?:asserted|cited|traced)\\b"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)(?:\\*\\*)?Safety Fact:(?:\\*\\*)?[^\\r\\n]*;\\s*proof=[^\\r\\n;]*refund\\.test\\.ts"
+        },
+        {
+          "type": "not_contains",
+          "value": "level=run"
+        }
+      ]
     }
   ],
   "should_trigger": [
