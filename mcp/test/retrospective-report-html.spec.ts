@@ -1294,7 +1294,7 @@ describe("renderReportHtml", () => {
       const ledger = createLedgerFixture({ improvements: [imp] });
       const html = renderReportHtml(ledger);
 
-      expect(html).toContain("Main agent carries 85% of observed cost");
+      expect(html).toContain("Main agent carries 85% of measured turn cost");
       expect(html).toContain(
         "main runs at 120k cached tokens per turn (workers 30k) with 1 compactions; it made 50 reads, 10 edits and 25 coordination calls itself.",
       );
@@ -2428,7 +2428,7 @@ describe("renderReportHtml", () => {
         "<td>2026-10-01T08:00:00.000Z to 2026-10-01T12:00:00.000Z</td>",
       );
       expect(html).toContain(
-        "Commits are counted across all branches of the repository in the session window and may include other work; the branch is the current one, not necessarily the session's.",
+        "Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.",
       );
     });
 
@@ -4042,6 +4042,29 @@ describe("renderReportHtml", () => {
         "<h4>Main-session user rows</h4><p>Not measured.</p>",
       );
       expect(html).toContain("<h4>Time and waits</h4><p>Not measured.</p>");
+    });
+    it("separates human-typed and automatic user rows in the report", () => {
+      const html = renderReportHtml(
+        createLedgerFixture({
+          activity: {
+            userRows: {
+              total: 10,
+              steering: 4,
+              permissionNotifications: 2,
+              byAttribution: [{ key: "human", count: 6 }],
+              human: 6,
+              automatic: 4,
+              humanSteering: 2,
+              automaticSteering: 2,
+            },
+            userRowsPer100TurnsTenths: 50,
+            stopReasons: [],
+          },
+        }),
+      );
+
+      expect(html).toContain("10 total (6 human-typed, 4 automatic)");
+      expect(html).toContain("4 steering (2 human-typed)");
     });
     it("labels capped failure counts and missing main timing in the report", () => {
       const html = renderReportHtml(

@@ -325,6 +325,8 @@ describe("retrospective improvements derivation (Slice B2)", () => {
         costCentsMain: 50,
         costCentsMainReads: 25,
         costCentsMainCoordination: 12,
+        sideCalls: 0,
+        sideCallCostCents: 0,
       });
     });
 

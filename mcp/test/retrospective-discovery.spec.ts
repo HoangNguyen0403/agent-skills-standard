@@ -1133,3 +1133,245 @@ describe("retrospective tree collection", () => {
     expect(isPathInside("C:\\Work\\x", "C:\\work", true)).toBe(true);
   });
 });
+
+describe("retrospective spawn evidence", () => {
+  it("does not count a create_agent or task call whose result is an error", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0008.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0008", cwd: workspace }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-create-agent-failed",
+        timestamp: "2026-11-01T12:01:00.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "call-create-agent-failed",
+              name: "create_agent",
+              arguments: {},
+            },
+            {
+              type: "toolCall",
+              id: "call-task-failed",
+              name: "task",
+              arguments: { tasks: [{ task: "a" }, { task: "b" }] },
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-create-agent-error",
+        timestamp: "2026-11-01T12:01:01.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-create-agent-failed",
+          toolName: "create_agent",
+          isError: true,
+          content: [{ type: "text", text: "agent limit reached" }],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-task-error",
+        timestamp: "2026-11-01T12:01:01.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-task-failed",
+          toolName: "task",
+          isError: true,
+          content: [{ type: "text", text: "task spawn failed" }],
+        },
+      }),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        sessionId: "main-0008",
+      }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.hostAgentsCreatedCount).toBe(0);
+    expect(discovery.taskAgentsCreatedCount).toBe(0);
+    expect(discovery.createdAgentsCount).toBe(0);
+    expect(discovery.unlinkedAgents).toBe(0);
+    expect(discovery.coverage.enumeration).toBe("complete");
+  });
+
+  it("counts a create_agent spawned inside an eval cell as unlinked, keeping coverage partial", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0009.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0009", cwd: workspace }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-eval",
+        timestamp: "2026-11-01T12:01:00.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-eval", name: "eval" }],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-eval-result",
+        timestamp: "2026-11-01T12:01:01.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-eval",
+          toolName: "eval",
+          content: [{ type: "text", text: "ok" }],
+          details: {
+            cells: [{ statusEvents: [{ op: "create_agent" }] }],
+          },
+        },
+      }),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        sessionId: "main-0009",
+      }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.hostAgentsCreatedCount).toBe(1);
+    expect(discovery.createdAgentsCount).toBe(1);
+    expect(discovery.unlinkedAgents).toBe(1);
+    expect(discovery.coverage.enumeration).toBe("partial");
+  });
+
+  it("counts a spawn run through bash execute commands as unlinked", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0010.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0010", cwd: workspace }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-bash",
+        timestamp: "2026-11-01T12:01:00.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-bash", name: "bash" }],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-bash-result",
+        timestamp: "2026-11-01T12:01:01.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-bash",
+          toolName: "bash",
+          content: [{ type: "text", text: "ok" }],
+          details: {
+            toolCommands: [{ tool: "create_agent", mode: "execute" }],
+          },
+        },
+      }),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        sessionId: "main-0010",
+      }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.hostAgentsCreatedCount).toBe(1);
+    expect(discovery.unlinkedAgents).toBe(1);
+    expect(discovery.coverage.enumeration).toBe("partial");
+  });
+});
+
+describe("retrospective embedded spawn linking", () => {
+  it("links an eval-spawned child through its local parent-agent label", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const workspace = path.join(root, "workspace");
+    const bucket = path.join(recordRoot, "bucket");
+    const mainFile = path.join(sessions, "main-0011.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0011", cwd: workspace }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-eval",
+        timestamp: "2026-11-01T12:01:00.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-eval", name: "eval" }],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "msg-eval-result",
+        timestamp: "2026-11-01T12:01:01.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-eval",
+          toolName: "eval",
+          content: [{ type: "text", text: "ok" }],
+          details: { cells: [{ statusEvents: [{ op: "create_agent" }] }] },
+        },
+      }),
+    ]);
+    await writeSession(path.join(sessions, "child-0011.jsonl"), [
+      sessionHeader({
+        id: "child-0011",
+        cwd: workspace,
+        parentSession: "main-0011",
+      }),
+      assistantTurn("turn-child"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-root-11.json"), {
+      id: "agent-root-11",
+      sessionId: "main-0011",
+    });
+    await writeAgentRecord(path.join(bucket, "agent-child-11.json"), {
+      id: "agent-child-11",
+      sessionId: "child-0011",
+      parentAgentId: "agent-root-11",
+    });
+    const consent = createConsent([sessions], path.join(root, "store"), [
+      recordRoot,
+    ]);
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        sessionId: "main-0011",
+      }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.hostAgentsCreatedCount).toBe(1);
+    expect(discovery.hostAgentsReadCount).toBe(1);
+    expect(discovery.unlinkedAgents).toBe(0);
+    expect(discovery.coverage.enumeration).toBe("complete");
+  });
+});

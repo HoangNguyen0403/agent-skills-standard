@@ -18,7 +18,7 @@ import {
 } from "./contracts";
 import {
   StoreError,
-  assertDirectoryIdentities,
+  assertPersistedDirectoryIdentities,
   assertPrivateDirectory,
   assertPrivateFile,
   createPrivateDirectory,
@@ -875,7 +875,7 @@ async function ensureSession(
       "Session metadata belongs to another key.",
     );
   const expected: DirectoryIdentity = { dev: meta.dev, ino: meta.ino };
-  await assertDirectoryIdentities([
+  await assertPersistedDirectoryIdentities(layout.root, [
     { target: dir, expected },
     { target: generationsDir, expected: meta.generations },
   ]);
@@ -2185,7 +2185,7 @@ async function resolveEntry(
   const sessionDir = path.join(layout.sessionsDir, entry.sessionToken);
   const meta = await readMeta(layout, entry.sessionToken);
   if (!meta) throw new StoreError("ARTIFACT_MISSING");
-  await assertDirectoryIdentities([
+  await assertPersistedDirectoryIdentities(layout.root, [
     {
       target: sessionDir,
       expected: { dev: meta.dev, ino: meta.ino },

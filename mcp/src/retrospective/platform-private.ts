@@ -320,6 +320,59 @@ export async function assertDirectoryIdentity(
   await assertDirectoryIdentities([{ target, expected }], bound);
 }
 
+/**
+ * Compares identities read back from persisted store metadata. A device number
+ * can change across a reboot while the directory's inode stays the same, so a
+ * changed device is accepted only for a private, non-symlink directory inside
+ * the expected store root. An inode change still means the path was replaced.
+ * In-process checks keep using `assertDirectoryIdentities` (device and inode).
+ */
+export async function assertPersistedDirectoryIdentities(
+  root: string,
+  entries: readonly { target: string; expected: DirectoryIdentity }[],
+  bound?: AcquisitionBound,
+): Promise<void> {
+  assertBound(bound);
+  if (entries.length === 0) return;
+  const resolvedRoot = resolveRoot(root);
+  for (const entry of entries) {
+    const relative = path.relative(resolvedRoot, entry.target);
+    if (
+      relative.length === 0 ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    )
+      throw new StoreError(
+        "UNSAFE_PATH",
+        "Persisted identity target is outside the store root.",
+      );
+  }
+  const observed: Array<{
+    target: string;
+    expected: DirectoryIdentity;
+    stats: fs.BigIntStats;
+  }> = [];
+  for (const entry of entries) {
+    const stats = await lstatOrNull(entry.target);
+    if (!stats) throw new StoreError("UNSAFE_PATH", "Directory disappeared.");
+    assertPrivateDirectory(entry.target, stats);
+    observed.push({ ...entry, stats });
+  }
+  if (process.platform === "win32")
+    await runWindowsHelperItems(
+      observed.map((entry) => ({
+        path: resolveRoot(entry.target),
+        mode: "verify",
+      })),
+      bound,
+    );
+  for (const entry of observed) {
+    if (entry.stats.ino !== entry.expected.ino)
+      throw new StoreError("PATH_CHANGED", "Directory identity changed.");
+  }
+}
+
 export async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === "win32") return;
   const handle = await fsp.open(directory, fs.constants.O_RDONLY | O_DIRECTORY);
