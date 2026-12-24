@@ -41,7 +41,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [common-v2.10.2] / [quality-engineering-v1.6.6] / [workflows-v2.2.2] - Unreleased
+## [cli-v2.11.2] - 2026-12-16
+
+**Category**: CLI Tool
+
+### Fixed
+- `ags mcp upgrade <version>` saves the first pin for enabled project integrations. The next `ags sync` uses the selected version, and unrelated `.skillsrc` values are preserved (#418).
+
+## [mcp-v0.12.0] - 2026-12-16
+
+**Category**: MCP Server
+
+### Added
+- Compare token usage and estimated cost per accepted task with `ags-mcp-session-report --compare`. Comparisons include retries and background work and do not claim savings when coverage or comparable pricing is missing (#415).
+
+### Fixed
+- Cohort comparisons now return partial reports, rather than a read error, when an oversized record or the per-journal identity cap stops decoding (#416).
+
+## [common-v2.10.2] / [quality-engineering-v1.6.6] / [workflows-v2.2.2] - 2026-12-22
 
 **Category**: Skill & Workflow Packs
 
