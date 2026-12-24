@@ -1255,8 +1255,10 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     );
   }
 
-  if (ledger.providerFailures && ledger.providerFailures.length > 0) {
-    const parts = ledger.providerFailures.map(
+  const providerFailures = ledger.providerFailures ?? [];
+  const providerTruncated = ledger.providerFailuresTruncated === true;
+  if (providerFailures.length > 0 || providerTruncated) {
+    const parts = providerFailures.map(
       (p) =>
         `${p.provider} ${p.errorStops} error/${p.abortedStops} aborted in ${plural(p.turns, "turn")}`,
     );
@@ -1269,11 +1271,11 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
         )} had no provider attribution`,
       );
     }
-    if (ledger.providerFailuresTruncated === true) {
+    if (providerTruncated) {
       notes.push("provider list capped at 20; later providers omitted");
     }
     lines.push(
-      `Provider stops (observed; not agent performance): ${parts.join(", ")}.${
+      `Provider stops (observed; not agent performance): ${parts.join(", ") || "no retained provider rows"}.${
         notes.length > 0 ? ` ${notes.join("; ")}.` : ""
       }`,
     );

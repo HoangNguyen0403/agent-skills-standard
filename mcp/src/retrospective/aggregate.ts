@@ -1311,8 +1311,6 @@ export async function aggregateSession(
       unconfirmed: 0,
       unmeasuredEvalDecisions: 0,
     };
-    let embeddedDecisionOps = 0;
-    let embeddedDecisionCallsAccounted = 0;
     const context: ContextStats = {
       maxCacheRead: 0,
       postCompactionTurns: 0,
@@ -1408,6 +1406,10 @@ export async function aggregateSession(
       embeddedCallId: string | undefined,
       at: string | null,
     ): void => {
+      // Decisions are only accounted within the same invocation: status events
+      // carry no payload, while a tool command in the same details may.
+      let embeddedDecisionOps = 0;
+      let embeddedDecisionCallsAccounted = 0;
       if (Array.isArray(details.cells)) {
         for (const cell of details.cells.slice(0, 1024)) {
           if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
@@ -1453,6 +1455,10 @@ export async function aggregateSession(
           recordEmbeddedServerCall(tool, rawContent, failed);
         }
       }
+      decisions.unmeasuredEvalDecisions += Math.max(
+        0,
+        embeddedDecisionOps - embeddedDecisionCallsAccounted,
+      );
     };
 
     const updateTimestamps = (ts: unknown): void => {
@@ -2826,10 +2832,6 @@ export async function aggregateSession(
     }
 
     decisions.unconfirmed += pendingDecisions.size;
-    decisions.unmeasuredEvalDecisions = Math.max(
-      0,
-      embeddedDecisionOps - embeddedDecisionCallsAccounted,
-    );
     const permissionRequests: PermissionRequestStats =
       source.format === "codex"
         ? createEmptyPermissionRequestStats()
@@ -2900,6 +2902,7 @@ export async function aggregateSession(
           answeredAtMs: answer.answeredAtMs,
           verdict: answer.verdict,
           source: undefined,
+          ...(answer.hostBy !== undefined ? { hostBy: answer.hostBy } : {}),
         });
       }
     }

@@ -395,6 +395,19 @@ describe("retrospective summary view v3", () => {
     expect(summary).toContain("capped at 20");
   });
 
+  it("keeps the provider cap warning when no provider row is retained", () => {
+    const summary = renderSummary(
+      viewLedger({
+        providerFailures: [],
+        providerFailuresTruncated: true,
+      }),
+    );
+
+    expect(summary).toContain("Provider stops");
+    expect(summary).toContain("capped at 20");
+    expect(summary).toContain("no retained provider rows");
+  });
+
   it("counts failed and result-missing permission calls as response attempts", () => {
     const summary = renderSummary(
       viewLedger({
