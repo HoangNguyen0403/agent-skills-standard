@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   collectIndexQuestions,
   LEFT_OUT,
+  nobodyWasAsked,
   type IndexedRecord,
   type StoredForms,
 } from "../src/retrospective/question-index";
@@ -80,6 +81,7 @@ function stored(input: {
   items?: unknown;
   itemsOmitted?: number;
   project?: unknown;
+  nobodyAsked?: true;
 }): StoredForms {
   return {
     state: input.state ?? "measured",
@@ -97,19 +99,28 @@ function stored(input: {
       input.project === undefined
         ? { id: PROJECT, name: "ags" }
         : input.project,
+    ...(input.nobodyAsked === undefined
+      ? {}
+      : { nobodyAsked: input.nobodyAsked }),
   } as StoredForms;
 }
 
 /** One made-up session on the page. */
 function record(
   forms: StoredForms | undefined,
-  options: { to?: string; session?: string; href?: string | null } = {},
+  options: {
+    to?: string;
+    session?: string;
+    href?: string | null;
+    newerForms?: boolean;
+  } = {},
 ): IndexedRecord {
   return {
     session: options.session ?? "2026-12-",
     to: options.to ?? "2026-12-20T12:00:00Z",
     href: options.href === undefined ? null : options.href,
     forms,
+    newerForms: options.newerForms === true,
   };
 }
 
@@ -256,6 +267,7 @@ describe("collectIndexQuestions: which sessions give text", () => {
     ["no mark at all", {}, "text-off"],
     ["text was off", { text: "text-off" }, "text-off"],
     ["text started earlier", { text: "started-earlier" }, "started-earlier"],
+    ["nobody asked", { text: "nobody-asked" }, "nobody-asked"],
     ["another project", { text: "another-project" }, "another-project"],
     ["the folder changed", { text: "folder-changed" }, "folder-changed"],
     ["the session moved", { text: "moved" }, "moved"],
@@ -287,6 +299,61 @@ describe("collectIndexQuestions: which sessions give text", () => {
     });
     const result = collectIndexQuestions([record(forms)], ON);
     expect([...(result?.leftOut ?? new Map())]).toEqual([["text-off", 1]]);
+  });
+
+  it("reads nobody asked only from the mark on the part", () => {
+    expect(
+      nobodyWasAsked(stored({ items: "broken", counts: { total: 2 } })),
+    ).toBe(false);
+    expect(nobodyWasAsked(record(undefined).forms)).toBe(false);
+    // The mark on an item is not the mark on the part: a dropped list carries none.
+    expect(
+      nobodyWasAsked(
+        stored({
+          items: [item({ text: "nobody-asked" })],
+          counts: { total: 2 },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      nobodyWasAsked(
+        stored({ items: [], counts: { total: 2 }, nobodyAsked: true }),
+      ),
+    ).toBe(true);
+    expect(
+      nobodyWasAsked(
+        stored({ items: [item({ text: "text-off" })], nobodyAsked: true }),
+      ),
+    ).toBe(true);
+    // Only the boolean is the mark: a damaged value answers false.
+    expect(nobodyWasAsked(stored({ nobodyAsked: "yes" }))).toBe(false);
+    expect(nobodyWasAsked(stored({ nobodyAsked: 1 }))).toBe(false);
+  });
+
+  it("names nobody asked for a nightly part whose list was dropped", () => {
+    const result = collectIndexQuestions(
+      [record(stored({ items: [], counts: { total: 2 }, nobodyAsked: true }))],
+      ON,
+    );
+    expect([...(result?.leftOut ?? new Map())]).toEqual([["nobody-asked", 1]]);
+    expect(result?.used).toBe(0);
+  });
+
+  it("counts newer forms only for the sessions that give text", () => {
+    const result = collectIndexQuestions(
+      [
+        record(stored({ items: [item({ text: "included" })] }), {
+          newerForms: true,
+        }),
+        record(stored({ items: [item({ text: "included" })] })),
+        record(stored({ items: [item({ text: "nobody-asked" })] }), {
+          newerForms: true,
+        }),
+      ],
+      ON,
+    );
+    expect(result?.used).toBe(2);
+    expect(result?.newerForms).toBe(1);
   });
 
   it("counts a session without question forms apart from the left-out ones", () => {

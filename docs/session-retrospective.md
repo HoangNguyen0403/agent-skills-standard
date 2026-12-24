@@ -18,13 +18,15 @@ makes model or network calls.
 
 The read boundary covers allowlisted structural fields — session and parent session ids, model,
 assistant stop reason, tool name and tool-call id, the server tool name of this server's own
-`write xd://mcp__agent_skills_standard_<tool>` calls, sanitized skill ids of `read skill://...`
+`write xd://mcp__agent_skills_standard_<tool>` calls, server tool names recorded structurally on
+`eval` cell status events and `bash` tool commands, sanitized skill ids of `read skill://...`
 calls, and `<permission-request>` records inside `permission-required` notification messages (opaque
 request id, tool, kind, command text with linear-time best-effort secret redaction bounded at 2000
 chars, joined to `respond_to_permission` verdicts). It also reads folder labels `{name, parent}` from
 the session header `cwd` (no raw path stored or shown), and executes safe, bounded `execFile` git calls
-in the session's working folder to read commit and file counts (which reads outside the listed source
-roots; commit messages, file names, and hashes are never stored); the full table is in
+in the session's working folder to read commit, file and line counts and the current branch name
+(which reads outside the listed source roots; commit messages, file names, and hashes are never
+stored); the full table is in
 [`session-retrospective-privacy.md`](./session-retrospective-privacy.md).
 
 > **Status: capability release boundary.** The three manual MCP retrospective tools and the
@@ -96,20 +98,28 @@ terminal. AGS cannot tell who typed it; a program controlling that terminal coul
 
 `ags retrospective disable` needs no terminal and prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, it waits
-for the consent lock before checking for the settings file; a leftover lock returns `CONSENT_BUSY`
-even when the settings file is absent. With no settings folder, it returns `removed:false` at once.
+for the consent lock before checking for the settings file. If another AGS process holds the lock,
+the answer is `CONSENT_BUSY`, also when the settings file is absent; a lock that a stopped process left
+behind is removed by the next command. With no settings folder, it returns `removed:false` at once.
 
 `ags retrospective status` prints `{"schemaVersion":1,"state":"enabled"}` with `storeRoot`
 and `allowedSourceRoots` when enabled, or `{"schemaVersion":1,"state":"disabled"}` with an optional
 `reason` otherwise (forwarded as `consent-status` in the underlying package). A missing record is a normal `disabled`.
-When reports are off, it also writes the command to turn them on: `ags retrospective enable`.
+When reports are off, it also writes the command to turn them on: `ags retrospective enable`. When
+reports are on under consent text 6 or 7, it adds a `notice` that names what the newer text adds:
+prompt counts, finish checks and question forms under version 6, question forms under version 7.
 
 The record is `retrospective-consent.json`: POSIX
 `$XDG_CONFIG_HOME/agent-skills-standard/retrospective-consent.json` when `XDG_CONFIG_HOME` is set
 and absolute, else `~/.config/agent-skills-standard/retrospective-consent.json`; on Windows
 `%APPDATA%\agent-skills-standard\retrospective-consent.json`.
 
-Consent text is version `7`. Version 7 keeps version 6's optional Paseo agent-record roots, four agent
+Consent text is version `8`. Versions 7 and 6 stay valid: version 7 counts the prompts you typed but
+not question forms; with version 6 the prompts and the question forms read "not measured". `text-on`
+is refused with version 7 and with version 6. Version 8 adds the counting of question forms and the
+choice of question text per project. Run `ags retrospective enable` once to accept version 8; after
+that, `prepare --finished` makes one new report for each session of the last seven days, because
+question forms can be counted now. Version 8 keeps version 6's optional Paseo agent-record roots, four agent
 fields (`id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]`), and local
 agent-declared outcome records written through `record_outcome`. Outcome records keep hashed session,
 check and attempt references plus a passed/failed declaration and optional explicit retry/verification
@@ -146,6 +156,7 @@ question. Question text is stored in owner-only `ledger.json` and `report.html`,
 | Text is off | Off: question text is not turned on for this project. | Turn it on with `text-on`. Only eligible sessions that start after the setting was last turned on can keep text. |
 | The session started before text was last turned on | Started earlier: the session started before question text was last turned on for this project. | Choose the session with `ags retrospective prepare --session <file>` and confirm it. The next record adds the text. |
 | The project is unknown | Project unknown: AGS could not tell which project the session belongs to. | Choose the session with `prepare` and confirm it; AGS asks which project it belongs to. A session chosen without a confirmation keeps this reason. |
+| Nobody was asked | Nobody asked: "prepare --finished" made this report without asking anybody, so it keeps no text. To keep the text, prepare the session with: `ags retrospective prepare --session <file>` | Prepare the session with `--session` and confirm it. The cross-session page already shows the questions of the last report somebody made. |
 | The session belongs to another project | Another project: this helper worked in another project than the main session. | Nothing. A record keeps only text of the main session's project, also when text is on for the other one. |
 | The folder changed | Folder changed: the folder of the session was replaced after it started, or AGS was not started in it. | For the next sessions, start the agent, and with it AGS, in the folder of the project. For this one, choose it with `prepare` and confirm it. |
 | The session was moved | Session moved: the session was moved here from another folder. | Choose it with `prepare` and confirm it; questions from the earlier folder come too. |
@@ -188,9 +199,9 @@ Existing records keep their text until a person deletes them. The cross-session 
 after you delete a record, build the page again or delete `index.html` in the store folder, or the text
 stays on the page.
 
-If settings stay locked after a crash, the lock file named by the error may remain. Stop all AGS
-processes, delete that named lock file, then run `text-off` or `disable` if that is what you wanted,
-and start AGS again. AGS never deletes the lock file by itself.
+If another AGS process holds the lock, the command answers `CONSENT_BUSY`, also when the settings file
+is absent. A lock that a stopped process left behind is removed by the next command. Two computers or
+containers with the same settings folder are not supported.
 Do not move, replace or restore the settings folder while AGS is running. The lock stands in that
 folder, so it would be lost.
 
@@ -329,7 +340,7 @@ sub-agent files in a manifest and confirm them there.
 
 With `--session`, these files cannot be chosen: a worker's file or a fork, which the list marks
 `came from another session (a worker or a fork); it cannot be prepared on its own` (prepare the
-session it came from instead); a file over 32 MiB; and a file outside the folders you allowed with
+session it came from instead); a file over 128 MiB; and a file outside the folders you allowed with
 `enable`. A manifest can name a worker's file, and does not mark it.
 
 ### Explicit manifest preparation (`ags retrospective prepare`)
@@ -375,23 +386,27 @@ Manual preparation without a trusted native selector may use substantive tracker
 `tracker-only` report. It does not bind native session evidence. With no selector and no substantive tracker activity, it
 returns `unavailable-session`. An empty tracker does not prevent trusted host metadata from binding an archived session.
 Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before tracker fallback.
-An explicit or host-selected source that is absent, cannot be opened, or exceeds candidate limits returns
-`unavailable-session`; conflicting identities, multiple matches or a truncated ID search return
+An explicit or host-selected source that is absent or cannot be opened returns
+`unavailable-session`; a selected main source larger than 128 MiB fails with
+`SOURCE_TOO_LARGE` and is not published or replaced by tracker-only evidence. Child sources that
+exceed their candidate or remaining source-byte limits remain partial gaps; conflicting identities,
+multiple matches or a truncated ID search return
 `ambiguous-session`. Automatic preparation with no selector evidence returns `no-native-evidence`; failed explicit
-or host selection keeps its selector result. Current version-7 consent is required; older consent versions fail closed
-with reason `version` and require interactive `ags retrospective enable`.
+or host selection keeps its selector result. Prompt signals need consent text version 7 or 8; question
+forms need version 8. Version 6 marks both as "not measured", and older versions fail closed with
+reason `version` and need interactive `ags retrospective enable`.
 
 
 | State | What it tells the operator |
 | --- | --- |
 | `prepared` | A new generation was published; the result carries coverage, counts, artifact id, and paths. Manual preparation without native selection may be explicitly labelled `tracker-only` when tracker activity is substantive. |
 | `already-prepared` | A committed ledger already existed for this session; the result reports those published numbers instead of publishing again. |
-| `disabled` | Consent is missing, outdated or unreadable (fail-closed); current version-7 consent requires interactive `ags retrospective enable`. |
-| `unavailable-session` | An explicit or host-selected source was absent, could not be opened, or exceeded candidate limits; or manual preparation had no selector and no substantive tracker activity. Nothing is published. |
+| `disabled` | Consent is missing, unreadable, or older than version 6 (fail-closed); enabling again with `ags retrospective enable` is interactive. |
+| `unavailable-session` | The source was absent, could not be opened, or failed candidate validation; manual preparation also returns this without a source and without substantive tracker activity. Nothing is published. |
 | `ambiguous-session` | Conflicting identities, multiple matches, or a truncated ID search prevented unique selection. Nothing is published. |
 | `child-session` | The caller's session file belongs to a nested worker; nothing is published, because this tool is orchestrator-only. |
 | `no-native-evidence` | Automatic preparation had no selector evidence to bind a native main; it does not fall back to tracker-only. Failed explicit or host selection returns its selector result instead. |
-| `failed` | The run aborted; nothing was published. `CONSENT_CHANGED`: settings changed while preparing; prepare again. `CONSENT_BUSY`: another process is using settings; try again; delete the named lock file only after all AGS processes have stopped. `RUN_ACTIVE`: a preparation is still running or was interrupted; retry when no AGS process is preparing it. |
+| `failed` | The run aborted; nothing was published. `SOURCE_TOO_LARGE`: the selected main source exceeds the 128 MiB discovery byte budget. `CONSENT_CHANGED`: settings changed while preparing; prepare again. `CONSENT_BUSY`: another process is using settings; try again once it has stopped. `RUN_ACTIVE`: a preparation is still running or was interrupted; retry when no AGS process is preparing it. |
 
 A published result contains only numbers, fixed words, the artifact id and the three file paths. It
 never carries transcript text, claim sentences or the report body. One honest limitation: the tool
@@ -425,6 +440,19 @@ Each published generation in the v2 store produces **three local artifacts**:
    workflow or model; no workflow calls `prepare_retrospective`). It uses inline CSS, no script,
    no external URLs, strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), and escapes all
    dynamic text. Note: rendering has been checked structurally only, not visually.
+
+#### Session signals
+
+The report shows four numbers for the main OMP session:
+
+- **Typed prompts:** messages that a person typed. Messages from other agents, schedules and the system are left out.
+- **Go-ahead prompts:** short messages that only say to go on, such as "continue" or "yes, do it".
+- **Corrections:** messages that reject or repeat something, such as "that's wrong" or "I said …".
+- **Finish checks:** how often the session ended with a passed check, a reminder, or `NOT VERIFIED`. This needs the AGS hook for OMP.
+
+Go-ahead prompts and corrections are estimates based on English word lists. The prompts are read on your machine to count them, and only the numbers are stored.
+
+These numbers need consent text version 7 or 8. With version 6 they show "not measured"; run `ags retrospective enable` once to accept the newer text, and the next report of a session includes them. Sessions that started before 30 November 2026 also show "not measured", because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
 
 #### How to read the counts
 
@@ -511,7 +539,7 @@ ledger fields.
 
 #### `summary.md` structure
 
-Summary header reports evidence coverage, tree coverage, evidence mode, root status, delegation coverage, and cutoff. Tree coverage counts observed task calls and host-agent records or create_agent call attempts; calls may fail and do not prove successful creation. Delegation coverage uses declared worker inventory when known and labels fallback counts as estimates.
+Summary header reports `Session files:` coverage (session files only, not the worker roster), tree coverage, evidence mode, root status, delegation coverage, and cutoff. Tree coverage counts observed task calls and host-agent records or create_agent call attempts; calls may fail and do not prove successful creation. Delegation coverage uses declared worker inventory when known and labels fallback counts as estimates.
 
 The ledger distinguishes measured zero from not measured. User-role rows may include host
 notifications and are not human-turn counts. Recorded decisions are agent-declared and unverified.
@@ -520,15 +548,27 @@ observed task-call attempts; host counts use the descendant record graph when th
 otherwise observed `create_agent` call attempts.
 
 When coverage is partial or a declared actor is unread, the next block names how many declared
-actors were read and how many are missing, restricted, unavailable, remote or unlinked. Unknown
+actors were opened and how many are missing, restricted, unavailable, remote or unlinked. Unknown
 inventory never certifies completeness; fallback worker linkage is labeled as an estimate. With a
 declared roster, `## Delegation` lists every actor, its declared parent, its read state, and its
 turns (`unknown`, never zero, when unread).
 
+The first screen is ordered as a short `## Summary` followed immediately by `## Do next`.
+Summary starts with an `Evidence coverage:` line whose state is `partial` whenever the agent tree,
+the declared worker roster, native evidence coverage, or the session-read counts have a gap, or when
+those counts are unknown; it names each gap and keeps sessions opened distinct from session files
+fully read. It then shows measured failed-tool-call and error-stop signals, “Impact: not assessed,”
+and up to three manager actions with owner `unassigned`; missing signal measurements are written as
+`not measured`. Totals for error stops come from the `error-stop-exposure` claim, never from the sum
+of displayed per-day cells, because the stored cell list is capped. When there are no actions, it
+uses the existing no-actions wording. The remainder keeps the evidence, scorecards, and caveats.
+
 Then fixed second-level sections:
 
-- `## Bottom line` — observed worker count and main cost, recorded response attempts, and AGS lookups.
+- `## Summary` — evidence coverage state with named gaps, session signals (not product or test
+  failures), unassessed impact, and up to three manager actions.
 - `## Do next` — prioritized, actionable next steps for the operator or manager.
+- `## Bottom line` — observed worker count and main cost, recorded response attempts, and AGS lookups.
 - `## For the maintainer` — declared inventory gaps or worker-linkage lower bounds when inventory is
   known; estimated linkage and tracker-binding limitations otherwise, if present.
 - `## Limits` — fixed caveats: counts show where to look, not why; question-form counts leave out
@@ -554,8 +594,8 @@ The HTML report is structured for quick human review without external dependenci
 preserving strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), zero `<script>` tags, zero
 external URLs, and full HTML escaping:
 
-- **Top navigation bar (`<nav class="top-nav">`)** — rendered above the header when a back-link or
-  section jump pills exist:
+- **Top navigation bar (`<nav class="top-nav">`)** — rendered after Summary and Do next (before
+  detailed metadata) when a back-link or section jump pills exist:
   - *`← All sessions` back-link* — rendered when generated in store layout (`indexHref` set to
     `../../../../index.html` by `runRetrospective` and validated by `sanitizeSafeRelativeHref`,
     allowing only safe relative store paths with no scheme, query/fragment, control characters, or
@@ -564,20 +604,28 @@ external URLs, and full HTML escaping:
     (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
     `Lookups`, `Trend`, `Agents`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
     `Tool failures`, `Error stops`, and unresolved-friction pills carry alert styling. Clicking a pill
-    jumps to `<details id="sec-...">` and applies a `:target` outline highlight.
-- **Header and Summary Tiles** — displays folder label `{name, parent}` (taken from the session header
-  `cwd`; no raw absolute path is stored or shown), branch at report time, session id, time window,
-  coverage, delegation, and cutoff instant, followed by top-level summary metric tiles. A partial
-  coverage warning is rendered first, immediately under `<h1>`.
-- **Decisions for you** — high-level decision guidance based on verified findings.
-- **Do next (ACT / WATCH cards)** — each card details:
+    jumps to a fragment target inside the matching `<details>` body; browsers open a
+  collapsed section when its content is targeted.
+- **Header, Summary, and detailed metadata** — the title and coverage warning precede Summary so the
+  coverage state and first action appear before navigation and verbose metadata. Detailed metadata follows
+  the navigation: folder label `{name, parent}` (taken from the session header `cwd`; no raw absolute
+  path is stored or shown), branch at report time, session id, time window, coverage, delegation, and
+  cutoff instant.
+- **Do next (ACT / WATCH cards)** — follows Summary and precedes the metric tiles. Any decision
+  question appears inside its matching card. Each card details:
   - *Saw*: the observed condition.
   - *Change*: recommended action with its owner (e.g. permission setup, orchestration config).
   - *Next time*: the concrete measure to watch.
   - *Unknown*: what the data cannot establish.
-  These cards remain open.
+  These cards remain open. An action links to a rendered evidence section only when that section
+  exists and shows the action's number: repeated permission requests point at permission friction,
+  while `guardrail-answers` and `agent-error-concentration` link only when the permission or
+  error-stop section displays the same count; rules such as `unguarded-edits` and
+  `human-intervention` keep their card and count without a link. Evidence targets sit inside native
+  `<details>` content so fragment navigation opens collapsed sections without JavaScript.
 - **Native `<details>` Sections with Smart Auto-Expand** — all subsequent sections are wrapped in
-  native `<details class="sec" id="sec-...">` elements, each showing a headline summary number in its
+  native `<details class="sec">` elements with an in-body `id="sec-..."` fragment target, each
+  showing a headline summary number in its
   title row and wrapping data tables in responsive `.table-wrap` horizontal-scroll containers
   (`.table-wrap.nowrap-first` for date/verdict first columns). Sections backing active findings expand
   automatically (`<details open>`); secondary or clean sections stay collapsed by default:
@@ -604,9 +652,11 @@ external URLs, and full HTML escaping:
   - *Tool failures* (`#sec-tools`; headline: e.g. `X of Y tool calls failed`) — **expanded by
     default** when tool failures > 0 and at least one `act`-level improvement is present; collapsed
     otherwise. Calls and error counts per tool.
-  - *Error stops* (`#sec-errors`; headline: e.g. `X error stops`) — **expanded by default** when
-    total error stops > 0 or the `agent-error-concentration` improvement has `level === "act"`;
-    collapsed otherwise. Error stops broken down by day and model.
+  - *Error stops* (`#sec-errors`; headline and navigation badge: e.g. `X error stops`) — **expanded
+    by default** when total error stops > 0 or the `agent-error-concentration` improvement has
+    `level === "act"`; collapsed otherwise. The total comes from the `error-stop-exposure` claim
+    (`not measured` when absent, `0` for a measured zero), while the table lists per-day cells from
+    the capped cell list; per-row values are unchanged.
   - *AGS lookups* (`#sec-lookups`; headline: e.g. `X lookups, Y matched nothing`) — **expanded by
     default** when `unguarded-edits` or `lookup-misses` improvement has `level === "act"`; collapsed
     otherwise. Routing breakdown for `load_skills_for_files`, `load_skills_for_keywords`,
@@ -615,8 +665,14 @@ external URLs, and full HTML escaping:
     "returned" is not "followed"); a marker carrying `; delivery: native-skill <name>` means the
     server delegated the body to the host's native mirror, so it counts as reused and never as a
     body this server returned — delegated, not confirmed delivered. Lookups matching nothing, bodies
-    returned, and bodies reused from context. Tracker numbers are "not measured" for replayed
-    sessions.
+    returned, and bodies reused from context. The same counters include calls this server recorded
+    inside `eval` cells and executed `bash` tool commands (`mode: "execute"`; `help` never counts),
+    so an indirect lookup is not reported as zero and guards later edits like a direct call. A
+    lookup's outcome is classified only when the recorded result text is available (a `bash`
+    command's recorded result); otherwise it stays unknown rather than matching nothing. When no
+    call has a recorded result, the line says matches and returned skills are not measured; when
+    some do, counts cover the recorded calls and the line says how many are unrecorded. Tracker
+    numbers are "not measured" for replayed sessions.
   - *Compared with earlier reports for this folder* (`#sec-trend`; headline: e.g. `compared with X
     earlier reports`) — **collapsed by default**. Trend comparison table against up to three earlier
     generations for the same folder (read-only over the store, same folder only). Earlier-session
@@ -633,16 +689,18 @@ external URLs, and full HTML escaping:
     default**. Counts, one sentence per status, a table with the number, time asked, session
     (`main` or `worker-N`), status and time open of each listed form, the number of forms counted
     but not listed above the cap, the incomplete sentence when the count may be incomplete, and
-    the fixed limits sentence. It carries counts and times only, never question, option or answer
-    text. Only the first 1,000 forms by time are listed; that list is also left out when the stored
-    record would otherwise pass the size limit, and the counts stay.
+    the fixed limits sentence. The question, its options and your answer appear for each form whose
+    text the record kept; other forms show only their reason. Only the first 1,000 forms by time are
+    listed; when the record would otherwise pass the size limit, the question text is left out first,
+    then the whole list, and the counts stay.
   - *Limits* (`#sec-limits`) — **collapsed by default**. Fixed engine bounds, disclaimers, and
     pricing table notes.
   - *For the maintainer* (`#sec-maintainer`; headline: e.g. `X items`) — **collapsed by default**.
     Maintainer notices on unlinked agents (~313 of 342 unlinked in pilot data) and process-scoped
     tracker limits.
   A one-line hint notes that flagged sections expand automatically and readers can jump via the top
-  bar or click any title to expand or collapse. There is no script-based "expand all".
+  bar or click any title to expand or collapse. Print output exposes collapsed section content,
+  including maintainer notices and limits. There is no script-based "expand all".
 
 #### `ledger.json` claims and evidence
 
@@ -723,7 +781,7 @@ Filtering is applied when the page is built (the generated HTML contains no clie
   same read-only enumeration used by the trend comparison). It never opens session files, runs no
   git commands, and stores no command text.
 - **Consent:** reads stay strictly within the already-consented store root. Text appears only from
-  stored records of projects where text is on when the page is built; consent version 7 covers it.
+  stored records of projects where text is on when the page is built; consent version 8 covers it.
   Index generation reads no session files.
 - **Atomic publication:** output is written to `<storeRoot>/index.html` with owner-only permissions
   (mode 0600) via atomic write. It is replaced on every call (no incremental state). The store does
@@ -797,8 +855,14 @@ is folded and shows its newest wording, the number of questions, sessions and si
 newest date. Open it to see every question with its time, session and form, and a link to that form.
 
 One line says what the page used and what it left out: sessions that give text, sessions without
-question forms, each reason for a record that gives no text, and question forms in the used sessions
-that have no text.
+question forms, each reason for a record that gives no text, question forms in the used sessions that
+have no text, and sessions whose newest report counted more forms than the one that gives their
+questions. For those, the line also says how to add the missing questions.
+
+The numbers on the page come from the newest report of each session. The questions come from the last
+report that the session's agent or a person made; a report of `prepare --finished` asked nobody, so it
+gives no text, and its sessions keep the questions of the earlier report. A record in which text was
+off, or for which a person answered `none`, still hides older text.
 
 When a session is left out, the reasons are the same as on the record page; the table under *Question
 text (off by default)* says what helps for each. After that, build the page again. One reason is new
@@ -841,8 +905,15 @@ Chrome screenshots cropped against macOS minimum window width).
   again.
 ### Disabling and storage
 
-`ags retrospective disable` turns collection off immediately and prints
-`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
+`ags retrospective disable` turns collection off. It waits up to 5 seconds for each of two things:
+another AGS process that holds the settings, and a report that is just being saved, so that nothing new
+appears afterwards.
+
+If the settings stay busy, the command answers `CONSENT_BUSY`, and reports stay on: run it again. If
+only the store stays busy (an older server), reports are turned off, and the command says that a report
+that was just being saved can still appear.
+
+It prints `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
 consent record existed to delete. It needs no terminal, but a human runs it; no agent tool can.
 
 Nothing is deleted automatically. Earlier reports remain in the store unless you delete them;
@@ -854,11 +925,119 @@ After `disable` the page cannot be built again, so build it once after `text-off
 `disable`, or delete `index.html` in the store folder. The same holds for an old folder after `enable`
 with a new store folder: the page there is not built again, so delete it.
 
+The store needs a local disk that supports hard links, as APFS, NTFS and the usual Linux file systems
+do. On any other disk, no report is written (`STORE_LINK_FAILED`), and `prepare --finished` says so.
+
+If commands keep answering that the store is busy although none is running, delete the files in its
+`locks` folder. An older version can leave such a file behind when it is killed.
+
 Reports published before a disable are not deleted. A server restart resets the in-memory tracker.
 For native session sources, an unchanged evidence checkpoint is not published as a duplicate;
 changed evidence may publish a new immutable generation. Tracker-only collection starts a new
 process window and remains `not-substantive` until that process records tool calls. Preparation
 never rewrites or deletes an existing generation.
+
+### Every night, automatically
+
+Your own scheduler can prepare a report for every finished session. AGS never starts this by itself,
+and without your consent the command reads nothing. It needs consent text version 7 or later; only if
+you accepted version 6 or older, run `ags retrospective enable` once first.
+
+**1. Catch up once.** Run this in a terminal, and repeat it until the answer shows `"left":0` or
+`"prepared":0`:
+
+```bash
+ags retrospective prepare --finished --since 2026-11-30
+```
+
+One run stops after 50 new reports or 10 minutes, and the next one goes on from there. An earlier
+date isn't possible, because older sessions don't show who wrote a message.
+
+`prepare --finished` keeps no question text, because nobody confirms anything. It makes a new report
+only when something new happened in a session: another prompt, another tool call, a changed helper, or
+the closing check of `ags hooks`. The answer of the tool and the last message of the agent do not count.
+
+So, with `ags hooks` installed, nearly every session that its agent reported gets a new report at
+night; without it, only the sessions that went on. An answer of the agent without a tool call, after
+the report, is not new: its turn and its cost appear in the numbers only when something else follows.
+
+The cross-session page takes the numbers from the newest report and the questions from the last report
+that the session's agent or a person made. So the old questions stay on the page. Questions asked after
+that report are missing until the session is prepared with `--session` and confirmed; the page says
+so, for each session whose newest report counted more forms.
+
+If nothing new happened in a session, the command leaves its report alone.
+
+**2. Set up the nightly run.** Without `--since`, the command looks at the last 7 days, so a few
+missed nights don't matter.
+
+On macOS, save this as `~/Library/LaunchAgents/ags-retrospective.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ags-retrospective</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>ags retrospective prepare --finished</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>3</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key><string>/tmp/ags-retrospective.log</string>
+  <key>StandardErrorPath</key><string>/tmp/ags-retrospective.log</string>
+</dict>
+</plist>
+```
+
+Then switch it on with `launchctl load ~/Library/LaunchAgents/ags-retrospective.plist`. If the Mac is
+asleep at 3:00, the run starts when it wakes up.
+
+On Linux, run `crontab -e` and add this line:
+
+```cron
+0 3 * * * bash -lc "ags retrospective prepare --finished" >> ~/ags-retrospective.log 2>&1
+```
+
+Both examples use a login shell (`-lc`), because a scheduler alone doesn't find `ags` and `node`. To
+check yours, run `env -i HOME="$HOME" zsh -lc "ags retrospective status"`, on Linux with `bash`. If it
+says `command not found`, use `-ilc` instead of `-lc`.
+
+**What the answer means.** It is one line with numbers only:
+
+```json
+{"schemaVersion":1,"state":"finished","prepared":3,"alreadyPrepared":41,"skipped":{"active":1,"worker":12,"tooLarge":0,"unreadable":0},"left":0}
+```
+
+| Number | Sessions |
+| --- | --- |
+| `prepared` | that got a new report |
+| `alreadyPrepared` | whose report is still up to date |
+| `active` | that changed in the last two hours, or that another run is preparing |
+| `worker` | that another agent started |
+| `tooLarge` | that are larger than 128 MiB |
+| `unreadable` | that are damaged or aren't session files |
+| `left` | that this run didn't get to, or put off because a setting changed meanwhile |
+
+**Good to know:**
+
+- A session that goes on after its report gets a new report. The overview shows the newest one.
+- Sessions that a script, a plugin or a bot starts look like your own, so they get reports too.
+  `ags retrospective index --folder NAME` shows a single project.
+- When the store is full, the command names its folder and stops with exit code 1. Move the folder
+  away or delete it, and the next run starts a new one.
+- If a run is interrupted, the next one goes on.
+- After you accept the consent again, the command also checks the reports you already have. If there
+  are very many, `left` can stay above 0, although every session has its report.
+
+**To stop it,** run `launchctl unload ~/Library/LaunchAgents/ags-retrospective.plist` and delete the
+file, or remove the line from `crontab -e`.
 
 ## Bounds you will hit
 
@@ -866,20 +1045,24 @@ Retrospective collection and storage are bounded as follows:
 
 | Limit | Value |
 | --- | --- |
-| Source bytes read | 33,554,432 (32 MiB) |
+| Native discovery source-byte budget | 134,217,728 (128 MiB) |
 | Single line | 1,048,576 (1 MiB) |
 | Events | 100,000 |
 | Elapsed time | 30,000 ms |
 | Output bytes | 4,194,304 (4 MiB) |
 | Remote requests / automatic retries | 0 / 0 |
 | Concurrent runs per session | 1 |
-| Store size / published generations | 268,435,456 bytes / 256 |
+| Store size / published generations | 268,435,456 bytes / 2,048 |
 | Question forms listed per record | 1,000 (the rest are counted, not listed) |
 | Stored record | 1,048,576 bytes; a larger record drops its listed forms first, then fails with `LEDGER_TOO_LARGE` and stores nothing |
 
-Byte bounds count invalid and discarded input too. Exhausting a bound yields a labelled partial
-result plus a continuation choice — never a silent budget increase or automatic restart. Store
-caps refuse new generations; they never delete older ones to make room.
+Native discovery byte bounds count invalid and discarded input too. Exhausting a discovery bound
+normally yields a labelled partial result plus a continuation choice — never a silent budget
+increase or automatic restart. Exception: when the selected main source itself exceeds the 128 MiB
+native discovery source-byte budget, preparation fails with `SOURCE_TOO_LARGE`; nothing is
+published or replaced by tracker-only evidence. This budget is not the end-to-end aggregation
+read cap; later child aggregation behavior remains unchanged. Store caps refuse new generations;
+they never delete older ones to make room.
 
 ## Exit codes
 
@@ -889,23 +1072,24 @@ When running `ags retrospective`:
 | --- | --- |
 | `0` | complete, or successful index publication; also `--help` |
 | `1` | refusal or failure (absent consent, unsafe root, invalid date/range/folder on index) |
-| `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte; `prepare` with both or neither of `--session` and `--manifest`) |
+| `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte; `prepare` without exactly one of `--finished`, `--session` and `--manifest`; `--since` without `--finished`) |
 
-Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code. `PROJECT_UNKNOWN`: AGS could not identify the project; use a normal Git clone or registered worktree. `PROJECT_ID_AMBIGUOUS`: the short ID matches more than one project; pass a longer unique ID. `TEXT_CHOICES_FULL`: the project-choice limit is reached; disable and enable consent to start a fresh list.
+Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code, with a fixed, safe limit sentence for `SOURCE_TOO_LARGE`. `PROJECT_UNKNOWN`: AGS could not identify the project; use a normal Git clone or registered worktree. `PROJECT_ID_AMBIGUOUS`: the short ID matches more than one project; pass a longer unique ID. `TEXT_CHOICES_FULL`: the project-choice limit is reached; disable and enable consent to start a fresh list. `CONSENT_OUTDATED`: `text-on` needs the newer consent text; run `ags retrospective enable`. `CONSENT_LINK_FAILED`: the settings folder is on a disk without hard links; put it on a local disk, for example with `XDG_CONFIG_HOME` on macOS and Linux. `disable` still works there, without the lock.
 
 `ags retrospective prepare` names its reason, also for one file:
 
 | Code | Sentence |
 | --- | --- |
 | `CHILD_SESSION` | This session came from another one: a worker or a fork. Prepare the session it came from. |
-| `UNAVAILABLE_SESSION` | AGS cannot read this file. It must be an OMP session file of at most 32 MiB, inside a folder that you allowed with "enable". |
+| `UNAVAILABLE_SESSION` | AGS cannot read this file. It must be an OMP session file inside a folder that you allowed with "enable". |
+| `SOURCE_TOO_LARGE` | Selected native session source exceeds the 134,217,728-byte (128 MiB) limit. |
 | `AMBIGUOUS_SESSION` | More than one session fits this file, so AGS did not choose one. |
 | `SOURCE_CHANGED` | The file changed while AGS was working. Please try again. |
 
 - Reports off gives `CONSENT_REQUIRED` and exit 1; run `ags retrospective enable` first.
 - A file that was already prepared with the same answer reports `already prepared` and gets no second record; the pages then show this record.
 - Closing the question with Ctrl-D gives `CONSENT_DECLINED` and exit 1, and nothing is prepared.
-- When another AGS process uses the retrospective settings, the message names the exact lock file; delete it only after all AGS processes have stopped.
+- When another AGS process uses the retrospective settings, the command answers `CONSENT_BUSY`, also when the settings file is absent; try again once it has stopped. A lock that a stopped process left behind is removed by the next command.
 - Several files: the JSON lists one entry per file and the exit code is 1 when at least one failed. One failure does not stop the others.
 
 ## Triggering a retrospective
@@ -914,6 +1098,8 @@ Failure output never echoes a filesystem or runtime message, a stack trace or fi
   argument; the server selects from trusted host metadata and binds the permitted session tree, or
   reports why it cannot.
 - **Cross-session index:** run `ags retrospective index` from a terminal or invoke `prepare_retrospective_index` via MCP over stdio to regenerate `<storeRoot>/index.html`.
+- **Every finished session:** `ags retrospective prepare --finished`, for example
+  [every night](#every-night-automatically).
 - **Not part of this change:** the skill, workflow and rule text that would make an agent call
   `prepare_retrospective` on its own. That arrives after a value pilot, so today only this guide
   and the nudge point an agent at the tool.

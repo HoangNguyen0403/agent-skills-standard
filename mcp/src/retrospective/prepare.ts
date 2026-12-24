@@ -31,7 +31,10 @@ export async function prepareV2(
   request: { root: string; main: NodeKey; checkpointId: string },
   content: V2Content,
   signal: AbortSignal,
-  options?: { labels?: { title?: string; project?: string } },
+  options?: {
+    labels?: { title?: string; project?: string };
+    guard?: () => Promise<void>;
+  },
 ): Promise<{ receipt: ArtifactReceipt; joined: boolean }> {
   signal.throwIfAborted();
   const access = await acquirePreparation(
@@ -62,11 +65,15 @@ export async function prepareV2(
       { artifactId: ledgerId, kind: "ledger", content: content.ledger },
       { artifactId: htmlId, kind: "html", content: content.reportHtml },
     ];
+    // The choices are compared once more under the store lock, directly
+    // before anything is written: a consent that changed while this run was
+    // reading stops here instead of saving a report it no longer covers.
     const result = await publishRun(claim, artifacts, {
       status: content.status,
       layout: "v2",
       schemaVersion: 2,
       ...(options?.labels === undefined ? {} : { labels: options.labels }),
+      ...(options?.guard === undefined ? {} : { guard: options.guard }),
     });
     published = true;
     return {

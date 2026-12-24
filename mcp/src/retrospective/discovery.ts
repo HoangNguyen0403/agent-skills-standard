@@ -150,6 +150,7 @@ export type Discovery =
   | { state: "ambiguous-session"; candidates: number }
   | { state: "child-session" }
   | { state: "no-evidence" }
+  | { state: "source-too-large" }
   | { state: "unavailable-session" };
 
 const MAX_TRACKED_CALL_IDS = 10_000;
@@ -573,6 +574,10 @@ type ParseOutcome =
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Streams one candidate through a single descriptor, bounded by the `fstat`
  * size captured after opening. Lines longer than `lineBytes` are dropped
@@ -615,7 +620,48 @@ async function parseCandidateFile(
     const housekeepingCallIds = new Set<string>();
     const nonHousekeepingCallIds = new Set<string>();
     const copiedRows = createCopiedRows();
+    // Creation claims awaiting a result row, so an errored spawn is not counted.
+    const pendingCreationCalls = new Map<
+      string,
+      { host: number; task: number }
+    >();
     let skippedRows = 0;
+
+    // Spawns performed inside an `eval` cell or a `bash` command are recorded
+    // structurally in the tool-result details, not as top-level tool calls.
+    // They are counted so the inventory stays honest; without a readable child
+    // record the count stays unresolved and coverage stays partial.
+    const recordEmbeddedSpawn = (name: unknown): void => {
+      if (name === "create_agent") {
+        createdAgentsCount += 1;
+        hostAgentsCreatedCount += 1;
+      } else if (name === "task") {
+        createdAgentsCount += 1;
+        taskAgentsCreatedCount += 1;
+      }
+    };
+    const recordEmbeddedSpawns = (details: unknown): void => {
+      if (!isObjectRecord(details)) return;
+      if (Array.isArray(details.cells)) {
+        for (const cell of details.cells.slice(0, 1024)) {
+          if (!isObjectRecord(cell) || !Array.isArray(cell.statusEvents)) {
+            continue;
+          }
+          for (const event of cell.statusEvents.slice(0, 256)) {
+            if (isObjectRecord(event)) recordEmbeddedSpawn(event.op);
+          }
+        }
+      }
+      if (Array.isArray(details.toolCommands)) {
+        for (const command of details.toolCommands.slice(0, 1024)) {
+          if (!isObjectRecord(command) || command.mode !== "execute") continue;
+          recordEmbeddedSpawn(command.tool);
+          if (isObjectRecord(command.inner)) {
+            recordEmbeddedSpawn(command.inner.mcpToolName);
+          }
+        }
+      }
+    };
 
     const processLine = (buffer: Buffer): void => {
       const line = buffer.toString("utf8");
@@ -734,6 +780,9 @@ async function parseCandidateFile(
               ) {
                 createdAgentsCount += 1;
                 hostAgentsCreatedCount += 1;
+                if (typeof item.id === "string") {
+                  pendingCreationCalls.set(item.id, { host: 1, task: 0 });
+                }
               } else if (toolName === "task" || hostToolName === "task") {
                 const taskCount =
                   typeof item.arguments === "object" &&
@@ -744,6 +793,12 @@ async function parseCandidateFile(
                     : 1;
                 createdAgentsCount += taskCount;
                 taskAgentsCreatedCount += taskCount;
+                if (typeof item.id === "string") {
+                  pendingCreationCalls.set(item.id, {
+                    host: 0,
+                    task: taskCount,
+                  });
+                }
               }
             }
           }
@@ -756,6 +811,22 @@ async function parseCandidateFile(
             typeof msg.toolCallId === "string" ? msg.toolCallId : null;
           if (toolCallId && pendingCalls.has(toolCallId)) {
             pendingCalls.get(toolCallId)!.resultTs = rowTs;
+          }
+
+          if (isObjectRecord(msg.details)) {
+            recordEmbeddedSpawns(msg.details);
+          }
+
+          if (toolCallId !== null && pendingCreationCalls.has(toolCallId)) {
+            const pendingCreation = pendingCreationCalls.get(toolCallId)!;
+            pendingCreationCalls.delete(toolCallId);
+            // A failed spawn created no agent; drop the optimistic count so the
+            // inventory and its unlinked residual stay accurate.
+            if (msg.isError === true) {
+              hostAgentsCreatedCount -= pendingCreation.host;
+              taskAgentsCreatedCount -= pendingCreation.task;
+              createdAgentsCount -= pendingCreation.host + pendingCreation.task;
+            }
           }
 
           if (
@@ -1361,7 +1432,8 @@ async function collectSelectedTree(args: {
         result:
           | { state: "unavailable-session" }
           | { state: "ambiguous-session"; candidates: number }
-          | { state: "child-session" };
+          | { state: "child-session" }
+          | { state: "source-too-large" };
       }
   > => {
     const selectedFile =
@@ -1502,6 +1574,10 @@ async function collectSelectedTree(args: {
         await closeDropped(handle);
         return { kind: "refused", result: { state: "child-session" } };
       }
+    }
+    if (stat.size > sourceBudget) {
+      await closeDropped(handle);
+      return { kind: "refused", result: { state: "source-too-large" } };
     }
     const parsed = await parseCandidateFile(
       filePath,

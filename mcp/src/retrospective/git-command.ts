@@ -32,6 +32,15 @@ function buildGitEnv(): NodeJS.ProcessEnv {
     GIT_OPTIONAL_LOCKS: "0",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: os.devNull,
+    // A partial clone fetches a missing file from the remote when Git needs it,
+    // and the consent text promises zero network requests. `GIT_NO_LAZY_FETCH`
+    // stops that fetch, but only newer Git versions know it. A
+    // `GIT_ALLOW_PROTOCOL` that names no real protocol refuses every one,
+    // whatever the repository's own settings say; `none` is no protocol. A
+    // `-c protocol.allow=never` would not be enough: a repository can override
+    // it.
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "none",
     LC_ALL: "C",
   };
   const pathVal = process.env.PATH ?? process.env.Path;

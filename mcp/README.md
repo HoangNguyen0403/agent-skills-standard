@@ -229,8 +229,9 @@ interactive terminal.
   orchestrator or an unassigned agent — a worker holding an assignment packet must not call it;
   `get_retrospective_status` reports consent state only; `prepare_retrospective_index` accepts
   optional `since`, `until`, and `folder` (max 120 chars) and writes `<storeRoot>/index.html` across
-  stored sessions; the page holds question text only of projects where it is on (it is a housekeeping
-  tool and does not advance the substantive nudge counter).
+  stored sessions; the page holds question text only of projects where it is on, takes the numbers
+  from the newest report of a session and the questions from the last report its agent or a person
+  made (it is a housekeeping tool and does not advance the substantive nudge counter).
 - There is no separate `ags-retrospective` binary. The human-facing command is `ags retrospective <action>`
   (in the `agent-skills-standard` CLI), which runs the pinned `agent-skills-standard-mcp` package
   (`agent-skills-standard-mcp retrospective <action>` is the same thing and works directly without `ags`).
@@ -263,22 +264,41 @@ ags retrospective status
 ags retrospective text-on [--project <folder>]
 ags retrospective text-off [--project <folder> | --id <id> | --all]
 ags retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]
+ags retrospective prepare --finished [--since YYYY-MM-DD]
 ags retrospective prepare --session <file> [--session <file>]...
 ags retrospective prepare --manifest <file>
 ```
 
-`prepare` names one to 50 session files, or a manifest. At a terminal it asks which project the
-files belong to and which of them may keep question text; a file a person did not confirm keeps
-counts only. It lists the files, so the question is for a human; an agent must never answer it.
+`prepare` takes exactly one of `--finished`, session files, or a manifest. `prepare --session` names
+one to 50 session files. At a terminal it asks which project the files belong to and which of them may
+keep question text; a file a person did not confirm keeps counts only. It lists the files, so the
+question is for a human; an agent must never answer it.
+
+`prepare --finished` is made for your own scheduler. It prepares a report for every finished session
+that has none, or only an outdated one, keeps no question text (nobody is asked, so each form carries
+the reason `nobody-asked`), saves nothing when the evidence is not new, and prints one line of JSON
+with counts, without names or paths. How to set it up:
+[Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
+
+With consent text version 7 or later, reports also count the prompts you typed, how many only say to
+go on, how many reject something, and how finish checks ended. Prompts are read on your machine, and
+only the numbers are stored. If you accepted version 6, run `ags retrospective enable` again to
+switch this on; until then these numbers show "not measured". With version 8, reports also count the
+question forms: each question a session asked, whether it was answered or cancelled. Question text
+is off until a person turns it on for a project with `ags retrospective text-on`.
 
 `enable` prints `{"schemaVersion":1,"enabled":true}`. `disable` needs no terminal and prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, `disable`
-waits for the consent lock before checking for the settings file; a leftover lock returns
-`CONSENT_BUSY` even when the file is absent. With no settings folder it returns `removed:false` at once.
+waits for the consent lock before checking for the settings file. If another AGS process holds the
+lock, the answer is `CONSENT_BUSY`, also when the settings file is absent; a lock that a stopped
+process left behind is removed by the next command. With no settings folder it returns
+`removed:false` at once.
 `status` (forwarded as `consent-status` in the package) prints
 `{"schemaVersion":1,"state":"enabled","storeRoot":<path>,"allowedSourceRoots":[...]}` or
-`{"schemaVersion":1,"state":"disabled","reason":"<missing|invalid|permissive|symlink|version>"}`.
-When reports are off, it also writes the command to turn them on: `ags retrospective enable`.
+`{"schemaVersion":1,"state":"disabled","reason":"<missing|invalid|permissive|symlink|version>"}`, and
+can add a `notice` when reports are on under consent text 6 or 7, naming what the newer text adds
+(prompt counts, finish checks and question forms under 6; question forms under 7). When reports are
+off, it also writes the command to turn them on: `ags retrospective enable`.
 A missing record is an ordinary `disabled` result, not an error; pre-existing version 1, 2 and 3 consent records fail closed as disabled with reason `version` until `enable` is re-run. The consent file is owner-only and read
 fail-closed — missing, empty, malformed, unknown keys, relative paths, wrong version, group/other
 readable, symlink or non-regular each count as disabled:
@@ -290,7 +310,7 @@ Contract constraints to preserve when the binary ships:
 
 - stdout is exactly one JSON line. `index` prints `{"schemaVersion":1,"state":"written","path":<path>,"sessions":<number>,"omitted":<number>,"unreadable":<number>,"since":<string|null>,"until":<string|null>}`.
 - Refusals print `{"schemaVersion":1,"error":{"code":"<STABLE_CODE>"}}` to stderr — code only, never a manifest path, fs/runtime message, stack trace or file content. Codes include `TTY_REQUIRED`, `CONSENT_DECLINED`, `NO_SOURCE_ROOTS`, `SOURCE_ROOT_UNSUPPORTED_STORE`, `SOURCE_ROOT_CANONICALIZATION_FAILED`, `ROOT_PERMISSIVE`, `ROOT_SYMLINK`, `ROOT_OWNER_MISMATCH`, `PRIVATE_MODE`, `STORE_ROOT_INSIDE_PROJECT`, `STORE_ROOT_UNRESOLVED`, `INVALID_DATE`, `INVALID_RANGE`, `INVALID_FOLDER`, `FAILED`. An existing root with group/other permissions is `ROOT_PERMISSIVE`; remediate with `mkdir -m 700` or `chmod 700` on a dedicated directory, never a shared/synced folder.
-- Exit codes: usage `2`, refusal or failure `1`, successful index publication `0`.
+- Exit codes: usage `2`, refusal or failure `1`, success `0`. `prepare --finished` prints a plain sentence instead of a code when retrospectives are disabled, the accepted consent text is older than version 7, the store is full or on an unsuitable disk, the disk of the settings folder cannot hold a hard link, or another process is writing to it.
 - Three tools are exposed on stdio: `prepare_retrospective`, `get_retrospective_status`, and `prepare_retrospective_index`. They never return transcript text or report bodies — only state, numbers, an artifact id, or paths (`summary.md`, `ledger.json`, `report.html`, or `<storeRoot>/index.html`); file contents stay on local disk.
 
 Full behaviour, privacy model and host versions: [`../docs/session-retrospective.md`](../docs/session-retrospective.md), with the privacy boundary in [`../docs/session-retrospective-privacy.md`](../docs/session-retrospective-privacy.md) and provider coverage in [`../docs/session-retrospective-hosts.md`](../docs/session-retrospective-hosts.md). Status: published in `0.8.0` and inert until consent; fresh build, passing MCP test suite and packed-tarball consumer smoke pass locally on macOS. No host-integration, Windows/Linux or process-level egress claim is made; no CI job runs on Windows. Skill, workflow and rule text that would trigger `prepare_retrospective` is not part of this change; it arrives later, after a value pilot.

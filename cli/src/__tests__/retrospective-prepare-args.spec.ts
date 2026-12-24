@@ -76,7 +76,6 @@ describe('CLI entrypoint: prepare arguments', () => {
 
   const expectSessionsForwarded = (args: string[]): string[] => [
     '-y',
-    '--prefer-offline',
     expect.stringContaining('agent-skills-standard-mcp'),
     'retrospective',
     'prepare',

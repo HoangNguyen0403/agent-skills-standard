@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { storedLedgerV2FieldsSchema } from "../src/retrospective/ledger-v2";
 import {
+  addQuestionText,
   dropListedQuestionForms,
   dropQuestionFormText,
   FORM_TEXTS,
@@ -136,6 +137,51 @@ describe("question-form storage fallbacks", () => {
     expect(limited.items[1]).not.toHaveProperty("sentByTimer");
   });
 
+  it("keeps the nightly mark when the text and the list are dropped", () => {
+    const nightly: QuestionForms = {
+      ...partWithText,
+      counts: { total: 2, answered: 1, cancelled: 1, unreadable: 0 },
+      nobodyAsked: true,
+    };
+    expect(dropQuestionFormText(nightly).nobodyAsked).toBe(true);
+    expect(dropListedQuestionForms(nightly).nobodyAsked).toBe(true);
+    // A part of an ordinary run carries no mark.
+    expect(dropListedQuestionForms(partWithText)).not.toHaveProperty(
+      "nobodyAsked",
+    );
+  });
+
+  it("sets the nightly mark only when every session says nobody asked", () => {
+    const counted: QuestionForms = {
+      state: "measured",
+      sessionsNotMeasured: 1,
+      counts: { total: 2, answered: 1, cancelled: 1, unreadable: 0 },
+      items: [listedForm, partWithText.items[1]],
+      itemsOmitted: 0,
+      project: null,
+    };
+    const rows = ["limit" as const, "limit" as const];
+    const marked = addQuestionText(
+      counted,
+      [
+        { text: "nobody-asked", rows },
+        { text: "nobody-asked", rows },
+      ],
+      null,
+    );
+    expect(marked.nobodyAsked).toBe(true);
+    // One session with a real reason is enough to leave the mark away.
+    const mixed = addQuestionText(
+      counted,
+      [
+        { text: "nobody-asked", rows },
+        { text: "text-off", rows },
+      ],
+      null,
+    );
+    expect(mixed).not.toHaveProperty("nobodyAsked");
+  });
+
   it("drops the listed forms while preserving true counts and project identity", () => {
     const countsOnly = dropListedQuestionForms(partWithText);
 
@@ -199,9 +245,9 @@ describe("who sent the answer in a stored record", () => {
     expect(accepts({ ...item, status: "cancelled", sentByTimer: true })).toBe(
       false,
     );
-    expect(
-      accepts({ ...item, status: "unreadable", sentByTimer: false }),
-    ).toBe(false);
+    expect(accepts({ ...item, status: "unreadable", sentByTimer: false })).toBe(
+      false,
+    );
     expect(accepts({ ...item, status: "cancelled" })).toBe(true);
   });
 });

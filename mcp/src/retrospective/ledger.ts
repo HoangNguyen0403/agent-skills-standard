@@ -15,6 +15,7 @@ import {
   emptyQuestionForms,
   type QuestionForms,
 } from "./question-forms";
+import type { PromptSignals } from "./prompt-signals";
 
 export { LOOKUP_TOOLS, type LookupToolName };
 import type { NodeKey } from "./contracts";
@@ -78,6 +79,8 @@ export type LedgerLookupTool = {
   reusedBodies: number;
   mainCalls: number;
   workerCalls: number;
+  /** Calls whose result was not recorded; optional so older ledgers still load. */
+  unrecordedCalls?: number;
 };
 export type LedgerLookupSkill = {
   id: string;
@@ -373,6 +376,8 @@ export type LedgerInput = {
   collectionCoverage?: CollectionCoverage | null;
   /** Storage fallback level for question-form details; omitted means full. */
   questionFormDetail?: "full" | "without-text" | "counts";
+  /** Local prompt/finish counts; never contains transcript-derived text. */
+  promptSignals?: PromptSignals;
 };
 
 export type LedgerCounts = {
@@ -465,6 +470,8 @@ export type Ledger = {
   versions?: LedgerVersions;
   /** Optional: absent means typed outcome evidence was not measured. */
   outcomeEvidence?: LedgerOutcomeEvidence;
+  /** Optional additive counts-only session signals. */
+  signals?: PromptSignals;
   /** Optional local store health, not part of tree-scoped outcome evidence. */
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Optional: redacted learning candidates, never adopted by preparation. */
@@ -751,7 +758,9 @@ function buildHostSkills(tree: TreeAggregate | null): HostSkillSummary | null {
 }
 
 /** First eight characters of a safe session id, else a stable hashed label. */
-export function deriveSessionLabel(mainSessionId: string | null): string | null {
+export function deriveSessionLabel(
+  mainSessionId: string | null,
+): string | null {
   if (mainSessionId === null) return null;
   if (SAFE_SESSION_ID_REGEX.test(mainSessionId)) {
     return mainSessionId.slice(0, 8);
@@ -1363,6 +1372,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
     let reusedBodies = 0;
     let mainCalls = 0;
     let workerCalls = 0;
+    let unrecordedCalls = 0;
 
     for (const node of nodes) {
       const stats = node.lookups?.tools?.[toolName];
@@ -1372,6 +1382,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
       errorCalls += stats.errorCalls;
       bodiesReturned += stats.bodiesReturned;
       reusedBodies += stats.reusedBodies;
+      unrecordedCalls += stats.unrecordedCalls ?? 0;
 
       const isMain = node.ordinal === 0 || node === mainNode;
       if (isMain) {
@@ -1390,6 +1401,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
       reusedBodies,
       mainCalls,
       workerCalls,
+      unrecordedCalls,
     });
   }
 
@@ -1893,8 +1905,7 @@ export function buildLedger(input: LedgerInput): Ledger {
   );
   const hostAgentsGapped = Math.max(
     0,
-    sourceTreeCoverage.hostAgents.created -
-      sourceTreeCoverage.hostAgents.read,
+    sourceTreeCoverage.hostAgents.created - sourceTreeCoverage.hostAgents.read,
   );
   const treeUnlinked = unlinkedAgents;
   const treeCoverage: TreeCoverage = {
@@ -2463,6 +2474,20 @@ export function buildLedger(input: LedgerInput): Ledger {
               permissionNotifications:
                 tree.activity.userRows.permissionNotifications,
               byAttribution,
+              ...(tree.activity.userRows.human !== undefined
+                ? { human: tree.activity.userRows.human }
+                : {}),
+              ...(tree.activity.userRows.automatic !== undefined
+                ? { automatic: tree.activity.userRows.automatic }
+                : {}),
+              ...(tree.activity.userRows.humanSteering !== undefined
+                ? { humanSteering: tree.activity.userRows.humanSteering }
+                : {}),
+              ...(tree.activity.userRows.automaticSteering !== undefined
+                ? {
+                    automaticSteering: tree.activity.userRows.automaticSteering,
+                  }
+                : {}),
             },
             userRowsPer100TurnsTenths:
               mainNode.turns > 0
@@ -2646,12 +2671,16 @@ export function buildLedger(input: LedgerInput): Ledger {
     });
   }
   if (failureRuns !== null) {
-    const values = {
+    const values: Record<string, number | string> = {
       runs: failureRuns.runs,
       minLength: failureRuns.minLength,
       longest: failureRuns.longest?.length ?? 0,
       distinctTools: failureRuns.tools.length,
     };
+    // Name the longest run's tool so views do not render "an unknown tool".
+    if (failureRuns.longest !== null) {
+      values.tool = failureRuns.longest.tool;
+    }
     const supporting = ["agg:tree:failureRuns"];
     evidence["agg:tree:failureRuns"] = {
       kind: "aggregate",
@@ -2978,6 +3007,8 @@ export function buildLedger(input: LedgerInput): Ledger {
       mainPermissionCalls,
       costCentsMainReads,
       costCentsMainCoordination,
+      sideCalls: tree.sideCalls?.calls ?? 0,
+      sideCallCostCents: Math.round((tree.sideCalls?.cost ?? 0) * 100),
       completeness: (["toolCalls", "toolErrors"] as const).some(
         (key) =>
           tree.metricCompleteness[key] === "may-undercount-by-skipped-lines",
@@ -3159,14 +3190,21 @@ export function buildLedger(input: LedgerInput): Ledger {
         ),
         reusedBodies: lookups.tools.reduce((sum, t) => sum + t.reusedBodies, 0),
         distinctSkills: lookups.distinctSkills,
+        unrecordedCalls: lookups.tools.reduce(
+          (sum, t) => sum + (t.unrecordedCalls ?? 0),
+          0,
+        ),
         mainCalls: lookups.tools.reduce((sum, t) => sum + t.mainCalls, 0),
         workerCalls: lookups.tools.reduce((sum, t) => sum + t.workerCalls, 0),
         filesCalls: filesTool?.calls ?? 0,
         filesNoMatch: filesTool?.noMatchCalls ?? 0,
+        filesUnrecorded: filesTool?.unrecordedCalls ?? 0,
         keywordsCalls: keywordsTool?.calls ?? 0,
         keywordsNoMatch: keywordsTool?.noMatchCalls ?? 0,
+        keywordsUnrecorded: keywordsTool?.unrecordedCalls ?? 0,
         nameCalls: getSkillTool?.calls ?? 0,
         nameNoMatch: getSkillTool?.noMatchCalls ?? 0,
+        nameUnrecorded: getSkillTool?.unrecordedCalls ?? 0,
         workflowCalls: workflowTool?.calls ?? 0,
         guideCalls: guideTool?.calls ?? 0,
         completeness:
@@ -3234,7 +3272,9 @@ export function buildLedger(input: LedgerInput): Ledger {
 
   const improvements = deriveImprovements(improvementInput);
   const versions = buildLedgerVersions(input.versions, input.evidenceMode);
-  const ledgerOutcomeEvidence = buildLedgerOutcomeEvidence(input.outcomeEvidence);
+  const ledgerOutcomeEvidence = buildLedgerOutcomeEvidence(
+    input.outcomeEvidence,
+  );
   // A measured candidate (and any cross-session comparison) additionally needs
   // a complete file read with no skipped-line undercounting in any claim.
   const candidatesMeasured =
@@ -3275,6 +3315,9 @@ export function buildLedger(input: LedgerInput): Ledger {
   const collectedQuestionForms = tree?.questionForms ?? emptyQuestionForms();
   const copiedQuestionForms: typeof collectedQuestionForms = {
     state: collectedQuestionForms.state,
+    ...(collectedQuestionForms.reason === undefined
+      ? {}
+      : { reason: collectedQuestionForms.reason }),
     sessionsNotMeasured: collectedQuestionForms.sessionsNotMeasured,
     counts: { ...collectedQuestionForms.counts },
     items: collectedQuestionForms.items.map((item) => ({
@@ -3315,6 +3358,9 @@ export function buildLedger(input: LedgerInput): Ledger {
                   name: collectedQuestionForms.project.name,
                 },
         }),
+    ...(collectedQuestionForms.nobodyAsked === true
+      ? { nobodyAsked: true as const }
+      : {}),
   };
   const detail = input.questionFormDetail ?? "full";
   const questionForms =
@@ -3600,6 +3646,9 @@ export function buildLedger(input: LedgerInput): Ledger {
     questionForms,
     versions,
     outcomeEvidence: ledgerOutcomeEvidence,
+    ...(input.promptSignals === undefined
+      ? {}
+      : { signals: input.promptSignals }),
     ...(input.outcomeStoreHealth === undefined
       ? {}
       : { outcomeStoreHealth: input.outcomeStoreHealth }),
@@ -4013,6 +4062,7 @@ export function verifyLedger(
       JSON.stringify(expected.outcomeEvidence) ||
     JSON.stringify(ledger.questionForms) !==
       JSON.stringify(expected.questionForms) ||
+    JSON.stringify(ledger.signals) !== JSON.stringify(expected.signals) ||
     JSON.stringify(ledger.candidates) !== JSON.stringify(expected.candidates)
   ) {
     problems.add("NUMBER_MISMATCH");

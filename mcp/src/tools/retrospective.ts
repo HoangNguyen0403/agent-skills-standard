@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ToolContext, ToolResult } from "./index";
-import { readConsent } from "../retrospective/consent";
+import { consentNotice, readConsent } from "../retrospective/consent";
 import { StoreError } from "../retrospective/store";
 import { preparationRunMessage } from "../retrospective/run-messages";
 import {
@@ -13,6 +13,7 @@ import {
   type RunDeps,
   type RunResult,
 } from "../retrospective/run";
+import { DEFAULT_LIMITS } from "../retrospective/contracts";
 import type { CompletionReadiness } from "../services/WorkflowTelemetry";
 import { sessionSelectionEnv } from "../services/ClientIdentity";
 
@@ -119,6 +120,13 @@ function renderFailedRunResultText(
   const runMessage = preparationRunMessage(code, consentPath);
   if (runMessage !== null) return runMessage;
   switch (code) {
+    case "SOURCE_TOO_LARGE": {
+      const mib = DEFAULT_LIMITS.sourceBytes / (1024 * 1024);
+      const detail = `selected native session source exceeds the ${DEFAULT_LIMITS.sourceBytes.toLocaleString("en-US")}-byte (${mib} MiB) limit (SOURCE_TOO_LARGE)`;
+      return automatic
+        ? `Automatic retrospective preparation failed: ${detail}; no retrospective was published.`
+        : `Retrospective preparation failed: ${detail}.`;
+    }
     case "NATIVE_UNSUPPORTED_TARGET":
       return automatic
         ? "Automatic retrospective preparation failed: native ingress is unsupported on this runtime target (NATIVE_UNSUPPORTED_TARGET); no retrospective was published."
@@ -312,11 +320,12 @@ export async function getRetrospectiveStatus(
   try {
     const consent = await readConsent(ctx.consentPath);
     if (consent.state === "enabled") {
+      const notice = consentNotice(consent.record);
       return {
         content: [
           {
             type: "text",
-            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.`,
+            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.${notice === null ? "" : ` ${notice}`}`,
           },
         ],
       };

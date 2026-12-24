@@ -9,7 +9,7 @@ description: Analyze Zephyr test case coverage for a Jira user story and produce
 ## Runtime Contract
 
 - Use for a read-only Zephyr coverage audit that produces a report; it never creates or modifies test cases unless the operator selects that next step.
-- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate. Use `references/reporting.md` only for the opt-in pilot.
 
 ## 1. Gather Input
 
@@ -51,22 +51,27 @@ Per platform slot (Web and Mobile are independent — Mobile covered ≠ Web cov
 Risk-score each gap: **HIGH** = transaction/financial/order completion | **MEDIUM** = feature behavior/conditional display | **LOW** = UI/visual/cosmetic
 
 ## 4. Build the Coverage Analysis Report
+- Use installed `common-decision-discipline`, `references/reporting.md` only for an optional pilot requested by the user; preserve the read-only boundary and report details.
 
 Delete any existing `coverage_analysis_report.md` before creating a new one.
-
 Load the **Report Template** from the coverage analysis skill's `references/coverage_report_template.md` and use it to produce `coverage_analysis_report.md` with: Executive Dashboard, AC Heatmap, Quality Observations on existing TCs, QE Debt backlog, Prioritized Action Plan (P1/P2/P3), QE Manager Recommendations.
 
 Quality issues to flag on existing TCs: traceability mismatches (objective references wrong ticket), generic objectives (no business-logic assertions), combined TCs masking independent failures, missing data-correctness assertions.
 
 QE Debt to surface beyond AC gaps: data correctness (values validated against DB?), negative flows (backend unavailable?), role differentiation, boundary conditions, regression risk on shared screens.
-
 ## 5. Present Report & Offer Next Steps
 
 After writing the report, offer:
-
 1. Proceed to create missing TCs (invoke zephyr-from-jira workflow for P1 gaps)
 2. Export to Confluence or Jira comment
 3. Run coverage analysis on a sibling ticket
 4. Done
-
 Only if the user selects option 1, invoke TC creation.
+
+## Optional Coverage Pilot (only when requested)
+For default output, use the coverage analysis skill's `references/coverage_report_template.md`.
+- Mapping: list unresolved AC/platform slots and direct TC links.
+- Run: distinguish observed test results from mapped coverage; list NOT RUN lanes.
+- Sufficiency / next action: state remaining proof gaps; owner only if evidenced.
+- Candidate revision/build/delta: exact identity or unknown; decision/authority: specific ruling or none.
+- Evidence / unknowns: link attempts; never infer release readiness from counts.

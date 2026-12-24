@@ -13,6 +13,7 @@ export interface RetrospectiveOptions {
   since?: string;
   until?: string;
   folder?: string;
+  finished?: boolean;
   session?: string | string[];
   manifest?: string;
   [key: string]: unknown;
@@ -88,9 +89,6 @@ export function defaultSpawn(
   });
 }
 
-const ACTION_LIST =
-  'enable | disable | status | index | text-on | text-off | prepare';
-
 const VALID_ACTIONS: Record<string, true> = {
   enable: true,
   disable: true,
@@ -100,6 +98,8 @@ const VALID_ACTIONS: Record<string, true> = {
   'text-off': true,
   prepare: true,
 };
+const ACTION_LIST =
+  'enable | disable | status | index | text-on | text-off | prepare';
 const ACTION_PATTERN = /^[A-Za-z0-9-]{1,30}$/;
 const WINDOWS_ARG_PATTERN = /^[A-Za-z0-9._:/\\@~=+ -]{1,260}$/;
 
@@ -111,21 +111,21 @@ const ALLOWED_OPTIONS: Record<string, Record<string, true>> = {
     noAgentRecords: true,
   },
   index: { since: true, until: true, folder: true },
+  prepare: { finished: true, since: true, session: true, manifest: true },
   disable: {},
   status: {},
   'text-on': { project: true },
   'text-off': { project: true, id: true, all: true },
-  prepare: { session: true, manifest: true },
 };
-
-const OPTIONS_HINT =
-  'Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; for "prepare": --session, --manifest; "disable" and "status" take no options.';
+const ALLOWED_HINT =
+  'Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; for "prepare": --finished, --since, --session, --manifest; "disable" and "status" take no options.';
 
 const PREPARE_INPUT_HINT =
-  'Give exactly one of --session <file> (one or more) or --manifest <file>.';
+  'Give exactly one of --finished, --session <file> (one or more) or --manifest <file>.';
 
-const EMPTY_PREPARE_PATH =
-  'A --session or --manifest path is empty.';
+const SINCE_NEEDS_FINISHED = 'Use --since only together with --finished.';
+
+const EMPTY_PREPARE_PATH = 'A --session or --manifest path is empty.';
 
 export class RetrospectiveCommand {
   private spawnFn: SpawnFn;
@@ -168,7 +168,7 @@ export class RetrospectiveCommand {
 
     if (extraArgs && extraArgs.length > 0) {
       this.log(
-        `Unexpected option or argument for action "${action}". ${OPTIONS_HINT}`,
+        `Unexpected option or argument for action "${action}". ${ALLOWED_HINT}`,
       );
       this.exit(2);
       return;
@@ -184,16 +184,16 @@ export class RetrospectiveCommand {
       }
       if (!allowed[key]) {
         this.log(
-          `Unexpected option or argument for action "${action}". ${OPTIONS_HINT}`,
+          `Unexpected option or argument for action "${action}". ${ALLOWED_HINT}`,
         );
         this.exit(2);
         return;
       }
     }
 
-    // `prepare` takes session files or a manifest, never both: the server's
-    // command decides everything else about them. A blank path is an input
-    // error, because dropping it would prepare less than the person asked for.
+    // `prepare` takes `--finished`, session files or a manifest, exactly one:
+    // the server's command decides everything else about them. A blank path is
+    // an input error, because dropping it would prepare less than asked for.
     const sessionFiles = Array.isArray(options.session)
       ? options.session
       : options.session === undefined
@@ -201,6 +201,7 @@ export class RetrospectiveCommand {
         : [options.session];
     const manifest =
       typeof options.manifest === 'string' ? options.manifest.trim() : '';
+    const finished = options.finished === true;
     if (
       action === 'prepare' &&
       (sessionFiles.some(
@@ -216,9 +217,16 @@ export class RetrospectiveCommand {
     }
     if (
       action === 'prepare' &&
-      (sessionFiles.length > 0) === (manifest.length > 0)
+      [finished, sessionFiles.length > 0, manifest.length > 0].filter(
+        (input) => input,
+      ).length !== 1
     ) {
       this.log(PREPARE_INPUT_HINT);
+      this.exit(2);
+      return;
+    }
+    if (action === 'prepare' && options.since !== undefined && !finished) {
+      this.log(SINCE_NEEDS_FINISHED);
       this.exit(2);
       return;
     }
@@ -262,13 +270,13 @@ export class RetrospectiveCommand {
           ? options.agentRecordRoot
           : [options.agentRecordRoot];
         for (const root of roots) {
-          if (typeof root === "string" && root.length > 0) {
-            forwarded.push("--agent-record-root", root);
+          if (typeof root === 'string' && root.length > 0) {
+            forwarded.push('--agent-record-root', root);
           }
         }
       }
       if (options.noAgentRecords === true) {
-        forwarded.push("--no-agent-records");
+        forwarded.push('--no-agent-records');
       }
     } else if (action === 'index') {
       if (typeof options.since === 'string' && options.since.length > 0) {
@@ -281,6 +289,10 @@ export class RetrospectiveCommand {
         forwarded.push('--folder', options.folder);
       }
     } else if (action === 'prepare') {
+      if (options.finished === true) forwarded.push('--finished');
+      if (typeof options.since === 'string' && options.since.length > 0) {
+        forwarded.push('--since', options.since);
+      }
       for (const file of sessionFiles) {
         forwarded.push('--session', file);
       }
@@ -301,7 +313,6 @@ export class RetrospectiveCommand {
         : `${PACKAGE}@${this.mcpVersion}`;
     const argsToSpawn = [
       '-y',
-      '--prefer-offline',
       spec,
       'retrospective',
       mappedAction,

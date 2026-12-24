@@ -14,11 +14,13 @@ import {
   type SourceSnapshot,
 } from "./aggregate";
 import {
+  consentCovers,
   isSameGrant,
   readConsent,
   withConsentLock,
   type ConsentRecord,
 } from "./consent";
+import { notMeasuredPromptSignals } from "./prompt-signals";
 import type {
   ActorState,
   ArtifactReceipt,
@@ -59,14 +61,19 @@ import {
   type SessionTextRule,
 } from "./question-text-rule";
 import type { RawQuestionForm } from "./question-text";
-import { addQuestionText, emptyQuestionForms } from "./question-forms";
+import {
+  addQuestionText,
+  emptyQuestionForms,
+  uncountedQuestionForms,
+} from "./question-forms";
 import type { SessionOrigin } from "./session-origin";
 import type { ReadSource } from "./read-source";
-import { resolveArtifact, StoreError } from "./store";
+import { findPublishedPreparation, resolveArtifact, StoreError } from "./store";
 import { renderSummary } from "./views/summary";
 import { renderReportHtml } from "./views/report-html";
 import type { SessionTracker } from "../services/SessionTracker";
 import type { FolderIdentity } from "./project-identity";
+import type { TextChoice } from "./consent";
 import { storedLedgerV2FieldsSchema, type TreeCoverage } from "./ledger-v2";
 
 export type RunDeps = {
@@ -107,6 +114,11 @@ export type RunDeps = {
   startFolder?: FolderIdentity | null;
   /** TEST SEAM ONLY: awaited inside the consent-locked publication section. */
   insideSection?: () => Promise<void>;
+  /**
+   * A run nobody asked for: when a current record of this session already has
+   * the same evidence, it stays as it is, whatever its text rule.
+   */
+  onlyNewEvidence?: boolean;
 };
 
 export type RunResult =
@@ -572,6 +584,8 @@ const storedLookupToolSchema = z.strictObject({
   reusedBodies: z.number().int().nonnegative(),
   mainCalls: z.number().int().nonnegative(),
   workerCalls: z.number().int().nonnegative(),
+  /** Added after earlier generations; older ledgers omit it. */
+  unrecordedCalls: z.number().int().nonnegative().optional(),
 });
 
 const storedLookupSkillSchema = z.strictObject({
@@ -879,6 +893,23 @@ async function publishInConsentSection(args: {
 }): Promise<RunResult> {
   return await withConsentLock(async () => {
     await assertSameGrant(args.deps.consentPath, args.consent);
+    if (args.deps.onlyNewEvidence) {
+      // A run nobody asked for leaves an existing record alone, also when it
+      // was made under another text rule: nothing new was read.
+      const existing = await findPublishedPreparation(
+        args.consent.storeRoot,
+        args.main,
+        evidencePartOf(args.checkpointId),
+        { layout: "v2" },
+      );
+      if (existing) {
+        return await publishResult({
+          storeRoot: args.consent.storeRoot,
+          prep: { receipt: existing, joined: true },
+          evidenceMode: args.evidenceMode,
+        });
+      }
+    }
     const { tree } = args.ledgerInput;
     const { ledger, text } = buildStorableLedger(
       tree === null || args.text === undefined
@@ -920,6 +951,9 @@ async function publishInConsentSection(args: {
       },
       content,
       args.signal,
+      {
+        guard: () => assertSameGrant(args.deps.consentPath, args.consent),
+      },
     );
     return await publishResult({
       storeRoot: args.consent.storeRoot,
@@ -1179,12 +1213,19 @@ function buildCoverageInventory(args: {
 }
 
 /**
- * Checkpoint identity binds the declared inventory to the collected evidence.
+ * Checkpoint identity has two parts: what was read, and how it was read.
+ *
+ * The first part binds the declared inventory to the collected evidence.
  * Manifest runs include each captured prefix identity so a historical baseline
  * is immutable. Native runs keep the established substantive-event checkpoint
  * for main (appended housekeeping rows do not republish) and add each linked
  * child's file identity, so adding, removing or changing a child publishes new
- * evidence.
+ * evidence. It says nothing about how the run was asked for, so the same file
+ * prepared by its own session and by `--session` shares it.
+ *
+ * The second part says how: which selection reached the file, the accepted
+ * grant, and what each session file was allowed to keep. The nightly command
+ * looks at the first part alone.
  */
 export function evidenceCheckpointId(args: {
   mode: "manifest" | "native";
@@ -1200,14 +1241,18 @@ export function evidenceCheckpointId(args: {
   unlinked: number;
   declaredCheckpoint?: string;
   effectiveCutoffMs?: number;
+  /** True when the accepted text lets this run count question forms. */
+  questionForms?: boolean;
+  /** How a native run reached its files. */
+  selection?: string | null;
   grantId?: string;
   textRules?: Array<{
     text: string;
     projectId: string | null;
     choiceId: string | null;
-  }>;
+  }> | null;
 }): string {
-  return crypto
+  const evidence = crypto
     .createHash("sha256")
     .update(
       JSON.stringify({
@@ -1215,15 +1260,89 @@ export function evidenceCheckpointId(args: {
         mode: args.mode,
         declaredCheckpoint: args.declaredCheckpoint ?? null,
         effectiveCutoffMs: args.effectiveCutoffMs ?? null,
-        grantId: args.grantId ?? null,
-        textRules: args.textRules ?? null,
         nodes: args.nodes,
         evidence: args.evidence,
         unlinked: args.unlinked,
+        ...(args.questionForms === true ? { questionForms: true } : {}),
       }),
     )
     .digest("hex")
     .slice(0, 32);
+  const rules = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        selection: args.selection ?? null,
+        grantId: args.grantId ?? null,
+        textRules: args.textRules ?? null,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  return `${evidence}-${rules}`;
+}
+
+/**
+ * The part of a checkpoint ID that stands for what was read, with the hyphen
+ * that follows it: a stored ID matches only when its whole first part is this
+ * one.
+ */
+export function evidencePartOf(checkpointId: string): string {
+  const cut = checkpointId.lastIndexOf("-");
+  return cut <= 0 ? checkpointId : checkpointId.slice(0, cut + 1);
+}
+
+/**
+ * The text rule of every file in this run, in one flat decision: nothing when
+ * the accepted text covers no question forms, the rules of the sessions chosen
+ * at a terminal, or the live rules that ask Git about the start folder.
+ */
+async function questionTextRulesForPreparation(
+  args: {
+    coversQuestionForms: boolean;
+    selectionKind: string | null;
+    files: ReadonlyArray<{
+      file: string;
+      sessionId: string;
+      origin: SessionOrigin;
+    }>;
+    confirmed: ConfirmedSessions | undefined;
+    choices: readonly TextChoice[];
+    startFolder: FolderIdentity | null;
+    /** True only for the nightly command: nobody is there to confirm anything. */
+    onlyNewEvidence: boolean;
+  },
+  signal: AbortSignal,
+): Promise<SessionTextRule[]> {
+  if (!args.coversQuestionForms) return [];
+  // The nightly command asks nobody, so its report keeps no text; not even Git
+  // is asked, and no choice is looked up.
+  if (args.onlyNewEvidence)
+    return args.files.map(() => ({ text: "nobody-asked", choice: null }));
+  if (args.selectionKind === "host") {
+    return await decideQuestionText(
+      {
+        sessions: args.files.map((file) => file.origin),
+        choices: args.choices,
+        startFolder: args.startFolder,
+      },
+      signal,
+    );
+  }
+  const chosen = rulesForChosenSessions(
+    args.files,
+    args.confirmed,
+    args.choices,
+  );
+  return [
+    chosen[0] ?? { text: "project-unknown", choice: null },
+    // Only the main session can be confirmed here; a helper always needs its
+    // own place in a manifest.
+    ...args.files.slice(1).map(() => ({
+      text: "project-unknown" as const,
+      choice: null,
+    })),
+  ];
 }
 
 async function runManifestPreparation(
@@ -1280,15 +1399,18 @@ async function runManifestPreparation(
     mainNode as ResolvedManifestNode & { absolutePath: string },
     ...readable.filter((node) => node !== mainNode),
   ];
-  const questionTextRules = rulesForChosenSessions(
-    ordered.map((node) => ({
-      file: node.absolutePath,
-      sessionId: node.key.sessionId,
-      origin: node.origin,
-    })),
-    deps.confirmed,
-    consent.textChoices ?? [],
-  );
+  const covers = consentCovers(consent);
+  const questionTextRules = covers.questionForms
+    ? rulesForChosenSessions(
+        ordered.map((node) => ({
+          file: node.absolutePath,
+          sessionId: node.key.sessionId,
+          origin: node.origin,
+        })),
+        deps.confirmed,
+        consent.textChoices ?? [],
+      )
+    : [];
   const rowBudget = { remainingBytes: MAX_QUESTION_ROW_BYTES };
 
   const effectiveLimits: AggregateLimits = {
@@ -1348,8 +1470,11 @@ async function runManifestPreparation(
       {
         node: node.key,
         format: node.sourceFormat,
+        promptSignalsEnabled: covers.promptSignals && index === 0,
+        questionFormsEnabled: covers.questionForms,
         handle: sourceHandle,
-        ...(rule?.text === "allowed" &&
+        ...(covers.questionForms &&
+        rule?.text === "allowed" &&
         node.sourceFormat === "omp" &&
         node.origin !== null
           ? {
@@ -1376,6 +1501,8 @@ async function runManifestPreparation(
   }
 
   const tree = aggregates.length > 0 ? rollUp(aggregates) : null;
+  if (tree !== null && !covers.questionForms)
+    tree.questionForms = uncountedQuestionForms(aggregates.length);
   await assertSameGrant(deps.consentPath, consent);
   const reachable = reachableNodeIds(preparation.nodes, manifest.main);
   const { evidence: outcomeEvidence, storeHealth: outcomeStoreHealth } =
@@ -1398,6 +1525,9 @@ async function runManifestPreparation(
     .update(JSON.stringify(outcomeEvidence))
     .digest("hex")
     .slice(0, 32);
+  const signals = covers.promptSignals
+    ? (aggregates[0]?.promptSignals ?? notMeasuredPromptSignals("no-records"))
+    : undefined;
   const checkpointId = evidenceCheckpointId({
     mode: "manifest",
     nodes: preparation.nodes.map((node) => ({
@@ -1422,10 +1552,14 @@ async function runManifestPreparation(
         parser: snapshot.parserVersion,
       })),
       outcomeDigest,
+      ...(signals === undefined ? {} : { signals }),
     },
     unlinked: 0,
+    questionForms: covers.questionForms,
     grantId: consent.grantId,
-    textRules: textRulesForEvidence(questionTextRules),
+    textRules: covers.questionForms
+      ? textRulesForEvidence(questionTextRules)
+      : null,
     declaredCheckpoint: manifest.checkpointId,
     effectiveCutoffMs: effectiveLimits.cutoffMs,
   });
@@ -1482,6 +1616,7 @@ async function runManifestPreparation(
     inventory,
     outcomeEvidence,
     outcomeStoreHealth,
+    promptSignals: signals ?? notMeasuredPromptSignals("needs-consent"),
     versions: { server: pkg.version },
   };
   if (deps.beforePublish) await deps.beforePublish();
@@ -1493,13 +1628,17 @@ async function runManifestPreparation(
     main: manifest.main,
     checkpointId,
     ledgerInput,
-    text: {
-      sessions: questionTextRules.map(({ text }, index) => ({
-        text,
-        rows: aggregates[index]?.questionRows ?? [],
-      })),
-      project: chosenProjectOf(questionTextRules),
-    },
+    ...(covers.questionForms
+      ? {
+          text: {
+            sessions: questionTextRules.map(({ text }, index) => ({
+              text,
+              rows: aggregates[index]?.questionRows ?? [],
+            })),
+            project: chosenProjectOf(questionTextRules),
+          },
+        }
+      : {}),
     previous: [],
     evidenceMode: "native-files",
   });
@@ -1518,6 +1657,7 @@ export async function runRetrospective(
       return { resultVersion: 1, state: "disabled" };
     }
     const originalConsent = consent.record;
+    const covers = consentCovers(originalConsent);
 
     const checkConsent = (): Promise<void> =>
       assertSameGrant(deps.consentPath, originalConsent);
@@ -1582,6 +1722,9 @@ export async function runRetrospective(
     if (discovery.state === "unavailable-session") {
       return { resultVersion: 1, state: "unavailable-session" };
     }
+    if (discovery.state === "source-too-large") {
+      return { resultVersion: 1, state: "failed", code: "SOURCE_TOO_LARGE" };
+    }
 
     const effectiveLimits: AggregateLimits = {
       maxBytes: deps.limits?.maxBytes ?? DEFAULT_AGGREGATE_LIMITS.maxBytes,
@@ -1603,7 +1746,7 @@ export async function runRetrospective(
       const checkpointId = crypto
         .createHash("sha256")
         .update(
-          `${EVIDENCE_SEMANTICS_REVISION}:${originalConsent.grantId}:tracker-only:${deps.workspace}:${startedAt}:${eventCount}`,
+          `${EVIDENCE_SEMANTICS_REVISION}:${originalConsent.grantId ?? ""}:tracker-only:${deps.workspace}:${startedAt}:${eventCount}`,
         )
         .digest("hex")
         .slice(0, 32);
@@ -1632,6 +1775,9 @@ export async function runRetrospective(
         trackerSince: skillUsage !== null ? skillUsageSnapshot.since : null,
         label: sanitizeLabel(deps.title),
         outcome: { source: "unavailable", reason: "not-measured" },
+        promptSignals: covers.promptSignals
+          ? notMeasuredPromptSignals("no-records")
+          : notMeasuredPromptSignals("needs-consent"),
         versions: { server: pkg.version },
       };
 
@@ -1741,37 +1887,22 @@ export async function runRetrospective(
       });
     }
 
-    const chosenTextRules =
-      selection?.kind === "host"
-        ? null
-        : rulesForChosenSessions(
-            nodeFiles.map((nodeFile) => ({
-              file: nodeFile.file,
-              sessionId: nodeFile.expectedSessionId,
-              origin: nodeFile.origin,
-            })),
-            deps.confirmed,
-            originalConsent.textChoices ?? [],
-          );
-    const questionTextRules =
-      chosenTextRules === null
-        ? await decideQuestionText(
-            {
-              sessions: nodeFiles.map((nodeFile) => nodeFile.origin),
-              choices: originalConsent.textChoices ?? [],
-              startFolder: deps.startFolder ?? null,
-            },
-            signal,
-          )
-        : [
-            chosenTextRules[0] ?? { text: "project-unknown", choice: null },
-            // Only the main session can be confirmed here; a helper always needs
-            // its own place in a manifest.
-            ...nodeFiles.slice(1).map(() => ({
-              text: "project-unknown" as const,
-              choice: null,
-            })),
-          ];
+    const questionTextRules = await questionTextRulesForPreparation(
+      {
+        coversQuestionForms: covers.questionForms,
+        selectionKind: selection?.kind ?? null,
+        files: nodeFiles.map((nodeFile) => ({
+          file: nodeFile.file,
+          sessionId: nodeFile.expectedSessionId,
+          origin: nodeFile.origin,
+        })),
+        confirmed: deps.confirmed,
+        choices: originalConsent.textChoices ?? [],
+        startFolder: deps.startFolder ?? null,
+        onlyNewEvidence: deps.onlyNewEvidence === true,
+      },
+      signal,
+    );
     const rowBudget = { remainingBytes: MAX_QUESTION_ROW_BYTES };
 
     // Consent can be revoked or re-scoped while discovery runs: re-check before
@@ -1803,10 +1934,15 @@ export async function runRetrospective(
       const source = {
         node: nf.node,
         format: "omp" as const,
+        promptSignalsEnabled:
+          covers.promptSignals &&
+          nf.node.sessionId === discovery.manifest.main.sessionId &&
+          nf.node.hostId === discovery.manifest.main.hostId,
+        questionFormsEnabled: covers.questionForms,
         handle: nf.handle,
         expectedSessionId: nf.expectedSessionId,
         expectedOrigin: nf.origin,
-        ...(questionTextRules[i]?.text === "allowed"
+        ...(covers.questionForms && questionTextRules[i]?.text === "allowed"
           ? { questionRows: rowBudget }
           : {}),
       };
@@ -1824,6 +1960,8 @@ export async function runRetrospective(
     }
 
     const tree = rollUp(aggregates);
+    if (!covers.questionForms)
+      tree.questionForms = uncountedQuestionForms(aggregates.length);
     const mainKey = discovery.manifest.main;
     const projectRule = questionTextRules[0];
     const readIds = new Set<string>();
@@ -1854,6 +1992,17 @@ export async function runRetrospective(
       .update(JSON.stringify(outcomeEvidence))
       .digest("hex")
       .slice(0, 32);
+    // The way the file was reached goes to the second part of the ID; the rest
+    // of the coverage is taken whole, so a field added later is included.
+    const { selection: coverageSelection, ...readCoverage } =
+      discovery.coverage;
+    const signals = covers.promptSignals
+      ? (aggregates.find(
+          (item) =>
+            item.node.sessionId === mainKey.sessionId &&
+            item.node.hostId === mainKey.hostId,
+        )?.promptSignals ?? notMeasuredPromptSignals("no-records"))
+      : undefined;
     const checkpointId = evidenceCheckpointId({
       mode: "native",
       nodes: discovery.nodes.map((node) => ({
@@ -1876,8 +2025,12 @@ export async function runRetrospective(
           mtimeMs: child.mtimeMs,
         })),
         outcomeDigest,
+        ...(signals === undefined ? {} : { signals }),
         enumeration: {
-          coverage: discovery.coverage,
+          // How the file was reached belongs to the second part: the same file
+          // prepared by its own session and by `--session` reads the same here.
+          // Every other field is taken whole, so one added later is included.
+          coverage: readCoverage,
           taskAgentsCreated: discovery.taskAgentsCreatedCount,
           taskAgentsRead: discovery.taskAgentsReadCount,
           hostAgentsCreated: discovery.hostAgentsCreatedCount,
@@ -1886,8 +2039,12 @@ export async function runRetrospective(
         },
       },
       unlinked: unlinkedAgents,
+      questionForms: covers.questionForms,
+      selection: coverageSelection,
       grantId: originalConsent.grantId,
-      textRules: textRulesForEvidence(questionTextRules),
+      textRules: covers.questionForms
+        ? textRulesForEvidence(questionTextRules)
+        : null,
     });
 
     const firstAgg = aggregates[0];
@@ -1949,6 +2106,7 @@ export async function runRetrospective(
       collectionCoverage: discovery.coverage,
       outcomeEvidence,
       outcomeStoreHealth,
+      promptSignals: signals ?? notMeasuredPromptSignals("needs-consent"),
       versions: { server: pkg.version },
     };
     let previous: SessionRates[] = [];
@@ -1975,18 +2133,22 @@ export async function runRetrospective(
       main: mainKey,
       checkpointId,
       ledgerInput,
-      text: {
-        sessions: aggregates.map((aggregate, index) => ({
-          text: questionTextRules[index]?.text ?? "project-unknown",
-          rows: aggregate.questionRows ?? [],
-        })),
-        project: projectRule?.choice
-          ? {
-              id: projectRule.choice.projectId,
-              name: projectRule.choice.name,
-            }
-          : null,
-      },
+      ...(covers.questionForms
+        ? {
+            text: {
+              sessions: aggregates.map((aggregate, index) => ({
+                text: questionTextRules[index]?.text ?? "project-unknown",
+                rows: aggregate.questionRows ?? [],
+              })),
+              project: projectRule?.choice
+                ? {
+                    id: projectRule.choice.projectId,
+                    name: projectRule.choice.name,
+                  }
+                : null,
+            },
+          }
+        : {}),
       previous,
       evidenceMode: "native-files",
     });

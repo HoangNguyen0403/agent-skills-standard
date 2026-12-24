@@ -809,6 +809,132 @@ describe("collectIndex", () => {
     expect(html).not.toContain("ANSWER-MARKER");
   });
 
+  it("keeps two sessions whose ids share their first eight characters apart", async () => {
+    const root = await newRoot();
+    const first = makeMinimalLedger({
+      session: "01a2a1b5",
+      label: "First",
+      to: "2026-10-02T10:00:00.000Z",
+    });
+    const second = makeMinimalLedger({
+      session: "01a2a1b5",
+      label: "Second",
+      to: "2026-10-03T10:00:00.000Z",
+    });
+    await publishTestLedger(
+      root,
+      "01a2a1b5-d04b-71dc-b90c-000000000001",
+      "cp-1",
+      JSON.stringify(first),
+    );
+    await publishTestLedger(
+      root,
+      "01a2a1b5-d04b-71dc-b90c-000000000002",
+      "cp-1",
+      JSON.stringify(second),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.matched).toBe(2);
+    expect(result.storeSessions).toBe(2);
+    expect(result.rows.map((row) => row.title)).toEqual(["Second", "First"]);
+    // The short id stays on the row for display only.
+    expect(result.rows.map((row) => row.sessionShort)).toEqual([
+      "01a2a1b5",
+      "01a2a1b5",
+    ]);
+  });
+
+  it("reads the index once however many reports are stored", async () => {
+    const root = await newRoot();
+    for (const id of ["sess-a", "sess-b", "sess-c"]) {
+      await publishTestLedger(
+        root,
+        id,
+        "cp-1",
+        JSON.stringify(makeMinimalLedger({ session: id })),
+      );
+    }
+
+    const indexDir = path.join(root, "index");
+    const pointer = path.join(indexDir, "current");
+    const generations = path.join(indexDir, "generations");
+    const opened: string[] = [];
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation((async (
+      target: Parameters<typeof fs.open>[0],
+      flags?: Parameters<typeof fs.open>[1],
+      mode?: Parameters<typeof fs.open>[2],
+    ) => {
+      const name = String(target);
+      if (name.startsWith(indexDir)) opened.push(name);
+      return await realOpen(target as never, flags as never, mode as never);
+    }) as typeof fs.open);
+
+    let result: IndexResult | undefined;
+    try {
+      result = await collectIndex(root, {
+        since: "2026-09-01",
+        until: "2026-10-31",
+        folder: null,
+      });
+    } finally {
+      open.mockRestore();
+    }
+
+    expect(result?.matched).toBe(3);
+    expect(opened.filter((name) => name === pointer)).toHaveLength(1);
+    expect(opened.filter((name) => name.startsWith(generations))).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps each report without a session file as a session of its own", async () => {
+    const root = await newRoot();
+    const first = makeMinimalLedger({
+      session: null,
+      label: "Tracker A",
+      to: "2026-10-02T10:00:00.000Z",
+    });
+    const second = makeMinimalLedger({
+      session: null,
+      label: "Tracker B",
+      to: "2026-10-03T10:00:00.000Z",
+    });
+    // One workspace, so both share the synthetic store key of its tracker.
+    await publishTestLedger(root, "tracker-abc", "cp-1", JSON.stringify(first));
+    await publishTestLedger(
+      root,
+      "tracker-abc",
+      "cp-2",
+      JSON.stringify(second),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.matched).toBe(2);
+    expect(result.storeSessions).toBe(2);
+    expect(result.rows.map((row) => row.title)).toEqual([
+      "Tracker B",
+      "Tracker A",
+    ]);
+    expect(result.rows.map((row) => row.sessionShort)).toEqual([
+      "unknown",
+      "unknown",
+    ]);
+  });
+
   it("keeps only the latest generation for a session and counts total generations", async () => {
     const root = await newRoot();
     const sessionId = "session-multi-gen";
@@ -2805,6 +2931,11 @@ describe("questions that came back on the cross-session page", () => {
     };
   }
 
+  /** One stored part of a nightly record: the part itself says nobody was asked. */
+  function nightly(items: unknown[]) {
+    return { ...part(items), nobodyAsked: true };
+  }
+
   /** Publishes one record with the given stored part. */
   async function publish(
     root: string,
@@ -2813,19 +2944,27 @@ describe("questions that came back on the cross-session page", () => {
     to: string,
     questionForms: unknown,
     host = "test-host",
+    turns?: number,
   ) {
     await publishTestLedger(
       root,
       session,
       checkpoint,
       JSON.stringify({
-        ...makeMinimalLedger({ session, to }),
+        ...makeMinimalLedger(
+          turns === undefined ? { session, to } : { session, to, turns },
+        ),
         ...(questionForms === undefined ? {} : { questionForms }),
       }),
       undefined,
       undefined,
       host,
     );
+  }
+
+  /** The stored records of the page, with the numbers of its table. */
+  async function scanned(root: string) {
+    return await scanIndex(root, QUERY);
   }
 
   /** A store with the given text choices, and the consent file that names it. */
@@ -3193,6 +3332,358 @@ describe("questions that came back on the cross-session page", () => {
     expect(await fs.readFile(page.path, "utf8")).toBe(
       renderIndexHtml(await collectIndex(root, QUERY)),
     );
+  });
+
+  it("keeps no text of a nightly report and says why", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      nightly([mark("nobody-asked")]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain(
+      '1 (only prepared by "prepare --finished", which asks nobody)',
+    );
+    expect(html).not.toContain("Deploy the database today?");
+  });
+
+  it("takes the numbers from the nightly report and the questions from the older one", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    for (const [session, at, turns] of [
+      ["session-one", AT, 10],
+      ["session-two", "2026-10-06T10:00:00.000Z", 20],
+    ] as const) {
+      await publish(
+        root,
+        session,
+        "cp-1",
+        "2026-10-05T12:00:00.000Z",
+        part([withText(at, "Deploy the database today?")]),
+        "test-host",
+        turns,
+      );
+      await publish(
+        root,
+        session,
+        "cp-2",
+        "2026-10-07T12:00:00.000Z",
+        nightly([mark("nobody-asked"), mark("nobody-asked")]),
+        "test-host",
+        turns + 30,
+      );
+    }
+    const { result, records } = await scanned(root);
+    expect(result.rows.map((row) => row.turns).sort()).toEqual([40, 50]);
+    // The newest report counted one form more than the one that gives the text.
+    expect(records.map((record) => record.newerForms)).toEqual([true, true]);
+    // The links follow the records that give the questions, not the newest ones,
+    // and so does the end of the evidence.
+    expect(records[0]?.href).not.toBe(result.rows[0]?.reportHref);
+    expect(records[1]?.href).not.toBe(result.rows[1]?.reportHref);
+    expect(records.map((record) => record.to)).toEqual([
+      "2026-10-05T12:00:00.000Z",
+      "2026-10-05T12:00:00.000Z",
+    ]);
+    expect(result.rows.map((row) => row.to)).toEqual([
+      "2026-10-07T12:00:00.000Z",
+      "2026-10-07T12:00:00.000Z",
+    ]);
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).toContain("2 questions · 2 sessions");
+    expect(html).toContain(`${records[0]?.href}#sec-form-1`);
+    expect(html).toContain(
+      'For 2 sessions, newer questions can be missing: "prepare --finished" made their last report, and it keeps no question text. To add them, prepare these sessions with: ags retrospective prepare --session &lt;file&gt;',
+    );
+  });
+
+  it("keeps the questions when the nightly list of forms was dropped", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      "2026-10-05T12:00:00.000Z",
+      part([
+        withText("2026-10-05T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    await publish(root, "session-one", "cp-2", "2026-10-07T12:00:00.000Z", {
+      ...part([]),
+      counts: { total: 2, answered: 2, cancelled: 0, unreadable: 0 },
+      itemsOmitted: 2,
+      nobodyAsked: true,
+    });
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const { records } = await scanned(root);
+    expect(records.map((record) => record.to)).toContain(
+      "2026-10-05T12:00:00.000Z",
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).not.toContain("nobody asked");
+  });
+
+  it("names a nightly report whose list was dropped when it stands alone", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(root, "session-one", "cp-1", AT, {
+      ...part([]),
+      counts: { total: 2, answered: 2, cancelled: 0, unreadable: 0 },
+      itemsOmitted: 2,
+      nobodyAsked: true,
+    });
+    const html = await writtenPage(consentPath);
+    expect(html).toContain('1 (only prepared by "prepare --finished"');
+    expect(html).not.toContain("over a size limit");
+  });
+
+  it("keeps the questions when a nightly report counted no form", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      "2026-10-05T12:00:00.000Z",
+      part([
+        withText("2026-10-05T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    await publish(root, "session-one", "cp-3", "2026-10-08T12:00:00.000Z", {
+      ...part([], null),
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      nobodyAsked: true,
+    });
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).not.toContain("nobody asked");
+  });
+
+  it("takes the questions from the earlier record even when it ends later", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    // The agent's report ends later, but the nightly one was saved first: the
+    // newest by end time is the agent's, the store order is the other way round.
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      "2026-10-07T12:00:00.000Z",
+      nightly([mark("nobody-asked")]),
+      "test-host",
+    );
+    await publish(
+      root,
+      "session-one",
+      "cp-2",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+      "test-host",
+    );
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-07T12:00:00.000Z",
+      part([
+        withText("2026-10-07T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+      "test-host",
+    );
+    const { result, records } = await scanned(root);
+    expect(records[0]?.href).not.toBe(result.rows[0]?.reportHref);
+    expect(records[0]?.to).toBe("2026-10-06T12:00:00.000Z");
+    expect(await writtenPage(consentPath)).toContain(
+      "Deploy the database today?",
+    );
+  });
+
+  it("keeps the title of the newest report that has one", async () => {
+    const { root } = await setup([[PROJECT, "ags", "on"]]);
+    await publishTestLedger(
+      root,
+      "session-one",
+      "cp-1",
+      JSON.stringify({
+        ...makeMinimalLedger({ session: "session-one", to: AT }),
+        label: "Ship the deploy",
+        questionForms: part([withText(AT, "Deploy the database today?")]),
+      }),
+    );
+    await publish(
+      root,
+      "session-one",
+      "cp-2",
+      "2026-10-07T12:00:00.000Z",
+      nightly([mark("nobody-asked")]),
+      "test-host",
+    );
+    const { result } = await scanned(root);
+    expect(result.rows[0]?.title).toBe("Ship the deploy");
+  });
+
+  it("calls a daily report with forms 'nobody asked', not 'no question forms'", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([], { id: PROJECT, name: "ags" }),
+    );
+    await publish(
+      root,
+      "session-one",
+      "cp-2",
+      "2026-10-06T12:00:00.000Z",
+      nightly([mark("nobody-asked")]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain('1 (only prepared by "prepare --finished"');
+    expect(html).not.toContain("has no question forms");
+  });
+
+  it("falls back to the nightly report when the older part was not measured", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(root, "session-one", "cp-1", AT, {
+      state: "not-measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    await publish(
+      root,
+      "session-one",
+      "cp-2",
+      "2026-10-06T12:00:00.000Z",
+      nightly([mark("nobody-asked")]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain('1 (only prepared by "prepare --finished"');
+  });
+
+  it("keeps the text rule of the newest report made by hand", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      "2026-10-05T12:00:00.000Z",
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "session-one",
+      "cp-2",
+      "2026-10-06T12:00:00.000Z",
+      part([mark("text-off")]),
+    );
+    await publish(
+      root,
+      "session-one",
+      "cp-3",
+      "2026-10-07T12:00:00.000Z",
+      nightly([mark("nobody-asked")]),
+      "test-host",
+      40,
+    );
+    const { result, records } = await scanned(root);
+    expect(result.rows[0]?.turns).toBe(40);
+    // Text was off in the last report a person made: it hides the older text.
+    expect(records[0]?.newerForms).toBe(false);
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("text was off when the record was made");
+    expect(html).not.toContain("Deploy the database today?");
+  });
+
+  it("does not go back past a report made by hand that kept no text", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      "2026-10-05T12:00:00.000Z",
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    // The person answered "none": nothing was confirmed, so the part says
+    // project unknown and the older text stays out.
+    await publish(
+      root,
+      "session-one",
+      "cp-2",
+      "2026-10-06T12:00:00.000Z",
+      part([mark("project-unknown")], null),
+    );
+    await publish(
+      root,
+      "session-one",
+      "cp-3",
+      "2026-10-07T12:00:00.000Z",
+      nightly([mark("nobody-asked")]),
+      "test-host",
+      40,
+    );
+    const { result } = await scanned(root);
+    expect(result.rows[0]?.turns).toBe(40);
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("project unknown");
+    expect(html).not.toContain("Deploy the database today?");
+  });
+
+  it("keeps the later record of the store when two end at the same time", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    for (const [session, at, turns] of [
+      ["session-one", AT, 10],
+      ["session-two", "2026-10-06T10:00:00.000Z", 20],
+    ] as const) {
+      await publish(
+        root,
+        session,
+        "cp-1",
+        AT,
+        part([withText(at, "Deploy the database today?")]),
+        "test-host",
+        turns,
+      );
+      await publish(
+        root,
+        session,
+        "cp-2",
+        AT,
+        nightly([mark("nobody-asked")]),
+        "test-host",
+        turns + 30,
+      );
+    }
+    const { result, records } = await scanned(root);
+    expect(result.rows.map((row) => row.turns).sort()).toEqual([40, 50]);
+    // Both end at the same time: the later one in the store's list gives the
+    // numbers, and the last report with a person behind it gives the text.
+    expect(records.map((record) => record.newerForms)).toEqual([false, false]);
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).not.toContain('only prepared by "prepare --finished"');
   });
 
   it("writes the page it wrote before when no session is in the range", async () => {

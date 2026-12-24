@@ -186,9 +186,11 @@ Why no persistence:
 The retrospective tools are an explicit exception to the server's ordinary project-file read-only
 behavior. With a human-managed consent record, they read allowlisted session data from consented
 roots, optionally read four fields from separately consented Paseo agent-record roots, and publish
-private report generations under the consented store root. Consent version 7 is required for
-question-text choices and keeps version 6's agent-record read surface and hashed `record_outcome`
-store; older consent records fail closed until a human re-enables. This opt-in flow does not persist
+private report generations under the consented store root. Consent version 8 is required for
+question-text choices and question forms, and keeps version 7's prompt counting, version 6's
+agent-record read surface and the hashed `record_outcome` store; versions 7 and 6 stay valid for what
+they say, and older consent records fail closed until a human re-enables. The store and the consent
+file use the same kind of lock file. This opt-in flow does not persist
 ordinary MCP session-tracker state.
 
 `record_outcome` is the one retrospective tool that writes session evidence. It accepts canonical

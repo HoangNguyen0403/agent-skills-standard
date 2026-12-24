@@ -28,7 +28,7 @@ Goal: Frame evidence-grounded product opportunities and falsifiable hypotheses f
 ## Runtime Contract
 
 - Use for early product discovery, problem validation, and opportunity framing before feature specification.
-- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate. Use `references/reporting.md` for this research-result presentation only.
 - Required inputs: initiative `slug`, target scope, problem context, and strategic authority or gap; carry forward parent `operator_profile` (infer per `common-operator-profile` if unstated, never ask).
 - Return BLOCKED only when requested scope violates privacy/consent or operator rejects mandatory non-goals. Missing customer access or optional packages produce proposal-only output with `missing_evidence`, not BLOCKED.
 
@@ -42,9 +42,14 @@ Goal: Frame evidence-grounded product opportunities and falsifiable hypotheses f
 - Ask max 3 only when an answer changes strategic scope, boundary, or consent; include recommended defaults and 2-3 options. Never re-ask settled strategy facts.
 
 ## Output Template
-
 ```md
 # Product Discovery Brief: [Name]
+## Research Recommendation
+- Decision: proposed learning/investment choice and authority; proposal is not build or experiment authorization.
+- Research snapshot: source revisions, segment, geography, and window; not a required software build.
+- Impact: confirmed effect versus inference/unknown.
+- Next action / owner: learning step; named owner or unassigned; suggested role stays a suggestion.
+- Evidence / unknowns: sources, counterevidence, sample limits, and missing evidence.
 ## Strategic Context & Authority
 ## Market & Competitive Evidence
 ## Customer Discovery & Friction

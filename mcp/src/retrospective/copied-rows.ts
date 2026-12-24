@@ -38,6 +38,24 @@ function partCallId(part: Record<string, unknown>): string | null {
   return typeof part.toolCallId === "string" ? part.toolCallId : null;
 }
 
+/**
+ * The call a `custom` row belongs to: an execution start, an approval request
+ * or its answer. Each of them names the call in `data.toolCallId`.
+ */
+function customCallId(row: Record<string, unknown>): string | null {
+  if (row.type !== "custom") return null;
+  if (
+    row.customType !== "tool_execution_start" &&
+    row.customType !== "tool_approval_requested" &&
+    row.customType !== "tool_approval_resolved"
+  ) {
+    return null;
+  }
+  return isObject(row.data) && typeof row.data.toolCallId === "string"
+    ? row.data.toolCallId
+    : null;
+}
+
 function rememberCopiedCalls(
   row: Record<string, unknown>,
   copiedCallIds: Set<string>,
@@ -55,14 +73,8 @@ function rememberCopiedCalls(
       if (callId !== null) copiedCallIds.add(callId);
     }
   }
-  if (
-    row.type === "custom" &&
-    row.customType === "tool_execution_start" &&
-    isObject(row.data) &&
-    typeof row.data.toolCallId === "string"
-  ) {
-    copiedCallIds.add(row.data.toolCallId);
-  }
+  const callId = customCallId(row);
+  if (callId !== null) copiedCallIds.add(callId);
 }
 
 /**
@@ -87,7 +99,10 @@ function forgetReusedCalls(
   }
 }
 
-/** A new result or execution start whose call was copied is skipped too. */
+/**
+ * A new result, execution start or approval row whose call was copied is
+ * skipped too: it belongs to the copied call even when the row itself is new.
+ */
 function belongsToCopiedCall(
   row: Record<string, unknown>,
   copiedCallIds: Set<string>,
@@ -99,13 +114,8 @@ function belongsToCopiedCall(
       copiedCallIds.has(message.toolCallId)
     );
   }
-  return (
-    row.type === "custom" &&
-    row.customType === "tool_execution_start" &&
-    isObject(row.data) &&
-    typeof row.data.toolCallId === "string" &&
-    copiedCallIds.has(row.data.toolCallId)
-  );
+  const callId = customCallId(row);
+  return callId !== null && copiedCallIds.has(callId);
 }
 
 /**

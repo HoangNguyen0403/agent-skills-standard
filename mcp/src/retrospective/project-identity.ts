@@ -166,7 +166,9 @@ function toProjectName(folderName: string): string {
  * Finds the project a folder belongs to, or null when anything is unclear.
  *
  * A project is one Git clone and its registered worktrees. The ID is a hash of
- * the shared Git folder's real path, device, file number and creation time.
+ * the shared Git folder's real path, file number and creation time. The device
+ * number stays out: macOS can give a disk a new one at every start, and text
+ * would be off for every project without a word.
  */
 export async function identifyProject(
   folder: string,
@@ -240,7 +242,6 @@ export async function identifyProject(
         JSON.stringify([
           PROJECT_HASH_PREFIX,
           sharedGitDir,
-          sharedStat.dev.toString(),
           sharedStat.ino.toString(),
           sharedStat.birthtimeNs.toString(),
         ]),

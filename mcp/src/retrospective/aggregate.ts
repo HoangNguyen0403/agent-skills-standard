@@ -1,4 +1,12 @@
 import type { DecisionInput } from "./decision-contract";
+import {
+  countPromptSignals,
+  isAgentDeliveredPromptText,
+  noFinishRecords,
+  notMeasuredPromptCounts,
+  type PromptCounts,
+  type PromptSignals,
+} from "./prompt-signals";
 import { sanitizeDecisionLabel } from "./decision-contract";
 import { IMPROVEMENT_THRESHOLDS } from "./improvements";
 import { constants } from "node:fs";
@@ -9,12 +17,14 @@ import { DEFAULT_LIMITS, type NodeKey } from "./contracts";
 import { RetrospectiveError } from "./errors";
 import {
   SERVER_HOUSEKEEPING_TOOLS,
+  SERVER_TOOL_MCP_PREFIX,
   SKILL_LOAD_TOOLS,
   extractDecisionArgs,
+  extractEmbeddedServerToolName,
   extractHostSkillId,
   extractServerToolName,
 } from "./server-tools";
-import { parseLookupResult } from "./lookup-results";
+import { parseLookupResult, type ParsedLookupResult } from "./lookup-results";
 import { createCopiedRows } from "./copied-rows";
 import { toEpochMillis } from "./row-time";
 import { isSameOrigin, sessionOriginOf } from "./session-origin";
@@ -83,6 +93,8 @@ export type LookupToolStats = {
   errorCalls: number;
   bodiesReturned: number;
   reusedBodies: number;
+  /** Calls whose result was not recorded, so the outcome stays unknown. */
+  unrecordedCalls: number;
 };
 
 export type LookupStats = {
@@ -104,6 +116,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       load_skills_for_keywords: {
         calls: 0,
@@ -111,6 +124,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       get_skill: {
         calls: 0,
@@ -118,6 +132,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       get_workflow: {
         calls: 0,
@@ -125,6 +140,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
       get_category_guide: {
         calls: 0,
@@ -132,6 +148,7 @@ export function createEmptyLookupStats(): LookupStats {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       },
     },
     skills: {},
@@ -396,11 +413,18 @@ export type SessionAggregate = {
     steering: number;
     permissionNotifications: number;
     byAttribution: Record<string, number>;
+    /** Human-typed rows (no automatic-marker body). Absent on older captures. */
+    humanMessages?: number;
+    /** Rows whose body is an automatic system/paseo message or only reminders. */
+    automaticMessages?: number;
+    humanSteering?: number;
+    automaticSteering?: number;
   };
   failureRuns?: Record<string, { runs: number; longest: number }>;
   failureRunsTruncated?: boolean;
   idleGaps?: number[];
   permissionLatencySeconds?: number[];
+  promptSignals?: PromptSignals;
   decisions?: {
     accepted: Array<{
       at: string;
@@ -520,6 +544,10 @@ export type NodeUsage = {
     steering: number;
     permissionNotifications: number;
     byAttribution: Record<string, number>;
+    humanRows?: number;
+    automaticRows?: number;
+    humanSteering?: number;
+    automaticSteering?: number;
   };
   failureRuns?: Record<string, { runs: number; longest: number }>;
   failureRunsTruncated?: boolean;
@@ -572,7 +600,17 @@ export type TreeAggregate = {
   /** Rolled-up form counts; `rollUp` always emits it. */
   questionForms?: QuestionForms;
   activity?: {
-    userRows: { total: number; steering: number; permissionNotifications: number; byAttribution: Record<string, number> };
+    userRows: {
+      total: number;
+      steering: number;
+      permissionNotifications: number;
+      byAttribution: Record<string, number>;
+      /** Absent when the capture predates automatic-message separation. */
+      human?: number;
+      automatic?: number;
+      humanSteering?: number;
+      automaticSteering?: number;
+    };
     stopReasons: Record<string, number>;
   };
   failureRuns?: Record<string, { runs: number; longest: number; agentOrdinal?: number; agent?: string }>;
@@ -798,8 +836,10 @@ function isEditEpisodeCall(
     if (
       isObject(args) &&
       typeof args.path === "string" &&
-      args.path.startsWith("xd://")
+      /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(args.path)
     ) {
+      // A URI target addresses a control surface or shared artifact
+      // (`xd://`, `proc://`, `local://`), not a file edit.
       return false;
     }
     return true;
@@ -830,6 +870,26 @@ function extractTextContent(content: unknown): string {
     return result;
   }
   return "";
+}
+
+const SYSTEM_REMINDER_BLOCK =
+  /<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>/g;
+
+/**
+ * True when a user row is machine-authored: a system notice, a paseo message,
+ * or content made only of `<system-reminder>` blocks. Human-typed steering is
+ * otherwise indistinguishable from these automatic rows in the counts.
+ */
+function isAutomaticUserText(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("<system-notice")) return true;
+  if (trimmed.startsWith("<paseo-message")) return true;
+  if (trimmed.startsWith("<paseo-system")) return true;
+  if (trimmed.startsWith("<chat-history-summary")) return true;
+  if (isAgentDeliveredPromptText(trimmed)) return true;
+  const withoutReminders = trimmed.replace(SYSTEM_REMINDER_BLOCK, "").trim();
+  return withoutReminders.length === 0;
 }
 
 function boundIdentifier(value: unknown): string {
@@ -1004,6 +1064,13 @@ export async function aggregateSession(
     expectedOrigin?: SessionOrigin;
     /** Row budget shared across all files of this retrospective record. */
     questionRows?: { remainingBytes: number };
+    /** Opt-in: without it, no prompt signal or finish check is counted. */
+    promptSignalsEnabled?: boolean;
+    /**
+     * Opt-in: without it, no question row reaches the collector and the result
+     * carries no form counts.
+     */
+    questionFormsEnabled?: boolean;
   } & SourceLocation,
   snapshot: SourceSnapshot,
   limits: AggregateLimits,
@@ -1121,6 +1188,10 @@ export async function aggregateSession(
       steering: 0,
       permissionNotifications: 0,
       byAttribution: {} as Record<string, number>,
+      humanMessages: 0,
+      automaticMessages: 0,
+      humanSteering: 0,
+      automaticSteering: 0,
     };
     const idleGaps: number[] = [];
     let priorRowMillis: number | null = null;
@@ -1172,7 +1243,12 @@ export async function aggregateSession(
     let folder: FolderLabel | null = null;
     let cwdRaw: string | null = null;
     const lookupCallTool = new Map<string, LookupToolName>();
-    const questionForms = createQuestionFormCollector(source.questionRows);
+    // Opt-in: without the consent for question forms, no row is collected and
+    // no budget is spent on their text.
+    const questionForms =
+      source.questionFormsEnabled === true
+        ? createQuestionFormCollector(source.questionRows)
+        : null;
     let firstSessionRowSeen = false;
 
     /**
@@ -1188,7 +1264,7 @@ export async function aggregateSession(
       messageTimestamp: unknown,
       args?: unknown,
     ): void => {
-      if (rawToolName !== QUESTION_FORM_TOOL) return;
+      if (rawToolName !== QUESTION_FORM_TOOL || questionForms === null) return;
       questionForms.recordCall(
         typeof callId === "string" ? callId : null,
         toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
@@ -1204,13 +1280,115 @@ export async function aggregateSession(
       messageTimestamp: unknown,
       result?: unknown,
     ): void => {
-      if (rawToolName !== QUESTION_FORM_TOOL) return;
+      if (rawToolName !== QUESTION_FORM_TOOL || questionForms === null) return;
       questionForms.recordResult(
         typeof callId === "string" ? callId : null,
         isError,
         toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
         result,
       );
+    };
+
+    const recordParsedLookup = (
+      lookupTool: LookupToolName,
+      parsed: ParsedLookupResult,
+    ): void => {
+      if (parsed.noMatch) {
+        lookups.tools[lookupTool].noMatchCalls += 1;
+      }
+      for (const body of parsed.bodies) {
+        if (body.reused) {
+          lookups.tools[lookupTool].reusedBodies += 1;
+        } else {
+          lookups.tools[lookupTool].bodiesReturned += 1;
+          if (body.id !== null) {
+            if (body.id in lookups.skills) {
+              lookups.skills[body.id] += 1;
+            } else if (Object.keys(lookups.skills).length < 100) {
+              lookups.skills[body.id] = 1;
+            } else {
+              lookups.skillsCapped = true;
+              lookups.otherReturns += 1;
+            }
+          } else {
+            lookups.unvalidatedReturns += 1;
+          }
+        }
+      }
+      if (parsed.workflowBodies > 0) {
+        lookups.tools[lookupTool].bodiesReturned += parsed.workflowBodies;
+      }
+    };
+
+    // Calls this server's tools invoked from inside `eval` or `bash`. OMP records
+    // them structurally on the tool RESULT row, so they count exactly like direct
+    // calls: same counters, same edit guard. Only names and counts are kept.
+    const recordEmbeddedServerCall = (
+      tool: string,
+      resultText: string | null,
+      failed: boolean,
+    ): void => {
+      recordBoundedMap(serverToolCalls, tool);
+      if (tool === "load_skills_for_files") filesLookupSeen = true;
+      if (SKILL_LOAD_TOOLS.includes(tool)) {
+        skillLoad.skillLoadCalls += 1;
+        if (skillLoad.callsBeforeFirstSkillLoad === null) {
+          skillLoad.callsBeforeFirstSkillLoad = callsSeen;
+        }
+        if (skillLoad.callsBeforeFirstSkillAccess === null) {
+          skillLoad.callsBeforeFirstSkillAccess = callsSeen;
+        }
+      }
+      if (!LOOKUP_TOOLS_SET.has(tool)) return;
+      const lookupTool = tool as LookupToolName;
+      lookups.tools[lookupTool].calls += 1;
+      if (failed) {
+        lookups.tools[lookupTool].errorCalls += 1;
+        return;
+      }
+      // Without recorded result text the outcome stays unknown, never "matched".
+      if (resultText === null) {
+        lookups.tools[lookupTool].unrecordedCalls += 1;
+        return;
+      }
+      recordParsedLookup(lookupTool, parseLookupResult(lookupTool, resultText));
+    };
+
+    const recordEmbeddedServerCalls = (
+      details: Record<string, unknown>,
+    ): void => {
+      if (Array.isArray(details.cells)) {
+        for (const cell of details.cells.slice(0, 1024)) {
+          if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
+          for (const event of cell.statusEvents.slice(0, 256)) {
+            if (!isObject(event)) continue;
+            const tool = extractEmbeddedServerToolName(event.op);
+            if (tool !== null) recordEmbeddedServerCall(tool, null, false);
+          }
+        }
+      }
+      if (Array.isArray(details.toolCommands)) {
+        for (const command of details.toolCommands.slice(0, 1024)) {
+          if (!isObject(command) || command.mode !== "execute") continue;
+          const inner = isObject(command.inner) ? command.inner : null;
+          const innerName = inner?.mcpToolName;
+          const tool =
+            extractEmbeddedServerToolName(command.tool) ??
+            (typeof innerName === "string"
+              ? extractEmbeddedServerToolName(
+                  `${SERVER_TOOL_MCP_PREFIX}${innerName}`,
+                )
+              : null);
+          if (tool === null) continue;
+          const rawContent =
+            inner !== null && typeof inner.rawContent === "string"
+              ? inner.rawContent
+              : null;
+          const failed =
+            typeof command.exitCode === "number" && command.exitCode !== 0;
+          recordEmbeddedServerCall(tool, rawContent, failed);
+        }
+      }
     };
 
     const updateTimestamps = (ts: unknown): void => {
@@ -1333,10 +1511,25 @@ export async function aggregateSession(
       filesLookupSeen = false;
     };
 
+    let promptSignalStart: string | null = null;
+    let promptCounts: PromptCounts = {
+      state: "measured",
+      typedPrompts: 0,
+      goAheadPrompts: 0,
+      corrections: 0,
+    };
+    let finishChecks = noFinishRecords();
     const processOmpRow = (
       row: Record<string, unknown>,
       recordTimestamps: boolean,
     ): void => {
+      if (
+        row.type === "session" &&
+        source.promptSignalsEnabled === true &&
+        promptSignalStart === null
+      ) {
+        promptSignalStart = typeof row.timestamp === "string" ? row.timestamp : null;
+      }
       if (recordTimestamps) updateTimestamps(row.timestamp);
       if (row.type === "session") {
         firstSessionRowSeen = true;
@@ -1362,6 +1555,117 @@ export async function aggregateSession(
       }
 
       if (row.type === "custom") {
+        if (
+          source.promptSignalsEnabled === true &&
+          row.customType === "ags-finish-check" &&
+          isObject(row.data) &&
+          row.data.v === 1
+        ) {
+          const result = row.data.result;
+          if (
+            result === "passed" ||
+            result === "reminded" ||
+            result === "not_verified"
+          ) {
+            if (finishChecks.state === "not-measured") {
+              finishChecks = {
+                state: "measured",
+                passed: 0,
+                reminded: 0,
+                notVerified: 0,
+                last: result,
+              };
+            }
+            if (result === "passed") finishChecks.passed += 1;
+            if (result === "reminded") finishChecks.reminded += 1;
+            if (result === "not_verified") finishChecks.notVerified += 1;
+            finishChecks.last = result;
+          }
+        }
+        if (
+          (row.customType === "tool_approval_requested" ||
+            row.customType === "tool_approval_resolved") &&
+          isObject(row.data)
+        ) {
+          const data = row.data;
+          const toolCallId =
+            typeof data.toolCallId === "string" &&
+            /^[A-Za-z0-9._:-]{1,128}$/.test(data.toolCallId)
+              ? data.toolCallId
+              : null;
+          if (toolCallId !== null) {
+            const actorKey = permissionActorKey(undefined, permissionScope);
+            const identity = permissionRequestIdentity(
+              actorKey,
+              `approval:${toolCallId}`,
+            );
+            if (row.customType === "tool_approval_requested") {
+              const tool =
+                typeof data.toolName === "string" &&
+                /^[A-Za-z0-9._:-]{1,64}$/.test(data.toolName)
+                  ? data.toolName
+                  : "other";
+              const kind =
+                typeof data.approvalMode === "string" &&
+                /^[A-Za-z0-9._:-]{1,64}$/.test(data.approvalMode)
+                  ? data.approvalMode
+                  : "other";
+              const requestedAtMs =
+                toEpochMillis(data.requestedAt) ?? toEpochMillis(row.timestamp);
+              if (
+                permissionRequestsMap.size < MAX_REQUEST_VERDICTS_CAP ||
+                permissionRequestsMap.has(identity)
+              ) {
+                const existing = permissionRequestsMap.get(identity);
+                if (existing === undefined) {
+                  permissionRequestsMap.set(identity, {
+                    requestId: toolCallId,
+                    tool,
+                    program: null,
+                    agent: "approval",
+                    actorKey,
+                    kind,
+                    command: null,
+                    requestedAtMs,
+                  });
+                } else if (
+                  requestedAtMs !== null &&
+                  (existing.requestedAtMs === null ||
+                    requestedAtMs < existing.requestedAtMs)
+                ) {
+                  existing.requestedAtMs = requestedAtMs;
+                }
+              }
+            } else {
+              const verdict =
+                data.approved === true
+                  ? "allow"
+                  : data.approved === false
+                    ? "deny"
+                    : "other";
+              const answeredAtMs =
+                toEpochMillis(data.resolvedAt) ?? toEpochMillis(row.timestamp);
+              if (
+                permissionVerdictsMap.size < MAX_REQUEST_VERDICTS_CAP ||
+                permissionVerdictsMap.has(identity)
+              ) {
+                const existing = permissionVerdictsMap.get(identity);
+                const shouldReplace =
+                  existing === undefined ||
+                  (answeredAtMs !== null &&
+                    (existing.answeredAtMs === null ||
+                      answeredAtMs < existing.answeredAtMs));
+                if (shouldReplace) {
+                  permissionVerdictsMap.set(identity, {
+                    verdict,
+                    answeredAtMs,
+                    actorKey,
+                  });
+                }
+              }
+            }
+          }
+        }
         if (row.customType === "tool_execution_start" && isObject(row.data)) {
           const toolName =
             typeof row.data.toolName === "string"
@@ -1426,11 +1730,40 @@ export async function aggregateSession(
 
         if (msg.role === "user") {
           userMessages += 1;
-          if (msg.steering === true) activity.steering += 1;
-          const rawAttribution = typeof msg.attribution === "string" ? msg.attribution : "other";
-          const attribution = /^[a-z][a-z0-9_-]{0,31}$/.test(rawAttribution) ? rawAttribution : "other";
-          recordBoundedMap(activity.byAttribution, attribution);
+          if (
+            source.promptSignalsEnabled === true &&
+            promptCounts.state === "measured"
+          ) {
+            const signal = countPromptSignals([msg]);
+            if (signal.state === "not-measured") {
+              promptCounts = signal;
+            } else {
+              promptCounts.typedPrompts += signal.typedPrompts;
+              promptCounts.goAheadPrompts += signal.goAheadPrompts;
+              promptCounts.corrections += signal.corrections;
+            }
+          }
           const text = extractTextContent(msg.content);
+          const automatic = isAutomaticUserText(text);
+          if (automatic) {
+            activity.automaticMessages += 1;
+          } else {
+            activity.humanMessages += 1;
+          }
+          if (msg.steering === true) {
+            activity.steering += 1;
+            if (automatic) {
+              activity.automaticSteering += 1;
+            } else {
+              activity.humanSteering += 1;
+            }
+          }
+          const rawAttribution =
+            typeof msg.attribution === "string" ? msg.attribution : "other";
+          const attribution = /^[a-z][a-z0-9_-]{0,31}$/.test(rawAttribution)
+            ? rawAttribution
+            : "other";
+          recordBoundedMap(activity.byAttribution, attribution);
           if (text.includes("permission-required")) {
             const parsed = parsePermissionRequestMessage(text);
             if (parsed !== null) {
@@ -1525,34 +1858,15 @@ export async function aggregateSession(
               lookups.tools[lookupTool].errorCalls += 1;
             } else {
               const text = extractTextContent(msg.content);
-              const parsed = parseLookupResult(lookupTool, text);
-              if (parsed.noMatch) {
-                lookups.tools[lookupTool].noMatchCalls += 1;
-              }
-              for (const body of parsed.bodies) {
-                if (body.reused) {
-                  lookups.tools[lookupTool].reusedBodies += 1;
-                } else {
-                  lookups.tools[lookupTool].bodiesReturned += 1;
-                  if (body.id !== null) {
-                    if (body.id in lookups.skills) {
-                      lookups.skills[body.id] += 1;
-                    } else if (Object.keys(lookups.skills).length < 100) {
-                      lookups.skills[body.id] = 1;
-                    } else {
-                      lookups.skillsCapped = true;
-                      lookups.otherReturns += 1;
-                    }
-                  } else {
-                    lookups.unvalidatedReturns += 1;
-                  }
-                }
-              }
-              if (parsed.workflowBodies > 0) {
-                lookups.tools[lookupTool].bodiesReturned +=
-                  parsed.workflowBodies;
-              }
+              recordParsedLookup(
+                lookupTool,
+                parseLookupResult(lookupTool, text),
+              );
             }
+          }
+
+          if (isObject(msg.details)) {
+            recordEmbeddedServerCalls(msg.details);
           }
 
           return;
@@ -1797,11 +2111,22 @@ export async function aggregateSession(
                       }
                     }
 
+                    let response = args?.response;
+                    if (
+                      typeof response === "string" &&
+                      response.length <= 4096
+                    ) {
+                      try {
+                        response = JSON.parse(response);
+                      } catch {
+                        response = null;
+                      }
+                    }
                     let behavior: "allow" | "deny" | "other" = "other";
-                    if (args !== null && isObject(args.response)) {
-                      if (args.response.behavior === "allow") {
+                    if (isObject(response)) {
+                      if (response.behavior === "allow") {
                         behavior = "allow";
-                      } else if (args.response.behavior === "deny") {
+                      } else if (response.behavior === "deny") {
                         behavior = "deny";
                       }
                     }
@@ -2520,7 +2845,10 @@ export async function aggregateSession(
     ) {
       rejectChangedOrigin();
     }
-    const collected = source.format === "omp" ? questionForms.finish() : null;
+    const collected =
+      source.format === "omp" && questionForms !== null
+        ? questionForms.finish()
+        : null;
     return {
       node: { ...source.node },
       format: source.format,
@@ -2553,6 +2881,22 @@ export async function aggregateSession(
       idleGaps,
       permissionLatencySeconds,
       decisions,
+      ...(source.promptSignalsEnabled === true
+        ? {
+            promptSignals: {
+              prompts:
+                source.format !== "omp"
+                  ? notMeasuredPromptCounts("host-not-supported")
+                  : promptSignalStart === null ||
+                      !Number.isFinite(Date.parse(promptSignalStart))
+                    ? notMeasuredPromptCounts("no-records")
+                    : Date.parse(promptSignalStart) < Date.UTC(2026, 10, 30)
+                      ? notMeasuredPromptCounts("started-before-30-november")
+                      : promptCounts,
+              finishChecks,
+            },
+          }
+        : {}),
       routing,
       lookups,
       folder,
@@ -2618,6 +2962,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
   const skillLoadNodes: NodeSkillLoad[] = [];
   const nodes: NodeUsage[] = [];
   let omittedSkillLoadNodes = 0;
+  let omittedNodeRows = 0;
   let skippedLines = 0;
   const series: JointSeries = { byDayModel: {} };
   const metricCompleteness: MetricCompleteness = {};
@@ -2804,12 +3149,28 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
           steering: agg.activity?.steering ?? 0,
           permissionNotifications: agg.activity?.permissionNotifications ?? 0,
           byAttribution: { ...(agg.activity?.byAttribution ?? {}) },
+          ...(agg.activity?.humanMessages !== undefined
+            ? { humanRows: agg.activity.humanMessages }
+            : {}),
+          ...(agg.activity?.automaticMessages !== undefined
+            ? { automaticRows: agg.activity.automaticMessages }
+            : {}),
+          ...(agg.activity?.humanSteering !== undefined
+            ? { humanSteering: agg.activity.humanSteering }
+            : {}),
+          ...(agg.activity?.automaticSteering !== undefined
+            ? { automaticSteering: agg.activity.automaticSteering }
+            : {}),
         },
         failureRuns: { ...(agg.failureRuns ?? {}) },
         idleGaps: [...(agg.idleGaps ?? [])],
         permissionLatencySeconds: [...(agg.permissionLatencySeconds ?? [])],
         decisions: agg.decisions,
       });
+    } else {
+      // Node row (and its permission/lookup tallies) would be dropped below;
+      // label the tree partial so the report never claims a complete count.
+      omittedNodeRows += 1;
     }
     for (const [k, v] of Object.entries(agg.metricCompleteness)) {
       // Worst wins: one undercounting source makes the rolled-up metric undercounting.
@@ -2839,6 +3200,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     }
   }
 
+  if (omittedNodeRows > 0) hasPartial = true;
   let partialReason:
     | "size-ceiling"
     | "time-ceiling"
@@ -2902,17 +3264,35 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     questionForms: mergeQuestionForms(
       aggregates.map((agg) => agg.questionForms),
     ),
-    activity: aggregates.length > 0
-      ? {
-          userRows: {
-            total: aggregates[0].userMessages,
-            steering: aggregates[0].activity?.steering ?? 0,
-            permissionNotifications: aggregates[0].activity?.permissionNotifications ?? 0,
-            byAttribution: { ...(aggregates[0].activity?.byAttribution ?? {}) },
-          },
-          stopReasons: { ...stopReasons },
-        }
-      : undefined,
+    activity:
+      aggregates.length > 0
+        ? {
+            userRows: {
+              total: aggregates[0].userMessages,
+              steering: aggregates[0].activity?.steering ?? 0,
+              permissionNotifications:
+                aggregates[0].activity?.permissionNotifications ?? 0,
+              byAttribution: {
+                ...(aggregates[0].activity?.byAttribution ?? {}),
+              },
+              ...(aggregates[0].activity?.humanMessages !== undefined
+                ? { human: aggregates[0].activity.humanMessages }
+                : {}),
+              ...(aggregates[0].activity?.automaticMessages !== undefined
+                ? { automatic: aggregates[0].activity.automaticMessages }
+                : {}),
+              ...(aggregates[0].activity?.humanSteering !== undefined
+                ? { humanSteering: aggregates[0].activity.humanSteering }
+                : {}),
+              ...(aggregates[0].activity?.automaticSteering !== undefined
+                ? {
+                    automaticSteering: aggregates[0].activity.automaticSteering,
+                  }
+                : {}),
+            },
+            stopReasons: { ...stopReasons },
+          }
+        : undefined,
     failureRuns: failureRunRecord,
     failureRunsTruncated,
     idleGaps,

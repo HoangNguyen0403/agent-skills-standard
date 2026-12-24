@@ -22,6 +22,11 @@ export type LedgerActivity = {
     steering: number;
     permissionNotifications: number;
     byAttribution: Array<{ key: string; count: number }>;
+    /** Absent on ledgers written before automatic-message separation. */
+    human?: number;
+    automatic?: number;
+    humanSteering?: number;
+    automaticSteering?: number;
   };
   userRowsPer100TurnsTenths: number | null;
   stopReasons: Array<{ reason: string; count: number }>;
@@ -101,6 +106,11 @@ const storedActivitySchema = z
       byAttribution: z
         .array(z.strictObject({ key: z.string().min(1).max(32), count }))
         .max(256),
+      // Optional so ledgers written before automatic-message separation stay valid.
+      human: count.optional(),
+      automatic: count.optional(),
+      humanSteering: count.optional(),
+      automaticSteering: count.optional(),
     }),
     userRowsPer100TurnsTenths: count.nullable(),
     stopReasons: z
@@ -398,6 +408,52 @@ const storedCandidateSchema = z.strictObject({
   adoption: z.literal("not-authorized"),
 });
 
+const storedSignalReasonSchema = z.enum([
+  "needs-consent",
+  "started-before-30-november",
+  "unknown-notice",
+  "host-not-supported",
+  "no-records",
+]);
+const storedPromptCountsSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("measured"),
+    typedPrompts: count,
+    goAheadPrompts: count,
+    corrections: count,
+  }),
+  z.strictObject({
+    state: z.literal("not-measured"),
+    reason: storedSignalReasonSchema,
+    typedPrompts: z.null(),
+    goAheadPrompts: z.null(),
+    corrections: z.null(),
+  }),
+]);
+const storedFinishChecksSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("measured"),
+    passed: count,
+    reminded: count,
+    notVerified: count,
+    last: z.enum(["passed", "reminded", "not_verified"]),
+  }),
+  z.strictObject({
+    state: z.literal("not-measured"),
+    reason: storedSignalReasonSchema,
+    passed: z.null(),
+    reminded: z.null(),
+    notVerified: z.null(),
+    last: z.null(),
+  }),
+]);
+const storedSignalsSchema = z
+  .strictObject({
+    prompts: storedPromptCountsSchema,
+    finishChecks: storedFinishChecksSchema,
+  })
+  .optional();
+
 const storedCandidatesSchema = z
   .array(storedCandidateSchema)
   .max(32)
@@ -461,6 +517,8 @@ export const storedQuestionFormsSchema = z
     }),
     items: z.array(storedQuestionFormItemSchema).max(MAX_LISTED_QUESTION_FORMS),
     itemsOmitted: count,
+    // Only the consent gap is stored: any other reason was never written.
+    reason: z.literal("needs-consent").optional(),
     project: z
       .strictObject({
         id: z.string().regex(/^[0-9a-f]{64}$/),
@@ -468,6 +526,8 @@ export const storedQuestionFormsSchema = z
       })
       .nullable()
       .optional(),
+    // `prepare --finished` asks nobody; the mark stays when the list is dropped.
+    nobodyAsked: z.literal(true).optional(),
   })
   .optional();
 
@@ -487,6 +547,7 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   questionForms: storedQuestionFormsSchema,
   versions: storedVersionsSchema,
   outcomeEvidence: storedOutcomeEvidenceSchema,
+  signals: storedSignalsSchema,
   outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),
   candidates: storedCandidatesSchema,
 });

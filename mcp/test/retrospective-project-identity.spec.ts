@@ -97,6 +97,71 @@ describe("identifyProject", () => {
     expect(changed.length).toBeGreaterThan(0);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the ID when only the disk number changes, and changes it with the file number or creation time",
+    async () => {
+      const root = await createTempDir();
+      const clone = path.join(root, "clone");
+      await initRepo(clone);
+      const identity = await identifyProject(clone, signal);
+      if (identity === null)
+        throw new Error("Expected project identity for the clone.");
+
+      const realStat = fs.stat.bind(fs);
+      const sharedGitDir = await fs.realpath(path.join(clone, ".git"));
+      // macOS gives a disk a new number at every start, so only a stat that
+      // reports another number may not change the ID.
+      const restat = async (
+        change: (stats: { dev: bigint; ino: bigint; birthtimeNs: bigint }) => {
+          dev: bigint;
+          ino: bigint;
+          birthtimeNs: bigint;
+        },
+      ) => {
+        const spy = vi
+          .spyOn(fs, "stat")
+          .mockImplementation(async (target, options) => {
+            const stats = await realStat(target, options as { bigint: true });
+            if (String(target) !== sharedGitDir) return stats;
+            const changed = change({
+              dev: stats.dev,
+              ino: stats.ino,
+              birthtimeNs: stats.birthtimeNs,
+            });
+            return new Proxy(stats, {
+              get: (inner, property) =>
+                property in changed
+                  ? changed[property as keyof typeof changed]
+                  : Reflect.get(inner, property, inner),
+            }) as typeof stats;
+          });
+        try {
+          return await identifyProject(clone, signal);
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      const movedDisk = await restat((stats) => ({
+        ...stats,
+        dev: stats.dev + 1n,
+      }));
+      expect(movedDisk?.id).toBe(identity.id);
+
+      const otherFile = await restat((stats) => ({
+        ...stats,
+        ino: stats.ino + 1n,
+      }));
+      expect(otherFile?.id).not.toBe(identity.id);
+
+      const otherBirth = await restat((stats) => ({
+        ...stats,
+        birthtimeNs: stats.birthtimeNs + 1_000_000n,
+      }));
+      expect(otherBirth?.id).not.toBe(identity.id);
+    },
+  );
+
   it("matches the documented versioned project ID hash", async () => {
     const root = await createTempDir();
     const clone = path.join(root, "clone");
@@ -112,7 +177,6 @@ describe("identifyProject", () => {
         JSON.stringify([
           "ags-project-1",
           sharedGitDir,
-          sharedStat.dev.toString(),
           sharedStat.ino.toString(),
           sharedStat.birthtimeNs.toString(),
         ]),

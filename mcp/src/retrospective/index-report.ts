@@ -3,8 +3,12 @@ import * as path from "node:path";
 import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
 import { readConsent, withConsentLock } from "./consent";
-import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
-import { collectIndexQuestions, type IndexedRecord } from "./question-index";
+import { listPublishedLedgers } from "./store";
+import {
+  collectIndexQuestions,
+  nobodyWasAsked,
+  type IndexedRecord,
+} from "./question-index";
 import { renderIndexQuestions } from "./views/question-index-html";
 import { computeRates } from "./trend";
 import {
@@ -680,15 +684,61 @@ function matchesFolder(
 }
 
 type ScannedReport = {
+  /** The first 8 characters of the session id: for display only. */
   sessionId: string | null;
-  /** The full session ID: the short one is the same for sessions that start within about a minute. */
-  mainSession: string;
+  /**
+   * One key per session, used for grouping and counting. Two OMP sessions
+   * often show the same first eight characters of their id, so only the full
+   * session ID tells them apart; a report without a session file is a session
+   * of its own.
+   */
+  key: string;
   to: string;
   from: string;
   day: string;
   data: ParsedLedger;
   htmlPath: string;
 };
+
+/** The later report wins; an equal end time keeps the later one in the store's list. */
+function isLaterOrEqual(report: ScannedReport, kept: ScannedReport): boolean {
+  return report.to >= kept.to;
+}
+
+/** True when the agent of that report gave it a title. */
+function hasTitle(report: ScannedReport): boolean {
+  const label = report.data.label;
+  return typeof label === "string" && label.length > 0;
+}
+
+/** True when that report holds questions somebody was asked for. */
+function gaveQuestions(report: ScannedReport | null): boolean {
+  return (
+    report !== null &&
+    report.data.questionForms?.state === "measured" &&
+    report.data.questionForms.counts.total > 0
+  );
+}
+
+/** The relative link to a report's page, or null when it is missing. */
+async function reportHrefOf(
+  root: string,
+  report: ScannedReport,
+): Promise<string | null> {
+  try {
+    const htmlStats = await fsp.stat(report.htmlPath);
+    if (htmlStats.isFile()) {
+      const rel = path.relative(root, report.htmlPath);
+      const segments = rel.split(path.sep);
+      if (!segments.includes("..") && !path.isAbsolute(rel)) {
+        return segments.map(encodeURIComponent).join("/");
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 /**
  * Every session of the range, also those above the row cap: the result for the
@@ -734,38 +784,17 @@ export async function scanIndex(
   };
 
   try {
-    let cursor: string | undefined = undefined;
-    const ledgerEntries: PublishedEntry[] = [];
-    while (true) {
-      const page = await listPublished(
-        root,
-        cursor !== undefined ? { cursor } : {},
-      );
-      for (const entry of page.entries) {
-        if (entry.kind === "ledger") {
-          ledgerEntries.push(entry);
-        }
-      }
-      if (!page.nextCursor) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-
     let unreadable = 0;
     const readableReports: ScannedReport[] = [];
 
-    for (const entry of ledgerEntries) {
+    for (const ledger of await listPublishedLedgers(root)) {
       try {
-        if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
+        if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
           unreadable++;
           continue;
         }
-        const resolved = await resolveArtifact(root, entry.artifactId);
-        if (
-          resolved.kind !== "ledger" ||
-          resolved.bytes > MAX_LEDGER_FILE_BYTES
-        ) {
+        const resolved = await ledger.resolve();
+        if (resolved.bytes > MAX_LEDGER_FILE_BYTES) {
           unreadable++;
           continue;
         }
@@ -831,7 +860,10 @@ export async function scanIndex(
 
         readableReports.push({
           sessionId,
-          mainSession: resolved.mainSession,
+          key:
+            sessionId === null
+              ? `report:${resolved.artifactId}`
+              : resolved.mainSession,
           to,
           from,
           day,
@@ -843,56 +875,65 @@ export async function scanIndex(
       }
     }
 
-    const distinctSessions = new Set<string>();
-    let nullSessionCount = 0;
     let newestDay: string | null = null;
 
     for (const report of readableReports) {
-      if (report.sessionId !== null) {
-        distinctSessions.add(report.mainSession);
-      } else {
-        nullSessionCount++;
-      }
       if (report.day.length > 0) {
         if (newestDay === null || report.day > newestDay) {
           newestDay = report.day;
         }
       }
     }
-    const storeSessions = distinctSessions.size + nullSessionCount;
 
     type SessionCandidate = {
+      /** The newest report: every number on the page comes from it. */
       bestReport: ScannedReport;
+      /** The newest report that somebody was asked for; null when there is none. */
+      questionsReport: ScannedReport | null;
+      /** The newest report whose agent gave a title; null when none did. */
+      titleReport: ScannedReport | null;
       generations: number;
     };
 
     const sessionGroups = new Map<string, SessionCandidate>();
-    const nullSessionCandidates: SessionCandidate[] = [];
 
     for (const report of readableReports) {
-      if (report.sessionId === null) {
-        nullSessionCandidates.push({
+      const existing = sessionGroups.get(report.key);
+      if (!existing) {
+        sessionGroups.set(report.key, {
           bestReport: report,
+          questionsReport: nobodyWasAsked(report.data.questionForms)
+            ? null
+            : report,
+          titleReport: hasTitle(report) ? report : null,
           generations: 1,
         });
-      } else {
-        const existing = sessionGroups.get(report.mainSession);
-        if (!existing) {
-          sessionGroups.set(report.mainSession, {
-            bestReport: report,
-            generations: 1,
-          });
-        } else {
-          existing.generations++;
-          // Later in the store's own list wins on an equal end time.
-          if (report.to >= existing.bestReport.to) {
-            existing.bestReport = report;
-          }
-        }
+        continue;
+      }
+      existing.generations++;
+      if (isLaterOrEqual(report, existing.bestReport)) {
+        existing.bestReport = report;
+      }
+      if (
+        !nobodyWasAsked(report.data.questionForms) &&
+        (existing.questionsReport === null ||
+          isLaterOrEqual(report, existing.questionsReport))
+      ) {
+        existing.questionsReport = report;
+      }
+      // A report of the nightly command has no title; the newest one with a
+      // title still names the session.
+      if (
+        hasTitle(report) &&
+        (existing.titleReport === null ||
+          isLaterOrEqual(report, existing.titleReport))
+      ) {
+        existing.titleReport = report;
       }
     }
 
-    const allCandidates = [...sessionGroups.values(), ...nullSessionCandidates];
+    const allCandidates = [...sessionGroups.values()];
+    const storeSessions = sessionGroups.size;
 
     const matchedRows: IndexRow[] = [];
     const records: IndexedRecord[] = [];
@@ -913,19 +954,7 @@ export async function scanIndex(
         continue;
       }
 
-      let reportHref: string | null = null;
-      try {
-        const htmlStats = await fsp.stat(report.htmlPath);
-        if (htmlStats.isFile()) {
-          const rel = path.relative(root, report.htmlPath);
-          const segments = rel.split(path.sep);
-          if (!segments.includes("..") && !path.isAbsolute(rel)) {
-            reportHref = segments.map(encodeURIComponent).join("/");
-          }
-        }
-      } catch {
-        reportHref = null;
-      }
+      const reportHref = await reportHrefOf(root, report);
 
       const rates = computeRates({
         session: data.session ?? null,
@@ -1095,7 +1124,7 @@ export async function scanIndex(
         folderName,
         folderParent,
         branch: outcomeData.branch,
-        title: data.label ?? null,
+        title: candidate.titleReport?.data.label ?? null,
         outcome: outcomeData.outcome,
         treeCoverage,
         evidenceMode,
@@ -1132,11 +1161,21 @@ export async function scanIndex(
       };
 
       matchedRows.push(row);
+      // The numbers come from the newest report, the questions from the newest
+      // report that somebody was asked for; nothing older than that is read, so
+      // a record with text off or with a declined answer still hides older text.
+      const asked = gaveQuestions(candidate.questionsReport)
+        ? candidate.questionsReport
+        : null;
+      const askedForms = (asked ?? report).data.questionForms;
       records.push({
         session: row.sessionShort,
-        to: row.to,
-        href: row.reportHref,
-        forms: data.questionForms,
+        to: asked?.to ?? row.to,
+        href: asked === null ? row.reportHref : await reportHrefOf(root, asked),
+        forms: askedForms,
+        newerForms:
+          (data.questionForms?.counts.total ?? 0) >
+          (askedForms?.counts.total ?? 0),
       });
       matchedLedgers.push(data);
       matchedComparable.push(comparablePopulation);

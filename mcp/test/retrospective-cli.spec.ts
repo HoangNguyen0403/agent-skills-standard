@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -26,6 +27,10 @@ import {
   createTextProject,
   type TextProject,
 } from "./fixtures/retrospective/text-project";
+import {
+  whileNobodyPublishes,
+  withSessionLock,
+} from "../src/retrospective/store";
 /**
  * Behavioral tests for the packaged retrospective CLI.
  *
@@ -451,6 +456,107 @@ describe("retrospective CLI consent commands", () => {
       allowedAgentRecordRoots: [],
       questionText: [],
     });
+  });
+
+  it("tells an accepted version 6 or 7 what is newer, and says nothing under version 8", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+
+    const current = await readConsent(targetConsentPath);
+    if (current.state !== "enabled")
+      throw new Error("expected enabled consent");
+    const statusOf = async (version: "6" | "7" | "8"): Promise<unknown> => {
+      if (version === "8") {
+        await writeConsent(current.record, targetConsentPath);
+      } else {
+        const earlier = { ...current.record, consentTextVersion: version };
+        delete earlier.grantId;
+        delete earlier.textChoices;
+        await fs.writeFile(targetConsentPath, JSON.stringify(earlier), {
+          mode: 0o600,
+        });
+      }
+      const outcome = await runRetrospectiveCli(
+        ["consent-status"],
+        createIo().io,
+      );
+      expect(outcome.code).toBe(0);
+      return JSON.parse(outcome.stdout);
+    };
+
+    expect(await statusOf("6")).toMatchObject({
+      state: "enabled",
+      notice:
+        "Prompt counts, finish checks and question forms need the new consent text; run ags retrospective enable.",
+    });
+    expect(await statusOf("7")).toMatchObject({
+      state: "enabled",
+      notice:
+        "Question forms need the new consent text; run ags retrospective enable.",
+    });
+    const current8 = (await statusOf("8")) as Record<string, unknown>;
+    expect(current8.state).toBe("enabled");
+    expect("notice" in current8).toBe(false);
+  });
+
+  it("refuses --since with --session and stores nothing", async () => {
+    const { storeDir, sourceDir, createIo } = await setupHarness();
+    const { io } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+
+    const outcome = await runRetrospectiveCli(
+      [
+        "prepare",
+        "--since",
+        "2026-12-01",
+        "--session",
+        path.join(sourceDir, "no-such-session.jsonl"),
+      ],
+      createIo().io,
+    );
+    expect(outcome.code).toBe(2);
+    expect(outcome.stderr).toContain("--since works only with --finished.");
+    const stored = await fs
+      .readdir(storeDir, { recursive: true })
+      .catch(() => [] as string[]);
+    expect(stored.some((file) => file.endsWith("report.html"))).toBe(false);
+    expect(stored.some((file) => file.endsWith("summary.md"))).toBe(false);
+  });
+
+  it("names every enable with its own grant, because the grant is evidence", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io } = createIo({ isTTY: true, ask: async () => "yes" });
+    const grantOf = async (): Promise<string> => {
+      const consent = await readConsent(targetConsentPath);
+      if (consent.state !== "enabled")
+        throw new Error("expected enabled consent");
+      return consent.record.grantId;
+    };
+
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+    const first = await grantOf();
+    // The same answers a second time: a new grant, not the same one.
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+    const second = await grantOf();
+
+    for (const grant of [first, second])
+      expect(grant).toMatch(/^[0-9a-f]{32}$/);
+    expect(second).not.toBe(first);
   });
 
   it("consents to repeatable agent-record roots and reports them in status", async () => {
@@ -1100,7 +1206,156 @@ describe("retrospective CLI consent commands", () => {
     }
   });
 
-  it("consent-status with no file names the enable command", async () => {
+  it("disable deletes the consent only once no report is being written", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    const locks = path.join(storeDir, "locks");
+    await fs.mkdir(locks, { recursive: true, mode: 0o700 });
+    const lockPath = path.join(locks, "root-mutation.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        token: "a".repeat(32),
+        pid: process.pid,
+        at: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+
+    const { io } = createIo({ isTTY: false });
+    const disabling = runRetrospectiveCli(["disable"], io);
+    const consentGone = async (): Promise<boolean> =>
+      await fs
+        .access(targetConsentPath)
+        .then(() => false)
+        .catch(() => true);
+    const timeout = Promise.withResolvers<string>();
+    setTimeout(() => timeout.resolve("waiting"), 500);
+    const early = await Promise.race([
+      disabling.then(() => "answered"),
+      timeout.promise,
+    ]);
+    expect(early).toBe("waiting");
+    // The consent stays while the lock is held, so a second disable cannot
+    // answer before the report in progress has finished.
+    expect(await consentGone()).toBe(false);
+
+    await fs.rm(lockPath, { force: true });
+    const outcome = await disabling;
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    expect(await consentGone()).toBe(true);
+  });
+
+  it("disable ends with the consent gone when the store lock is never released", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    const locks = path.join(storeDir, "locks");
+    await fs.mkdir(locks, { recursive: true, mode: 0o700 });
+    await fs.writeFile(
+      path.join(locks, "root-mutation.lock"),
+      JSON.stringify({
+        schemaVersion: 1,
+        token: "a".repeat(32),
+        pid: process.pid,
+        at: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+
+    const outcome = await runRetrospectiveCli(
+      ["disable"],
+      createIo({ isTTY: false }).io,
+    );
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  });
+
+  it("two disables at once both wait for the very first report", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    // The very first report sets up the store. It has checked the consent and
+    // is being saved.
+    const saving = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const report = withSessionLock(
+      storeDir,
+      { hostId: "local", sessionId: "first" },
+      async () => {
+        saving.resolve();
+        await saved.promise;
+      },
+    );
+    await saving.promise;
+
+    const answers = [1, 2].map(
+      async () =>
+        await runRetrospectiveCli(["disable"], createIo({ isTTY: false }).io),
+    );
+    const early = await Promise.race([
+      Promise.race(answers).then(() => "answered"),
+      delay(500).then(() => "waiting"),
+    ]);
+    expect(early).toBe("waiting");
+    saved.resolve();
+    await report;
+    const outcomes = await Promise.all(answers);
+    expect(outcomes.map((outcome) => outcome.code)).toEqual([0, 0]);
+    expect(
+      outcomes.map((outcome) => JSON.parse(outcome.stdout).removed).sort(),
+    ).toEqual([false, true]);
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  });
+
+  it("disable also works when the store folder is missing", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    const { io: enableIo } = createIo({ isTTY: true, ask: async () => "yes" });
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      enableIo,
+    );
+    await fs.rm(storeDir, { recursive: true, force: true });
+
+    const outcome = await runRetrospectiveCli(
+      ["disable"],
+      createIo({ isTTY: false }).io,
+    );
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  });
+
+  it("consent-status with no file -> code 0, state: disabled", async () => {
     const { createIo } = await setupHarness();
     const { io, getWritten } = createIo();
     const outcome = await runRetrospectiveCli(["consent-status"], io);
@@ -1198,6 +1453,339 @@ describe("retrospective CLI consent commands", () => {
     expect(getUnknownWritten()).toContain(
       "does not recognise a Git clone there.",
     );
+  });
+
+  /** A settings folder on a disk that cannot link, and a store that can. */
+  function settingsDiskWithoutLinks(settingsDir: string) {
+    const realLink = fs.link.bind(fs);
+    return vi.spyOn(fs, "link").mockImplementation(async (existing, target) => {
+      const touchesSettings = [String(existing), String(target)].some((name) =>
+        name.startsWith(settingsDir),
+      );
+      if (touchesSettings)
+        throw Object.assign(new Error("not supported"), { code: "ENOTSUP" });
+      await realLink(existing, target);
+    });
+  }
+
+  it.each(["8", "7"] as const)(
+    "disable still turns reports off when the settings disk cannot link (version %s)",
+    async (version) => {
+      const { storeDir, sourceDir, targetConsentPath, createIo } =
+        await setupHarness();
+      await runRetrospectiveCli(
+        ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+        createIo().io,
+      );
+      if (version === "7") {
+        const current = await readConsent(targetConsentPath);
+        if (current.state !== "enabled")
+          throw new Error("expected enabled consent");
+        const seven = { ...current.record, consentTextVersion: "7" as const };
+        delete seven.grantId;
+        delete seven.textChoices;
+        await fs.writeFile(targetConsentPath, JSON.stringify(seven), {
+          mode: 0o600,
+        });
+      }
+      const link = settingsDiskWithoutLinks(path.dirname(targetConsentPath));
+      try {
+        const outcome = await runRetrospectiveCli(
+          ["disable"],
+          createIo({ isTTY: false }).io,
+        );
+        expect(outcome.code).toBe(0);
+        expect(JSON.parse(outcome.stdout)).toEqual({
+          schemaVersion: 1,
+          enabled: false,
+          removed: true,
+        });
+        await expect(fs.access(targetConsentPath)).rejects.toThrow();
+      } finally {
+        link.mockRestore();
+      }
+    },
+  );
+
+  it("refuses enable, text-off and a session when the settings disk cannot link", async () => {
+    const project = await createTextProject();
+    try {
+      const session = await project.writeSession({
+        forms: [
+          { question: "CLI-NO-LINKS-MARKER", options: ["one"], chosen: 0 },
+        ],
+      });
+      const settingsDir = path.dirname(project.consentPath);
+      const before = await fs.readFile(project.consentPath);
+      const link = settingsDiskWithoutLinks(settingsDir);
+      try {
+        for (const [args, written] of [
+          [
+            [
+              "enable",
+              "--store-root",
+              project.storeRoot,
+              "--source-root",
+              project.sessionsRoot,
+              "--no-agent-records",
+            ],
+            "Nothing changed:",
+          ],
+          [["text-off", "--all"], "Nothing changed:"],
+          [["prepare", "--session", session.file], "Nothing was stored:"],
+        ] as const) {
+          const outcome = await project.cli([...args]);
+          expect(outcome.code, args.join(" ")).toBe(1);
+          expect(JSON.parse(outcome.stderr).error.code).toBe(
+            "CONSENT_LINK_FAILED",
+          );
+          expect(outcome.written).toContain(written);
+          expect(outcome.written).toContain(settingsDir);
+        }
+        expect(await fs.readFile(project.consentPath)).toEqual(before);
+        const stored = await fs
+          .readdir(project.storeRoot, { recursive: true })
+          .catch(() => [] as string[]);
+        expect(stored.some((file) => file.endsWith("report.html"))).toBe(false);
+      } finally {
+        link.mockRestore();
+      }
+    } finally {
+      await project.dispose();
+    }
+  });
+
+  it("says a report may still appear when the store stays busy, and still turns reports off", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+
+    // Another AGS process keeps the store lock for the whole 5 seconds.
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = whileNobodyPublishes(storeDir, async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    const io = createIo({ isTTY: false });
+    const outcome = await runRetrospectiveCli(["disable"], io.io);
+    release.resolve();
+    await holder;
+
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    expect(io.getWritten()).toBe(
+      "Reports are off. Another AGS process was still saving a report, so that one can still appear.\n",
+    );
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  }, 30_000);
+
+  it("says nothing when nothing can be saved in the store, and turns reports off", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+
+    // The store sits on a disk without hard links: no lock and no report can be
+    // written there, so no report can appear afterwards either.
+    const realLink = fs.link.bind(fs);
+    const link = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      if ([String(from), String(to)].some((name) => name.startsWith(storeDir)))
+        throw Object.assign(new Error("not supported"), { code: "ENOTSUP" });
+      await realLink(from, to);
+    });
+    const io = createIo({ isTTY: false });
+    try {
+      const outcome = await runRetrospectiveCli(["disable"], io.io);
+      expect(outcome.code).toBe(0);
+      expect(JSON.parse(outcome.stdout)).toEqual({
+        schemaVersion: 1,
+        enabled: false,
+        removed: true,
+      });
+    } finally {
+      link.mockRestore();
+    }
+    expect(io.getWritten()).toBe("");
+    await expect(fs.access(targetConsentPath)).rejects.toThrow();
+  });
+
+  it("disable waits for a process that holds only the store lock", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const consentExists = async (): Promise<boolean> =>
+      await fs
+        .access(targetConsentPath)
+        .then(() => true)
+        .catch(() => false);
+    expect(await consentExists()).toBe(true);
+
+    // A server of version 0.13.0 knows only this lock.
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = whileNobodyPublishes(storeDir, async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+
+    const disable = runRetrospectiveCli(
+      ["disable"],
+      createIo({ isTTY: false }).io,
+    );
+    await delay(300);
+    // Still waiting for the store, so the consent is untouched.
+    expect(await consentExists()).toBe(true);
+    release.resolve();
+    const outcome = await disable;
+    await holder;
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      enabled: false,
+      removed: true,
+    });
+    expect(await consentExists()).toBe(false);
+  });
+
+  it("prepares a chosen session under an accepted version 7 without asking anything", async () => {
+    const project = await createTextProject();
+    try {
+      const session = await project.writeSession({
+        forms: [
+          { question: "CLI-OLD-TEXT-MARKER", options: ["one"], chosen: 0 },
+        ],
+      });
+      const current = await readConsent(project.consentPath);
+      if (current.state !== "enabled")
+        throw new Error("expected enabled consent");
+      const seven = { ...current.record, consentTextVersion: "7" as const };
+      delete seven.grantId;
+      delete seven.textChoices;
+      await fs.writeFile(project.consentPath, JSON.stringify(seven), {
+        mode: 0o600,
+      });
+
+      const asked: string[] = [];
+      const outcome = await runRetrospectiveCli(
+        ["prepare", "--session", session.file],
+        {
+          isTTY: true,
+          ask: async (question: string) => {
+            asked.push(question);
+            return "";
+          },
+          write: () => {},
+          env: {
+            ...process.env,
+            XDG_CONFIG_HOME: path.join(project.home, "config"),
+          },
+          platform: process.platform,
+          home: project.home,
+        },
+      );
+      expect(outcome.code).toBe(0);
+      expect(asked).toEqual([]);
+      const written = JSON.parse(outcome.stdout) as {
+        views: { ledger: string };
+      };
+      const ledger = JSON.parse(
+        await fs.readFile(written.views.ledger, "utf8"),
+      ) as { questionForms: { state: string; reason?: string } };
+      expect(ledger.questionForms).toMatchObject({
+        state: "not-measured",
+        reason: "needs-consent",
+      });
+    } finally {
+      await project.dispose();
+    }
+  });
+
+  it("refuses text-on under an accepted version 7 before asking or looking anything up", async () => {
+    const { tempHome, storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const current = await readConsent(targetConsentPath);
+    if (current.state !== "enabled")
+      throw new Error("expected enabled consent");
+    const seven = { ...current.record, consentTextVersion: "7" as const };
+    delete seven.grantId;
+    delete seven.textChoices;
+    await fs.writeFile(targetConsentPath, JSON.stringify(seven), {
+      mode: 0o600,
+    });
+    const before = await fs.readFile(targetConsentPath);
+    const asked: string[] = [];
+    const { io, getWritten } = createIo({
+      ask: async (question: string) => {
+        asked.push(question);
+        return "yes";
+      },
+    });
+    const outcome = await runRetrospectiveCli(
+      ["text-on", "--project", path.join(tempHome, "no-such-folder")],
+      io,
+    );
+    expect(outcome.code).toBe(1);
+    expect(JSON.parse(outcome.stderr).error.code).toBe("CONSENT_OUTDATED");
+    expect(asked).toEqual([]);
+    expect(getWritten()).toContain(
+      "Nothing changed. Question text needs the new consent text.",
+    );
+    expect(await fs.readFile(targetConsentPath)).toEqual(before);
+  });
+
+  it("answers changed false for text-off under an accepted version 7", async () => {
+    const { storeDir, sourceDir, targetConsentPath, createIo } =
+      await setupHarness();
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      createIo().io,
+    );
+    const current = await readConsent(targetConsentPath);
+    if (current.state !== "enabled")
+      throw new Error("expected enabled consent");
+    const seven = { ...current.record, consentTextVersion: "7" as const };
+    delete seven.grantId;
+    delete seven.textChoices;
+    await fs.writeFile(targetConsentPath, JSON.stringify(seven), {
+      mode: 0o600,
+    });
+    const asked: string[] = [];
+    const outcome = await runRetrospectiveCli(
+      ["text-off", "--project", "/no/such/folder"],
+      createIo({
+        ask: async (question: string) => {
+          asked.push(question);
+          return "yes";
+        },
+      }).io,
+    );
+    expect(outcome.code).toBe(0);
+    expect(JSON.parse(outcome.stdout)).toEqual({
+      schemaVersion: 1,
+      questionText: "off",
+      changed: false,
+      projects: [],
+    });
+    expect(asked).toEqual([]);
   });
 
   it("declines text-on without changing the consent record", async () => {
@@ -2396,5 +2984,67 @@ describe("retrospective consent lock with built processes", () => {
       if (client) await client.close().catch(() => undefined);
       await project.dispose();
     }
+  });
+
+  it("reports an oversized selected native source without publishing", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const store = path.join(root, "store");
+    const config = path.join(root, "config");
+    const sessionFile = path.join(sessions, "large-0001.jsonl");
+    await fs.mkdir(sessions, { recursive: true });
+    await fs.mkdir(config, { recursive: true });
+    const handle = await fs.open(sessionFile, "w");
+    try {
+      await handle.writeFile(
+        `${JSON.stringify({
+          type: "session",
+          version: 3,
+          id: "large-0001",
+          timestamp: "2026-11-01T12:00:00.000Z",
+          cwd: path.join(root, "workspace"),
+        })}\n`,
+      );
+      await handle.truncate(128 * 1024 * 1024 + 1);
+    } finally {
+      await handle.close();
+    }
+    const env = { XDG_CONFIG_HOME: config };
+    await writeConsent(
+      {
+        schemaVersion: 1,
+        consentTextVersion: CONSENT_TEXT_VERSION,
+        grantId: "c".repeat(32),
+        grantedAt: "2026-11-01T12:00:00.000Z",
+        storeRoot: store,
+        allowedSourceRoots: [sessions],
+        allowedAgentRecordRoots: [],
+        storageRiskAcknowledged: true,
+      },
+      consentFilePath(env, "linux", root),
+    );
+
+    const outcome = await runRetrospectiveCli(
+      ["prepare", "--session", sessionFile],
+      {
+        isTTY: false,
+        ask: async () => "",
+        write: () => {},
+        env,
+        platform: "linux",
+        home: root,
+      },
+    );
+
+    expect(outcome.code).toBe(1);
+    expect(JSON.parse(outcome.stderr)).toEqual({
+      schemaVersion: 1,
+      error: {
+        code: "SOURCE_TOO_LARGE",
+        message:
+          "Selected native session source exceeds the 134,217,728-byte (128 MiB) limit.",
+      },
+    });
+    await expect(fs.lstat(store)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

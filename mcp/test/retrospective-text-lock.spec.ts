@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   withConsentLock,
@@ -44,6 +45,49 @@ async function giveEventLoopTurns(): Promise<void> {
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+/** The number of a process that has already ended. */
+function deadPid(): number {
+  const child = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8" });
+  if (child.pid === undefined) throw new Error("No process to name.");
+  return child.pid;
+}
+
+/**
+ * The run IDs of the store's index, in the order the store keeps them. The
+ * pointer file and the generation it names are read as they are on disk.
+ */
+async function indexRunOrder(storeRoot: string): Promise<string[]> {
+  const indexDir = path.join(storeRoot, "index");
+  const name = (
+    await fs.readFile(path.join(indexDir, "current"), "utf8")
+  ).trim();
+  const generation = JSON.parse(
+    await fs.readFile(path.join(indexDir, "generations", name), "utf8"),
+  ) as { entries: Array<{ kind: string; runId: string }> };
+  return generation.entries
+    .filter((entry) => entry.kind === "summary")
+    .map((entry) => entry.runId);
+}
+
+function settingsLockBytes(pid: number): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    token: "d".repeat(32),
+    pid,
+    at: new Date().toISOString(),
+  });
+}
+
+/** Anything a lock attempt may leave next to the settings file. */
+async function lockLeftovers(settingsDir: string): Promise<string[]> {
+  return (await fs.readdir(settingsDir)).filter(
+    (name) =>
+      name.endsWith(".lock") ||
+      name.endsWith(".draft") ||
+      name.endsWith(".takeover"),
+  );
 }
 
 // These start real Git and Node processes, so the global 5 s default is too
@@ -143,8 +187,14 @@ describe("retrospective consent lock and stored question text", () => {
     const project = await makeProject();
     const marker = "STALE-CONSENT-LOCK-MARKER";
     const lockPath = `${project.consentPath}.lock`;
-    const lockBytes =
-      '{"token":"crashed-process","at":"2026-01-01T00:00:00.000Z"}';
+    // A lock of a process that is still running: it names this one, so the
+    // sweep has to wait for it instead of taking it over.
+    const lockBytes = JSON.stringify({
+      schemaVersion: 1,
+      token: "c".repeat(32),
+      pid: process.pid,
+      at: new Date().toISOString(),
+    });
     const session = await project.writeSession({
       forms: [{ question: marker, options: ["yes", "no"], chosen: 0 }],
     });
@@ -312,6 +362,46 @@ describe("retrospective consent lock and stored question text", () => {
       change.resolve();
       await lockPromise?.catch(() => undefined);
     }
+  });
+
+  it("checks the settings again when it joins a record that already exists", async () => {
+    const project = await makeProject();
+    const first = await project.writeSession({
+      forms: [
+        { question: "LOCK-JOIN-FIRST-MARKER", options: ["yes"], chosen: 0 },
+      ],
+    });
+    const second = await project.writeSession({
+      forms: [
+        { question: "LOCK-JOIN-SECOND-MARKER", options: ["yes"], chosen: 0 },
+      ],
+    });
+    expect((await project.prepare(first)).state).toBe("prepared");
+    expect((await project.prepare(second)).state).toBe("prepared");
+    // The first session's run is no longer at the end, so a join that moved it
+    // there would show.
+    const before = await indexRunOrder(project.storeRoot);
+    expect(before).toHaveLength(2);
+
+    let insideSectionRuns = 0;
+    const again = await project.prepare(first, {
+      insideSection: async () => {
+        insideSectionRuns += 1;
+        // A person replaces the settings file by hand, without the lock. The
+        // record for this session already exists, so prepareV2 would hand it
+        // back without looking at the settings again.
+        const current = await readConsent(project.consentPath);
+        if (current.state !== "enabled")
+          throw new Error("expected enabled consent");
+        await writeConsent(
+          { ...current.record, grantId: "e".repeat(32) },
+          project.consentPath,
+        );
+      },
+    });
+    expect(insideSectionRuns).toBe(1);
+    expect(again).toMatchObject({ state: "failed", code: "CONSENT_CHANGED" });
+    expect(await indexRunOrder(project.storeRoot)).toEqual(before);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -519,6 +609,70 @@ describe("retrospective consent lock and stored question text", () => {
       release.resolve();
       if (lockPromise) await lockPromise.catch(() => undefined);
     }
+  });
+
+  it("removes the settings lock of a process that has ended for text-off, a preparation and the page", async () => {
+    const project = await makeProject();
+    const marker = "DEAD-LOCK-QUESTION-MARKER";
+    const lockPath = `${project.consentPath}.lock`;
+    const settingsDir = path.dirname(project.consentPath);
+    const session = await project.writeSession({
+      forms: [{ question: marker, options: ["yes", "no"], chosen: 0 }],
+    });
+    const pid = deadPid();
+    const writeDeadLock = async (): Promise<void> => {
+      await fs.writeFile(lockPath, settingsLockBytes(pid), { mode: 0o600 });
+    };
+    expect(await lockLeftovers(settingsDir)).toEqual([]);
+
+    await writeDeadLock();
+    const off = await project.cli(["text-off", "--all"]);
+    expect(off.code).toBe(0);
+    expect(await lockLeftovers(settingsDir)).toEqual([]);
+
+    await writeDeadLock();
+    const run = await project.prepare(session);
+    expect(run.state).toBe("prepared");
+    expect(await lockLeftovers(settingsDir)).toEqual([]);
+
+    await writeDeadLock();
+    const page = await prepareIndexPage(project.consentPath, {
+      since: today(),
+      until: today(),
+      folder: null,
+    });
+    expect(page.state).toBe("written");
+    expect(await lockLeftovers(settingsDir)).toEqual([]);
+    expect(await lockLeftovers(path.join(project.storeRoot, "locks"))).toEqual(
+      [],
+    );
+  });
+
+  it("never lets two callers inside after the settings lock of a process that has ended", async () => {
+    const project = await makeProject();
+    await fs.writeFile(
+      `${project.consentPath}.lock`,
+      settingsLockBytes(deadPid()),
+      { mode: 0o600 },
+    );
+    let inside = 0;
+    let peak = 0;
+    let runs = 0;
+    const task = async (): Promise<void> => {
+      inside += 1;
+      peak = Math.max(peak, inside);
+      await delay(50);
+      runs += 1;
+      inside -= 1;
+    };
+    await Promise.all(
+      Array.from({ length: 2 }, () =>
+        withConsentLock(task, project.consentPath),
+      ),
+    );
+    expect(runs).toBe(2);
+    expect(peak).toBe(1);
+    expect(await lockLeftovers(path.dirname(project.consentPath))).toEqual([]);
   });
 
   it("serializes two concurrent preparations of the same session into one record", async () => {

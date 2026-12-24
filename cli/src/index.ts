@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import dotenv from 'dotenv';
-import pc from 'picocolors';
 import pkg from '../package.json';
 import { EvalsCommand } from './commands/evals';
 import { DoctorCommand } from './commands/doctor';
@@ -26,25 +25,6 @@ import { PolicyCommand } from './commands/policy';
 // machine output stays a single JSON document; it must not depend on ambient
 // DOTENV_CONFIG_QUIET.
 dotenv.config({ quiet: true });
-
-// Detect stale pnpm shim: old pnpm global stores don't embed the version tag
-// in the shim path (e.g. /global/v11/<hash>/node_modules/...).  When such a
-// shim is executed, `ags -V` always reports an old version even though the
-// package store was updated.  Surface the issue immediately on every invocation
-// so users are not silently misled.
-const _agsExecPath = process.argv[1] ?? '';
-if (
-  _agsExecPath.includes('/pnpm/') &&
-  _agsExecPath.includes('/node_modules/agent-skills-standard/') &&
-  !_agsExecPath.includes(`agent-skills-standard@${pkg.version}`)
-) {
-  process.stderr.write(
-    `\n${pc.yellow('⚠️  ags is running from a stale global shim — reported version will be wrong.')}\n` +
-      `   ${pc.cyan('Quickfix:')} ${pc.bold('npx agent-skills-standard@latest upgrade')} ` +
-      pc.gray('(auto-detects & removes the stale shim)') +
-      '\n\n',
-  );
-}
 
 const program = new Command();
 
@@ -289,7 +269,7 @@ program
 program
   .command('retrospective <action> [args...]')
   .description(
-    'Enable, disable or inspect local session retrospectives (consent and the cross-session index). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | text-on | text-off | prepare',
+    'Enable, disable or inspect local session retrospectives (consent, the cross-session index and report preparation). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | text-on | text-off | prepare',
   )
   .allowUnknownOption(true)
   .option('--store-root <path>', 'Store root directory')
@@ -298,7 +278,10 @@ program
     'Override the default transcript source roots (repeatable; replaces ~/.omp/agent/sessions and ~/.codex/sessions)',
     (val: string, prev?: string[]) => (prev ? [...prev, val] : [val]),
   )
-  .option('--since <YYYY-MM-DD>', 'Index sessions since date')
+  .option(
+    '--since <YYYY-MM-DD>',
+    'Index sessions since date, or the start for prepare --finished',
+  )
   .option('--until <YYYY-MM-DD>', 'Index sessions until date')
   .option('--folder <name>', 'Index sessions from folder')
   .option('--project <folder>', 'Project folder for text-on or text-off')
@@ -317,6 +300,10 @@ program
   .option(
     '--manifest <file>',
     'For prepare: manifest that names the sessions to prepare',
+  )
+  .option(
+    '--finished',
+    'For prepare: one report for every finished session in the consented roots',
   )
   .option(
     '--agent-record-root <path>',

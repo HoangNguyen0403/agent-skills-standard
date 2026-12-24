@@ -2,7 +2,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import type { Ledger, LedgerFolder } from "./ledger";
-import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
+import { listPublishedLedgers } from "./store";
 
 /**
  * Evidence provenance of a stored ledger, as far as cross-session comparison
@@ -16,6 +16,7 @@ export type SessionEvidenceState =
   "complete" | "partial" | "not-measured" | "unknown";
 
 export type SessionRates = {
+  /** The first 8 characters of the session id: for display only. */
   session: string | null;
   to: string;
   turns: number | null;
@@ -372,36 +373,16 @@ export async function loadPreviousReports(
   }
 
   try {
-    let cursor: string | undefined = undefined;
-    const ledgerEntries: PublishedEntry[] = [];
-    while (true) {
-      const page = await listPublished(
-        root,
-        cursor !== undefined ? { cursor } : {},
-      );
-      for (const entry of page.entries) {
-        if (entry.kind === "ledger") {
-          ledgerEntries.push(entry);
-        }
-      }
-      if (!page.nextCursor) {
-        break;
-      }
-      cursor = page.nextCursor;
-    }
-
     // The full session ID tells one session from another: the short id of two
-    // sessions that started within about a minute is the same.
-    const candidates: Array<{ session: string; rate: SessionRates }> = [];
-    for (const entry of ledgerEntries) {
+    // sessions that started within about a minute is the same. A report
+    // without a session file is a session of its own.
+    const candidates: Array<{ key: string; rate: SessionRates }> = [];
+    for (const ledger of await listPublishedLedgers(root)) {
       try {
-        if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
+        if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
           continue;
         }
-        const resolved = await resolveArtifact(root, entry.artifactId);
-        if (resolved.kind !== "ledger") {
-          continue;
-        }
+        const resolved = await ledger.resolve();
         if (resolved.bytes > MAX_LEDGER_FILE_BYTES) {
           continue;
         }
@@ -446,7 +427,10 @@ export async function loadPreviousReports(
         }
 
         candidates.push({
-          session: resolved.mainSession,
+          key:
+            data.session === null
+              ? `report:${resolved.artifactId}`
+              : resolved.mainSession,
           rate: { ...computeRates(data), reportHref },
         });
       } catch {
@@ -464,12 +448,12 @@ export async function loadPreviousReports(
     // time keep the store's order, so the later record is the one the index
     // page shows: it replaces the earlier one instead of being dropped.
     const bySession = new Map<string, SessionRates>();
-    for (const { session, rate } of candidates) {
-      const kept = bySession.get(session);
+    for (const { key, rate } of candidates) {
+      const kept = bySession.get(key);
       if (kept !== undefined && kept.to !== rate.to) {
         continue;
       }
-      bySession.set(session, rate);
+      bySession.set(key, rate);
     }
 
     return [...bySession.values()].slice(0, limit);

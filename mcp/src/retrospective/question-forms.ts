@@ -30,6 +30,7 @@ export const FORM_TEXTS = [
   "text-off",
   "started-earlier",
   "project-unknown",
+  "nobody-asked",
   "another-project",
   "folder-changed",
   "moved",
@@ -72,6 +73,8 @@ export type SessionQuestionForms = {
 
 export type QuestionForms = {
   state: "measured" | "not-measured";
+  /** Why nothing was counted, when a person can change it. */
+  reason?: "needs-consent";
   /** Sessions whose host could not be measured. */
   sessionsNotMeasured: number;
   counts: QuestionFormCounts;
@@ -79,6 +82,8 @@ export type QuestionForms = {
   /** Forms counted but not listed because of the listing cap. */
   itemsOmitted: number;
   project?: { id: string; name: string } | null;
+  /** True when `prepare --finished` made the record: nobody was asked. It stays when the list goes. */
+  nobodyAsked?: true;
 };
 
 type PendingForm = {
@@ -362,6 +367,18 @@ export function emptyQuestionForms(): QuestionForms {
 }
 
 /**
+ * The value a record carries when the accepted consent text does not cover
+ * question forms: nothing was read, and the reason names what a person can do.
+ */
+export function uncountedQuestionForms(sessions: number): QuestionForms {
+  return {
+    ...emptyQuestionForms(),
+    sessionsNotMeasured: sessions,
+    reason: "needs-consent",
+  };
+}
+
+/**
  * Joins the forms of every session of one tree, in roll-up order. `undefined`
  * means that session's host was not measured at all; every other entry is a
  * measured session, even when it has no forms.
@@ -434,11 +451,13 @@ export function dropQuestionFormText(part: QuestionForms): QuestionForms {
 export function dropListedQuestionForms(part: QuestionForms): QuestionForms {
   return {
     state: part.state,
+    ...(part.reason === undefined ? {} : { reason: part.reason }),
     sessionsNotMeasured: part.sessionsNotMeasured,
     counts: { ...part.counts },
     items: [],
     itemsOmitted: part.counts.total,
     ...(part.project === undefined ? {} : { project: part.project }),
+    ...(part.nobodyAsked === true ? { nobodyAsked: true as const } : {}),
   };
 }
 
@@ -451,6 +470,11 @@ export function addQuestionText(
   }>,
   project: { id: string; name: string } | null,
 ): QuestionForms {
+  // The nightly command asks nobody; the part says so once, so it survives a
+  // dropped list of forms.
+  const askedNobody =
+    sessions.length > 0 && sessions.every((one) => one.text === "nobody-asked");
+  const mark = askedNobody ? { nobodyAsked: true as const } : {};
   if (part.state === "not-measured") return { ...part, project };
   let keptBytes = 0;
   let exhausted = false;
@@ -478,5 +502,5 @@ export function addQuestionText(
     keptBytes += bytes;
     return { ...item, text: "included" as const, questions: reading.questions };
   });
-  return { ...part, items, project };
+  return { ...part, items, project, ...mark };
 }

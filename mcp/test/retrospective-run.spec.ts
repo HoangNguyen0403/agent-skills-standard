@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as contracts from "../src/retrospective/contracts";
 import {
   CONSENT_TEXT_VERSION,
+  consentCovers,
   consentFilePath,
+  readConsent,
   removeConsent,
   writeConsent,
   type ConsentRecord,
@@ -15,9 +17,12 @@ import { resolveManifestNodes } from "../src/retrospective/manifest-ingress";
 import { RetrospectiveError } from "../src/retrospective/errors";
 import { discoverSession } from "../src/retrospective/discovery";
 import { prepareV2 } from "../src/retrospective/prepare";
+import * as projectIdentity from "../src/retrospective/project-identity";
+import * as preparationStore from "../src/retrospective/store";
 import {
   buildStorableLedger,
   evidenceCheckpointId,
+  evidencePartOf,
   loadCommittedLedger,
   runRetrospective,
   type RunDeps,
@@ -28,7 +33,10 @@ import { buildLedger } from "../src/retrospective/ledger";
 import { renderSummary } from "../src/retrospective/views/summary";
 import { renderReportHtml } from "../src/retrospective/views/report-html";
 import { runRetrospectiveCli } from "../src/retrospective-cli";
-import { collectIndex, renderIndexHtml } from "../src/retrospective/index-report";
+import {
+  collectIndex,
+  renderIndexHtml,
+} from "../src/retrospective/index-report";
 import { SessionTracker } from "../src/services/SessionTracker";
 import { readGitOutcome } from "../src/retrospective/outcome";
 import {
@@ -38,6 +46,9 @@ import {
 } from "../src/retrospective/outcome-store";
 import { loadPreviousReports } from "../src/retrospective/trend";
 import { rulesForChosenSessions } from "../src/retrospective/question-text-rule";
+import { runGitCommand } from "../src/retrospective/git-command";
+import { createTextProject } from "./fixtures/retrospective/text-project";
+import { notMeasuredPromptSignals } from "../src/retrospective/prompt-signals";
 
 vi.mock("../src/retrospective/outcome", () => ({
   readGitOutcome: vi.fn(async () => ({
@@ -45,6 +56,12 @@ vi.mock("../src/retrospective/outcome", () => ({
     reason: "not-measured" as const,
   })),
 }));
+
+vi.mock("../src/retrospective/git-command", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/retrospective/git-command")>();
+  return { ...actual, runGitCommand: vi.fn(actual.runGitCommand) };
+});
 
 vi.mock("../src/retrospective/trend", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -60,6 +77,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -321,6 +339,16 @@ function assistantErrorRow(id: string): string {
   });
 }
 
+/** An accepted text that covers no question forms, as a person accepted it. */
+function earlierConsent(
+  record: ConsentRecord,
+  version: "6" | "7",
+): ConsentRecord {
+  const earlier = { ...record, consentTextVersion: version };
+  delete earlier.grantId;
+  return earlier;
+}
+
 /**
  * Publishes a generation with byte-exact content for the checkpoint the fixture's
  * tracker produces, so a later run joins a store entry it did not write.
@@ -329,6 +357,7 @@ async function publishManualGeneration(
   fixture: BoundSessionFixture,
   ledgerText: string,
 ): Promise<void> {
+  const covers = consentCovers(fixture.consentRecord);
   const discovery = await discoverSession(fixture.consentRecord, {
     workspace: fixture.workspaceDir,
     toolCalls: fixture.tracker.observedToolCalls(),
@@ -371,8 +400,21 @@ async function publishManualGeneration(
         mtimeMs: child.mtimeMs,
       })),
       outcomeDigest,
+      ...(covers.promptSignals
+        ? { signals: notMeasuredPromptSignals("no-records") }
+        : {}),
       enumeration: {
-        coverage: discovery.coverage,
+        coverage: {
+          enumeration: discovery.coverage.enumeration,
+          expected: discovery.coverage.expected,
+          readable: discovery.coverage.readable,
+          missing: discovery.coverage.missing,
+          restricted: discovery.coverage.restricted,
+          unavailable: discovery.coverage.unavailable,
+          ambiguous: discovery.coverage.ambiguous,
+          truncatedBranches: discovery.coverage.truncatedBranches,
+          source: discovery.coverage.source,
+        },
         taskAgentsCreated: discovery.taskAgentsCreatedCount,
         taskAgentsRead: discovery.taskAgentsReadCount,
         hostAgentsCreated: discovery.hostAgentsCreatedCount,
@@ -381,27 +423,31 @@ async function publishManualGeneration(
       },
     },
     unlinked: discovery.unlinkedAgents,
+    questionForms: covers.questionForms,
+    selection: discovery.coverage.selection,
     grantId: fixture.consentRecord.grantId,
-    textRules: rulesForChosenSessions(
-      [
-        {
-          file: "main.jsonl",
-          sessionId: discovery.manifest.main.sessionId,
-          origin: null,
-        },
-        ...discovery.childSessions.map((child) => ({
-          file: child.absolutePath,
-          sessionId: child.sessionId,
-          origin: child.origin,
-        })),
-      ],
-      undefined,
-      [],
-    ).map((rule) => ({
-      text: rule.text,
-      projectId: rule.choice?.projectId ?? null,
-      choiceId: rule.choice?.choiceId ?? null,
-    })),
+    textRules: covers.questionForms
+      ? rulesForChosenSessions(
+          [
+            {
+              file: "main.jsonl",
+              sessionId: discovery.manifest.main.sessionId,
+              origin: null,
+            },
+            ...discovery.childSessions.map((child) => ({
+              file: child.absolutePath,
+              sessionId: child.sessionId,
+              origin: child.origin,
+            })),
+          ],
+          undefined,
+          [],
+        ).map((rule) => ({
+          text: rule.text,
+          projectId: rule.choice?.projectId ?? null,
+          choiceId: rule.choice?.choiceId ?? null,
+        }))
+      : null,
   });
   await prepareV2(
     {
@@ -448,6 +494,174 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       .then(() => true)
       .catch(() => false);
     expect(storeExists).toBe(false);
+  });
+
+  it("withdrawn consent during store acquisition prevents report publication", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-revoked-during-prepare-",
+      "sess-revoked-during-prepare",
+    );
+    const acquirePreparation = preparationStore.acquirePreparation;
+    let resolveAcquireStarted: () => void = () => {};
+    const acquireStarted = new Promise<void>((resolve) => {
+      resolveAcquireStarted = resolve;
+    });
+    let continueAcquire: () => void = () => {};
+    const acquireGate = new Promise<void>((resolve) => {
+      continueAcquire = resolve;
+    });
+    vi.spyOn(preparationStore, "acquirePreparation").mockImplementation(
+      async (...args) => {
+        resolveAcquireStarted();
+        await acquireGate;
+        return await acquirePreparation(...args);
+      },
+    );
+
+    const runPromise = runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+    await acquireStarted;
+    await removeConsent(fx.consentPath);
+    continueAcquire();
+
+    expect(await runPromise).toEqual({ resultVersion: 1, state: "disabled" });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(
+      storeFiles.some((file) => path.basename(file) === "report.html"),
+    ).toBe(false);
+  });
+
+  it("rechecks consent under the store lock before publishing", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-revoked-before-publish-",
+      "sess-revoked-before-publish",
+    );
+    const publishRun = preparationStore.publishRun;
+    vi.spyOn(preparationStore, "publishRun").mockImplementation(
+      async (...args) => {
+        await removeConsent(fx.consentPath);
+        return await publishRun(...args);
+      },
+    );
+
+    const result = await runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({ resultVersion: 1, state: "disabled" });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(
+      storeFiles.some((file) => path.basename(file) === "report.html"),
+    ).toBe(false);
+  });
+
+  it("saves nothing and leaves no claim when the choice changes under the store lock", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-choice-changed-under-lock-",
+      "sess-choice-changed-under-lock",
+    );
+    const publishRun = preparationStore.publishRun;
+    const change = vi
+      .spyOn(preparationStore, "publishRun")
+      .mockImplementation(async (...args) => {
+        // Under the store lock, after our own check before prepareV2.
+        await writeConsent(
+          { ...fx.consentRecord, textChoices: [] },
+          fx.consentPath,
+        );
+        return await publishRun(...args);
+      });
+
+    const first = await runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+    expect(first).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "CONSENT_CHANGED",
+    });
+    const storeFiles = await fsp.readdir(fx.storeRoot, { recursive: true });
+    expect(
+      storeFiles.some((file) => path.basename(file) === "report.html"),
+    ).toBe(false);
+
+    // The claim of that run is gone, so the next one is not held up by it.
+    change.mockRestore();
+    const second = await runRetrospective(
+      {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      },
+      new AbortController().signal,
+    );
+    expect(second.state).toBe("prepared");
+  });
+
+  it("oversized selected native main returns a coded failure without publishing", async () => {
+    const root = await makeTempDir("ags-run-source-too-large-");
+    const storeRoot = path.join(root, "store");
+    const sessions = path.join(root, "sessions");
+    const sessionPath = path.join(sessions, "large-0001.jsonl");
+    const workspace = path.join(root, "workspace");
+    const sizeLimit = 128 * 1024 * 1024;
+    await fsp.mkdir(sessions, { recursive: true });
+    const handle = await fsp.open(sessionPath, "w");
+    try {
+      await handle.writeFile(
+        `${sessionHeader({ id: "large-0001", cwd: workspace })}
+${lineJson({
+  type: "message",
+  id: "turn-large",
+  timestamp: "2026-11-01T12:01:00.000Z",
+  message: { role: "assistant", content: "work" },
+})}`,
+      );
+      await handle.truncate(sizeLimit + 1);
+    } finally {
+      await handle.close();
+    }
+    const consentPath = path.join(root, "consent.json");
+    await writeConsent(createConsentRecord(storeRoot, [sessions]), consentPath);
+
+    const result = await runRetrospective(
+      {
+        tracker: new SessionTracker(),
+        workspace,
+        consentPath,
+        sessionPath,
+      },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({
+      resultVersion: 1,
+      state: "failed",
+      code: "SOURCE_TOO_LARGE",
+    });
+    await expect(fsp.lstat(storeRoot)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("zero tracker events without a binding returns unavailable-session with no store write", async () => {
@@ -510,7 +724,8 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     const summaryContent = await fsp.readFile(result.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
     expect(firstLine).toContain("tracker only (no session files read)");
-    expect(firstLine).toContain("partial");
+    expect(firstLine).toContain("Session files: not read");
+    expect(firstLine).not.toContain("Session files: partial");
     expect(firstLine).toContain("Tree: not measured");
     const ledgerContent = await fsp.readFile(result.viewPaths.ledger, "utf8");
     const parsedLedger = JSON.parse(ledgerContent);
@@ -554,7 +769,10 @@ describe("runRetrospective orchestration (Task S4b)", () => {
       ].join(""),
       { mode: 0o600 },
     );
-    await writeConsent(createConsentRecord(storeRoot, [sessionsDir]), consentPath);
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentPath,
+    );
 
     const result = await runRetrospective(
       {
@@ -576,6 +794,114 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(text).toContain("Observed-only counts:");
   });
 
+  it("asks Git nothing for a session the host names under an accepted version 7", async () => {
+    const project = await createTextProject();
+    try {
+      const marker = "HOST-NAMED-V7-QUESTION-MARKER";
+      const session = await project.writeSession({
+        forms: [{ question: marker, options: ["one", "two"], chosen: 0 }],
+      });
+      const current = await readConsent(project.consentPath);
+      if (current.state !== "enabled")
+        throw new Error("expected enabled consent");
+      const seven = { ...current.record, consentTextVersion: "7" as const };
+      delete seven.grantId;
+      delete seven.textChoices;
+      await fsp.writeFile(project.consentPath, JSON.stringify(seven), {
+        mode: 0o600,
+      });
+
+      // The host names the session and the start folder; Git is what would
+      // tell which project it belongs to.
+      vi.mocked(runGitCommand).mockClear();
+      const result = await project.prepare(session);
+      expect(vi.mocked(runGitCommand).mock.calls).toEqual([]);
+      expect(result.state).toBe("prepared");
+      expect(await project.questionForms(result)).toMatchObject({
+        state: "not-measured",
+        reason: "needs-consent",
+      });
+    } finally {
+      await project.dispose();
+    }
+  });
+
+  it("upgrades a native checkpoint once when consent changes from version 6 to 7", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-signals-upgrade-",
+      "sess-signals",
+    );
+    const promptSecret = "PRIVATE_PROMPT_MARKER_NATIVE";
+    const existingRows = (await fsp.readFile(fx.mainFile, "utf8"))
+      .trimEnd()
+      .split("\n");
+    const header = JSON.parse(existingRows[0]) as Record<string, unknown>;
+    header.timestamp = new Date().toISOString();
+    await fsp.writeFile(
+      fx.mainFile,
+      `${[JSON.stringify(header), ...existingRows.slice(1)].join("\n")}\n`,
+      { mode: 0o600 },
+    );
+    await fsp.appendFile(
+      fx.mainFile,
+      lineJson({
+        type: "message",
+        id: "typed-prompt",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "text", text: `continue ${promptSecret}` }],
+        },
+      }),
+    );
+    const deps: RunDeps = {
+      tracker: fx.tracker,
+      workspace: fx.workspaceDir,
+      consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
+    };
+
+    await fsp.writeFile(
+      fx.consentPath,
+      JSON.stringify(earlierConsent(fx.consentRecord, "6")),
+      { mode: 0o600 },
+    );
+    const version6 = await runRetrospective(deps, new AbortController().signal);
+    expect(version6.state).toBe("prepared");
+    if (version6.state !== "prepared") return;
+    const version6Ledger = JSON.parse(
+      await fsp.readFile(version6.viewPaths.ledger, "utf8"),
+    ) as { signals: { prompts: { reason: string } } };
+    expect(version6Ledger.signals.prompts.reason).toBe("needs-consent");
+
+    await writeConsent(fx.consentRecord, fx.consentPath);
+    const version7 = await runRetrospective(deps, new AbortController().signal);
+    expect(version7.state).toBe("prepared");
+    if (version7.state !== "prepared") return;
+    expect(version7.artifactId).not.toBe(version6.artifactId);
+    const version7Ledger = JSON.parse(
+      await fsp.readFile(version7.viewPaths.ledger, "utf8"),
+    ) as {
+      signals: {
+        prompts: {
+          state: string;
+          typedPrompts: number | null;
+          goAheadPrompts: number | null;
+        };
+      };
+    };
+    expect(version7Ledger.signals.prompts).toMatchObject({
+      state: "measured",
+      typedPrompts: 1,
+      goAheadPrompts: 1,
+    });
+    for (const viewPath of Object.values(version7.viewPaths)) {
+      expect(await fsp.readFile(viewPath, "utf8")).not.toContain(promptSecret);
+    }
+
+    const replay = await runRetrospective(deps, new AbortController().signal);
+    expect(replay.state).toBe("already-prepared");
+  });
   it("prepared then a second identical call returns already-prepared with identical artifact and paths", async () => {
     const root = await makeTempDir("ags-run-dedupe-");
     const storeRoot = path.join(root, "store");
@@ -623,7 +949,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
 
     const summaryContent = await fsp.readFile(res1.viewPaths.summary, "utf8");
     const firstLine = summaryContent.split("\n")[0];
-    expect(firstLine).toContain("Coverage:");
+    expect(firstLine).toContain("Session files:");
     const ledgerContent = await fsp.readFile(res1.viewPaths.ledger, "utf8");
     expect(() => JSON.parse(ledgerContent)).not.toThrow();
 
@@ -1020,9 +1346,7 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     const { evidence: checkpointOutcome } = await loadOutcomeEvidence({
       storeRoot: fx.storeRoot,
       treeRef: outcomeTreeRef("sess-outcome-evidence"),
-      boundSessions: [
-        { hostId: "local", sessionId: "sess-outcome-evidence" },
-      ],
+      boundSessions: [{ hostId: "local", sessionId: "sess-outcome-evidence" }],
       cutoff: null,
     });
     expect(checkpointOutcome.treeRef).toBe(
@@ -1625,6 +1949,35 @@ describe("runRetrospective orchestration (Task S4b)", () => {
     expect(storeExists).toBe(false);
   });
 
+  it("consent version changed mid-run stops publication", async () => {
+    const fx = await setupBoundSession(
+      "ags-run-consent-version-",
+      "sess-version",
+    );
+    const deps: RunDeps = {
+      tracker: fx.tracker,
+      workspace: fx.workspaceDir,
+      consentPath: fx.consentPath,
+      sessionPath: fx.mainFile,
+      beforePublish: async () => {
+        await fsp.writeFile(
+          fx.consentPath,
+          JSON.stringify({
+            ...fx.consentRecord,
+            consentTextVersion: "6",
+          }),
+          { mode: 0o600 },
+        );
+      },
+    };
+
+    const result = await runRetrospective(deps, new AbortController().signal);
+    expect(result).toEqual({ resultVersion: 1, state: "disabled" });
+    await expect(fsp.lstat(fx.storeRoot)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("consent re-scoped to another store root mid-run stops publication", async () => {
     const fx = await setupBoundSession("ags-run-rescoped-", "sess-rescoped");
     const movedRoot = path.resolve(path.join(fx.root, "store-moved"));
@@ -1740,8 +2093,8 @@ describe("runRetrospective orchestration (Task S4b)", () => {
 
     expect(res.coverage).toBe("partial");
     const summaryText = await fsp.readFile(res.viewPaths.summary, "utf8");
-    expect(summaryText.split("\n")[0]).toContain("Coverage: partial");
-    expect(summaryText.split("\n")[0]).not.toContain("Coverage: complete");
+    expect(summaryText.split("\n")[0]).toContain("Session files: partial");
+    expect(summaryText.split("\n")[0]).not.toContain("Session files: complete");
   });
 
   it("commits host skill reads and returns already-prepared with the same numbers", async () => {
@@ -2995,6 +3348,155 @@ describe("runRetrospective orchestration (Task S4b)", () => {
 });
 
 describe("explicit manifest preparation ingress", () => {
+  it("upgrades a manifest checkpoint once when consent changes from version 6 to 8", async () => {
+    const root = await makeTempDir("ags-manifest-signals-upgrade-");
+    const storeRoot = path.join(root, "store");
+    const sessionsDir = path.join(root, "sessions");
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(workspaceDir, { recursive: true });
+
+    const mainId = "manifest-signals-main";
+    const start = "2026-12-20T08:00:00.000Z";
+    const mainFile = path.join(sessionsDir, `${mainId}.jsonl`);
+    await fsp.writeFile(
+      mainFile,
+      [
+        lineJson({
+          type: "session",
+          version: 3,
+          id: mainId,
+          timestamp: start,
+          cwd: workspaceDir,
+        }),
+        lineJson({
+          type: "message",
+          id: "typed-prompt",
+          timestamp: "2026-12-20T08:00:01.000Z",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "continue" }],
+          },
+        }),
+      ].join(""),
+      { mode: 0o600 },
+    );
+
+    const manifest = manifestFor(mainId, [
+      {
+        key: { hostId: "local", sessionId: mainId },
+        parent: null,
+        disposition: "local-allowed",
+        source: { format: "omp", absolutePath: mainFile },
+      },
+    ]);
+    manifest.cutoff = "2026-12-21T00:00:00.000Z";
+    const manifestPath = path.join(sessionsDir, "manifest.json");
+    await fsp.writeFile(manifestPath, JSON.stringify(manifest), {
+      mode: 0o600,
+    });
+    const consentPath = consentFilePath({}, "linux", root);
+    await fsp.mkdir(path.dirname(consentPath), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await fsp.writeFile(
+      consentPath,
+      JSON.stringify(
+        earlierConsent(createConsentRecord(storeRoot, [sessionsDir]), "6"),
+      ),
+      { mode: 0o600 },
+    );
+
+    const version6 = await runCli(root, [
+      "prepare",
+      "--manifest",
+      manifestPath,
+    ]);
+    expect(version6.code).toBe(0);
+    const version6Output = JSON.parse(version6.stdout) as {
+      state: string;
+      views: { ledger: string };
+    };
+    const version6Ledger = JSON.parse(
+      await fsp.readFile(version6Output.views.ledger, "utf8"),
+    ) as {
+      signals: { prompts: { reason: string } };
+      questionForms: { state: string; reason?: string };
+    };
+    expect(version6Ledger.signals.prompts.reason).toBe("needs-consent");
+    expect(version6Ledger.questionForms).toMatchObject({
+      state: "not-measured",
+      reason: "needs-consent",
+    });
+
+    // Version 7 covers the prompt counts but not the question forms.
+    await fsp.writeFile(
+      consentPath,
+      JSON.stringify(
+        earlierConsent(createConsentRecord(storeRoot, [sessionsDir]), "7"),
+      ),
+      { mode: 0o600 },
+    );
+    const version7Run = await runCli(root, [
+      "prepare",
+      "--manifest",
+      manifestPath,
+    ]);
+    expect(version7Run.code).toBe(0);
+    const version7RunLedger = JSON.parse(
+      await fsp.readFile(
+        (JSON.parse(version7Run.stdout) as { views: { ledger: string } }).views
+          .ledger,
+        "utf8",
+      ),
+    ) as {
+      signals: { prompts: { typedPrompts: number | null } };
+      questionForms: { state: string; reason?: string };
+    };
+    expect(version7RunLedger.signals.prompts.typedPrompts).toBe(1);
+    expect(version7RunLedger.questionForms).toMatchObject({
+      state: "not-measured",
+      reason: "needs-consent",
+    });
+
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentPath,
+    );
+    const version7 = await runCli(root, [
+      "prepare",
+      "--manifest",
+      manifestPath,
+    ]);
+    expect(version7.code).toBe(0);
+    const version7Output = JSON.parse(version7.stdout) as {
+      state: string;
+      views: { ledger: string };
+    };
+    expect(version7Output.state).toBe("prepared");
+    const version7Ledger = JSON.parse(
+      await fsp.readFile(version7Output.views.ledger, "utf8"),
+    ) as {
+      signals: {
+        prompts: {
+          state: string;
+          typedPrompts: number | null;
+          goAheadPrompts: number | null;
+        };
+      };
+    };
+    expect(version7Ledger.signals.prompts).toMatchObject({
+      state: "measured",
+      typedPrompts: 1,
+      goAheadPrompts: 1,
+    });
+
+    const replay = await runCli(root, ["prepare", "--manifest", manifestPath]);
+    expect(replay.code).toBe(0);
+    expect(JSON.parse(replay.stdout).state).toBe("already-prepared");
+  });
+
   type ManifestNode = {
     key: { hostId: string; sessionId: string };
     parent: { hostId: string; sessionId: string } | null;
@@ -3075,16 +3577,18 @@ describe("explicit manifest preparation ingress", () => {
     const helperFile = path.join(sessionsDir, `${childId}.jsonl`);
     await fsp.writeFile(
       mainFile,
-      `${lineJson({ type: "session_meta", payload: { id: mainId } })}${lineJson({
-        type: "event_msg",
-        timestamp: "2026-11-16T15:22:00.000Z",
-        payload: {
-          type: "tool_call",
-          id: "codex-ask",
-          name: "ask",
-          arguments: { sensitive: "made-up" },
+      `${lineJson({ type: "session_meta", payload: { id: mainId } })}${lineJson(
+        {
+          type: "event_msg",
+          timestamp: "2026-11-16T15:22:00.000Z",
+          payload: {
+            type: "tool_call",
+            id: "codex-ask",
+            name: "ask",
+            arguments: { sensitive: "made-up" },
+          },
         },
-      })}`,
+      )}`,
       { mode: 0o600 },
     );
     await writeTranscript(helperFile, childId, workspaceDir, mainId);
@@ -3127,14 +3631,18 @@ describe("explicit manifest preparation ingress", () => {
     });
     const crossSessionPage = renderIndexHtml(index);
     for (const page of [summary, sessionPage]) {
-      expect(page).toContain("This count may be incomplete, because not everything was read.");
+      expect(page).toContain(
+        "This count may be incomplete, because not everything was read.",
+      );
     }
     expect(summary).toContain(
       "No question forms. This count may be incomplete, because not everything was read.",
     );
     expect(sessionPage).toContain("No question forms (may be incomplete)");
     expect(sessionPage).toContain("Questions (0+)");
-    expect(crossSessionPage).toContain("0 answered, 0 cancelled (may be incomplete)");
+    expect(crossSessionPage).toContain(
+      "0 answered, 0 cancelled (may be incomplete)",
+    );
   });
 
   it("stops manifest header reads when consent is revoked between sources", async () => {
@@ -3298,7 +3806,8 @@ describe("explicit manifest preparation ingress", () => {
     ).toBe(true);
 
     const summary = await fsp.readFile(payload.views.summary, "utf8");
-    expect(summary.split("\n")[0]).toContain("Coverage: partial");
+    expect(summary.split("\n")[0]).toContain("Session files: partial");
+    expect(summary.split("\n")[0]).not.toContain("Session files: complete");
     expect(summary).toContain("Warning: evidence coverage is partial");
     expect(summary).toContain("## Delegation");
     expect(summary).toContain("Reviewer (parent main): read");
@@ -3439,9 +3948,9 @@ describe("explicit manifest preparation ingress", () => {
     expect(replayPayload.state).toBe("already-prepared");
     expect(replayPayload.artifactId).toBe(firstPayload.artifactId);
     expect(replayPayload.counts).toEqual(firstPayload.counts);
-    expect(
-      await fsp.readFile(replayPayload.views.ledger, "utf8"),
-    ).toBe(firstLedgerText);
+    expect(await fsp.readFile(replayPayload.views.ledger, "utf8")).toBe(
+      firstLedgerText,
+    );
   });
 
   it("excludes typed outcome evidence for a known but unread manifest member", async () => {
@@ -4525,7 +5034,7 @@ describe("explicit manifest preparation ingress", () => {
 
     const historicalLedger = historical as unknown as typeof ledger;
     const summary = renderSummary(historicalLedger);
-    expect(summary.split("\n")[0]).toContain("Coverage:");
+    expect(summary.split("\n")[0]).toContain("Session files:");
     expect(summary).not.toContain("undefined");
     const html = renderReportHtml(historicalLedger, { previous: [] });
     expect(html).toContain("default-src 'none'; style-src 'unsafe-inline'");
@@ -4535,9 +5044,7 @@ describe("explicit manifest preparation ingress", () => {
 });
 
 /** Every file of a folder by relative path, so a missing or new file shows up. */
-async function snapshotStore(
-  root: string,
-): Promise<Map<string, string>> {
+async function snapshotStore(root: string): Promise<Map<string, string>> {
   const snapshot = new Map<string, string>();
   async function walk(dir: string): Promise<void> {
     const entries = await fsp
@@ -4617,7 +5124,9 @@ describe("question forms through the run", () => {
     expect(result.state).toBe("prepared");
     if (result.state !== "prepared") return;
 
-    const ledger = JSON.parse(await fsp.readFile(result.viewPaths.ledger, "utf8"));
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
     expect(ledger.questionForms).toEqual({
       state: "measured",
       sessionsNotMeasured: 0,
@@ -4643,6 +5152,78 @@ describe("question forms through the run", () => {
     expect(html).toContain("Question forms leave out sessions nobody prepared");
   });
 
+  it("keeps no text and asks no Git about the project when nobody was asked", async () => {
+    const fixture = await setupBoundSession(
+      "ags-run-nobody-asked-",
+      "session-nobody-asked",
+    );
+    const observed = fixture.tracker.observedToolCalls()[0];
+    const callMs = Date.parse(observed.at) + 1_000;
+    await fsp.appendFile(
+      fixture.mainFile,
+      lineJson({
+        type: "message",
+        timestamp: new Date(callMs).toISOString(),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [
+            {
+              type: "toolCall",
+              id: "ask-nobody-1",
+              name: "ask",
+              arguments: { questions: [{ question: "Synthetic?" }] },
+            },
+          ],
+        },
+      }) +
+        lineJson({
+          type: "message",
+          timestamp: new Date(callMs + 6_000).toISOString(),
+          message: {
+            role: "toolResult",
+            toolCallId: "ask-nobody-1",
+            toolName: "ask",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+        }),
+    );
+    const lookup = vi.spyOn(projectIdentity, "identifyProject");
+    const deps: RunDeps = {
+      tracker: fixture.tracker,
+      workspace: fixture.workspaceDir,
+      consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
+      clock: () => new Date(callMs + 30_000),
+    };
+    try {
+      const result = await runRetrospective(
+        { ...deps, onlyNewEvidence: true },
+        new AbortController().signal,
+      );
+      expect(result.state).toBe("prepared");
+      if (result.state !== "prepared") return;
+      const ledger = JSON.parse(
+        await fsp.readFile(result.viewPaths.ledger, "utf8"),
+      ) as {
+        questionForms: {
+          state: string;
+          items: Array<{ text?: string; questions?: unknown }>;
+        };
+      };
+      expect(ledger.questionForms.state).toBe("measured");
+      expect(ledger.questionForms.items).toHaveLength(1);
+      expect(ledger.questionForms.items[0]?.text).toBe("nobody-asked");
+      expect(ledger.questionForms.items[0]?.questions).toBeUndefined();
+      // The nightly command asks nobody, so it asks no project either; the
+      // stored reason is what tells the difference from "project unknown".
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
   it("stores not measured without a session file, and both pages say so", async () => {
     const root = await makeTempDir("ags-run-forms-tracker-");
     const storeRoot = path.join(root, "store");
@@ -4666,7 +5247,9 @@ describe("question forms through the run", () => {
     expect(result.state).toBe("prepared");
     if (result.state !== "prepared") return;
 
-    const ledger = JSON.parse(await fsp.readFile(result.viewPaths.ledger, "utf8"));
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
     expect(ledger.questionForms).toEqual({
       state: "not-measured",
       sessionsNotMeasured: 0,
@@ -4695,9 +5278,24 @@ describe("question forms through the run", () => {
         sessionsNotMeasured: 0,
         counts: { total: 3, answered: 2, cancelled: 1, unreadable: 0 },
         items: [
-          { at: "2026-10-01T10:00:00.000Z", status: "answered" as const, openSeconds: 5, node: 0 },
-          { at: "2026-10-01T10:10:00.000Z", status: "cancelled" as const, openSeconds: 12, node: 0 },
-          { at: "2026-10-01T10:20:00.000Z", status: "answered" as const, openSeconds: 1, node: 0 },
+          {
+            at: "2026-10-01T10:00:00.000Z",
+            status: "answered" as const,
+            openSeconds: 5,
+            node: 0,
+          },
+          {
+            at: "2026-10-01T10:10:00.000Z",
+            status: "cancelled" as const,
+            openSeconds: 12,
+            node: 0,
+          },
+          {
+            at: "2026-10-01T10:20:00.000Z",
+            status: "answered" as const,
+            openSeconds: 1,
+            node: 0,
+          },
         ],
         itemsOmitted: 0,
       },
@@ -4714,7 +5312,10 @@ describe("question forms through the run", () => {
       skillUsage: null,
       trackerSince: null,
       label: null,
-      outcome: { source: "unavailable" as const, reason: "not-measured" as const },
+      outcome: {
+        source: "unavailable" as const,
+        reason: "not-measured" as const,
+      },
     };
 
     const full = buildStorableLedger(input);
@@ -4749,9 +5350,13 @@ describe("question forms through the run", () => {
       "session-forms-too-large",
     );
     await fsp.mkdir(fixture.storeRoot, { recursive: true, mode: 0o700 });
-    await fsp.writeFile(path.join(fixture.storeRoot, "marker.txt"), "untouched\n", {
-      mode: 0o600,
-    });
+    await fsp.writeFile(
+      path.join(fixture.storeRoot, "marker.txt"),
+      "untouched\n",
+      {
+        mode: 0o600,
+      },
+    );
     const before = await snapshotStore(fixture.storeRoot);
     const result = await runRetrospective(
       {
@@ -4814,7 +5419,10 @@ describe("question forms through the run", () => {
       { mode: 0o600 },
     );
     const consentPath = path.join(root, "consent.json");
-    await writeConsent(createConsentRecord(storeRoot, [sessionsDir]), consentPath);
+    await writeConsent(
+      createConsentRecord(storeRoot, [sessionsDir]),
+      consentPath,
+    );
 
     const before = await snapshotStore(storeRoot);
     const result = await runRetrospective(
@@ -4879,7 +5487,14 @@ describe("question forms through the run", () => {
         message: {
           role: "assistant",
           model: "provider/model-a",
-          content: [{ type: "toolCall", id: "ask-tamper-1", name: "ask", arguments: {} }],
+          content: [
+            {
+              type: "toolCall",
+              id: "ask-tamper-1",
+              name: "ask",
+              arguments: {},
+            },
+          ],
         },
       }) +
         lineJson({
@@ -4930,7 +5545,12 @@ describe("question forms through the run", () => {
           role: "assistant",
           model: "provider/model-a",
           content: [
-            { type: "toolCall", id: "ask-future-1", name: "ask", arguments: {} },
+            {
+              type: "toolCall",
+              id: "ask-future-1",
+              name: "ask",
+              arguments: {},
+            },
           ],
         },
       }) +
@@ -4958,7 +5578,9 @@ describe("question forms through the run", () => {
     expect(result.state).toBe("prepared");
     if (result.state !== "prepared") return;
 
-    const ledger = JSON.parse(await fsp.readFile(result.viewPaths.ledger, "utf8"));
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
     expect(ledger.questionForms.items).toContainEqual({
       at: null,
       status: "answered",
@@ -4966,7 +5588,9 @@ describe("question forms through the run", () => {
       node: 0,
       text: "project-unknown",
     });
-    await expect(loadCommittedLedger(result.viewPaths.ledger)).resolves.toBeDefined();
+    await expect(
+      loadCommittedLedger(result.viewPaths.ledger),
+    ).resolves.toBeDefined();
   });
 });
 
@@ -5196,5 +5820,141 @@ describe("copied rows through the run (AC-045)", () => {
     );
     expect(forkAgent?.toolCalls).toBe(0);
     expect(forkAgent?.toolErrors).toBe(0);
+  });
+});
+
+describe("an accepted text older than version 8", () => {
+  it.each(["6", "7"] as const)(
+    "saves a record without question forms or a project lookup under version %s",
+    async (version) => {
+      const fx = await setupBoundSession(
+        "ags-run-old-consent-",
+        "sess-old-consent",
+      );
+      await fsp.writeFile(
+        fx.consentPath,
+        JSON.stringify(earlierConsent(fx.consentRecord, version)),
+        { mode: 0o600 },
+      );
+      const identity = await import("../src/retrospective/project-identity");
+      const lookup = vi.spyOn(identity, "identifyProject");
+      const deps: RunDeps = {
+        tracker: fx.tracker,
+        workspace: fx.workspaceDir,
+        consentPath: fx.consentPath,
+        sessionPath: fx.mainFile,
+      };
+      try {
+        const first = await runRetrospective(
+          deps,
+          new AbortController().signal,
+        );
+        expect(first.state).toBe("prepared");
+        if (first.state !== "prepared") return;
+        const ledger = JSON.parse(
+          await fsp.readFile(first.viewPaths.ledger, "utf8"),
+        ) as { questionForms: { state: string; reason?: string } };
+        expect(ledger.questionForms).toMatchObject({
+          state: "not-measured",
+          reason: "needs-consent",
+          sessionsNotMeasured: 1,
+          items: [],
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+        });
+        // No Git command looked a project up: the accepted text does not allow
+        // question text.
+        expect(lookup).not.toHaveBeenCalled();
+
+        // After the person accepts version 8, the same session counts again.
+        await writeConsent(fx.consentRecord, fx.consentPath);
+        const second = await runRetrospective(
+          deps,
+          new AbortController().signal,
+        );
+        expect(second.state).toBe("prepared");
+        if (second.state !== "prepared") return;
+        expect(second.artifactId).not.toBe(first.artifactId);
+        const next = JSON.parse(
+          await fsp.readFile(second.viewPaths.ledger, "utf8"),
+        ) as { questionForms: { state: string; sessionsNotMeasured: number } };
+        expect(next.questionForms).toMatchObject({
+          state: "measured",
+          sessionsNotMeasured: 0,
+        });
+      } finally {
+        lookup.mockRestore();
+      }
+    },
+  );
+});
+
+describe("the two parts of an evidence ID", () => {
+  const nodes = [
+    {
+      key: { hostId: "local", sessionId: "main-1" },
+      parent: null,
+      disposition: "local-allowed",
+      label: null,
+      format: "omp" as const,
+      state: "read" as const,
+    },
+  ];
+  const rules = [{ text: "project-unknown", projectId: null, choiceId: null }];
+  const base = {
+    mode: "native" as const,
+    nodes,
+    evidence: { mainCheckpoint: "checkpoint-1" },
+    unlinked: 0,
+    grantId: "a".repeat(32),
+    questionForms: true,
+    textRules: rules,
+  };
+
+  it("has the shape of 32 hex characters, a hyphen and 16", () => {
+    expect(evidenceCheckpointId(base)).toMatch(/^[0-9a-f]{32}-[0-9a-f]{16}$/);
+  });
+
+  it("keeps the first part when only the way to the file changes", () => {
+    const host = evidenceCheckpointId({ ...base, selection: "host" });
+    const explicit = evidenceCheckpointId({
+      ...base,
+      selection: "explicit-local",
+    });
+    expect(evidencePartOf(host)).toBe(evidencePartOf(explicit));
+    expect(host).not.toBe(explicit);
+  });
+
+  it("keeps the first part when the accepted choices change", () => {
+    const before = evidenceCheckpointId({ ...base, selection: "host" });
+    const afterChoice = evidenceCheckpointId({
+      ...base,
+      selection: "host",
+      textRules: [
+        {
+          text: "allowed",
+          projectId: "b".repeat(64),
+          choiceId: "c".repeat(32),
+        },
+      ],
+    });
+    const afterGrant = evidenceCheckpointId({
+      ...base,
+      selection: "host",
+      grantId: "d".repeat(32),
+    });
+    expect(evidencePartOf(afterChoice)).toBe(evidencePartOf(before));
+    expect(evidencePartOf(afterGrant)).toBe(evidencePartOf(before));
+    expect(afterChoice).not.toBe(before);
+    expect(afterGrant).not.toBe(before);
+  });
+
+  it("changes the first part when the session has new work", () => {
+    const before = evidenceCheckpointId({ ...base, selection: "host" });
+    const grew = evidenceCheckpointId({
+      ...base,
+      selection: "host",
+      evidence: { mainCheckpoint: "checkpoint-2" },
+    });
+    expect(evidencePartOf(grew)).not.toBe(evidencePartOf(before));
   });
 });

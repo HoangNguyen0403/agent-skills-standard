@@ -18,12 +18,14 @@ import type { FormQuestion } from "./question-text";
 /** Most bytes of question text that the page compares. */
 export const MAX_COMPARED_TEXT = 1_048_576;
 
-/** One session on the page: the record that the page uses for it. */
+/** One session on the page: the record that gives its questions. */
 export type IndexedRecord = {
   readonly session: string; // short name, as the page shows it
-  readonly to: string; // end of the record's evidence
+  readonly to: string; // end of the evidence of the record that gives the questions
   readonly href: string | null; // its record page, null when it is missing
   readonly forms: StoredForms | undefined; // the stored part as read; undefined: the record has none
+  /** True when the newest report of the session counted more forms than this one. */
+  readonly newerForms: boolean;
 };
 
 /** The loosely read stored part: its state and counts; the rest is checked strictly. */
@@ -33,6 +35,8 @@ export type StoredForms = {
   readonly items?: unknown;
   readonly itemsOmitted?: unknown;
   readonly project?: unknown;
+  /** True on a part of `prepare --finished`: nobody was asked. */
+  readonly nobodyAsked?: unknown;
 };
 
 /** Why a session gives no text to the groups, in the order of the page. */
@@ -41,6 +45,7 @@ export const LEFT_OUT = [
   "text-off",
   "started-earlier",
   "project-unknown",
+  "nobody-asked",
   "another-project",
   "folder-changed",
   "moved",
@@ -72,6 +77,7 @@ export type IndexQuestions = {
   readonly withoutForms: number;
   readonly leftOut: ReadonlyMap<LeftOut, number>; // only counts above 0
   readonly formsWithoutText: number; // in the sessions that give text
+  readonly newerForms: number; // of those, the sessions whose newest report counted more forms
   readonly notCompared: number; // older forms above the limits
 };
 
@@ -114,6 +120,15 @@ function marksOf(items: unknown): Readonly<Record<string, unknown>>[] | null {
   return marks;
 }
 
+/**
+ * True when "prepare --finished" made the record: nobody was asked, so it keeps
+ * no text. The mark is on the part itself, so it is still there when the list of
+ * forms was dropped.
+ */
+export function nobodyWasAsked(forms: StoredForms | undefined): boolean {
+  return forms?.nobodyAsked === true;
+}
+
 /** The project ID of the loosely read part, or null when it has none. */
 function projectIdOf(project: unknown): string | null {
   if (typeof project !== "object" || project === null) return null;
@@ -150,6 +165,8 @@ function readRecord(
   if (forms === undefined) return { reason: "not-recorded" };
   if (forms.state !== "measured") return { reason: "not-measured" };
   if (forms.counts.total === 0) return { withoutForms: true };
+  // A nightly record says so on the part: the list can be gone and still mean this.
+  if (nobodyWasAsked(forms)) return { reason: "nobody-asked" };
   const marks = marksOf(forms.items);
   if (marks === null) return { reason: "unreadable" };
   if (marks.some((one) => one.text === "included")) {
@@ -375,6 +392,8 @@ export function collectIndexQuestions(
     withoutForms,
     leftOut,
     formsWithoutText,
+    newerForms: used.filter((record) => records[record.index].newerForms)
+      .length,
     notCompared,
   };
 }

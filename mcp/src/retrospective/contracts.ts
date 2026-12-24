@@ -102,7 +102,7 @@ export type CoverageInventory = {
  * when a record's page shows something new from the same evidence; otherwise
  * an unchanged session that is prepared again would get its old page.
  */
-export const EVIDENCE_SEMANTICS_REVISION = "retro-diagnostics-v9";
+export const EVIDENCE_SEMANTICS_REVISION = "retro-diagnostics-v10";
 
 export type EvidenceLimits = {
   sourceBytes: number;
@@ -120,7 +120,7 @@ export type EvidenceLimits = {
 };
 
 export const DEFAULT_LIMITS: Readonly<EvidenceLimits> = Object.freeze({
-  sourceBytes: 33_554_432,
+  sourceBytes: 134_217_728,
   lineBytes: 1_048_576,
   events: 100_000,
   nodes: 128,

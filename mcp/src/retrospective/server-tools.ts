@@ -31,6 +31,31 @@ export const SERVER_HOUSEKEEPING_TOOLS: readonly string[] = [
 
 const SAFE_TOOL_NAME = /^[a-zA-Z0-9_-]+$/;
 
+/**
+ * Name prefix OMP uses when an `eval` cell or `bash` command calls one of this
+ * server's tools: `mcp__agent_skills_standard_<tool>`.
+ */
+export const SERVER_TOOL_MCP_PREFIX = "mcp__agent_skills_standard_";
+
+/** Dotted form OMP uses for the same tools inside an `eval` status event. */
+export const SERVER_TOOL_DOTTED_PREFIX = "agent_skills_standard.";
+
+/**
+ * Tool name from a structurally recorded embedded call (`eval` status event or
+ * `bash` tool command), or `null` for unrelated operations and malformed names.
+ */
+export function extractEmbeddedServerToolName(op: unknown): string | null {
+  if (typeof op !== "string") return null;
+  const prefix = op.startsWith(SERVER_TOOL_MCP_PREFIX)
+    ? SERVER_TOOL_MCP_PREFIX
+    : op.startsWith(SERVER_TOOL_DOTTED_PREFIX)
+      ? SERVER_TOOL_DOTTED_PREFIX
+      : null;
+  if (prefix === null) return null;
+  const tool = op.slice(prefix.length);
+  return tool.length > 0 && SAFE_TOOL_NAME.test(tool) ? tool : null;
+}
+
 /** URI prefix of the host's own skill-loading reads (`read skill://<name>`). */
 export const HOST_SKILL_URI_PREFIX = "skill://";
 

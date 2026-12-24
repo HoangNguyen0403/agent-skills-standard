@@ -13,6 +13,7 @@ export type TextRefusal =
   | "text-off"
   | "started-earlier"
   | "project-unknown"
+  | "nobody-asked"
   | "another-project"
   | "folder-changed"
   | "moved";

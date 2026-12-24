@@ -97,7 +97,13 @@ function record(
   session: string,
   href: string | null = `records/${session}.html`,
 ): IndexedRecord {
-  return { session, to: "2026-12-23T16:00:00.000Z", href, forms: undefined };
+  return {
+    session,
+    to: "2026-12-23T16:00:00.000Z",
+    href,
+    forms: undefined,
+    newerForms: false,
+  };
 }
 
 function questions(
@@ -110,6 +116,7 @@ function questions(
     withoutForms: 0,
     leftOut: new Map(),
     formsWithoutText: 0,
+    newerForms: 0,
     notCompared: 0,
     ...extra,
   };
@@ -214,6 +221,34 @@ describe("renderIndexQuestions", () => {
     expect(html).toContain(
       "Left out: 3 (text is off for the project), 2 (session was moved), 1 (not recorded).",
     );
+  });
+
+  it("names a daily report that asked nobody", () => {
+    const { data, records } = simple();
+    const html = render(
+      { ...data, leftOut: new Map<LeftOut, number>([["nobody-asked", 1]]) },
+      records,
+    );
+    expect(html).toContain(
+      'Left out: 1 (only prepared by "prepare --finished", which asks nobody).',
+    );
+  });
+
+  it("names the sessions whose newest report keeps no text", () => {
+    const { data, records } = simple();
+    const two = render({ ...data, newerForms: 2 }, records);
+    expect(two).toContain(
+      'For 2 sessions, newer questions can be missing: "prepare --finished" made their last report, and it keeps no question text. To add them, prepare these sessions with: ags retrospective prepare --session &lt;file&gt;',
+    );
+    expect(two).not.toContain("<file>");
+
+    const one = render({ ...data, newerForms: 1 }, records);
+    expect(one).toContain(
+      'For 1 session, newer questions can be missing: "prepare --finished" made its last report, and it keeps no question text. To add them, prepare this session with: ags retrospective prepare --session &lt;file&gt;',
+    );
+
+    const none = render(data, records);
+    expect(none).not.toContain("newer questions can be missing");
   });
 
   it("adds the short ID to a name that two shown projects share", () => {

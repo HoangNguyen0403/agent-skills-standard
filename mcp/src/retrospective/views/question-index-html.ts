@@ -26,6 +26,7 @@ const REASON_LABELS: Readonly<Record<LeftOut, string>> = {
   "text-off": "text was off when the record was made",
   "started-earlier": "started before text was turned on",
   "project-unknown": "project unknown",
+  "nobody-asked": 'only prepared by "prepare --finished", which asks nobody',
   "another-project": "another project",
   "folder-changed": "folder changed",
   moved: "session was moved",
@@ -80,6 +81,12 @@ function countsLine(questions: IndexQuestions, total: number): string {
       )} in the sessions with text ${
         questions.formsWithoutText === 1 ? "has" : "have"
       } none.`,
+    );
+  if (questions.newerForms > 0)
+    parts.push(
+      questions.newerForms === 1
+        ? 'For 1 session, newer questions can be missing: "prepare --finished" made its last report, and it keeps no question text. To add them, prepare this session with: ags retrospective prepare --session &lt;file&gt;'
+        : `For ${questions.newerForms} sessions, newer questions can be missing: "prepare --finished" made their last report, and it keeps no question text. To add them, prepare these sessions with: ags retrospective prepare --session &lt;file&gt;`,
     );
   return `<p class="hint">${parts.join(" ")}</p>`;
 }

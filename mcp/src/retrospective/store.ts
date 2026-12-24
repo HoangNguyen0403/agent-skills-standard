@@ -1,8 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { performance } from "node:perf_hooks";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { withFileLock } from "./file-lock";
+import { assertBound, withFileLock, type FileLockBound } from "./file-lock";
 import { z } from "zod";
 import {
   DEFAULT_LIMITS,
@@ -34,34 +33,15 @@ import {
   verifyWindowsPrivatePath,
   writePrivateFileAtomic,
   writePrivateFileExclusive,
-  type DirectoryIdentity,
 } from "./platform-private";
 
 export { StoreError } from "./platform-private";
 
-/**
- * Absolute monotonic budget for a bounded observation. The deadline is
- * `performance.now()`-based; the signal aborts lock retries, sleeps, file
- * reads, and Windows helper processes.
- */
-export type ObservationBound = {
-  readonly deadline: number;
-  readonly signal: AbortSignal;
-};
-
-function assertObservationBound(bound?: ObservationBound): void {
-  if (!bound) return;
-  if (bound.signal.aborted) throw new StoreError("ABORTED");
-  if (!Number.isFinite(bound.deadline) || performance.now() >= bound.deadline)
-    throw new StoreError("DEADLINE_EXCEEDED");
-}
-
 export const STORE_LIMITS = Object.freeze({
   bytes: 268_435_456,
-  generations: 256,
+  generations: 2_048,
 });
 export const CLAIM_STALE_MS = 15 * 60_000;
-
 export const INDEX_PAGE_SIZE = 100;
 
 export const ARTIFACT_FILES = Object.freeze({
@@ -116,7 +96,6 @@ const MAX_INDEX_POINTER_BYTES = 256;
 const MAX_META_BYTES = 65_536;
 const MAX_RECORD_BYTES = 4_096;
 const MAX_LABEL_LENGTH = 200;
-
 const INDEX_GENERATIONS_KEPT = 3;
 const MAX_MEASURE_DEPTH = 8;
 
@@ -124,9 +103,9 @@ const MAX_MEASURE_DEPTH = 8;
  * Age guard for abandoned publication staging. Staging directories are
  * written only while the root and session locks are held, so a directory
  * observed under those locks has no live writer; the margin keeps collection
- * away from a just-interrupted publish that is recovered manually. This is
- * not lock reclamation: a stale lock is refused as STORE_BUSY and is never
- * removed automatically.
+ * away from a just-interrupted publish that is recovered manually. Lock
+ * reclamation is separate: a lock names its owner, and an abandoned one is
+ * removed only by the process that holds the right to do so.
  */
 const STAGING_STALE_MS = 24 * 60 * 60_000;
 
@@ -288,6 +267,8 @@ export type PublishOptions = {
   publishedAt?: string;
   layout?: GenerationLayout;
   schemaVersion?: number;
+  /** Runs under the store lock, directly before anything is written. If it throws, nothing is published. */
+  guard?: () => Promise<void>;
 };
 
 export type PublishResult = {
@@ -445,9 +426,9 @@ function layoutDirectories(layout: StoreLayout): string[] {
 
 export async function prepareStore(
   root: string,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<StoreLayout> {
-  assertObservationBound(bound);
+  assertBound(bound);
   if (process.platform === "win32") {
     const requested = storeLayout(root);
     const resolved = await ensureWindowsPrivateStoreLayout(
@@ -460,10 +441,29 @@ export async function prepareStore(
   const resolved = await ensurePrivateRoot(root, bound);
   const layout = storeLayout(resolved);
   for (const directory of layoutDirectories(layout)) {
-    assertObservationBound(bound);
+    assertBound(bound);
     await ensurePrivateDirectory(directory, bound);
   }
   return layout;
+}
+
+/**
+ * Run a task while no publication is running. A publication checks the consent
+ * and saves its report under this lock, so a consent deleted inside the task
+ * cannot have a report between the check and the save. This sets up a store
+ * that doesn't exist yet: without its lock, nobody could wait for the very
+ * first publication.
+ */
+export async function whileNobodyPublishes<T>(
+  root: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const layout = await prepareStore(root);
+  return await withFileLock(
+    path.join(layout.locksDir, "root-mutation.lock"),
+    "STORE_BUSY",
+    task,
+  );
 }
 
 /**
@@ -475,7 +475,7 @@ export async function withSessionLock<T>(
   root: string,
   main: NodeKey,
   task: (layout: StoreLayout, token: string) => Promise<T>,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<T> {
   const layout = await prepareStore(root, bound);
   const token = sessionToken(main);
@@ -508,7 +508,7 @@ async function readMeta(
 async function readClaimRecord(
   layout: StoreLayout,
   token: string,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<ClaimRecord | null> {
   const buffer = await readPrivateFileOptional(
     path.join(layout.claimsDir, `${token}.json`),
@@ -522,7 +522,7 @@ async function readClaimRecord(
 async function readFence(
   layout: StoreLayout,
   token: string,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<FenceRecord | null> {
   const buffer = await readPrivateFileOptional(
     path.join(layout.fencesDir, `${token}.json`),
@@ -531,6 +531,86 @@ async function readFence(
   );
   if (!buffer) return null;
   return parseRecord(fenceRecordSchema, buffer, "INVALID_FENCE_RECORD");
+}
+
+/**
+ * The verified store root's current device number. It is read from the root,
+ * outside the session subtree being validated, and refuses a `sessions/`
+ * directory that lives elsewhere. APFS device numbers change when the machine
+ * restarts, so a persisted one is never trusted.
+ */
+async function storeRootDevice(layout: StoreLayout): Promise<bigint> {
+  const rootStats = await lstatOrNull(layout.root);
+  const sessionsStats = await lstatOrNull(layout.sessionsDir);
+  if (!rootStats || !sessionsStats)
+    throw new StoreError("UNSAFE_PATH", "Store directory disappeared.");
+  assertPrivateDirectory(layout.root, rootStats);
+  assertPrivateDirectory(layout.sessionsDir, sessionsStats);
+  if (sessionsStats.dev !== rootStats.dev)
+    throw new StoreError(
+      "PATH_CHANGED",
+      "Sessions directory is not on the store root's volume.",
+    );
+  return rootStats.dev;
+}
+
+/**
+ * A session tree must live on the store root's volume: `sessions/`, the
+ * session directory and its `generations/` all have to carry the root's
+ * current device number, whether or not metadata exists yet. Persisted
+ * identities are compared by inode only, and only when `meta` exists.
+ *
+ * A missing `generations/` beside existing metadata is refused, because a
+ * claim issued there could never publish. Deletion alone allows it: an
+ * interrupted removal leaves exactly that shape and must stay finishable.
+ */
+async function assertSessionTreeOnStoreVolume(
+  layout: StoreLayout,
+  token: string,
+  meta: SessionMeta | null,
+  options: { allowMissingGenerations?: boolean } = {},
+): Promise<void> {
+  const dev = await storeRootDevice(layout);
+  const sessionDir = path.join(layout.sessionsDir, token);
+  const generationsDir = path.join(sessionDir, "generations");
+  const sessionStats = await lstatOrNull(sessionDir);
+  if (sessionStats) assertPrivateDirectory(sessionDir, sessionStats);
+  else if (meta)
+    throw new StoreError("UNSAFE_PATH", "Session directory disappeared.");
+  const generationsStats = sessionStats
+    ? await lstatOrNull(generationsDir)
+    : null;
+  if (!generationsStats && meta && !options.allowMissingGenerations)
+    throw new StoreError(
+      "UNSAFE_PATH",
+      "Session generations directory disappeared.",
+    );
+  if (generationsStats)
+    assertPrivateDirectory(generationsDir, generationsStats);
+  for (const entry of [
+    ...(sessionStats ? [{ target: sessionDir, dev: sessionStats.dev }] : []),
+    ...(generationsStats
+      ? [{ target: generationsDir, dev: generationsStats.dev }]
+      : []),
+  ]) {
+    if (entry.dev !== dev)
+      throw new StoreError(
+        "PATH_CHANGED",
+        `Not on the store root's volume: ${entry.target}`,
+      );
+  }
+  if (!meta) return;
+  await assertDirectoryIdentities([
+    { target: sessionDir, expected: { dev, ino: meta.ino } },
+    ...(generationsStats
+      ? [
+          {
+            target: generationsDir,
+            expected: { dev, ino: meta.generations.ino },
+          },
+        ]
+      : []),
+  ]);
 }
 
 async function ensureSession(
@@ -543,6 +623,9 @@ async function ensureSession(
   let dirStats = await lstatOrNull(dir);
   if (!dirStats) {
     if (!options.create) return null;
+    // Refuse a store whose sessions directory is not on the root's volume
+    // before creating anything for a session that has no metadata yet.
+    await assertSessionTreeOnStoreVolume(layout, token, null);
     await createPrivateDirectory(dir);
     dirStats = await fsp.lstat(dir, { bigint: true });
   } else {
@@ -559,6 +642,7 @@ async function ensureSession(
   const stagingDir = path.join(dir, "staging");
   if (!metaBuffer) {
     if (!options.create) return null;
+    await assertSessionTreeOnStoreVolume(layout, token, null);
     const generations = await ensurePrivateDirectory(generationsDir);
     await ensurePrivateDirectory(stagingDir);
     const now = new Date().toISOString();
@@ -588,11 +672,7 @@ async function ensureSession(
       "SESSION_MISMATCH",
       "Session metadata belongs to another key.",
     );
-  const expected: DirectoryIdentity = { dev: meta.dev, ino: meta.ino };
-  await assertDirectoryIdentities([
-    { target: dir, expected },
-    { target: generationsDir, expected: meta.generations },
-  ]);
+  await assertSessionTreeOnStoreVolume(layout, token, meta);
   await ensurePrivateDirectory(stagingDir);
   return { meta, dir, metaPath, generationsDir, stagingDir };
 }
@@ -655,7 +735,7 @@ async function assertGenerationSupported(generationDir: string): Promise<void> {
 
 async function readIndex(
   layout: StoreLayout,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<IndexGeneration | null> {
   const pointer = await readPrivateFileOptional(
     layout.indexPointer,
@@ -1139,15 +1219,21 @@ export async function acquirePreparation(
           }
         }
       } else if (existing.state === "active") {
-        if (Date.now() - Date.parse(existing.heartbeatAt) > CLAIM_STALE_MS)
-          throw new StoreError("STALE_CLAIM");
-        const claimLayout = existing.layout ?? "v1";
-        if (
-          existing.checkpointId !== checkpoint ||
-          claimLayout !== targetLayout
-        )
-          throw new StoreError("RUN_ACTIVE");
-        return { role: "join", runId: existing.runId };
+        if (Date.now() - Date.parse(existing.heartbeatAt) > CLAIM_STALE_MS) {
+          // The run that held this claim was killed. Replacing it is safe:
+          // publishRun already refuses a stale claim, and the dead owner's
+          // claim token no longer matches the new record. Its staging folder
+          // belongs to nobody now.
+          await removeRunStaging(session.stagingDir, existing.runId);
+        } else {
+          const claimLayout = existing.layout ?? "v1";
+          if (
+            existing.checkpointId !== checkpoint ||
+            claimLayout !== targetLayout
+          )
+            throw new StoreError("RUN_ACTIVE");
+          return { role: "join", runId: existing.runId };
+        }
       }
     }
 
@@ -1260,6 +1346,54 @@ export async function resolvePublishedPreparation(
     if (Date.now() - Date.parse(claim.heartbeatAt) > CLAIM_STALE_MS)
       throw new StoreError("STALE_CLAIM");
     return { status: "in-progress", runId: claim.runId };
+  });
+}
+
+/**
+ * The receipt of the session's newest record when the first part of its
+ * evidence ID is `evidencePart`, otherwise null. `evidencePart` ends with its
+ * hyphen, so only a whole first part matches. Not "any record with this
+ * evidence": when the evidence changed and later changed back, that record is
+ * no longer the newest, and handing it back would show old evidence as current
+ * (C-16). Reads only: a store or session that does not exist yet is not
+ * created by this question. The nightly command asks it to leave a record
+ * alone when nothing new happened, whatever its text rule.
+ */
+export async function findPublishedPreparation(
+  root: string,
+  main: NodeKey,
+  evidencePart: string,
+  options: { layout?: GenerationLayout } = {},
+): Promise<ArtifactReceipt | null> {
+  const key = parseNodeKey(main, "INVALID_NODE_KEY");
+  const targetLayout: GenerationLayout = options.layout ?? "v1";
+  const primaryKind = primaryKindForLayout(targetLayout);
+  try {
+    await verifyPrivateRoot(root);
+  } catch (error) {
+    if (error instanceof StoreError && error.code === "ROOT_MISSING")
+      return null;
+    throw error;
+  }
+  return await withSessionLock(root, key, async (layout, lockedToken) => {
+    const fence = await readFence(layout, lockedToken);
+    const index = await readIndex(layout);
+    const entries = index?.entries ?? [];
+    const current = entries.filter(
+      (entry) =>
+        entry.sessionToken === lockedToken && isCurrentGeneration(entry, fence),
+    );
+    const newest = current
+      .filter(
+        (entry) =>
+          entry.kind === primaryKind && (entry.layout ?? "v1") === targetLayout,
+      )
+      .at(-1);
+    if (!newest) return null;
+    // Only the newest record speaks for this session: an older one with the
+    // same evidence would describe a state that has since changed.
+    if (!newest.checkpointId.startsWith(evidencePart)) return null;
+    return receiptFromRun(current, newest.runId, targetLayout);
   });
 }
 
@@ -1415,6 +1549,7 @@ export async function publishRun(
     if (measured.bytes + publicationReserve > STORE_LIMITS.bytes)
       throw new StoreError("STORE_BYTE_LIMIT");
     let published = false;
+    await options.guard?.();
     await createPrivateDirectory(stageDir);
     try {
       for (const artifact of prepared)
@@ -1483,6 +1618,12 @@ export async function publishRun(
         STORE_LIMITS.bytes
       )
         throw new StoreError("STORE_BYTE_LIMIT");
+      // The list is the moment a report becomes visible: a caller that asked
+      // to check the settings again is asked here once more, so the time in
+      // which a report it no longer covers can still appear is no longer than
+      // this write. An older `disable` that deletes the consent without waiting
+      // is the case this shortens.
+      await options.guard?.();
       await writeIndexGeneration(layout, nextIndex);
       published = true;
 
@@ -1605,6 +1746,15 @@ export async function deleteSession(
     const index = await readIndex(layout);
     const sessionDir = path.join(layout.sessionsDir, token);
     const generationsDir = path.join(sessionDir, "generations");
+    const meta = await readMeta(layout, token);
+    // Validate the volume and, when metadata exists, the persisted identity
+    // before any traversal or state change: a substituted session tree must be
+    // refused without writing a tombstone, touching the index or removing
+    // anything. An interrupted removal can leave meta.json without
+    // generations/; that remnant must stay deletable.
+    await assertSessionTreeOnStoreVolume(layout, token, meta, {
+      allowMissingGenerations: true,
+    });
     // An unreadable generation directory is unknown state, not an empty one.
     const generationsStats = await lstatOrNull(generationsDir);
     if (generationsStats) {
@@ -1620,7 +1770,6 @@ export async function deleteSession(
         );
       }
     }
-    const meta = await readMeta(layout, token);
     const remaining = index
       ? index.entries.filter((entry) => entry.sessionToken !== token)
       : [];
@@ -1697,7 +1846,7 @@ export async function deleteSession(
 
     if (meta) {
       await removePrivateTree(sessionDir, {
-        dev: meta.dev,
+        dev: await storeRootDevice(layout),
         ino: meta.ino,
       });
     } else {
@@ -1781,19 +1930,18 @@ export async function resolveArtifact(
     }
   }
   if (!entry) throw new StoreError("ARTIFACT_NOT_FOUND");
+  return await resolveEntry(layout, entry);
+}
+
+/** The validated paths of an index entry that was current when the caller read the index. */
+async function resolveEntry(
+  layout: StoreLayout,
+  entry: IndexEntry,
+): Promise<ResolvedArtifact> {
   const sessionDir = path.join(layout.sessionsDir, entry.sessionToken);
   const meta = await readMeta(layout, entry.sessionToken);
   if (!meta) throw new StoreError("ARTIFACT_MISSING");
-  await assertDirectoryIdentities([
-    {
-      target: sessionDir,
-      expected: { dev: meta.dev, ino: meta.ino },
-    },
-    {
-      target: path.join(sessionDir, "generations"),
-      expected: meta.generations,
-    },
-  ]);
+  await assertSessionTreeOnStoreVolume(layout, entry.sessionToken, meta);
   const generationDir = path.join(
     sessionDir,
     "generations",
@@ -1824,6 +1972,73 @@ export async function resolveArtifact(
     bytes: entry.bytes,
     publishedAt: entry.publishedAt,
   };
+}
+
+export type PublishedLedger = {
+  readonly bytes: number;
+  /** Validates the stored files now, like `resolveArtifact`. */
+  resolve(): Promise<ResolvedArtifact>;
+};
+
+/**
+ * Every current ledger, from one read of the index.
+ *
+ * The cross-session views and the nightly sweep need all of them at once.
+ * Resolving each artifact on its own reads and validates the whole index
+ * again, which takes about 47 seconds for a store of 2,000 reports. So the
+ * index is read once here, and `resolve()` reuses the entry it found; the
+ * stored files are still validated before they are handed out. The order is
+ * the order of the index, and deleted or replaced reports stay out.
+ */
+export async function listPublishedLedgers(
+  root: string,
+): Promise<PublishedLedger[]> {
+  const layout = storeLayout(await verifyPrivateRoot(root));
+  const index = await readIndex(layout);
+  if (!index) return [];
+  const entries = await currentIndexEntries(layout, index.entries);
+  const ledgers: PublishedLedger[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "ledger") continue;
+    ledgers.push({
+      bytes: entry.bytes,
+      resolve: () => resolveEntry(layout, entry),
+    });
+  }
+  return ledgers;
+}
+
+/**
+ * Latest publication time per session token. This is the read-only view the
+ * nightly `prepare --finished` sweep uses to skip sessions whose stored report
+ * is still current: it reads the index only, never a report or a session file.
+ * A store that does not exist yet has nothing prepared.
+ */
+export async function latestPublishedBySession(
+  root: string,
+): Promise<ReadonlyMap<string, string>> {
+  let layout: StoreLayout;
+  try {
+    layout = storeLayout(await verifyPrivateRoot(root));
+  } catch (error) {
+    if (error instanceof StoreError && error.code === "ROOT_MISSING")
+      return new Map();
+    throw error;
+  }
+  const index = await readIndex(layout);
+  if (!index) return new Map();
+  const entries = await currentIndexEntries(layout, index.entries);
+  const latest = new Map<string, string>();
+  for (const entry of entries) {
+    const previous = latest.get(entry.sessionToken);
+    if (
+      previous === undefined ||
+      Date.parse(entry.publishedAt) > Date.parse(previous)
+    ) {
+      latest.set(entry.sessionToken, entry.publishedAt);
+    }
+  }
+  return latest;
 }
 
 /** Bounded neutral index page; page size is fixed at 100. */

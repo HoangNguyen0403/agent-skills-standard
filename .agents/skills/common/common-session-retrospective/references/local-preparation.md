@@ -7,8 +7,11 @@ source work; the released MCP 0.8.1 behavior remains the existing manual retrosp
 CLI. The planned native targets are Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no artifact
 availability or runtime support is implied.
 
-Current retrospective consent is version 7. It keeps version 6's optional agent-record roots and
-agent-declared outcomes, and adds per-project question-text choices, off by default.
+Current retrospective consent is version 8. It keeps version 6's optional agent-record roots and
+agent-declared outcomes, adds per-project question-text choices (off by default), and counts question
+forms. Versions 7 and 6 stay valid for what they say: version 7 counts prompts but not question forms,
+version 6 counts neither. `text-on` needs version 8; older records need `ags retrospective enable`
+again.
 
 ## Completion disposition
 

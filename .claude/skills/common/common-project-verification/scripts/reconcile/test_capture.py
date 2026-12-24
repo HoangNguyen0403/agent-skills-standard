@@ -1081,6 +1081,120 @@ class HandoffContractTest(unittest.TestCase):
         stream = [row for row in result.closure.streams if row.target == "mobile-android"][0]
         self.assertFalse(stream.complete)
 
+    def test_candidate_local_delta_roundtrips_through_capture_receipt_and_artifacts(self):
+        for index, local_delta in enumerate(("clean", "a" * 64)):
+            with self.subTest(local_delta=local_delta):
+                self.candidate["local_delta"] = local_delta
+                bundle = self.root / f"bundle-{index}"
+                receipt, bundle, paths, binding = self.run_capture(
+                    reports=self.positive_reports(), bundle=bundle
+                )
+                expected = dict(self.candidate)
+                self.assertEqual(receipt["candidate"], expected)
+                evidence = json.loads(
+                    (Path(bundle) / receipt["artifacts"][0]["file"]).read_text(
+                        encoding="utf-8"
+                    )
+                )
+                self.assertEqual(evidence["candidate"], expected)
+                verified = self.verify(paths, binding, bundle)
+                self.assertEqual(verified.invocation["candidate"], expected)
+
+                receipt_path = Path(bundle) / "receipt.json"
+                receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
+                receipt_data["candidate"].pop("local_delta")
+                receipt_path.write_text(
+                    json.dumps(receipt_data, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                digest = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+                with self.assertRaises(capture.HandoffError):
+                    self.verify(paths, binding, bundle, expected=digest)
+                self.candidate.pop("local_delta")
+
+    def test_capture_rejects_null_local_delta_in_candidate_and_binding(self):
+        inventory = self.inventory()
+        binding = self.binding(inventory)
+        paths = self.write_inputs(inventory, binding, self.process(binding))
+        paths["candidate"] = self.write_json(
+            "candidate-invalid.json", {**self.candidate, "local_delta": None}
+        )
+        with self.assertRaises(results.EvidenceError):
+            capture.capture(
+                self.features,
+                paths["candidate"],
+                paths["pin"],
+                paths["inventory"],
+                paths["binding"],
+                paths["process"],
+                {},
+                "9001",
+                2,
+                self.bundle,
+            )
+        invalid_binding = self.binding(inventory)
+        invalid_binding["candidate"]["local_delta"] = None
+        with self.assertRaises(capture.HandoffError):
+            capture.parse_binding(json.dumps(invalid_binding).encode("utf-8"))
+        unknown_binding = self.binding(inventory)
+        unknown_binding["candidate"]["unexpected"] = "value"
+        with self.assertRaises(capture.HandoffError):
+            capture.parse_binding(json.dumps(unknown_binding).encode("utf-8"))
+
+    def test_capture_rejects_candidate_delta_mismatch_with_binding(self):
+        for binding_delta in (None, "b" * 64):
+            with self.subTest(binding_delta=binding_delta):
+                self.candidate["local_delta"] = "a" * 64
+                inventory = self.inventory()
+                binding = self.binding(inventory)
+                if binding_delta is None:
+                    binding["candidate"].pop("local_delta")
+                else:
+                    binding["candidate"]["local_delta"] = binding_delta
+                process = self.process(binding)
+                paths = self.write_inputs(inventory, binding, process)
+                with self.assertRaises(capture.HandoffError):
+                    capture.capture(
+                        self.features,
+                        paths["candidate"],
+                        paths["pin"],
+                        paths["inventory"],
+                        paths["binding"],
+                        paths["process"],
+                        {},
+                        "9001",
+                        2,
+                        self.bundle,
+                    )
+                self.candidate.pop("local_delta")
+
+    def test_capture_rejects_noncanonical_candidate_in_artifact(self):
+        receipt, bundle, paths, binding = self.run_capture(reports=self.positive_reports())
+        artifact_path = Path(bundle) / receipt["artifacts"][0]["file"]
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        artifact["candidate"]["revision"] = " r9 "
+        artifact_bytes = json.dumps(artifact, indent=2, sort_keys=True).encode("utf-8") + b"\n"
+        artifact_path.write_bytes(artifact_bytes)
+
+        receipt_path = Path(bundle) / "receipt.json"
+        receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt_data["artifacts"][0]["sha256"] = hashlib.sha256(artifact_bytes).hexdigest()
+        receipt_path.write_text(
+            json.dumps(receipt_data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        expected = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+        with self.assertRaises(capture.HandoffError):
+            self.verify(paths, binding, bundle, expected=expected)
+
+    def test_capture_json_ingress_rejects_duplicate_candidate_local_delta(self):
+        raw = b'{"candidate":{"local_delta":"clean","local_delta":null}}'
+        with self.assertRaises(capture.HandoffError):
+            capture._json_loads(raw, "input")
+        with self.assertRaises(capture.HandoffError):
+            capture._parse_flutter_ndjson(
+                b'{"type":"done","success":true,"success":false}\n', "flutter"
+            )
+
     def test_edited_receipt_identity_and_approval_are_rejected(self):
         receipt, bundle, paths, binding = self.run_capture(reports=self.positive_reports())
         receipt_path = Path(bundle) / "receipt.json"

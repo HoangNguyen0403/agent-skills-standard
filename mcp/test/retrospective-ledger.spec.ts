@@ -26,8 +26,12 @@ import { MAX_COMMAND_CHARS } from "../src/retrospective/permission-requests";
 import { buildStorableLedger } from "../src/retrospective/run";
 import type { CoverageInventory } from "../src/retrospective/contracts";
 import { storedLedgerV2FieldsSchema } from "../src/retrospective/ledger-v2";
+import { uncountedQuestionForms } from "../src/retrospective/question-forms";
 import type { OutcomeEvidence } from "../src/retrospective/outcome-evidence";
 import type { SkillUsageSnapshot } from "../src/services/SessionTracker";
+import { renderSummary } from "../src/retrospective/views/summary";
+import { renderReportHtml } from "../src/retrospective/views/report-html";
+import type { PromptSignals } from "../src/retrospective/prompt-signals";
 
 function createZeroLookups(): LookupStats {
   return {
@@ -406,6 +410,44 @@ function skillUsageFixture(
 }
 
 describe("retrospective ledger", () => {
+  it("stores and renders prompt and finish counts without prompt text", () => {
+    const promptSignals: PromptSignals = {
+      prompts: {
+        state: "measured",
+        typedPrompts: 2,
+        goAheadPrompts: 1,
+        corrections: 0,
+      },
+      finishChecks: {
+        state: "measured",
+        passed: 1,
+        reminded: 0,
+        notVerified: 0,
+        last: "passed",
+      },
+    };
+    const input = { ...DEFAULT_INPUT, promptSignals };
+    const ledger = buildLedger(input);
+    const serialized = JSON.stringify({
+      ledger,
+      summary: renderSummary(ledger),
+      html: renderReportHtml(ledger),
+    });
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        treeCoverage: ledger.treeCoverage,
+        activity: null,
+        failureRuns: null,
+        time: null,
+        decisions: null,
+        signals: ledger.signals,
+      }).success,
+    ).toBe(true);
+    expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+    expect(serialized).toContain("2 typed");
+    expect(serialized).toContain("1 passed");
+    expect(serialized).not.toContain("PRIVATE_PROMPT_MARKER");
+  });
   it("separates observed task and host creation calls in tree coverage", () => {
     const input: LedgerInput = {
       ...DEFAULT_INPUT,
@@ -1321,6 +1363,8 @@ describe("retrospective ledger", () => {
       mainPermissionCalls: 0,
       costCentsMainReads: 500,
       costCentsMainCoordination: 0,
+      sideCalls: 0,
+      sideCallCostCents: 0,
       completeness: "complete",
     });
     expect(costClaim.denominator).toEqual({
@@ -3092,6 +3136,10 @@ describe("retrospective ledger", () => {
           steering: 1,
           permissionNotifications: 1,
           byAttribution: { human_editor: 2 },
+          human: 2,
+          automatic: 1,
+          humanSteering: 1,
+          automaticSteering: 0,
         },
         stopReasons: {
           host_notification: 2,
@@ -3110,6 +3158,10 @@ describe("retrospective ledger", () => {
     });
     const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
     expect(ledger.activity?.userRowsPer100TurnsTenths).toBe(300);
+    expect(ledger.activity?.userRows.human).toBe(2);
+    expect(ledger.activity?.userRows.automatic).toBe(1);
+    expect(ledger.activity?.userRows.humanSteering).toBe(1);
+    expect(ledger.activity?.userRows.automaticSteering).toBe(0);
     expect(ledger.activity?.userRows.byAttribution).toContainEqual({
       key: "human_editor",
       count: 2,
@@ -3132,7 +3184,12 @@ describe("retrospective ledger", () => {
       maxSeconds: 0,
     });
     expect(ledger.failureRuns?.longest?.agent).toBe("worker-1");
+    expect(ledger.failureRuns?.longest?.tool).toBe("bash");
     expect(ledger.failureRuns?.truncated).toBe(false);
+    expect(claimFor(ledger.claims, "failure-runs").values).toMatchObject({
+      tool: "bash",
+      longest: 3,
+    });
     expect(ledger.decisions?.items[0].agent).toBe("worker-1");
     expect(ledger.agents.map((agent) => agent.label)).toEqual([
       "main",
@@ -3334,6 +3391,8 @@ describe("retrospective ledger", () => {
         mainPermissionCalls: 1,
         costCentsMainReads: 400, // round(1000 * 4 / 10)
         costCentsMainCoordination: 300, // round(1000 * 3 / 10)
+        sideCalls: 0,
+        sideCallCostCents: 0,
         completeness: "complete",
       });
 
@@ -3637,6 +3696,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 1,
         mainCalls: 3,
         workerCalls: 5,
+        unrecordedCalls: 0,
       });
 
       const keywordsTool = ledger.lookups.tools[1];
@@ -3649,6 +3709,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 0,
         mainCalls: 0,
         workerCalls: 4,
+        unrecordedCalls: 0,
       });
 
       const getSkillTool = ledger.lookups.tools[2];
@@ -3661,6 +3722,7 @@ describe("retrospective ledger", () => {
         reusedBodies: 0,
         mainCalls: 2,
         workerCalls: 0,
+        unrecordedCalls: 0,
       });
 
       expect(ledger.lookups.distinctSkills).toBe(3);
@@ -3712,14 +3774,18 @@ describe("retrospective ledger", () => {
         bodiesReturned: 10, // 5 + 3 + 2
         reusedBodies: 1,
         distinctSkills: 3,
+        unrecordedCalls: 0,
         mainCalls: 5, // 3 + 2
         workerCalls: 9, // 5 + 4
         filesCalls: 8,
         filesNoMatch: 3,
+        filesUnrecorded: 0,
         keywordsCalls: 4,
         keywordsNoMatch: 1,
+        keywordsUnrecorded: 0,
         nameCalls: 2,
         nameNoMatch: 0,
+        nameUnrecorded: 0,
         workflowCalls: 0,
         guideCalls: 0,
         completeness: "complete",
@@ -5530,8 +5596,18 @@ describe("questionForms in the ledger", () => {
     sessionsNotMeasured: 2,
     counts: { total: 3, answered: 2, cancelled: 1, unreadable: 0 },
     items: [
-      { at: "2026-10-01T10:00:00.000Z", status: "answered" as const, openSeconds: 5, node: 0 },
-      { at: "2026-10-01T10:10:00.000Z", status: "cancelled" as const, openSeconds: 12, node: 0 },
+      {
+        at: "2026-10-01T10:00:00.000Z",
+        status: "answered" as const,
+        openSeconds: 5,
+        node: 0,
+      },
+      {
+        at: "2026-10-01T10:10:00.000Z",
+        status: "cancelled" as const,
+        openSeconds: 12,
+        node: 0,
+      },
       { at: null, status: "answered" as const, openSeconds: null, node: 1 },
     ],
     itemsOmitted: 0,
@@ -5841,6 +5917,7 @@ describe("questionForms in the ledger", () => {
         items: [form],
         itemsOmitted: 0,
         project: { id: "a".repeat(64), name: "Project" },
+        nobodyAsked: true,
       },
     });
     const input = { ...DEFAULT_INPUT, tree };
@@ -5863,6 +5940,8 @@ describe("questionForms in the ledger", () => {
       withoutText.ledger.questionForms?.items[0].questions,
     ).toBeUndefined();
     expect(withoutText.ledger.questionForms?.counts.total).toBe(1);
+    // The mark of the nightly command survives the text drop and the list drop.
+    expect(withoutText.ledger.questionForms?.nobodyAsked).toBe(true);
     expect(withoutText.ledger.questionForms?.items[0]).not.toHaveProperty(
       "secret",
     );
@@ -5887,6 +5966,7 @@ describe("questionForms in the ledger", () => {
     });
     expect(withoutList.ledger.questionForms?.items).toEqual([]);
     expect(withoutList.ledger.questionForms?.itemsOmitted).toBe(1);
+    expect(withoutList.ledger.questionForms?.nobodyAsked).toBe(true);
     expect(withoutList.ledger.questionForms?.project).toEqual({
       id: "a".repeat(64),
       name: "Project",
@@ -6202,7 +6282,12 @@ describe("questionForms in the ledger", () => {
         ...valid,
         questionForms: {
           ...storedPart,
-          counts: { total: 1_001, answered: 1_001, cancelled: 0, unreadable: 0 },
+          counts: {
+            total: 1_001,
+            answered: 1_001,
+            cancelled: 0,
+            unreadable: 0,
+          },
           items: Array.from({ length: 1_001 }, () => storedPart.items[0]),
         },
       }).success,
@@ -6216,5 +6301,107 @@ describe("questionForms in the ledger", () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("stores, verifies and reads back a part that names the consent gap alone", () => {
+    const uncounted = uncountedQuestionForms(3);
+    const input = {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ questionForms: uncounted }),
+    };
+    const ledger = buildLedger(input);
+
+    expect(ledger.questionForms).toEqual({
+      state: "not-measured",
+      reason: "needs-consent",
+      sessionsNotMeasured: 3,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+
+    const storedValid = {
+      treeCoverage: ledger.treeCoverage,
+      activity: ledger.activity,
+      failureRuns: ledger.failureRuns,
+      time: ledger.time,
+      decisions: ledger.decisions,
+      questionForms: ledger.questionForms,
+    };
+    expect(storedLedgerV2FieldsSchema.safeParse(storedValid).success).toBe(
+      true,
+    );
+    // Another reason is not a value this store accepts.
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...storedValid,
+        questionForms: { ...uncounted, reason: "unknown-notice" },
+      }).success,
+    ).toBe(false);
+
+    // The size fallbacks keep the reason and drop only the list.
+    const countsOnly = buildLedger({
+      ...input,
+      questionFormDetail: "counts",
+    });
+    expect(countsOnly.questionForms).toEqual(uncounted);
+    expect(verifyLedger(countsOnly, input).ok).toBe(true);
+  });
+});
+
+describe("retrospective child permissions and side-call cost", () => {
+  it("sums permission requests observed in child nodes", () => {
+    const tally = (
+      asked: number,
+      allow: number,
+      deny: number,
+    ): PermissionRequestStats => ({
+      asked,
+      answered: allow + deny,
+      answeredWithoutRequest: 0,
+      agentsAsked: 1,
+      tools: {
+        bash: { asked, allow, deny, other: 0, unanswered: 0 },
+      },
+      programs: {},
+      commands: {},
+      commandsOmitted: 0,
+    });
+    const main = createNodeUsage(0, {
+      permissionRequests: tally(2, 1, 1),
+    });
+    const child = createNodeUsage(1, {
+      permissionRequests: tally(3, 2, 1),
+    });
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ nodes: [main, child] }),
+    });
+
+    expect(ledger.permissionRequests?.asked).toBe(5);
+    expect(ledger.permissionRequests?.answered).toBe(5);
+    expect(
+      ledger.permissionRequests?.tools.find((tool) => tool.name === "bash"),
+    ).toMatchObject({ asked: 5, allow: 3, deny: 2 });
+  });
+
+  it("carries helper and side-call cost separately from turn cost", () => {
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({
+        sideCalls: {
+          calls: 4,
+          stopReasons: { stop: 4 },
+          cost: 0.12,
+          costKnownCalls: 3,
+        },
+      }),
+    });
+
+    expect(claimFor(ledger.claims, "cost-drivers").values).toMatchObject({
+      sideCalls: 4,
+      sideCallCostCents: 12,
+    });
   });
 });

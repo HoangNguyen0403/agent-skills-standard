@@ -28,17 +28,24 @@ import {
   CANDIDATE_HELD_OUT_LABELS,
   CANDIDATE_PREVENTION_LABELS,
   CANDIDATE_RULE_LABELS,
+  actionEvidenceSection,
+  errorStopExposureCount,
   escapeHtml,
+  formatEvidenceCoverageSummary,
   formatMoney,
   formatOpenSeconds,
   formatQuestionFormsLine,
   formatQuestionFormsTotal,
   formatRate,
+  formatSessionReadCoverage,
+  formatSessionSignals,
   formatTokensK,
+  NEEDS_CONSENT_TEXT,
   plural,
   QUESTION_FORMS_LIMITS,
   QUESTION_FORMS_MAY_BE_INCOMPLETE,
   questionFormsMayBeIncomplete,
+  rosterGapDetails,
 } from "./format";
 
 export type LedgerFolder = { name: string; parent: string | null };
@@ -52,6 +59,7 @@ export type LedgerLookupTool = {
   reusedBodies: number;
   mainCalls: number;
   workerCalls: number;
+  unrecordedCalls?: number;
 };
 
 export type LedgerLookupSkill = {
@@ -387,11 +395,20 @@ function renderDelegationSegment(ledger: Ledger): string {
   )} read; ${taskProvenance}; ${hostProvenance})`;
 }
 
-function renderCoverageWarningHtml(ledger: ViewLedger): string {
+function renderCoverageWarningHtml(
+  ledger: ViewLedger,
+  coverageClaim: Claim | undefined,
+): string {
   const inventory = ledger.inventory ?? null;
+  const sessions = formatSessionReadCoverage(
+    coverageClaim?.values,
+    ledger.evidenceMode === "tracker-only",
+  );
   if (inventory === null) {
     return ledger.coverage === "partial"
-      ? '<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed.</p>\n'
+      ? `<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> evidence coverage is partial; no session-file delegation completeness is claimed. ${escapeHtml(
+          sessions,
+        )}</p>\n`
       : "";
   }
   const gaps =
@@ -407,20 +424,14 @@ function renderCoverageWarningHtml(ledger: ViewLedger): string {
   ) {
     return "";
   }
-  const details: string[] = [];
-  if (inventory.missing > 0) details.push(`${inventory.missing} missing`);
-  if (inventory.restricted > 0)
-    details.push(`${inventory.restricted} restricted`);
-  if (inventory.unavailable > 0)
-    details.push(`${inventory.unavailable} unavailable`);
-  if (inventory.remote > 0) details.push(`${inventory.remote} remote`);
-  if (inventory.unlinked > 0)
-    details.push(`${inventory.unlinked} unlinked or unproven`);
+  const details = rosterGapDetails(inventory);
   const detailText = details.length > 0 ? ` (${details.join(", ")})` : "";
-  return `<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> ${inventory.read} of ${plural(
+  return `<p class="coverage-warning" role="status"><strong>Coverage warning:</strong> evidence coverage is partial — ${escapeHtml(
+    sessions,
+  )} ${inventory.read} of ${plural(
     inventory.expected,
     "declared actor",
-  )} read${escapeHtml(detailText)}. Delegation completeness is not claimed.</p>\n`;
+  )} opened${escapeHtml(detailText)}. Delegation completeness is not claimed.</p>\n`;
 }
 
 const ACTOR_STATE_LABELS: Record<string, string> = {
@@ -520,6 +531,13 @@ function renderHeader(
   ledger: ViewLedger,
   coverageClaim: Claim | undefined,
 ): string {
+  return `<h1>Agent retrospective</h1>\n${renderCoverageWarningHtml(ledger, coverageClaim)}`;
+}
+
+function renderHeaderMetadata(
+  ledger: ViewLedger,
+  coverageClaim: Claim | undefined,
+): string {
   const metaParts: string[] = [];
 
   if (ledger.folder) {
@@ -558,7 +576,11 @@ function renderHeader(
       ? "tracker only (no session files read)"
       : "native session files";
 
-  metaParts.push(`Coverage: ${escapeHtml(ledger.coverage)}`);
+  metaParts.push(
+    `Session files: ${escapeHtml(
+      ledger.evidenceMode === "tracker-only" ? "not read" : ledger.coverage,
+    )}`,
+  );
   metaParts.push(`Evidence: ${escapeHtml(evidenceStr)}`);
   metaParts.push(`Tree: ${escapeHtml(renderDelegationSegment(ledger))}`);
   metaParts.push(`Cutoff: ${escapeHtml(ledger.cutoff)}`);
@@ -568,8 +590,7 @@ function renderHeader(
     titleHtml = `<p class="title">Title: ${escapeHtml(ledger.label)} <span class="soft">(agent-supplied, unverified)</span></p>\n`;
   }
 
-  const warning = renderCoverageWarningHtml(ledger);
-  return `<h1>Agent retrospective</h1>\n${warning}${titleHtml}<p class="meta">${metaParts.join(" &middot; ")}</p>`;
+  return `${titleHtml}<p class="meta">${metaParts.join(" &middot; ")}</p>`;
 }
 
 function renderBottomLine(
@@ -620,8 +641,14 @@ function renderBottomLine(
             countOf(costDriversClaim.values, "cacheReadPerTurnOthers"),
           )
         : "none";
+    const sideCalls = countOf(costDriversClaim.values, "sideCalls");
+    const sideCost = countOf(costDriversClaim.values, "sideCallCostCents");
+    const sideText =
+      sideCalls > 0
+        ? `; ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} excluded`
+        : "";
     bottomLineParts.push(
-      `Main: ${plural(turnsMain, "turn")}, ${formatMoney(costCentsMain)} est. (${share}% of observed cost) at ${ctxMain} cached tokens per turn (workers: ${ctxOthers}).`,
+      `Main: ${plural(turnsMain, "turn")}, ${formatMoney(costCentsMain)} est. (${share}% of measured turn cost${sideText}) at ${ctxMain} cached tokens per turn (workers: ${ctxOthers}).`,
     );
   }
 
@@ -714,16 +741,33 @@ function renderTiles(
       0,
     );
     const distinctSkills = ledger.lookups.distinctSkills;
+    const unrecordedCalls = ledger.lookups.tools.reduce(
+      (sum, t) => sum + (t.unrecordedCalls ?? 0),
+      0,
+    );
+    const recordedCalls = Math.max(0, totalCalls - unrecordedCalls);
     lookupsCallsFormatted = String(totalCalls);
-    lookupsDetailText = `${noMatchCalls} matched nothing, ${distinctSkills} distinct skills`;
+    lookupsDetailText =
+      unrecordedCalls === 0
+        ? `${noMatchCalls} matched nothing, ${distinctSkills} distinct skills`
+        : recordedCalls === 0
+          ? "results not recorded, matches not measured"
+          : `${noMatchCalls} matched nothing of ${recordedCalls} recorded, ${unrecordedCalls} unrecorded${distinctSkills > 0 ? `, ${distinctSkills} distinct skills` : ""}`;
   } else {
     const agsClaim = ledger.claims.find((c) => c.template === "ags-lookups");
     if (agsClaim) {
       const calls = countOf(agsClaim.values, "calls");
       const noMatch = countOf(agsClaim.values, "noMatchCalls");
       const skills = countOf(agsClaim.values, "distinctSkills");
+      const unrecorded = countOf(agsClaim.values, "unrecordedCalls");
+      const recorded = Math.max(0, calls - unrecorded);
       lookupsCallsFormatted = String(calls);
-      lookupsDetailText = `${noMatch} matched nothing, ${skills} distinct skills`;
+      lookupsDetailText =
+        unrecorded === 0
+          ? `${noMatch} matched nothing, ${skills} distinct skills`
+          : recorded === 0
+            ? "results not recorded, matches not measured"
+            : `${noMatch} matched nothing of ${recorded} recorded, ${unrecorded} unrecorded${skills > 0 ? `, ${skills} distinct skills` : ""}`;
     }
   }
 
@@ -737,17 +781,23 @@ function renderTiles(
     const observed = countOf(coverageClaim.values, "agentsRead");
     const workerLabel =
       ledger.inventory?.known === true ? "declared worker" : "estimated worker";
-    if (created > 0) {
+    if (ledger.inventory?.known === true) {
+      coverageFormatted = `${ledger.inventory.read} of ${ledger.inventory.expected}`;
+      coverageDetailText = `${plural(ledger.inventory.expected, "declared actor")} opened`;
+    } else if (created > 0) {
       coverageFormatted = `${observed} of ${created}`;
       coverageDetailText = `worker files read of ${plural(created, workerLabel)}`;
     } else {
       coverageFormatted = "n/a";
-      coverageDetailText =
-        ledger.inventory?.known === true
-          ? "no declared workers"
-          : "no estimated workers";
+      coverageDetailText = "no estimated workers";
     }
-    if (created > 0 && observed * 4 < created) {
+    if (
+      (ledger.inventory?.known === true &&
+        ledger.inventory.read * 4 < ledger.inventory.expected) ||
+      (ledger.inventory?.known !== true &&
+        created > 0 &&
+        observed * 4 < created)
+    ) {
       coverageTileClass = "red";
     }
   }
@@ -759,31 +809,27 @@ function renderTiles(
   return `<div class="tiles">
 <div class="tile${costClassAttr}"><span>Estimated cost</span><b>${escapeHtml(costTotalFormatted)}</b><small>${escapeHtml(costShareText)}</small></div>
 <div class="tile${permClassAttr}"><span>Permission response attempts</span><b>${escapeHtml(permAnswersFormatted)}</b><small>${escapeHtml(permDetailText)}</small></div>
-<div class="tile"><span>AGS lookups</span><b>${escapeHtml(lookupsCallsFormatted)}</b><small>${escapeHtml(lookupsDetailText)}</small></div>
+<div class="tile"><span>AGS lookups</span><b>${escapeHtml(lookupsDetailText === "not measured" ? "n/a" : lookupsCallsFormatted)}</b><small>${escapeHtml(lookupsDetailText)}</small></div>
 <div class="tile${covClassAttr}"><span>Coverage</span><b>${escapeHtml(coverageFormatted)}</b><small>${escapeHtml(coverageDetailText)}</small></div>
 </div>`;
 }
 
-function renderDecisions(
-  improvements: LedgerImprovement[] | undefined,
-): string {
-  const managerImps = (improvements ?? []).filter(
-    (imp) => imp.audience === "manager",
-  );
-  const bullets: string[] = [];
-
-  for (const imp of managerImps) {
-    const text = DECISION_BY_RULE[imp.rule];
-    if (text) {
-      bullets.push(`<li>${escapeHtml(text)}</li>`);
-    }
-  }
-
-  if (bullets.length === 0) return "";
-  return `<h3>Decisions for you</h3>\n<ul>\n${bullets.join("\n")}\n</ul>`;
+interface ManagerImprovementFields {
+  title: string;
+  saw: string;
+  change: string;
+  metric: string;
+  value: string;
+  destination: string;
+  unknown: string;
+  level: string;
+  chipClass: string;
 }
 
-function renderManagerImprovementCard(imp: LedgerImprovement): string {
+function getManagerImprovementFields(
+  imp: LedgerImprovement,
+  failureTool?: string | null,
+): ManagerImprovementFields | null {
   const val = imp.values;
   let title: string;
   let saw: string;
@@ -815,8 +861,14 @@ function renderManagerImprovementCard(imp: LedgerImprovement): string {
     case "cost-concentration": {
       const ctxMain = formatTokensK(val.cacheReadPerTurnMain ?? 0);
       const ctxOthers = formatTokensK(val.cacheReadPerTurnOthers ?? 0);
-      title = `Main agent carries ${val.sharePercent ?? 0}% of observed cost`;
-      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.`;
+      const sideCalls = val.sideCalls ?? 0;
+      const sideCost = val.sideCallCostCents ?? 0;
+      const sideNote =
+        sideCalls > 0
+          ? ` ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} are excluded from that share.`
+          : "";
+      title = `Main agent carries ${val.sharePercent ?? 0}% of measured turn cost`;
+      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
       change =
         "check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert";
       metric = "cached tokens per main turn";
@@ -833,8 +885,18 @@ function renderManagerImprovementCard(imp: LedgerImprovement): string {
       break;
     }
     case "lookup-misses": {
-      title = `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`;
-      saw = `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`;
+      const unrecorded = val.unrecordedCalls ?? 0;
+      const recorded = Math.max(0, (val.calls ?? 0) - unrecorded);
+      title =
+        unrecorded === 0
+          ? `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`
+          : recorded === 0
+            ? `${val.calls ?? 0} lookups made; matches not measured`
+            : `${val.noMatchCalls ?? 0} of ${recorded} recorded lookups matched nothing (${unrecorded} unrecorded)`;
+      saw =
+        unrecorded === 0
+          ? `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`
+          : `AGS returned no skill for ${val.percent ?? 0}% of ${recorded} recorded lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword); ${unrecorded} lookups had no recorded result.`;
       change =
         "check the trigger words and file patterns of the skills these lookups should have found, and the file types the lookups were for";
       metric = "lookups that matched nothing";
@@ -872,7 +934,7 @@ function renderManagerImprovementCard(imp: LedgerImprovement): string {
     }
     case "failure-run": {
       title = `${val.runs ?? 0} same-tool failure runs; longest ${val.longest ?? 0}`;
-      saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? "an unknown tool"}.`;
+      saw = `the longest consecutive error-result streak was ${val.longest ?? 0} for ${val.tool ?? failureTool ?? "an unknown tool"}.`;
       change =
         "inspect the tool setup and error category before changing routing";
       metric = "longest same-tool error run";
@@ -889,17 +951,115 @@ function renderManagerImprovementCard(imp: LedgerImprovement): string {
       break;
     }
     default:
-      return "";
+      return null;
   }
 
   const level = imp.level;
-  const chipClass = level === "act" ? "act" : "watch";
-  const unknownText = UNKNOWN_BY_RULE[imp.rule] ?? "";
-
-  return `<div class="card ${chipClass}"><h4><span class="chip ${chipClass}">${escapeHtml(level.toUpperCase())}</span>${escapeHtml(title)}</h4><p><b>Saw:</b> ${escapeHtml(saw)}</p><p class="chg">Change (${escapeHtml(destLabel)}): ${escapeHtml(change)}.</p><p>Next time: ${escapeHtml(metric)} (now ${escapeHtml(valueStr)}).</p><p>Unknown: ${escapeHtml(unknownText)}.</p></div>`;
+  return {
+    title,
+    saw,
+    change,
+    metric,
+    value: valueStr,
+    destination: destLabel,
+    unknown:
+      UNKNOWN_BY_RULE[imp.rule] ?? "what the available data cannot establish",
+    level,
+    chipClass: level === "act" ? "act" : "watch",
+  };
 }
 
-function renderDoNext(improvements: LedgerImprovement[] | undefined): string {
+function renderManagerImprovementCard(
+  imp: LedgerImprovement,
+  ledger: ViewLedger,
+  availableSectionIds: ReadonlySet<string>,
+): string {
+  const fields = getManagerImprovementFields(
+    imp,
+    ledger.failureRuns?.longest?.tool ?? null,
+  );
+  if (fields === null) return "";
+  const decision = DECISION_BY_RULE[imp.rule];
+  const evidenceId = actionEvidenceSection(
+    imp.rule,
+    imp.values,
+    ledger,
+    availableSectionIds,
+  );
+  const evidenceLink =
+    evidenceId !== null ? ` <a href="#${evidenceId}">Evidence</a>` : "";
+  const decisionLine = decision
+    ? `<p><b>Decide:</b> ${escapeHtml(decision.replace(/^Decide:\s*/, ""))}</p>`
+    : "";
+
+  return `<div class="card ${fields.chipClass}"><h4><span class="chip ${fields.chipClass}">${escapeHtml(fields.level.toUpperCase())}</span>${escapeHtml(fields.title)}</h4><p><b>Saw:</b> ${escapeHtml(fields.saw)}</p><p class="chg">Change (${escapeHtml(fields.destination)}): ${escapeHtml(fields.change)}.</p>${decisionLine}<p>Next time: ${escapeHtml(fields.metric)} (now ${escapeHtml(fields.value)}).</p><p>Unknown: ${escapeHtml(fields.unknown)}.${evidenceLink}</p><p>Owner: unassigned</p></div>`;
+}
+
+function renderSummaryBlock(
+  ledger: ViewLedger,
+  coverageClaim: Claim | undefined,
+  availableSectionIds: ReadonlySet<string>,
+): string {
+  const trackerOnly = ledger.evidenceMode === "tracker-only";
+  const coverageSummary = formatEvidenceCoverageSummary(
+    ledger,
+    coverageClaim?.values,
+  );
+  const toolErrorsClaim = ledger.claims.find(
+    (claim) => claim.template === "tool-errors",
+  );
+  const failedToolCalls =
+    trackerOnly || typeof toolErrorsClaim?.values.failedToolCalls !== "number"
+      ? "not measured"
+      : String(toolErrorsClaim.values.failedToolCalls);
+  const errorStopCount = trackerOnly
+    ? null
+    : errorStopExposureCount(ledger.claims);
+  const errorStops =
+    errorStopCount === null ? "not measured" : String(errorStopCount);
+  const managerImps = (ledger.improvements ?? [])
+    .filter((imp) => imp.audience === "manager")
+    .slice(0, 3);
+  const next =
+    managerImps.length === 0
+      ? "<p>No actions suggested from the measured signals. This is not a judgment of session quality.</p>"
+      : `<ul>${managerImps
+          .map((imp) => {
+            const fields = getManagerImprovementFields(
+              imp,
+              ledger.failureRuns?.longest?.tool ?? null,
+            );
+            if (fields === null) return "";
+            const decision = DECISION_BY_RULE[imp.rule]?.replace(
+              /^Decide:\s*/,
+              "",
+            );
+            const decisionText = decision
+              ? `<br><span><b>Decide:</b> ${escapeHtml(decision)}</span>`
+              : "";
+            const evidenceId = actionEvidenceSection(
+              imp.rule,
+              imp.values,
+              ledger,
+              availableSectionIds,
+            );
+            const evidenceLink =
+              evidenceId !== null
+                ? ` <a href="#${evidenceId}">Evidence</a>`
+                : "";
+            return `<li>${escapeHtml(fields.title)}${decisionText}${evidenceLink}<br><span>Owner: unassigned</span></li>`;
+          })
+          .join("")}</ul>`;
+  return `<section class="summary"><h2>Summary</h2><p><b>Evidence coverage:</b> ${escapeHtml(coverageSummary)}</p><p><b>Signals:</b> ${escapeHtml(
+    `${failedToolCalls} failed tool calls and ${errorStops} error stops. These are session signals, not product or test failures.`,
+  )}</p><p><b>Impact:</b> not assessed.</p><p><b>Next:</b></p>${next}</section>`;
+}
+
+function renderDoNext(
+  improvements: LedgerImprovement[] | undefined,
+  ledger: ViewLedger,
+  availableSectionIds: ReadonlySet<string>,
+): string {
   const managerImps = (improvements ?? []).filter(
     (imp) => imp.audience === "manager",
   );
@@ -909,7 +1069,7 @@ function renderDoNext(improvements: LedgerImprovement[] | undefined): string {
     body += `<div class="card none"><h4><span class="chip none">NONE</span>No actions suggested from the measured signals</h4><p>This is not a judgment of session quality.</p></div>\n`;
   } else {
     for (const imp of managerImps) {
-      body += `${renderManagerImprovementCard(imp)}\n`;
+      body += `${renderManagerImprovementCard(imp, ledger, availableSectionIds)}\n`;
     }
   }
 
@@ -924,9 +1084,11 @@ function wrapCollapsed(
 ): string {
   const sumHtml =
     headline !== null ? `<span class="sum">${escapeHtml(headline)}</span>` : "";
-  const idAttr = options?.id ? ` id="${escapeHtml(options.id)}"` : "";
+  const target = options?.id
+    ? `<span id="${escapeHtml(options.id)}"></span>`
+    : "";
   const openAttr = options?.open ? " open" : "";
-  return `<details class="sec"${idAttr}${openAttr}><summary>${titleHtml}${sumHtml}</summary>\n${innerHtml}</details>`;
+  return `<details class="sec"${openAttr}><summary>${titleHtml}${sumHtml}</summary>\n${target}${innerHtml}</details>`;
 }
 
 function renderMaintainerImprovements(
@@ -949,7 +1111,7 @@ function renderMaintainerImprovements(
         : "estimated worker";
       const text =
         inventoryGaps > 0
-          ? `Declared inventory gap: ${plural(inventoryGaps, "entry unread or unlinked")}; created-agent linkage lower bound: ${unlinkedAgents} of ${agentsCreated} (session-linkage).`
+          ? `Declared inventory gap: ${inventoryGaps} ${inventoryGaps === 1 ? "entry" : "entries"} unread or unlinked; created-agent linkage lower bound: ${unlinkedAgents} of ${agentsCreated} (session-linkage).`
           : `${unlinkedAgents} of ${plural(agentsCreated, workerLabel)} have no session file read; Paseo agent sessions cannot be linked from the session file alone (session-linkage).`;
       body += `<li>${escapeHtml(text)}</li>\n`;
     } else if (imp.rule === "tracker-not-measured") {
@@ -1020,6 +1182,7 @@ function renderPermissionRequests(
         : "Event capture was incomplete, so request totals and tool/program breakdowns use raw observations and may include duplicates; cross-node matching is unavailable.";
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
+  body += `<p>Request totals combine tool_approval_requested/resolved custom rows (keyed by toolCallId) and permission-required notifications (keyed by actor+requestId); the two sources are not joined, so one logical approval recorded in both counts twice.</p>\n`;
   body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
 <div class="table-wrap">
@@ -1190,7 +1353,18 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
         ? "not measured"
         : `${formatRate(activity.userRowsPer100TurnsTenths)} per 100 main turns`;
     sections.push(
-      `<h4>Main-session user rows</h4><p>${activity.userRows.total} total; ${activity.userRows.steering} steering; ${activity.userRows.permissionNotifications} permission notifications. ${activityRate}.</p>${attribution}<h4>Tree stop reasons</h4>${stops}`,
+      (() => {
+        const rows = activity.userRows;
+        const rowBreakdown =
+          typeof rows.human === "number" && typeof rows.automatic === "number"
+            ? `${rows.total} total (${rows.human} human-typed, ${rows.automatic} automatic)`
+            : `${rows.total} total`;
+        const steeringBreakdown =
+          typeof rows.humanSteering === "number"
+            ? `${rows.steering} steering (${rows.humanSteering} human-typed)`
+            : `${rows.steering} steering`;
+        return `<h4>Main-session user rows</h4><p>${rowBreakdown}; ${steeringBreakdown}; ${rows.permissionNotifications} permission notifications. ${activityRate}.</p>${attribution}<h4>Tree stop reasons</h4>${stops}`;
+      })(),
     );
   } else {
     sections.push("<h4>Main-session user rows</h4><p>Not measured.</p>");
@@ -1227,12 +1401,15 @@ function renderSessionSignals(ledger: Ledger): RenderedSection | null {
   } else {
     sections.push("<h4>Time and waits</h4><p>Not measured.</p>");
   }
+  sections.push(
+    `<h4>Prompt and finish signals</h4><p>${escapeHtml(formatSessionSignals(ledger.signals))}</p>`,
+  );
   if (sections.length === 0) return null;
   return {
     html: wrapCollapsed(
       "<h3>Session signals</h3>",
       "activity, failures, and timing",
-      sections.join("\\n"),
+      sections.join("\n"),
       { id: "sec-signals", open: false },
     ),
     nav: { id: "sec-signals", label: "Session signals" },
@@ -1244,6 +1421,7 @@ const FORM_TEXT_LABELS: Readonly<Record<FormText, string>> = Object.freeze({
   "text-off": "off",
   "started-earlier": "started earlier",
   "project-unknown": "project unknown",
+  "nobody-asked": "nobody asked",
   "another-project": "another project",
   "folder-changed": "folder changed",
   moved: "session moved",
@@ -1257,6 +1435,8 @@ const FORM_TEXT_REASONS: Partial<Record<FormText, string>> = Object.freeze({
     "Started earlier: the session started before question text was last turned on for this project.",
   "project-unknown":
     "Project unknown: AGS could not tell which project the session belongs to.",
+  "nobody-asked":
+    'Nobody asked: "prepare --finished" made this report without asking anybody, so it keeps no text. To keep the text, prepare the session with: ags retrospective prepare --session <file>',
   "another-project":
     "Another project: this helper worked in another project than the main session.",
   "folder-changed":
@@ -1406,7 +1586,11 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
       html: wrapCollapsed(
         "<h3>Question forms</h3>",
         "not measured",
-        `<p>Question forms: not measured.</p><p>This record keeps no question or answer text.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
+        `<p>Question forms: not measured${
+          part.reason === "needs-consent"
+            ? ` (${escapeHtml(NEEDS_CONSENT_TEXT)})`
+            : ""
+        }.</p><p>This record keeps no question or answer text.</p><p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>`,
         { id: "sec-questions", open: false },
       ),
       nav: { ...nav, badge: "not measured", alert: false },
@@ -1629,7 +1813,7 @@ function renderOutcome(outcome: LedgerOutcome | undefined): RenderedSection {
 </tbody>
 </table>
 </div>
-<p class="mt">Commits are counted across all branches of the repository in the session window and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
+<p class="mt">Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
     headline = `${plural(effectiveOutcome.commits, "commit")}, ${plural(effectiveOutcome.filesChanged, "file")} changed`;
   }
 
@@ -1877,10 +2061,16 @@ ${rows}</tbody>
 
 function renderErrorStops(
   cells: Ledger["cells"] | undefined,
+  aggregateErrorStops: number | null,
   hasAgentErrorAct: boolean,
 ): RenderedSection | null {
   const errorCells = (cells ?? []).filter((c) => c.errorStops > 0);
-  if (errorCells.length === 0) return null;
+  if (
+    errorCells.length === 0 &&
+    !((aggregateErrorStops ?? 0) > 0) &&
+    !hasAgentErrorAct
+  )
+    return null;
   const sorted = [...errorCells]
     .sort((a, b) => b.errorStops - a.errorStops)
     .slice(0, 10);
@@ -1905,10 +2095,6 @@ function renderErrorStops(
   }
 
   let rows = "";
-  let totalStops = 0;
-  for (const c of errorCells) {
-    totalStops += c.errorStops;
-  }
   for (const c of sorted) {
     const pipeIdx = c.key.indexOf("|");
     const day = pipeIdx >= 0 ? c.key.slice(0, pipeIdx) : c.key;
@@ -1927,7 +2113,12 @@ function renderErrorStops(
     rows += `<tr><td>${escapeHtml(day)}</td><td>${escapeHtml(model)}${chipsHtml}</td><td>${c.errorStops}</td><td>${c.turns}</td><td>${rate.toFixed(1)}%</td></tr>\n`;
   }
 
-  const body = `<p>Error stops are turns that ended in an error; the file records that, not why.</p>
+  const explanation =
+    "<p>Error stops are turns that ended in an error; the file records that, not why.</p>";
+  const body =
+    sorted.length === 0
+      ? `${explanation}\n<p>Per-day cells are not displayed in this report.</p>\n`
+      : `${explanation}
 <div class="table-wrap nowrap-first">
 <table>
 <thead>
@@ -1944,8 +2135,12 @@ ${rows}</tbody>
 </table>
 </div>\n`;
 
-  const headline = plural(totalStops, "error stop");
-  const shouldOpen = totalStops > 0 || hasAgentErrorAct;
+  const headline =
+    aggregateErrorStops === null
+      ? "not measured"
+      : plural(aggregateErrorStops, "error stop");
+  const shouldOpen =
+    (aggregateErrorStops ?? 0) > 0 || errorCells.length > 0 || hasAgentErrorAct;
   return {
     html: wrapCollapsed("<h3>Error stops</h3>", headline, body, {
       id: "sec-errors",
@@ -1954,7 +2149,10 @@ ${rows}</tbody>
     nav: {
       id: "sec-errors",
       label: "Error stops",
-      badge: String(totalStops),
+      badge:
+        aggregateErrorStops === null
+          ? "not measured"
+          : String(aggregateErrorStops),
       alert: shouldOpen,
     },
   };
@@ -1990,22 +2188,26 @@ function renderLookups(
 <th>Already loaded</th>
 <th>Errors</th>
 <th>Main/Workers split</th>
+<th>Unrecorded</th>
 </tr>
 </thead>
 <tbody>\n`;
 
   let totalCalls = 0;
   let totalNoMatch = 0;
+  let totalUnrecorded = 0;
   for (const toolName of LOOKUP_TOOLS) {
     const t = lookups.tools.find((item) => item.tool === toolName);
     const label = TOOL_LABELS[toolName] ?? toolName;
     if (!t) {
-      body += `<tr><td>${escapeHtml(label)}</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0/0</td></tr>\n`;
+      body += `<tr><td>${escapeHtml(label)}</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0/0</td><td>0</td></tr>\n`;
       continue;
     }
     totalCalls += t.calls;
     totalNoMatch += t.noMatchCalls;
-    body += `<tr><td>${escapeHtml(label)}</td><td>${t.calls}</td><td>${t.noMatchCalls}</td><td>${t.bodiesReturned}</td><td>${t.reusedBodies}</td><td>${t.errorCalls}</td><td>${t.mainCalls}/${t.workerCalls}</td></tr>\n`;
+    totalUnrecorded += t.unrecordedCalls ?? 0;
+    const noResult = t.calls > 0 && (t.unrecordedCalls ?? 0) >= t.calls;
+    body += `<tr><td>${escapeHtml(label)}</td><td>${t.calls}</td><td>${noResult ? "—" : t.noMatchCalls}</td><td>${noResult ? "—" : t.bodiesReturned}</td><td>${noResult ? "—" : t.reusedBodies}</td><td>${t.errorCalls}</td><td>${t.mainCalls}/${t.workerCalls}</td><td>${t.unrecordedCalls ?? 0}</td></tr>\n`;
   }
 
   body += `</tbody>
@@ -2034,7 +2236,15 @@ function renderLookups(
   const cappedSentence = lookups.capped
     ? "; the session hit the top-30 skill cap"
     : "";
-  body += `<p class="mt">${lookups.distinctSkills} distinct skills; ${lookups.otherSkillReturns} more deliveries outside this list; ${lookups.unvalidatedReturns} deliveries with an unreadable id.${cappedSentence}</p>\n`;
+  const recordedCalls = Math.max(0, totalCalls - totalUnrecorded);
+  body +=
+    totalUnrecorded === 0
+      ? `<p class="mt">${lookups.distinctSkills} distinct skills; ${lookups.otherSkillReturns} more deliveries outside this list; ${lookups.unvalidatedReturns} deliveries with an unreadable id.${cappedSentence}</p>\n`
+      : `<p class="mt">${
+          recordedCalls === 0
+            ? `Matches and returned skills are not measured: none of the ${plural(totalCalls, "lookup")} has a recorded result.`
+            : `${lookups.distinctSkills} distinct skills among ${plural(recordedCalls, "recorded lookup")}; ${totalUnrecorded} lookups have no recorded result and are not counted above.`
+        }${cappedSentence}</p>\n`;
 
   const timingClaim = (claims ?? []).find(
     (c) => c.template === "skill-trigger-timing",
@@ -2052,7 +2262,12 @@ function renderLookups(
     body += `<p class="mt">The main session made ${mainCallsBeforeFirstSkillLoad} other tool calls before its first skill lookup; ${sessionsWithSkillLoad} of ${measuredSessions} sessions looked a skill up.</p>\n`;
   }
 
-  const headline = `${plural(totalCalls, "lookup")}, ${totalNoMatch} matched nothing`;
+  const headline =
+    totalUnrecorded === 0
+      ? `${plural(totalCalls, "lookup")}, ${totalNoMatch} matched nothing`
+      : recordedCalls === 0
+        ? `${plural(totalCalls, "lookup")}, results not recorded`
+        : `${plural(totalCalls, "lookup")}, ${totalNoMatch} matched nothing of ${recordedCalls} recorded, ${totalUnrecorded} unrecorded`;
   return {
     html: wrapCollapsed("<h3>AGS lookups</h3>", headline, body, {
       id: "sec-lookups",
@@ -2643,6 +2858,7 @@ function renderAgentsTable(
   agents: LedgerAgent[] | undefined,
   otherAgents: ViewLedger["otherAgents"],
   coverageClaim: Claim | undefined,
+  inventory: ViewLedger["inventory"],
   hasAgentsAct: boolean,
 ): RenderedSection | null {
   if (!agents || agents.length === 0) return null;
@@ -2681,7 +2897,12 @@ function renderAgentsTable(
 </div>\n`;
 
   let headline: string | null = null;
-  if (
+  if (inventory?.known === true) {
+    headline = `${inventory.read} of ${plural(
+      inventory.expected,
+      "declared actor",
+    )} opened`;
+  } else if (
     coverageClaim &&
     coverageClaim.values.agentsRead !== undefined &&
     coverageClaim.values.agentsCreated !== undefined
@@ -2810,7 +3031,7 @@ details.sec[open]>summary::before{content:"\\25BE"}
 details.sec>summary h3{margin:0}
 .sum{color:#555;font-size:13px}
 .hint{color:var(--mute);font-size:13px;margin:12px 0}
-@media print{details.sec>summary{break-after:avoid}}
+@media print{details.sec>summary{break-after:avoid}details.sec::details-content{content-visibility:visible;display:block!important}details.sec:not([open])::details-content{display:block!important}}
 .qa{border-left:3px solid var(--line);padding-left:12px;margin:14px 0;overflow-wrap:anywhere}.qa p.hint{margin:6px 0}.qa .hint.mark{display:inline;margin:0}`;
 export function renderReportHtml(
   ledger: Ledger,
@@ -2841,6 +3062,7 @@ export function renderReportHtml(
     "permissionRequests" in vLedger ? vLedger.permissionRequests : null;
 
   const headerHtml = renderHeader(vLedger, coverageClaim);
+  const headerMetadataHtml = renderHeaderMetadata(vLedger, coverageClaim);
   const bottomLineHtml = renderBottomLine(
     vLedger,
     coverageClaim,
@@ -2854,9 +3076,6 @@ export function renderReportHtml(
     costDriversClaim,
     permClaim,
   );
-  const decisionsHtml = renderDecisions(vLedger.improvements);
-  const doNextHtml = renderDoNext(vLedger.improvements);
-
   const sections = [
     renderDelegationRoster(inventory),
     renderPermissionRequests(
@@ -2881,7 +3100,13 @@ export function renderReportHtml(
       hasAct("cost-concentration"),
     ),
     renderToolFailures(vLedger.toolRows, ledger.claims, hasAnyAct),
-    renderErrorStops(ledger.cells, hasAct("agent-error-concentration")),
+    renderErrorStops(
+      ledger.cells,
+      ledger.evidenceMode === "tracker-only"
+        ? null
+        : errorStopExposureCount(ledger.claims),
+      hasAct("agent-error-concentration"),
+    ),
     renderLookups(
       vLedger.lookups,
       ledger.claims,
@@ -2892,6 +3117,7 @@ export function renderReportHtml(
       vLedger.agents,
       vLedger.otherAgents,
       coverageClaim,
+      vLedger.inventory,
       hasAct("agent-error-concentration") || hasAct("human-intervention"),
     ),
     renderLimits(inventory, friction),
@@ -2912,13 +3138,22 @@ export function renderReportHtml(
       ? '<p class="hint">Flagged sections are expanded automatically; jump to any section above or click a title to expand or collapse.</p>'
       : "";
 
+  const sectionIds = new Set(
+    sections
+      .map((section) => section.nav.id)
+      .filter((id): id is string => id !== undefined),
+  );
+  const summaryHtml = renderSummaryBlock(vLedger, coverageClaim, sectionIds);
+  const doNextHtml = renderDoNext(vLedger.improvements, vLedger, sectionIds);
+
   const parts = [
-    topNavHtml,
     headerHtml,
-    bottomLineHtml,
-    tilesHtml,
-    decisionsHtml,
+    summaryHtml,
     doNextHtml,
+    topNavHtml,
+    headerMetadataHtml,
+    tilesHtml,
+    bottomLineHtml,
     hintHtml,
     ...collapsedSections,
   ].filter((p) => p.length > 0);

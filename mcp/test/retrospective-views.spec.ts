@@ -13,92 +13,11 @@ import {
   type LedgerModel,
   type LedgerOutcome,
   type LedgerPermissionRequests,
-  type LedgerPermissionRow,
   type LedgerToolRow,
   type OtherAgentsSummary,
   renderSummary,
 } from "../src/retrospective/views/summary";
 import type { SkillUsageSnapshot } from "../src/services/SessionTracker";
-
-function createTreeFixture(
-  overrides: Partial<TreeAggregate> = {},
-): TreeAggregate {
-  return {
-    sessions: 2,
-    fullyRead: 2,
-    folder: null,
-    coverage: "complete",
-    first: "2026-10-01T10:00:00.000Z",
-    last: "2026-10-01T11:00:00.000Z",
-    assistantTurns: 20,
-    userMessages: 5,
-    compactions: 0,
-    tokens: {
-      input: 1000,
-      output: 500,
-      cacheRead: 200,
-      cacheWrite: 100,
-    },
-    cost: 15,
-    costKnownTurns: 20,
-    costUnknownTurns: 0,
-    models: {
-      "model-a": 10,
-      "model-b": 10,
-    },
-    stopReasons: {
-      stop: 17,
-      error: 3,
-    },
-    toolCalls: {
-      read: 10,
-      write: 5,
-    },
-    serverToolCalls: {},
-    hostSkillReads: {},
-    skillLoad: {
-      nodes: [
-        {
-          ordinal: 0,
-          isMain: true,
-          measured: false,
-          skillLoadCalls: 0,
-          callsBeforeFirstSkillLoad: null,
-          hostSkillReadCalls: 0,
-          callsBeforeFirstSkillAccess: null,
-        },
-      ],
-      omittedNodes: 0,
-    },
-    toolErrors: {
-      read: 0,
-      write: 0,
-    },
-    skippedLines: 0,
-    metricCompleteness: {
-      assistantTurns: "complete",
-      byDayModel: "complete",
-      toolErrors: "complete",
-    },
-    series: {
-      byDayModel: {
-        "2026-10-01|model-a": {
-          turns: 10,
-          errorStops: 2,
-          costUnits: 8,
-          costKnownTurns: 10,
-        },
-        "2026-10-01|model-b": {
-          turns: 10,
-          errorStops: 1,
-          costUnits: 7,
-          costKnownTurns: 10,
-        },
-      },
-    },
-    ...overrides,
-  };
-}
 
 function create200CellTree(): TreeAggregate {
   const byDayModel: TreeAggregate["series"]["byDayModel"] = {};
@@ -277,7 +196,9 @@ type ViewLedgerInput = {
   toolRows?: LedgerToolRow[];
   outcome?: LedgerOutcome;
   permissionRequests?: LedgerPermissionRequests | null;
+  permissionFriction?: Ledger["permissionFriction"];
   failureRuns?: Ledger["failureRuns"];
+  activity?: Ledger["activity"];
   time?: Ledger["time"];
   evidenceCoverage?: Ledger["evidenceCoverage"];
   questionForms?: Ledger["questionForms"];
@@ -347,7 +268,7 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
       },
     },
     inventory: input.inventory ?? null,
-    activity: null,
+    activity: input.activity ?? null,
     failureRuns: input.failureRuns ?? null,
     time: input.time ?? null,
     decisions: null,
@@ -365,10 +286,87 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     toolRows: input.toolRows ?? [],
     outcome: input.outcome ?? { source: "unavailable", reason: "not-measured" },
     permissionRequests: input.permissionRequests ?? null,
+    permissionFriction: input.permissionFriction ?? null,
   } as unknown as Ledger;
 }
 
 describe("retrospective summary view v3", () => {
+  it("names the tool of the longest failure run instead of an unknown tool", () => {
+    const summary = renderSummary(
+      viewLedger({
+        failureRuns: {
+          minLength: 3,
+          runs: 2,
+          longest: { length: 4, tool: "bash", agent: "main" },
+          tools: [{ tool: "bash", runs: 2, longest: 4 }],
+          truncated: false,
+        },
+        improvements: [
+          {
+            rule: "failure-run",
+            level: "watch",
+            destination: "tool-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { runs: 2, longest: 4 },
+          },
+        ],
+      }),
+    );
+
+    expect(summary).toContain("for bash.");
+    expect(summary).not.toContain("an unknown tool");
+  });
+
+  it("separates human-typed and automatic user rows in the summary", () => {
+    const summary = renderSummary(
+      viewLedger({
+        activity: {
+          userRows: {
+            total: 10,
+            steering: 4,
+            permissionNotifications: 2,
+            byAttribution: [
+              { key: "human", count: 6 },
+              { key: "system", count: 4 },
+            ],
+            human: 6,
+            automatic: 4,
+            humanSteering: 2,
+            automaticSteering: 2,
+          },
+          userRowsPer100TurnsTenths: 50,
+          stopReasons: [],
+        },
+      }),
+    );
+
+    expect(summary).toContain("10 total (6 human-typed, 4 automatic)");
+    expect(summary).toContain("4 steering (2 human-typed)");
+  });
+
+  it("labels the outcome as the session folder's repository", () => {
+    const summary = renderSummary(
+      viewLedger({
+        outcome: {
+          source: "git",
+          branch: "main",
+          commits: 2,
+          revertCommits: 0,
+          mergeCommits: 0,
+          filesChanged: 3,
+          insertions: 10,
+          deletions: 4,
+          windowFrom: "2026-10-01T10:00:00.000Z",
+          windowTo: "2026-10-01T11:00:00.000Z",
+        },
+      }),
+    );
+
+    expect(summary).toContain("the session folder's repository");
+  });
+
   it("labels capped failure counts and missing main timing as partial measurements", () => {
     const summary = renderSummary(
       viewLedger({
@@ -424,8 +422,415 @@ describe("retrospective summary view v3", () => {
     expect(lines[1]).toBe(
       "Scope: session abcdef12 | 2026-10-01T00:00:00.000Z to 2026-10-28T23:59:59.000Z",
     );
-    expect(summary).toContain("## Limits");
+    expect(summary).toContain("## Summary");
+    expect(summary).toContain("## Do next");
+    expect(summary.indexOf("## Summary")).toBeLessThan(
+      summary.indexOf("## Do next"),
+    );
+    expect(summary.indexOf("## Do next")).toBeLessThan(
+      summary.indexOf("## Bottom line"),
+    );
     expect(summary).toContain("- Counts show where to look, not why.");
+  });
+
+  it("links actions to rendered report evidence sections", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("cost-claim", "cost-drivers", {
+            turnsMain: 20,
+            turnsOthers: 0,
+          }),
+          viewClaim("tool-errors", "tool-errors", {
+            failedToolCalls: 4,
+            toolCalls: 20,
+          }),
+          viewClaim("error-stop-exposure", "error-stop-exposure", {
+            errorStops: 2,
+            turns: 4,
+          }),
+        ],
+        cells: [
+          {
+            key: "2026-10-01|model",
+            day: "2026-10-01",
+            model: "model",
+            turns: 4,
+            errorStops: 2,
+            costCents: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+          },
+        ],
+        improvements: [
+          {
+            rule: "cost-concentration",
+            level: "watch",
+            destination: "orchestration-config",
+            audience: "manager",
+            claimIds: ["cost-claim"],
+            evidence: ["cost-evidence"],
+            values: { sharePercent: 90 },
+          },
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "[Main agent carries 90% of measured turn cost](report.html#sec-cost)",
+    );
+    expect(summary).toContain(
+      "4 failed tool calls and 2 error stops. These are session signals, not product or test failures.",
+    );
+    expect(summary).toContain(
+      "Evidence coverage: partial — 2 of 2 sessions fully read",
+    );
+    expect(summary).toContain("Impact: not assessed.");
+  });
+
+  it("takes total error stops from the claim, not the capped cells", () => {
+    const cells = Array.from({ length: 50 }, (_, index) => ({
+      key: `2026-10-01|model-${index}`,
+      day: "2026-10-01",
+      model: `model-${index}`,
+      turns: 4,
+      errorStops: 1,
+      costCents: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+    }));
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("error-stop-exposure", "error-stop-exposure", {
+            errorStops: 120,
+            turns: 200,
+          }),
+        ],
+        cells,
+      }),
+    );
+    expect(summary).toContain("and 120 error stops.");
+    expect(summary).not.toContain("and 50 error stops.");
+  });
+
+  it("does not claim complete coverage while workers stay unproven", () => {
+    const summary = renderSummary(
+      viewLedger({
+        coverageValues: { sessions: 18, fullyRead: 18, skippedLines: 0 },
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 18,
+          linked: 18,
+          read: 18,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 5,
+          actors: [],
+        },
+      }),
+    );
+    expect(summary).toContain(
+      "Evidence coverage: partial — 18 of 18 sessions fully read; 0 lines skipped.",
+    );
+    expect(summary).toContain(
+      "18 of 18 declared actors opened (5 unlinked or unproven)",
+    );
+    expect(summary).toContain(
+      "18 of 18 declared actors opened (5 unlinked or unproven). Delegation completeness is not claimed.",
+    );
+    expect(summary).not.toMatch(/0 of 18 [^;]*unproven/);
+    expect(summary).not.toContain("Evidence coverage: complete");
+  });
+
+  it("states each coverage gap once in plain words", () => {
+    const summary = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: {
+          sessions: 18,
+          fullyRead: 17,
+          skippedLines: 0,
+          agentsCreated: 22,
+          agentsRead: 17,
+          unlinkedAgents: 5,
+        },
+        inventory: {
+          provenance: "declared-user",
+          known: false,
+          expected: 22,
+          linked: 17,
+          read: 17,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+        evidenceCoverage: {
+          root: "unverified-root",
+          confidence: "partial",
+          provenance: "observed-native",
+          known: true,
+          state: "partial",
+          descendants: {
+            created: 22,
+            read: 17,
+            gapped: 0,
+            unlinked: 0,
+            restricted: 0,
+            unavailable: 0,
+            missing: 0,
+            remote: 0,
+          },
+          hostAgents: {
+            created: 0,
+            read: 0,
+            gapped: 0,
+            source: "call-count",
+            truncated: false,
+          },
+          partialReasons: ["inventory-gap"],
+          captureFailures: {
+            restrictedActors: 0,
+            unavailableActors: 0,
+            missingActors: 0,
+            remoteActors: 0,
+            unlinkedActors: 0,
+            truncatedHostInventory: false,
+            skippedLines: 0,
+          },
+        },
+      }),
+    );
+    expect(summary).toContain(
+      "Evidence coverage: partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. Also: 17 of 22 agents read, 5 not linked; worker list not verified.",
+    );
+    expect(summary).not.toContain("ledger coverage");
+  });
+
+  it("keeps a session-read gap without repeating it in the facts", () => {
+    const summary = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: {
+          sessions: 1,
+          fullyRead: 1,
+          skippedLines: 5,
+          agentsCreated: 0,
+          agentsRead: 0,
+          unlinkedAgents: 0,
+        },
+      }),
+    );
+    expect(summary).toContain("1 of 1 session fully read; 5 lines skipped.");
+    expect(summary).not.toContain("session files fully read");
+  });
+
+  it("keeps unguarded-edits action without an evidence link", () => {
+    const summary = renderSummary(
+      viewLedger({
+        improvements: [
+          {
+            rule: "unguarded-edits",
+            level: "act",
+            destination: "agent-routing",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: {
+              unguardedEdits: 5,
+              editEpisodes: 10,
+              byFilesTotal: 2,
+              getSkillTotal: 1,
+              unguardedPercent: 50,
+            },
+          },
+        ],
+      }),
+    );
+    expect(summary).toContain("- 5 of 10 edits ran without a file lookup");
+    expect(summary).not.toContain(
+      "[5 of 10 edits ran without a file lookup](report.html#",
+    );
+  });
+
+  it("links repeated permission requests to friction, not the request section", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionFriction: {
+          requests: 6,
+          answered: 2,
+          unanswered: 4,
+          repeatedRequests: 3,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          waitMs: null,
+          waitMeasuredRequests: 0,
+          coverage: "partial",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+        },
+        improvements: [
+          {
+            rule: "repeated-permission-requests",
+            level: "watch",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { requests: 6, repeatedRequests: 3, repeatedPercent: 50 },
+          },
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "[3 of 6 permission requests repeated a tool category](report.html#sec-friction)",
+    );
+    expect(summary).not.toContain("report.html#sec-permissions");
+  });
+
+  it("links permission and error actions only when the section shows their number", () => {
+    const permissionRequests = {
+      asked: 4,
+      agentsAsked: 1,
+      answered: 4,
+      unanswered: 0,
+      answeredWithoutRequest: 0,
+      tools: [],
+      programs: [],
+      distinctPrograms: 0,
+      commands: [],
+      distinctCommands: 0,
+      commandsOmitted: 0,
+    };
+    const guardrailSummary = renderSummary(
+      viewLedger({
+        permissionRequests,
+        improvements: [
+          {
+            rule: "guardrail-answers",
+            level: "watch",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { answers: 4 },
+          },
+        ],
+      }),
+    );
+    expect(guardrailSummary).toContain(
+      "[Permission response attempts: 4 (0 requested allow, 0 requested deny, 4 other)](report.html#sec-permissions)",
+    );
+
+    const mismatchedGuardrail = renderSummary(
+      viewLedger({
+        permissionRequests,
+        improvements: [
+          {
+            rule: "guardrail-answers",
+            level: "watch",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { answers: 9 },
+          },
+        ],
+      }),
+    );
+    expect(mismatchedGuardrail).toContain(
+      "Permission response attempts: 9 (0 requested allow",
+    );
+    expect(mismatchedGuardrail).not.toContain("report.html#sec-permissions");
+
+    const matchedError = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("error-stop-exposure", "error-stop-exposure", {
+            errorStops: 6,
+            turns: 10,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "agent-error-concentration",
+            level: "act",
+            destination: "provider-route-monitoring",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { agents: 1, worstErrorStops: 6, worstTurns: 10 },
+          },
+        ],
+      }),
+    );
+    expect(matchedError).toContain(
+      "[1 agent ended at least half their turns in an error](report.html#sec-errors)",
+    );
+
+    const mismatchedError = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("error-stop-exposure", "error-stop-exposure", {
+            errorStops: 2,
+            turns: 10,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "agent-error-concentration",
+            level: "act",
+            destination: "provider-route-monitoring",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: { agents: 1, worstErrorStops: 6, worstTurns: 10 },
+          },
+        ],
+      }),
+    );
+    expect(mismatchedError).toContain(
+      "- 1 agent ended at least half their turns in an error",
+    );
+    expect(mismatchedError).not.toContain("report.html#sec-errors");
+  });
+
+  it("reports length-trimmed actions instead of claiming none were suggested", () => {
+    const oversized = "synthetic-tool-".repeat(700);
+    const summary = renderSummary(
+      viewLedger({
+        improvements: Array.from({ length: 3 }, (_, index) => ({
+          rule: "failure-run",
+          level: "watch",
+          destination: "agent-routing",
+          audience: "manager",
+          claimIds: [`c${index}`],
+          evidence: [`e${index}`],
+          values: { runs: 1, longest: 3, tool: oversized },
+        })),
+      }),
+    );
+
+    expect(summary).toContain("actions omitted for length; see report.html");
+    expect(summary).not.toContain(
+      "No actions suggested from the measured signals",
+    );
+    expect(summary.indexOf("## Summary")).toBeLessThan(
+      summary.indexOf("## Do next"),
+    );
+    expect(summary.indexOf("## Do next")).toBeLessThan(
+      summary.indexOf("## Bottom line"),
+    );
+    expect(summary.split("\n").length).toBeLessThanOrEqual(80);
+    expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
   });
 
   it("renders the line 1 and line 2 structure on a hand-built ledger", () => {
@@ -482,7 +887,7 @@ describe("retrospective summary view v3", () => {
     const partialLines = renderSummary(
       viewLedger({ coverage: "partial" }),
     ).split("\n");
-    expect(partialLines[0]).toMatch(/^Coverage: partial \|/);
+    expect(partialLines[0]).toMatch(/^Session files: partial \|/);
 
     const trackerSummary = renderSummary(
       viewLedger({
@@ -493,7 +898,7 @@ describe("retrospective summary view v3", () => {
     );
     const trackerLines = trackerSummary.split("\n");
     expect(trackerLines[0]).toBe(
-      "Coverage: partial | Tree: not measured | Evidence: tracker only (no session files read) | Root: n/a | Delegation: n/a | Cutoff: 2026-10-01T12:00:00.000Z",
+      "Session files: not read | Tree: not measured | Evidence: tracker only (no session files read) | Root: n/a | Delegation: n/a | Cutoff: 2026-10-01T12:00:00.000Z",
     );
     expect(trackerSummary).toContain(
       "Observed: delegation not measured (tracker only; no session files read).",
@@ -502,8 +907,15 @@ describe("retrospective summary view v3", () => {
       "Guardrails: not measured (tracker only; no session files read).",
     );
     expect(trackerSummary).toContain(
-      "Coverage: not measured (tracker only; no session files read).",
+      "Coverage: Session files were not read; read counts are not measured.",
     );
+    expect(trackerSummary).toContain(
+      "Signals: not measured failed tool calls and not measured error stops. These are session signals, not product or test failures.",
+    );
+    expect(trackerSummary).toContain(
+      "Warning: evidence coverage is partial; no session-file delegation completeness is claimed. Session files were not read; read counts are not measured.",
+    );
+    expect(trackerSummary).not.toContain("0 of 0");
     expect(trackerSummary).not.toContain("no permission-response attempts");
     expect(trackerSummary).not.toContain("0 worker files read of 0");
 
@@ -846,7 +1258,10 @@ describe("retrospective summary view v3", () => {
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Coverage:")) ??
       "";
     expect(coverageLine).toMatch(/\b2 worker files read of 5\b/);
-    expect(coverageLine).toContain("2 sessions read in full");
+    expect(coverageLine).toContain(
+      "2 of 2 sessions fully read; 0 lines skipped.",
+    );
+    expect(coverageLine).not.toContain("2 sessions read in full");
     expect(coverageLine).toMatch(/estimated workers|declared workers/);
     const outcomeLine =
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Outcome:")) ??
@@ -865,6 +1280,7 @@ describe("retrospective summary view v3", () => {
         agentsCreated: 2,
         sessionsLinked: 2,
         sessions: 1,
+        fullyRead: 1,
         skippedLines: 5,
       },
       agents: [
@@ -899,7 +1315,10 @@ describe("retrospective summary view v3", () => {
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Coverage:")) ??
       "";
     expect(absentCoverageLine).toMatch(/\b2 worker files read of 2\b/);
-    expect(absentCoverageLine).toContain("1 session read in full");
+    expect(absentCoverageLine).toContain(
+      "1 of 1 session fully read; 5 lines skipped.",
+    );
+    expect(absentCoverageLine).not.toContain("1 session read in full");
     expect(absentCoverageLine).toMatch(/estimated workers|declared workers/);
     const outcomeLine =
       lines.slice(scoreIdx + 1).find((line) => line.startsWith("Outcome:")) ??
@@ -911,6 +1330,125 @@ describe("retrospective summary view v3", () => {
     expect(summary).not.toContain("AGS routing: main");
     expect(summary).not.toContain("Edits:");
     expect(summary).not.toContain("Tracker");
+  });
+
+  it("reports session coverage conservatively when counts are partial or absent", () => {
+    const partial = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: {
+          agentsCreated: 22,
+          agentsRead: 17,
+          sessionsLinked: 17,
+          sessions: 18,
+          fullyRead: 17,
+          skippedLines: 0,
+        },
+      }),
+    );
+    expect(partial).toContain(
+      "Warning: evidence coverage is partial; no session-file delegation completeness is claimed. 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded.",
+    );
+    const partialRoster = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 18, fullyRead: 17, skippedLines: 0 },
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 22,
+          linked: 22,
+          read: 17,
+          missing: 5,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 0,
+          actors: [],
+        },
+      }),
+    );
+    expect(partialRoster).toContain(
+      "Warning: evidence coverage is partial — 17 of 18 sessions fully read; 0 lines skipped. Why the rest were not fully read is not recorded. 17 of 22 declared actors opened (5 missing). Delegation completeness is not claimed.",
+    );
+    expect(partialRoster).toContain(
+      "Evidence coverage: partial — 17 of 18 sessions fully read",
+    );
+    expect(partialRoster).toContain(
+      "Also: 2 of 3 agents read, 1 not linked; 17 of 22 workers read, 5 missing",
+    );
+    expect(
+      renderSummary(
+        viewLedger({
+          coverage: "partial",
+          coverageValues: { sessions: 17, fullyRead: 17, skippedLines: 0 },
+        }),
+      ),
+    ).toContain("Evidence coverage: partial — 17 of 17 sessions fully read");
+    expect(partial).toContain("17 worker files read of 22 estimated workers");
+    expect(partial).toContain("17 of 18 sessions fully read; 0 lines skipped.");
+    expect(partial).not.toContain("18 sessions read in full");
+    const skipped = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 18, fullyRead: 17, skippedLines: 5 },
+      }),
+    );
+    expect(skipped).toContain("17 of 18 sessions fully read; 5 lines skipped.");
+    expect(skipped).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+    expect(partial.split("\n").length).toBeLessThanOrEqual(80);
+    expect(new TextEncoder().encode(partial).length).toBeLessThanOrEqual(8192);
+
+    const complete = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 18, fullyRead: 18, skippedLines: 0 },
+      }),
+    );
+    expect(complete).toContain(
+      "18 of 18 sessions fully read; 0 lines skipped.",
+    );
+    expect(complete).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+
+    const singular = renderSummary(
+      viewLedger({
+        coverage: "partial",
+        coverageValues: { sessions: 1, fullyRead: 1, skippedLines: 0 },
+      }),
+    );
+    expect(singular).toContain("1 of 1 session fully read; 0 lines skipped.");
+    expect(
+      renderSummary(
+        viewLedger({
+          coverage: "partial",
+          coverageValues: { sessions: 1, fullyRead: 1, skippedLines: 1 },
+        }),
+      ),
+    ).toContain("1 of 1 session fully read; 1 line skipped.");
+
+    const unknown = renderSummary({
+      ...viewLedger(),
+      claims: [viewClaim(COVERAGE_ID, "coverage", { sessions: 18 })],
+    });
+    expect(unknown).toContain(
+      "Sessions fully read: not recorded (18 sessions found); skipped lines not recorded.",
+    );
+    expect(unknown).not.toContain(
+      "Why the rest were not fully read is not recorded.",
+    );
+    expect(unknown).not.toContain("18 of 18 sessions fully read");
+
+    const noCoverageClaim = renderSummary({
+      ...viewLedger({ coverage: "partial" }),
+      claims: [],
+    });
+    expect(noCoverageClaim).toContain(
+      "Warning: evidence coverage is partial; no session-file delegation completeness is claimed. Session read counts are not recorded.",
+    );
   });
 
   it("renders tracker line variants for process-only with and without since", () => {
@@ -1030,7 +1568,7 @@ describe("retrospective summary view v3", () => {
 
     // Rule 2: cost-concentration
     expect(lines[doNextIdx + 4]).toBe(
-      "2. [WATCH] Main agent carries 65% of observed cost",
+      "- Main agent carries 65% of measured turn cost",
     );
     expect(lines[doNextIdx + 5]).toBe(
       "   Saw: main runs at 30k cached tokens per turn (workers 8k) with 4 compactions; it made 25 reads, 12 edits and 18 coordination calls itself.",
@@ -1041,7 +1579,7 @@ describe("retrospective summary view v3", () => {
 
     // Rule 3: unguarded-edits
     expect(lines[doNextIdx + 7]).toBe(
-      "3. [ACT] 10 of 20 edits ran without a file lookup",
+      "- 10 of 20 edits ran without a file lookup",
     );
     expect(lines[doNextIdx + 8]).toBe(
       "   Saw: edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 15 file lookups vs 2 lookups by name.",
@@ -1051,7 +1589,7 @@ describe("retrospective summary view v3", () => {
     );
   });
 
-  it("renders human-intervention and agent-error-concentration manager rules and caps at 4", () => {
+  it("renders human-intervention and agent-error-concentration manager rules and caps at 3", () => {
     const improvements: LedgerImprovement[] = [
       {
         rule: "human-intervention",
@@ -1094,7 +1632,7 @@ describe("retrospective summary view v3", () => {
           per100Tenths: 10,
         },
       },
-      // 4th item: printed, the cap is 4
+      // 4th item: omitted because Summary and Markdown Do next are capped at three.
       {
         rule: "unguarded-edits",
         level: "act",
@@ -1110,7 +1648,7 @@ describe("retrospective summary view v3", () => {
           getSkillTotal: 1,
         },
       },
-      // 5th item: should be omitted because the cap is 4
+      // 5th item: should be omitted because the cap is three
       {
         rule: "cost-concentration",
         level: "act",
@@ -1128,13 +1666,14 @@ describe("retrospective summary view v3", () => {
     expect(doNextIdx).toBeGreaterThan(-1);
 
     expect(lines[doNextIdx + 1]).toContain("Ask-tool calls: 3 recorded calls");
+    expect(lines[doNextIdx + 1]).not.toContain("report.html#sec-signals");
     expect(lines[doNextIdx + 2]).not.toContain("asked a human");
     expect(lines[doNextIdx + 3]).toContain(
       "review ask-tool call and aborted-stop observations",
     );
 
     expect(lines[doNextIdx + 4]).toBe(
-      "2. [WATCH] 2 agents ended at least half their turns in an error",
+      "- 2 agents ended at least half their turns in an error",
     );
     expect(lines[doNextIdx + 5]).toBe("   Saw: the worst: 6 of 10 turns.");
     expect(lines[doNextIdx + 6]).toBe(
@@ -1142,16 +1681,51 @@ describe("retrospective summary view v3", () => {
     );
 
     const thirdCardTitle = lines[doNextIdx + 7] ?? "";
-    expect(thirdCardTitle).toMatch(/^3\. \[WATCH\]/);
+    expect(thirdCardTitle).toMatch(/^- /);
     expect(thirdCardTitle).toMatch(/\b2\b/);
     expect(thirdCardTitle).toContain("other");
+    expect(summary).toContain("2 additional actions; see report.html.");
 
-    expect(lines[doNextIdx + 10]).toBe(
-      "4. [ACT] 5 of 10 edits ran without a file lookup",
+    expect(lines[doNextIdx + 10]).toContain(
+      "2 additional actions; see report.html.",
     );
-    // 5th item must NOT be printed
-    expect(summary).not.toContain("5. [ACT]");
-    expect(summary).not.toContain("Main agent carries 61% of observed cost");
+    expect(summary).not.toContain("5 of 10 edits ran without a file lookup");
+    expect(summary).not.toContain(
+      "Main agent carries 61% of measured turn cost",
+    );
+  });
+
+  it("labels cost share as measured turn cost and names excluded side calls", () => {
+    const summary = renderSummary(
+      viewLedger({
+        improvements: [
+          {
+            rule: "cost-concentration",
+            level: "watch",
+            destination: "orchestration-config",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: {
+              sharePercent: 100,
+              cacheReadPerTurnMain: 10,
+              cacheReadPerTurnOthers: 0,
+              compactionsMain: 0,
+              mainReadCalls: 1,
+              mainEditCalls: 0,
+              mainCoordinationCalls: 0,
+              sideCalls: 3,
+              sideCallCostCents: 25,
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(summary).toContain("100% of measured turn cost");
+    expect(summary).toContain(
+      "3 side/helper calls ($0.25) are excluded from that share.",
+    );
   });
 
   it("omits ## For the maintainer when no maintainer improvements exist", () => {
@@ -1701,6 +2275,112 @@ describe("retrospective summary view v3", () => {
     ).toBe(false);
   });
 
+  it("reports lookup outcomes as not measured when no result was recorded", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:lookups", "ags-lookups", {
+            calls: 40,
+            noMatchCalls: 0,
+            unrecordedCalls: 40,
+            errorCalls: 0,
+            bodiesReturned: 0,
+            reusedBodies: 0,
+            distinctSkills: 0,
+            filesCalls: 40,
+            filesNoMatch: 0,
+            filesUnrecorded: 40,
+            keywordsCalls: 0,
+            keywordsNoMatch: 0,
+            nameCalls: 0,
+            nameNoMatch: 0,
+          }),
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "AGS lookups: matches and returned skills are not measured. Calls by file 40 (results not recorded), by keyword 0 (0), by name 0 (0).",
+    );
+    expect(summary).not.toContain("0 distinct skills");
+    expect(summary).not.toContain("0 of 40 lookups matched nothing");
+  });
+
+  it("reports numbers over recorded lookups only and names the unrecorded ones", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:lookups", "ags-lookups", {
+            calls: 10,
+            noMatchCalls: 3,
+            unrecordedCalls: 4,
+            errorCalls: 0,
+            bodiesReturned: 0,
+            reusedBodies: 0,
+            distinctSkills: 0,
+            filesCalls: 10,
+            filesNoMatch: 3,
+            filesUnrecorded: 4,
+            keywordsCalls: 0,
+            keywordsNoMatch: 0,
+            nameCalls: 0,
+            nameNoMatch: 0,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "lookup-misses",
+            level: "watch",
+            destination: "agent-routing",
+            audience: "manager",
+            claimIds: [],
+            evidence: [],
+            values: {
+              calls: 10,
+              noMatchCalls: 3,
+              unrecordedCalls: 4,
+              percent: 50,
+              filesNoMatch: 3,
+              keywordsNoMatch: 0,
+            },
+          },
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "AGS lookups: no skill bodies returned across 6 recorded lookups; 3 matched nothing; 0 already loaded; 0 errors; 4 lookups unrecorded. Calls by file 10 (3 of 6 recorded matched nothing; 4 unrecorded), by keyword 0 (0), by name 0 (0). Skill-level detail is in report.html.",
+    );
+    expect(summary).toContain(
+      "[3 of 6 recorded lookups matched nothing (4 unrecorded)]",
+    );
+    expect(summary).not.toContain("3 of 10 lookups matched nothing");
+  });
+
+  it("keeps today's wording when every lookup has a recorded result", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:lookups", "ags-lookups", {
+            calls: 40,
+            noMatchCalls: 10,
+            errorCalls: 1,
+            bodiesReturned: 5,
+            reusedBodies: 2,
+            distinctSkills: 3,
+            filesCalls: 40,
+            filesNoMatch: 10,
+            keywordsCalls: 0,
+            keywordsNoMatch: 0,
+            nameCalls: 0,
+            nameNoMatch: 0,
+          }),
+        ],
+      }),
+    );
+    expect(summary).toContain(
+      "AGS lookups: 5 skill bodies returned from 3 distinct skills; 10 of 40 lookups matched nothing; 2 already loaded; 1 error. Calls by file 40 (10 matched nothing), by keyword 0 (0), by name 0 (0). Skill-level detail is in report.html.",
+    );
+  });
+
   it("renders lookup-misses manager improvement card with exact wording", () => {
     const improvements: LedgerImprovement[] = [
       {
@@ -1729,7 +2409,7 @@ describe("retrospective summary view v3", () => {
     expect(doNextIdx).toBeGreaterThan(-1);
 
     expect(lines[doNextIdx + 1]).toBe(
-      "1. [WATCH] 6 of 20 lookups matched nothing",
+      "- [6 of 20 lookups matched nothing](report.html#sec-lookups)",
     );
     expect(lines[doNextIdx + 2]).toBe(
       "   Saw: AGS returned no skill for 30% of lookups (4 by file, 2 by keyword).",
@@ -2524,7 +3204,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 4 commits in the session window (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
+        "Outcome: 4 commits in the session window from the session folder's repository, all branches (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
       );
     });
 
@@ -2545,7 +3225,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
       );
     });
 
@@ -2566,7 +3246,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 2 commits in the session window (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 2 commits in the session window from the session folder's repository, all branches (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 
@@ -2587,7 +3267,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 3 commits in the session window (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
+        "Outcome: 3 commits in the session window from the session folder's repository, all branches (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
       );
     });
 
@@ -2712,7 +3392,7 @@ describe("retrospective summary view v3", () => {
       expect(summary).toContain("Edits:");
       expect(summary).toContain("Coverage:");
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 
@@ -3079,8 +3759,10 @@ describe("retrospective summary view v3", () => {
       );
 
       // Card must not report 0 other when the improvement carried no `other` value.
-      const cardTitle = lines.find((l) => l.startsWith("1. [ACT]")) ?? "";
-      expect(cardTitle).toMatch(/\b47\b[^)]*\b41\b[^)]*other/);
+      const cardTitle =
+        lines.find((line) => line.includes("Permission response attempts:")) ??
+        "";
+      expect(cardTitle).toMatch(/\b47\b.*\b41\b.*other/);
     });
 
     it("keeps every unanswered request visible", () => {
@@ -3561,7 +4243,9 @@ describe("question forms in summary.md", () => {
     expect(lines[questionLimitsLine + 1]).toBe(
       "- This summary shows no question or answer text.",
     );
-    expect(summary).toContain("- Question forms leave out sessions nobody prepared");
+    expect(summary).toContain(
+      "- Question forms leave out sessions nobody prepared",
+    );
     expect(summary).not.toContain("This count may be incomplete");
     expect(summary).not.toContain("PROJECT-MARKER");
     expect(summary).not.toContain("QUESTION-MARKER");
@@ -3595,7 +4279,12 @@ describe("question forms in summary.md", () => {
 
     const unreadable = renderSummary(
       viewLedger({
-        questionForms: formsPart({ total: 41, answered: 23, cancelled: 16, unreadable: 2 }),
+        questionForms: formsPart({
+          total: 41,
+          answered: 23,
+          cancelled: 16,
+          unreadable: 2,
+        }),
         evidenceCoverage: COMPLETE_COVERAGE,
       }),
     );
@@ -3616,7 +4305,9 @@ describe("question forms in summary.md", () => {
   });
 
   it("marks a measured count as possibly incomplete only when reading was partial", () => {
-    const missingCoverage = renderSummary(viewLedger({ questionForms: formsPart({}) }));
+    const missingCoverage = renderSummary(
+      viewLedger({ questionForms: formsPart({}) }),
+    );
     expect(missingCoverage).toContain(
       "This count may be incomplete, because not everything was read.",
     );
@@ -3624,7 +4315,10 @@ describe("question forms in summary.md", () => {
     const partial = renderSummary(
       viewLedger({
         questionForms: formsPart({}),
-        evidenceCoverage: { ...COMPLETE_COVERAGE, partialReasons: ["time-ceiling"] },
+        evidenceCoverage: {
+          ...COMPLETE_COVERAGE,
+          partialReasons: ["time-ceiling"],
+        },
       }),
     );
     expect(partial).toContain(
@@ -3634,17 +4328,68 @@ describe("question forms in summary.md", () => {
     const unmeasuredPartial = renderSummary(
       viewLedger({
         questionForms: formsPart({ state: "not-measured" }),
-        evidenceCoverage: { ...COMPLETE_COVERAGE, partialReasons: ["time-ceiling"] },
+        evidenceCoverage: {
+          ...COMPLETE_COVERAGE,
+          partialReasons: ["time-ceiling"],
+        },
       }),
     );
     expect(unmeasuredPartial).not.toContain("This count may be incomplete");
   });
 
-  it("keeps the 80-line and 8,192-byte summary budget", () => {
+  it("names the newer consent for question forms, and keeps the old words without it", () => {
+    const counted = {
+      state: "not-measured" as const,
+      sessionsNotMeasured: 2,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    };
+    const needsConsent = renderSummary(
+      viewLedger({
+        questionForms: { ...counted, reason: "needs-consent" },
+      }),
+    );
+    expect(needsConsent).toContain(
+      "Question forms: not measured (needs the new consent text; run ags retrospective enable).",
+    );
+
+    const plain = renderSummary(viewLedger({ questionForms: counted }));
+    expect(plain).toContain("Question forms: not measured.");
+    expect(plain).not.toContain("needs the new consent text");
+  });
+
+  it("keeps the 80-line and 8,192-byte summary budget with both sides", () => {
     const summary = renderSummary(
-      viewLedger({ questionForms: formsPart({}), evidenceCoverage: COMPLETE_COVERAGE }),
+      viewLedger({
+        questionForms: formsPart({}),
+        evidenceCoverage: COMPLETE_COVERAGE,
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 18,
+          linked: 18,
+          read: 18,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 5,
+          actors: [],
+        },
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: null,
+          workflows: [{ id: "build", version: null }],
+          skills: [],
+          tools: [{ id: "read", version: "1.0.0" }],
+        },
+      }),
     );
     expect(summary.split("\n").length).toBeLessThanOrEqual(80);
     expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
+    expect(summary).toContain("39 question forms: 23 answered, 16 cancelled");
+    expect(summary).toContain("Tree:");
   });
 });

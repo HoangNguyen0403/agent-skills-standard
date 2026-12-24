@@ -6,8 +6,8 @@
  *   it never carries report text, titles, excerpts or diagnostics.
  * - Consent is interactive and typed in a terminal. It is not
  *   authentication: an agent must never supply it on your behalf.
- * - Failures print a stable code only — never a filesystem message,
- *   a stack trace or file content.
+ * - Failures print a stable code, with fixed safe diagnostics for known
+ *   conditions — never a filesystem message, a stack trace or file content.
  */
 import fsp from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -18,6 +18,9 @@ import { parseArgs } from "node:util";
 import {
   CONSENT_TEXT,
   CONSENT_TEXT_VERSION,
+  consentCovers,
+  consentLinkFailed,
+  consentNotice,
   MAX_TEXT_CHOICES,
   consentFilePath,
   isSameGrant,
@@ -30,7 +33,7 @@ import {
   type TextChoice,
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
-import { StoreError } from "./retrospective/store";
+import { StoreError, whileNobodyPublishes } from "./retrospective/store";
 import { runRetrospective, type RunResult } from "./retrospective/run";
 import {
   MAX_CHOSEN_SESSIONS,
@@ -39,6 +42,16 @@ import {
   listChosenFiles,
 } from "./retrospective/chosen-sessions";
 import type { ConfirmedSessions } from "./retrospective/question-text-rule";
+import {
+  BUSY_NOTICE,
+  CONSENT_TEXT_NOTICE,
+  DISABLED_NOTICE,
+  FINISHED_DEFAULT_WINDOW_MS,
+  UNSUITABLE_DISK_NOTICE,
+  consentLinkNotice,
+  prepareFinishedSessions,
+  type FinishedOutcome,
+} from "./retrospective/finished";
 import { SessionTracker } from "./services/SessionTracker";
 import {
   ensurePrivateRoot,
@@ -52,6 +65,7 @@ import {
 import {
   consentCommandMessage,
   preparationRunMessage,
+  sourceTooLargeMessage,
 } from "./retrospective/run-messages";
 
 const EXIT_OK = 0;
@@ -89,12 +103,22 @@ export const USAGE = [
   "    source root, then publishes a local summary, ledger and HTML report. A",
   "    declared actor that is missing, restricted or unavailable stays a visible",
   "    coverage gap. A manifest path outside the consented roots is refused.",
+  "  agent-skills-standard-mcp retrospective prepare --finished [--since YYYY-MM-DD]",
+  "    Prepares one current report for every finished session inside the consented",
+  "    source roots. A session is finished when its file has not changed for two",
+  "    hours. Files changed in the last 7 days are in range; --since reaches back",
+  "    to an earlier start (2026-11-30 or later). Its reports keep no question",
+  "    text: a person prepares such a session with --session to keep it. It",
+  "    prints one JSON line of counts only and stops after 50 new reports or",
+  "    10 minutes.",
   "  agent-skills-standard-mcp retrospective consent-status",
   "",
   "Invoking `ags retrospective <cmd>` runs the same commands through the CLI.",
   "This tool is for a human at a terminal. Consent flags are attestations, not",
   "authentication: an agent must never supply them on your behalf. This tool is",
   "human-facing and must not be invoked automatically from a hosted tool result.",
+  "A scheduler the person sets up on their own machine may run prepare --finished;",
+  "AGS never starts it.",
   "",
   "Exit codes: 0 complete or explicitly partial publication, 1 failure or refusal,",
   "2 usage error.",
@@ -126,6 +150,7 @@ const OPTIONS = {
   "agent-record-root": { type: "string", multiple: true },
   "no-agent-records": { type: "boolean" },
   since: { type: "string" },
+  finished: { type: "boolean" },
   until: { type: "string" },
   folder: { type: "string" },
   manifest: { type: "string" },
@@ -150,7 +175,7 @@ const ALLOWED: Record<Command, readonly ValueKey[]> = {
   disable: ["help"],
   "consent-status": ["help"],
   index: ["since", "until", "folder", "help"],
-  prepare: ["manifest", "session", "help"],
+  prepare: ["manifest", "session", "finished", "since", "help"],
   "text-on": ["project", "help"],
   "text-off": ["project", "id", "all", "help"],
 };
@@ -189,6 +214,60 @@ class Refusal extends Error {
 }
 
 type Invocation = { command: Command | null; values: Values };
+
+/**
+ * A refusal every person, not only a developer, has to read: one plain line
+ * that says what to do. It carries no path and no session detail, except the
+ * store folder the person must move or delete.
+ */
+class NoticeRefusal extends Error {
+  constructor(readonly notice: string) {
+    super(notice);
+    this.name = "NoticeRefusal";
+  }
+}
+
+const FINISHED_EARLIEST_DATE = "2026-11-30";
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** UTC midnight for a `YYYY-MM-DD` value, or null when it is not a real date. */
+function utcDayStart(value: string): number | null {
+  const match = DATE_ONLY.exec(value);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const parsed = new Date(ms);
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+/** The start of the `--finished` range, in UTC milliseconds. */
+function finishedSince(values: Values, now: Date): number {
+  const raw = values.since;
+  if (raw === undefined) return now.getTime() - FINISHED_DEFAULT_WINDOW_MS;
+  if (typeof raw !== "string") {
+    throw new UsageError("--since needs a date like 2026-12-01.");
+  }
+  const since = utcDayStart(raw);
+  if (since === null) {
+    throw new UsageError("--since needs a date like 2026-12-01.");
+  }
+  const earliest = utcDayStart(FINISHED_EARLIEST_DATE);
+  if (earliest !== null && since < earliest) {
+    throw new UsageError(
+      `--since must be ${FINISHED_EARLIEST_DATE} or later: older sessions don't show who wrote a message.`,
+    );
+  }
+  return since;
+}
 
 export type CliOutcome = { code: number; stdout: string; stderr: string };
 export type CliIo = {
@@ -594,6 +673,10 @@ async function runEnable(
   return { schemaVersion: 1, enabled: true };
 }
 
+/** Said when the store stayed busy: one report may still appear after this answer. */
+const STILL_SAVING_NOTICE =
+  "Reports are off. Another AGS process was still saving a report, so that one can still appear.\n";
+
 async function runDisable(
   io: CliIo,
 ): Promise<{ schemaVersion: 1; enabled: false; removed: boolean }> {
@@ -602,10 +685,45 @@ async function runDisable(
   if (parent === null || !parent.isDirectory()) {
     return { schemaVersion: 1, enabled: false, removed: false };
   }
-  const removed = await withConsentLock(
-    async () => await removeConsent(targetPath),
-    targetPath,
-  );
+  /** Deletes the consent file, and with it every text choice in it. */
+  const deleteConsent = async (): Promise<boolean> => {
+    const consent = await readConsent(targetPath);
+    if (consent.state !== "enabled") return await removeConsent(targetPath);
+    let deleted = false;
+    try {
+      await whileNobodyPublishes(consent.record.storeRoot, async () => {
+        deleted = await removeConsent(targetPath);
+      });
+      return deleted;
+    } catch (error) {
+      // The store cannot be waited for. Deleting without the store lock still
+      // ends with the consent gone; a task that already deleted it keeps
+      // `deleted` true.
+      deleted = deleted || (await removeConsent(targetPath));
+      // A store that stays busy is a process that may be saving a report right
+      // now; it can still appear after this answer. Another failure means
+      // nothing can be saved there, so there is nothing to say.
+      if (error instanceof StoreError && error.code === "STORE_BUSY")
+        io.write(STILL_SAVING_NOTICE);
+      return deleted;
+    }
+  };
+  let removed: boolean;
+  try {
+    // Both locks, in the order every other command takes them: a run takes the
+    // consent lock while it takes text out of the session and saves the record,
+    // and a server of version 0.13.0 that is still running knows only the store
+    // lock.
+    removed = await withConsentLock(deleteConsent, targetPath);
+  } catch (error) {
+    // A settings folder on a disk without hard links, accepted by a version
+    // that needed no lock there. Deleting without the consent lock is safe:
+    // on such a disk no run of this version can take that lock either, so
+    // none is taking text out or saving while this command works.
+    if (!(error instanceof StoreError) || error.code !== "CONSENT_LINK_FAILED")
+      throw error;
+    removed = await deleteConsent();
+  }
   return { schemaVersion: 1, enabled: false, removed };
 }
 
@@ -622,6 +740,7 @@ async function runConsentStatus(io: CliIo): Promise<
         text: "on" | "off";
         since: string;
       }>;
+      notice?: string;
     }
   | {
       schemaVersion: 1;
@@ -632,6 +751,7 @@ async function runConsentStatus(io: CliIo): Promise<
   const targetPath = consentFilePath(io.env, io.platform, io.home);
   const consent = await readConsent(targetPath);
   if (consent.state === "enabled") {
+    const notice = consentNotice(consent.record);
     return {
       schemaVersion: 1,
       state: "enabled",
@@ -644,6 +764,7 @@ async function runConsentStatus(io: CliIo): Promise<
         text: choice.text,
         since: choice.onSince ?? choice.changedAt,
       })),
+      ...(notice === null ? {} : { notice }),
     };
   }
   io.write(
@@ -683,6 +804,11 @@ async function runTextOn(values: Values, io: CliIo): Promise<unknown> {
   const targetPath = consentFilePath(io.env, io.platform, io.home);
   const original = await readConsent(targetPath);
   if (original.state !== "enabled") throw new Refusal("CONSENT_REQUIRED");
+  // An older accepted text covers no question forms, so turning text on would
+  // promise something this consent does not allow. Nothing is asked or looked
+  // up before this answer.
+  if (!consentCovers(original.record).questionForms)
+    throw new Refusal("CONSENT_OUTDATED");
 
   const folder = projectFolder(
     typeof values.project === "string" ? values.project : undefined,
@@ -763,9 +889,22 @@ async function runTextOff(values: Values, io: CliIo): Promise<unknown> {
   if (parent === null || !parent.isDirectory()) {
     throw new Refusal("CONSENT_REQUIRED");
   }
+  const existingConsent = await readConsent(targetPath);
+  if (existingConsent.state === "enabled") {
+    // An older text has no text choices, so there is nothing to turn off and
+    // no project to look up.
+    if (!consentCovers(existingConsent.record).questionForms) {
+      return {
+        schemaVersion: 1,
+        questionText: "off",
+        changed: false,
+        projects: [],
+      };
+    }
+  }
   let projectId: string | undefined;
   if (!all && !hasId) {
-    if ((await readConsent(targetPath)).state !== "enabled")
+    if (existingConsent.state !== "enabled")
       throw new Refusal("CONSENT_REQUIRED");
     const folder = projectFolder(
       hasProject ? (values.project as string) : undefined,
@@ -904,7 +1043,54 @@ function failureCodeOf(result: RunResult): string {
   }
 }
 
+/**
+ * `prepare --finished`: one bounded sweep, one JSON line of counts. Disabled
+ * consent and a full store print one plain line instead, because the person
+ * has to do something about either.
+ */
+async function runFinishedPrepare(io: CliIo, values: Values): Promise<unknown> {
+  if (values.manifest !== undefined || values.session !== undefined) {
+    throw new UsageError(
+      "--finished cannot be combined with --manifest or --session.",
+    );
+  }
+  const sinceMs = finishedSince(values, new Date());
+  const targetPath = consentFilePath(io.env, io.platform, io.home);
+  const consent = await readConsent(targetPath);
+  if (consent.state !== "enabled") throw new NoticeRefusal(DISABLED_NOTICE);
+
+  const outcome: FinishedOutcome = await prepareFinishedSessions({
+    consent: consent.record,
+    consentPath: targetPath,
+    workspace: process.cwd(),
+    sinceMs,
+    platform: io.platform ?? process.platform,
+  });
+  if (outcome.state === "disabled") throw new NoticeRefusal(DISABLED_NOTICE);
+  if (outcome.state === "needs-consent")
+    throw new NoticeRefusal(CONSENT_TEXT_NOTICE);
+  if (outcome.state === "busy") throw new NoticeRefusal(BUSY_NOTICE);
+  if (outcome.state === "unsuitable-disk")
+    throw new NoticeRefusal(UNSUITABLE_DISK_NOTICE);
+  if (outcome.state === "consent-link-failed")
+    throw new NoticeRefusal(consentLinkNotice(outcome.folder));
+  if (outcome.state === "store-full") {
+    throw new NoticeRefusal(
+      `The retrospective store is full. Move or delete the folder ${outcome.storeRoot}, then run this command again.`,
+    );
+  }
+  return {
+    schemaVersion: 1,
+    state: "finished",
+    ...outcome.counts,
+  };
+}
+
 async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
+  if (values.finished === true) return await runFinishedPrepare(io, values);
+  if (values.since !== undefined) {
+    throw new UsageError("--since works only with --finished.");
+  }
   const rawManifest = values.manifest;
   const rawSessions = values.session;
   const sessionArgs: unknown[] =
@@ -1027,12 +1213,18 @@ async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
     failed = true;
     if (io.isTTY) {
       io.write(
-        `${file.number} of ${files.length}: not prepared, ${preparationRunMessage(code, targetPath) ?? code}\n`,
+        `${file.number} of ${files.length}: not prepared, ${chosenFailureText(code, targetPath)}\n`,
       );
     }
   }
   const payload = { schemaVersion: 1, sessions: entries };
   return failed ? new ChosenFailure(payload) : payload;
+}
+
+/** What one line of a several-session answer says about a session that failed. */
+function chosenFailureText(code: string, consentPath: string): string {
+  if (code === "SOURCE_TOO_LARGE") return sourceTooLargeMessage();
+  return preparationRunMessage(code, consentPath) ?? code;
 }
 
 async function dispatch(invocation: Invocation, io: CliIo): Promise<unknown> {
@@ -1061,11 +1253,17 @@ function refusalMessage(
   command: Command,
   io: CliIo,
 ): string | null {
+  const consentPath = consentFilePath(io.env, io.platform, io.home);
   if (code === "CONSENT_BUSY") {
-    const consentPath = consentFilePath(io.env, io.platform, io.home);
     return ["enable", "disable", "text-on", "text-off"].includes(command)
       ? consentCommandMessage(code, consentPath)
       : preparationRunMessage(code, consentPath);
+  }
+  if (code === "CONSENT_LINK_FAILED") {
+    const notice = consentLinkFailed(path.dirname(consentPath)).message;
+    return ["enable", "disable", "text-on", "text-off"].includes(command)
+      ? `Nothing changed: ${notice}`
+      : `Nothing was stored: ${notice}`;
   }
   if (command === "prepare" && code === "CONSENT_DECLINED") {
     return 'Nothing was prepared: the question was closed without an answer. To prepare the sessions without text, answer "none".';
@@ -1108,6 +1306,8 @@ function refusalMessage(
       return "Nothing changed. This ID fits more than one project. Use the complete ID from: ags retrospective status";
     case "TEXT_CHOICES_FULL":
       return `Nothing changed. The list already has ${MAX_TEXT_CHOICES} projects. "ags retrospective enable" starts a new list.`;
+    case "CONSENT_OUTDATED":
+      return "Nothing changed. Question text needs the new consent text. Accept it first with: ags retrospective enable";
     default:
       return null;
   }
@@ -1179,7 +1379,12 @@ export async function runRetrospectiveCli(
     };
   } catch (error) {
     if (error instanceof UsageError) return usageOutcome(error.message);
+    if (error instanceof NoticeRefusal) {
+      return { code: EXIT_REFUSED, stdout: "", stderr: `${error.notice}\n` };
+    }
     const code = refusalCode(error);
+    const detail =
+      code === "SOURCE_TOO_LARGE" ? sourceTooLargeMessage() : undefined;
     const message = refusalMessage(code, invocation.command, effectiveIo);
     if (message !== null) effectiveIo.write(`${message}\n`);
     return {
@@ -1187,7 +1392,7 @@ export async function runRetrospectiveCli(
       stdout: "",
       stderr: `${JSON.stringify({
         schemaVersion: 1,
-        error: { code },
+        error: { code, ...(detail === undefined ? {} : { message: detail }) },
       })}\n`,
     };
   }

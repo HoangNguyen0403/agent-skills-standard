@@ -8,8 +8,8 @@ an optional `title` up to 200 chars, displayed as "agent-supplied, unverified"),
 index generation; optional `since`, `until`, `folder`). It works with or without OMP or Paseo, and
 without a host adapter package or a host version check. The three original MCP retrospective tools
 and `ags retrospective` CLI command exist in the released `agent-skills-standard-mcp` 0.8.1 package
-over local stdio. The stdio-only `record_outcome` producer is unreleased source and requires consent
-version 7, which keeps version 6's outcome-record capability.
+over local stdio. The stdio-only `record_outcome` producer is unreleased source and works with every
+accepted consent text from version 6 on; version 7 adds prompt counting, and version 8 the question forms and the per-project question text.
 The extended automatic completion preparation via `get_session_cost` is unreleased source in PR #295.
 The MCP tools and the `ags retrospective` CLI command are the surfaces; there are no host adapter packages.
 Everything reachable by the feature is reachable through the MCP server or from a terminal.
@@ -174,10 +174,13 @@ tools, and an empty nudge leaves the output byte-identical to the output without
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four
   record fields are read. Missing or ambiguous links remain gaps and keep tree coverage partial.
-- Consent text is version 7. Older records fail closed with reason `version` and require a person to
-  run `ags retrospective enable` again. Version 7 keeps version 6's optional agent-record roots and
-  agent-declared outcome records; approval of the wording is not consent on an actual machine.
-- `record_outcome` requires trusted `PI_SESSION_ID`; its actor reference hashes the collector's
+- Consent text is version 8. Versions 7 and 6 stay valid for what they say: version 7 counts prompts
+  but not question forms, version 6 counts neither. Older records fail closed with reason `version`
+  and require a person to run `ags retrospective enable` again. Version 8 keeps version 6's optional
+  agent-record roots and agent-declared outcome records; approval of the wording is not consent on an
+  actual machine.
+- `record_outcome` works with every accepted consent text from version 6 on, and requires trusted
+  `PI_SESSION_ID`; its actor reference hashes the collector's
   native host id (`local`) and session id. No raw identifier is stored. A declared check outcome is
   not proof that the check passed.
 - The decision tool is stateless: `record_decision` validates and returns a fixed receipt, while
