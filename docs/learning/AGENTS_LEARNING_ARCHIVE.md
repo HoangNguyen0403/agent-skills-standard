@@ -21,15 +21,15 @@ Lifecycle: `skills/common/common-learning-log` (active log capped at 20 entries)
 | #9 | ACTIVE | active log |
 | #10 | ACTIVE | active log |
 | #11 | ACTIVE | active log |
-| #12 | ACTIVE | active log |
+| #12 | PROMOTED | `common-subagent-driven-development` references/methodology.md: exact cross-worktree input paths and ranges |
 | #13 | PROMOTED | `skills/common/common-protocol-enforcement/SKILL.md` (observable evidence, no unobservable completion) |
 | #14 | ACTIVE | active log |
 | #15 | ACTIVE | active log |
-| #16 | ACTIVE | active log |
+| #16 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: Frozen Source Identity |
 | #17 | ACTIVE | active log |
 | #18 | ACTIVE | active log |
 | #19 | ACTIVE | active log |
-| #20 | ACTIVE | active log |
+| #20 | PROMOTED | `common-review-policy`: a defect or data loss is a Blocker |
 | #21 | ACTIVE | active log |
 | #22 | PROMOTED | `skills/common/common-protocol-enforcement/SKILL.md` (same rule as #13) |
 | #23 | ACTIVE | active log |

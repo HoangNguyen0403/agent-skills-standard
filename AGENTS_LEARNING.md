@@ -158,33 +158,6 @@ None established: decision guidance was loaded; the error was applying current-w
 
 ---
 
-## Agent Learning Log: Iteration #12
-
-**Date**: 2026-10-11 | **Task**: Close the owner-approved Personal harness pilot pair.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: cross-worktree-brief-absolute-artifact-paths | **Status**: proposed
-**Provenance**: source revision `b529c2d99112db2af63aa2c32365a37759613cc6`; `.agent/sdd/2026-10-11-cross-project-harness-pilot/p-treat-delivery-brief.md`, delivery-report consultation gap, and independent-review retained concerns.
-**Evaluation**: not-run; one repaired consultation/reference is not a held-out guidance evaluation
-**Review**: pending; card implementation review does not approve a shared-guidance proposal
-**Rollback**: not-applicable; proposal only, no instruction/registry/control promotion
-
-### Mistake Made
-I abbreviated the cross-worktree published card reference as “parent task-cards.md” while separately authorizing a parent ledger. The treatment worker looked for the card in that ledger and failed to consult the published card; the full bounded brief and treatment contract/checklist still supplied its execution requirements. The later reviewer consulted the exact published path; this does not erase the worker's failed lookup.
-
-### Pattern to Avoid
-- **No ambiguous external artifact roots**: A fresh worktree does not contain the parent's uncommitted planning artifacts, and “parent” can refer to several directories.
-- **No later success as historical compliance**: Supplemental current-source proof does not manufacture prior consultation or exit-status receipts.
-
-### Better Approach
-Give every cross-worktree input its exact absolute path, allowed section and owning directory. Supply complete bounded requirements without assuming draft artifacts exist in the new checkout. Preserve failed consultation/unknown receipts, and corroborate final consumer behavior separately when reachable. For strict context isolation, use raw bounded reads: structured range reads were observed to add out-of-scope baseline snippets. This is a proposed procedure improvement, not a verified sandbox or promoted rule.
-
-### Trigger Miss
-None established: applicable workflow/file standards were loaded; the concrete failure was brief-path procedure, with a separate tool/adapter range-exposure defect reported for review.
-
----
-
 ## Agent Learning Log: Iteration #14
 
 **Date**: 2026-10-11 | **Task**: Bound candidate discovery and its guidance claims.
@@ -237,32 +210,6 @@ Inspect the complete current parser, caller order and existing test input plus a
 
 ### Trigger Miss
 None established: evidence procedure failed; no new keyword alias or promoted rule is justified.
-
----
-
-## Agent Learning Log: Iteration #16
-
-**Date**: 2026-10-12 | **Task**: Bind reviewed working bytes before readiness execution.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: reviewed-working-basis-before-runtime | **Status**: proposed
-**Provenance**: reviewed Personal study base `b529c2d99112db2af63aa2c32365a37759613cc6`; public `artifacts/runs/cross-project-harness-pilot/20261011T203836Z-implementation-readiness.json`.
-**Evaluation**: not-run; corrected seven-case readiness is task proof, not guidance evaluation
-**Review**: pending; no canonical maintenance authorization
-**Rollback**: not-applicable; proposal only
-
-### Mistake Made
-Initial readiness ran six tests on committed HEAD although the reviewed task basis included relevant preexisting working changes and seven tests. Passing committed-base readiness did not establish correspondence with the approved card.
-
-### Pattern to Avoid
-- **No same HEAD as same working input**: Dirty overlays can contain already implemented behavior and meaningful tests.
-
-### Better Approach
-Compare approved relevant root/workspace byte digests before runtime. On mismatch, stop that readiness claim and obtain exact snapshot authority; copy only the authorized relevant overlay into owned allocations, preserve the original source, then refresh only proof invalidated by the mismatch.
-
-### Trigger Miss
-None established: source-basis procedure, not proof of missing runtime tooling.
 
 ---
 
@@ -341,33 +288,6 @@ Record owned scaffold removal, total tracked modifications, preexisting overlay 
 
 ### Trigger Miss
 None established: receipt-field semantics, not a tooling absence.
-
----
-
-## Agent Learning Log: Iteration #20
-
-**Date**: 2026-10-12 | **Task**: Block an empirically reproduced preservation regression.
-**Signal**: Session retrospective
-**Skills**: common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: empirical-data-loss-over-advisory-severity | **Status**: proposed
-**Provenance**: reviewed Personal study base `b529c2d99112db2af63aa2c32365a37759613cc6`; same current delivery record, R1 novel triage, bounded repair and separate final re-review.
-**Evaluation**: not-run; actual permanent regression/consumer proof is code evidence, not skill-eval promotion
-**Review**: pending; no authenticated maintainer decision/eval
-**Rollback**: not-applicable; proposal only
-
-### Mistake Made
-Initial review passed all five written AC and labeled a restoration-marker concern MINOR. A new pure synthetic edge reproduced introduced literal-text loss and duplicate output; keeping the minor label could have waived a real consumer regression.
-
-### Pattern to Avoid
-- **No AC checklist or severity label as waiver**: Actual corruption remains blocking even outside the enumerated happy paths.
-- **No reproducer exit0 as desired-behavior PASS**: Successful defect detection means the defect was observed.
-
-### Better Approach
-Compare the novel behavior with the pre-change source, promote reproduced introduced corruption to blocking quality, and assign the same owner one bounded repair with a meaningful preservation regression. Refresh affected checks and separate revision-bound review only; preserve initial acceptance/failure history.
-
-### Trigger Miss
-None established: review/evidence interpretation, not an alias gap.
 
 ---
 
@@ -530,3 +450,79 @@ The worker froze a five-file routing candidate after 92 SkillIndex tests passed,
 Use the existing import/consumer test covering the changed server entrypoint alongside the routing suite; preserve the failing consumer receipt and require its post-correction pass before source acceptance. This correction uses an existing deterministic check, not another prompting rule or a new test that merely echoes source text. No trigger miss is established; the failure was verification selection. Correction dispatch preceded this log entry; the parent retry remains pending.
 
 **Verification update**: After the source correction, the parent ran the existing HTTP lifecycle test together with SkillIndex: 2 files and 93 tests passed (516ms). `benchmarks/evals/outcome-driven-agent-guidance/parent-verification.md` preserves both the initial parse failure and corrected run. Candidate/improvement adoption remains `proposed`; using this existing check is not approval to promote new instruction text.
+
+---
+
+## Agent Learning Log: Iteration #28
+
+**Date**: 2026-12-24 | **Task**: Fix counting defects in the retrospective report before publishing.
+**Signal**: Session retrospective
+**Skills**: common/common-tdd, common/common-subagent-driven-development
+**Scope**: project
+**Candidate**: ags-changed-entrypoint-consumer-proof | **Status**: proposed
+**Improvement**: IMP-changed-entrypoint-consumer-proof-1 | **Prevention**: regression-test
+**Verification**: overlap cases in `mcp/test/retrospective-{ledger,run,report-html,views}.spec.ts`; full `pnpm --filter ./mcp exec vitest run`
+**Provenance**: PR #445 (independent review rejected three correction rounds), PR #435.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+The brief for a double-counted approval named only the node totals, so latency, waiting times, findings and both report views kept the old values and review rejected three rounds. Earlier, after a shared report formatter changed, only selected spec files were run; the full package suite had no passing run until the user asked for it.
+
+### Pattern to Avoid
+- **No fix brief that names one consumer**: every reader left out stays wrong and costs another review round.
+- **No guessing which specs cover shared code**: older assertions elsewhere still pin the old output.
+
+### Better Approach
+Before briefing a data defect, grep every reader of the value, list them in the brief, and assert on the stored ledger and the rendered Markdown and HTML, not on an intermediate. After changing a shared module, run the whole package suite before reporting.
+
+---
+
+## Agent Learning Log: Iteration #29
+
+**Date**: 2026-12-24 | **Task**: Prepare and publish patch releases.
+**Signal**: Session retrospective
+**Skills**: common/common-git-collaboration
+**Scope**: project
+**Candidate**: ags-release-contains-only-noted-and-reviewed-changes | **Status**: proposed
+**Improvement**: IMP-release-scope-gate-1 | **Prevention**: lint
+**Verification**: pending: CI check that fails a pull request changing `mcp/src`, `cli/src` or `skills/` without a note in `changes/`
+**Provenance**: PRs #443, #444, #445.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+A feature pull request merged into `develop` seconds before the release pull request, with no release note and its independent review still pending. The release notes did not cover it; the review done afterwards found five publish blockers.
+
+### Pattern to Avoid
+- **No publishing from `develop` without comparing it to the reviewed release head**: unreviewed code ships under notes that do not mention it.
+
+### Better Approach
+Right before the `main` sync and before tagging, diff `develop` against the reviewed release head. Hold anything extra until it has a release note and an independent review, or leave it out.
+
+---
+
+## Agent Learning Log: Iteration #30
+
+**Date**: 2026-12-24 | **Task**: Resolve conflicts on open pull requests.
+**Signal**: User correction
+**Skills**: common/common-git-collaboration
+**Scope**: project
+**Candidate**: ags-name-the-merge-method-that-still-works | **Status**: proposed
+**Improvement**: IMP-merge-method-guard-1 | **Prevention**: runtime-control
+**Verification**: pending: owner decision on disabling "Rebase and merge" in the repository settings
+**Provenance**: PRs #431 and #435.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+A conflict was resolved with a merge commit on the pull request branch without saying that "Rebase and merge" would then fail; the user hit the error. The squash merge of the base then left a new conflict on the stacked pull request.
+
+### Pattern to Avoid
+- **No merge commit on a pull request branch without naming the merge button that still works**: the user finds out from a failed merge.
+
+### Better Approach
+When pushing a merge commit, say "use Squash and merge", or rebase with force-push approval if the user wants a rebase merge. After a squash-merged base, bring the new base into the stacked pull request before asking for review.
