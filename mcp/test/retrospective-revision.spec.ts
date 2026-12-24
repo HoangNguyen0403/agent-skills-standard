@@ -17,232 +17,10 @@ vi.mock("../src/retrospective/outcome", () => ({
   })),
 }));
 
-/**
- * What a report counts in the made-up session below, per revision. Zeros are
- * left out. Don't change the numbers of a revision that has been released.
- */
-const NUMBERS: Record<string, unknown> = {
-  "retro-diagnostics-v6": {
-    activity: {
-      stopReasons: {
-        error: { count: 1 },
-        stop: { count: 1 },
-        toolUse: { count: 16 },
-      },
-      userRows: {
-        automatic: 5,
-        byAttribution: { other: { count: 8 } },
-        human: 3,
-        humanSteering: 1,
-        permissionNotifications: 3,
-        steering: 1,
-        total: 8,
-      },
-      userRowsPer100TurnsTenths: 471,
-    },
-    agents: {
-      main: {
-        activeSeconds: 46,
-        agsLookups: 1,
-        bashCalls: 4,
-        cacheReadPerTurn: 1000,
-        compactions: 1,
-        contextReductions: 1,
-        costCents: 425,
-        editCalls: 3,
-        errorStops: 1,
-        permissionAnswers: 2,
-        readCalls: 3,
-        toolCalls: 15,
-        toolErrors: 6,
-        turns: 17,
-      },
-      "worker-1": {
-        activeSeconds: 2,
-        bashCalls: 1,
-        cacheReadPerTurn: 1000,
-        costCents: 25,
-        toolCalls: 1,
-        turns: 1,
-      },
-    },
-    claims: {
-      "ags-lookups": { calls: 1, filesCalls: 1, mainCalls: 1 },
-      "cost-drivers": {
-        cacheReadPerTurnMain: 1000,
-        cacheReadPerTurnOthers: 1000,
-        compactionsMain: 1,
-        contextReductionsMain: 1,
-        costCentsMain: 425,
-        costCentsMainCoordination: 113,
-        costCentsMainReads: 85,
-        costCentsOthers: 25,
-        mainBashCalls: 4,
-        mainCoordinationCalls: 4,
-        mainEditCalls: 3,
-        mainPermissionCalls: 3,
-        mainReadCalls: 3,
-        mainToolCalls: 15,
-        maxCacheReadMain: 1000,
-        postCompactionCacheReadPerTurnMain: 1000,
-        turnsMain: 17,
-        turnsOthers: 1,
-      },
-      coverage: {
-        agentsCreated: 1,
-        agentsRead: 1,
-        fullyRead: 2,
-        inventoryKnown: 1,
-        sessions: 2,
-        sessionsLinked: 1,
-      },
-      "delegation-accounting": { agentsRead: 1, taskRead: 1 },
-      "error-stop-exposure": {
-        busiestCellErrorStops: 1,
-        busiestCellTurns: 17,
-        cellCount: 2,
-        errorStops: 1,
-        topCellErrorStops: 1,
-        topCellTurns: 17,
-        turns: 18,
-      },
-      "failure-runs": { distinctTools: 1, longest: 3, minLength: 3, runs: 1 },
-      "host-skill-reads": {
-        measuredSessions: 2,
-        readCalls: 2,
-        sessionsWithAnySkillAccess: 1,
-        sessionsWithHostRead: 1,
-        uniqueSkills: 1,
-      },
-      "permission-answers": {
-        allow: 1,
-        answers: 2,
-        deny: 1,
-        failed: 1,
-        maxPerTarget: 2,
-        targets: 1,
-        turns: 18,
-      },
-      "permission-requests": {
-        agentsAsked: 2,
-        allowed: 2,
-        answered: 4,
-        asked: 5,
-        bashAsked: 3,
-        commandsShown: 1,
-        denied: 2,
-        distinctCommands: 1,
-        distinctPrograms: 1,
-        unanswered: 1,
-      },
-      "routing-order": {
-        agentsTotal: 2,
-        agentsWithLookup: 1,
-        byFilesTotal: 1,
-        editEpisodesMain: 3,
-        hostSkillReadCalls: 2,
-        lookupsMain: 1,
-        unguardedEditsMain: 2,
-      },
-      "skill-trigger-timing": {
-        mainCallsBeforeFirstSkillLoad: 3,
-        mainSkillLoadCalls: 1,
-        measuredSessions: 2,
-        sessions: 2,
-        sessionsWithSkillLoad: 1,
-        sessionsWithoutSkillLoad: 1,
-      },
-      "tool-errors": { failedToolCalls: 6, toolCalls: 16 },
-      "turn-activity": {
-        permissionNotifications: 3,
-        steering: 1,
-        stopReasonKinds: 3,
-        userRows: 8,
-        userRowsPer100TurnsTenths: 471,
-      },
-    },
-    coverage: "complete",
-    failureRuns: {
-      longest: { length: 3 },
-      minLength: 3,
-      runs: 1,
-      tools: { bash: { longest: 3, runs: 1 } },
-    },
-    hostSkills: { top: { "common-tdd": { reads: 2 } }, total: 2, unique: 1 },
-    kinds: { main: "editing", "worker-1": "commands-only" },
-    lookups: { tools: { load_skills_for_files: { calls: 1, mainCalls: 1 } } },
-    models: {
-      "model-a": {
-        cacheReadTokens: 17000,
-        costCents: 425,
-        errorStops: 1,
-        inputTokens: 1700,
-        outputTokens: 170,
-        turns: 17,
-      },
-      "model-b": {
-        cacheReadTokens: 1000,
-        costCents: 25,
-        inputTokens: 100,
-        outputTokens: 10,
-        turns: 1,
-      },
-    },
-    permissionFriction: {
-      answered: 4,
-      byTool: { bash: { repeatedRequests: 3, requests: 5 } },
-      repeatedRequests: 3,
-      requests: 5,
-      unanswered: 1,
-    },
-    permissionRequests: {
-      agentsAsked: 2,
-      answered: 4,
-      approvers: { extension: 1, local: 1 },
-      asked: 5,
-      commands: {
-        "git status": { allow: 1, asked: 3, deny: 1, unmatchedObservations: 1 },
-      },
-      commandsOmitted: 2,
-      distinctCommands: 1,
-      distinctPrograms: 1,
-      programs: { git: { allow: 1, asked: 3, deny: 1, unanswered: 1 } },
-      sources: { notifications: 3, toolApprovals: 2 },
-      tools: { bash: { allow: 2, asked: 5, deny: 2, unanswered: 1 } },
-      unanswered: 1,
-    },
-    providerFailures: { "openai-codex": { errorStops: 1, turns: 1 } },
-    signals: {
-      prompts: { corrections: 1, goAheadPrompts: 1, typedPrompts: 3 },
-    },
-    time: { main: { idleGapMinSeconds: 600 }, wallSeconds: 46 },
-    toolRows: {
-      bash: { calls: 5, errors: 3 },
-      create_agent: { calls: 1, errors: 1 },
-      edit: { calls: 3, errors: 1 },
-      respond_to_permission: { calls: 3, errors: 1 },
-    },
-  },
-};
-
 const HINT =
-  "The report counts this session differently now. Raise EVIDENCE_SEMANTICS_REVISION " +
-  "and add the new numbers under it. Otherwise everybody keeps their old reports.";
-
-/** The parts of a report with counts. The others repeat or summarize them. */
-const SECTIONS = [
-  "agents",
-  "activity",
-  "models",
-  "toolRows",
-  "hostSkills",
-  "lookups",
-  "permissionRequests",
-  "failureRuns",
-  "providerFailures",
-  "signals",
-  "time",
-];
+  "The report counts this session differently now. Raise EVIDENCE_SEMANTICS_REVISION, " +
+  "or everybody keeps their old reports. Then run this test once to save the new " +
+  "numbers. Don't overwrite the numbers of a released revision with `-u`";
 
 const at = (second: number) =>
   new Date(Date.UTC(2026, 11, 1, 10, 0, second)).toISOString();
@@ -406,46 +184,62 @@ type Row = Record<string, unknown>;
 const NAMES = [
   "label",
   "text",
+  "template",
+  "rule",
   "tool",
   "name",
   "model",
   "reason",
   "provider",
+  "day",
   "key",
   "id",
 ];
 
-/** All counts in a part of a report. A row in a list goes by its name. */
+function nameOf(row: unknown): string | undefined {
+  if (typeof row !== "object" || row === null) return undefined;
+  const name = NAMES.map((key) => (row as Row)[key]).find(
+    (value) => typeof value === "string",
+  ) as string | undefined;
+  // A label like "actor-1a2b3c4d" is generated and names nothing.
+  return name && /^actor-[0-9a-f]{8}$/.test(name) ? undefined : name;
+}
+
+/** All counts in a value. Rows of a list go by name, or sorted without one. */
 function countsIn(value: unknown): unknown {
   if (typeof value === "number") return value === 0 ? undefined : value;
   if (typeof value !== "object" || value === null) return undefined;
-  const nameOf = (row: Row) =>
-    String(NAMES.map((name) => row[name]).find((name) => name !== undefined));
   const entries = Array.isArray(value)
-    ? value.map((row: Row) => [nameOf(row), countsIn(row)] as const)
-    : Object.entries(value).map(
-        ([key, item]) => [key, countsIn(item)] as const,
-      );
-  const counted = entries.filter(([, counts]) => counts !== undefined);
-  return counted.length === 0 ? undefined : Object.fromEntries(counted);
+    ? value.map((row: unknown) => [nameOf(row), row] as const)
+    : Object.entries(value);
+  const found: Row = {};
+  const unnamed: string[] = [];
+  for (const [name, item] of entries) {
+    const counts = countsIn(item);
+    if (counts === undefined) continue;
+    if (name === undefined) unnamed.push(JSON.stringify(counts));
+    else if (name in found) throw new Error(`two rows are named ${name}`);
+    else found[name] = counts;
+  }
+  if (unnamed.length > 0)
+    found.unnamed = unnamed.sort().map((row) => JSON.parse(row) as unknown);
+  return Object.keys(found).length === 0 ? undefined : found;
 }
 
 function numbersOf(ledger: Row): unknown {
   const agents = ledger.agents as Array<{ label: string; kind: string }>;
-  // Its rows per agent carry generated IDs; the sums stay.
-  const permissionFriction = { ...(ledger.permissionFriction as Row) };
-  delete permissionFriction.byAgent;
-  const claims = ledger.claims as Array<{ template: string; values: Row }>;
+  // The evidence of a claim repeats its numbers, and `verifyLedger` compares
+  // the two in every run.
+  const evidence = Object.entries(ledger.evidence as Row).filter(
+    ([id]) => !id.startsWith("agg:claim:"),
+  );
   return {
     coverage: ledger.coverage,
     kinds: Object.fromEntries(agents.map(({ label, kind }) => [label, kind])),
-    ...Object.fromEntries(
-      SECTIONS.map((section) => [section, countsIn(ledger[section])]),
-    ),
-    permissionFriction: countsIn(permissionFriction),
-    claims: Object.fromEntries(
-      claims.map(({ template, values }) => [template, countsIn(values)]),
-    ),
+    ...(countsIn({
+      ...ledger,
+      evidence: Object.fromEntries(evidence),
+    }) as Row),
   };
 }
 
@@ -496,5 +290,5 @@ it("counts a session the same way until the evidence revision is raised", async 
   const ledger = JSON.parse(
     await fsp.readFile(result.viewPaths.ledger, "utf8"),
   ) as Row;
-  expect(numbersOf(ledger), HINT).toEqual(NUMBERS[EVIDENCE_SEMANTICS_REVISION]);
+  expect(numbersOf(ledger), HINT).toMatchSnapshot(EVIDENCE_SEMANTICS_REVISION);
 });
