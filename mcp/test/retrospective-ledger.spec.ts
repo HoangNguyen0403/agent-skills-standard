@@ -1354,6 +1354,7 @@ describe("retrospective ledger", () => {
       cacheReadPerTurnOthers: 10,
       compactionsMain: 0,
       contextReductionsMain: 0,
+      contextReductionsOthers: 0,
       postCompactionCacheReadPerTurnMain: 0,
       maxCacheReadMain: 100,
       mainToolCalls: 8,
@@ -3157,9 +3158,9 @@ describe("retrospective ledger", () => {
       const tree = createTreeFixture({
         nodes: [createNodeUsage(0, { turns: 5, cost: 1 })],
         providerErrors: {
-          "provider-ok": { turns: 3, errorStops: 0, abortedStops: 0 },
-          "provider-beta": { turns: 2, errorStops: 1, abortedStops: 2 },
-          "provider-alpha": { turns: 4, errorStops: 2, abortedStops: 0 },
+          google: { turns: 3, errorStops: 0, abortedStops: 0 },
+          openai: { turns: 2, errorStops: 1, abortedStops: 2 },
+          anthropic: { turns: 4, errorStops: 2, abortedStops: 0 },
         },
       });
 
@@ -3170,18 +3171,97 @@ describe("retrospective ledger", () => {
 
       expect(ledger.providerFailures).toEqual([
         {
-          provider: "provider-alpha",
+          provider: "anthropic",
           turns: 4,
           errorStops: 2,
           abortedStops: 0,
         },
         {
-          provider: "provider-beta",
+          provider: "openai",
           turns: 2,
           errorStops: 1,
           abortedStops: 2,
         },
       ]);
+    });
+
+    it("maps unknown provider strings to opaque labels in JSON, Markdown and HTML", () => {
+      const privatePath = "/Users/private-account-123/provider-billing";
+      const privateUrl = "https://alice:secret@example.invalid/v1";
+      const tree = createTreeFixture({
+        nodes: [createNodeUsage(0)],
+        providerErrors: {
+          anthropic: { turns: 4, errorStops: 2, abortedStops: 0 },
+          [privatePath]: { turns: 2, errorStops: 1, abortedStops: 0 },
+          [privateUrl]: { turns: 1, errorStops: 1, abortedStops: 0 },
+        },
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+      const providers = (ledger.providerFailures ?? []).map((p) => p.provider);
+
+      expect(providers).toContain("anthropic");
+      for (const provider of providers.filter((p) => p !== "anthropic")) {
+        expect(provider).toMatch(/^provider-[0-9a-f]{8}$/);
+      }
+
+      for (const output of [
+        JSON.stringify(ledger),
+        renderSummary(ledger),
+        renderReportHtml(ledger),
+      ]) {
+        expect(output).not.toContain("private-account-123");
+        expect(output).not.toContain("alice");
+        expect(output).not.toContain("example.invalid");
+      }
+    });
+
+    it("discloses provider cap truncation and unattributed turns", () => {
+      const providerErrors: NonNullable<TreeAggregate["providerErrors"]> = {};
+      for (let i = 0; i < 21; i += 1) {
+        providerErrors[`provider-${String(i).padStart(2, "0")}`] = {
+          turns: 1,
+          errorStops: 1,
+          abortedStops: 0,
+        };
+      }
+      const tree = createTreeFixture({
+        nodes: [createNodeUsage(0)],
+        providerErrors,
+        providerErrorsTruncated: true,
+        providerUnattributedTurns: 3,
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+
+      expect(ledger.providerFailures).toHaveLength(20);
+      expect(ledger.providerFailuresTruncated).toBe(true);
+      expect(ledger.providerFailuresUnattributedTurns).toBe(3);
+    });
+
+    it("marks edit evidence as not measured for codex nodes", () => {
+      const tree = createTreeFixture({
+        nodes: [
+          createNodeUsage(0, { format: "omp" }),
+          createNodeUsage(1, {
+            format: "codex",
+            routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+            toolCallsByName: { bash: 2 },
+          }),
+          createNodeUsage(2, {
+            format: "omp",
+            routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+            toolCallsByName: { bash: 2 },
+          }),
+        ],
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+
+      expect(ledger.agents[1].kind).toBe("commands-only");
+      expect(ledger.agents[1].editsMeasured).toBe(false);
+      expect(ledger.agents[2].kind).toBe("commands-only");
+      expect(ledger.agents[2].editsMeasured).toBeUndefined();
     });
 
     it("reports context reductions separately from full compactions", () => {
@@ -3206,6 +3286,29 @@ describe("retrospective ledger", () => {
         (claim) => claim.template === "cost-drivers",
       );
       expect(costClaim?.values.contextReductionsMain).toBe(2);
+      expect(costClaim?.values.contextReductionsOthers).toBe(1);
+    });
+
+    it("computes worker context reductions from the aggregate even when the roster is capped", () => {
+      const nodes: NodeUsage[] = Array.from({ length: 60 }, (_, ordinal) =>
+        createNodeUsage(
+          ordinal,
+          ordinal === 55 ? { contextReductions: 3 } : {},
+        ),
+      );
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+      const costClaim = ledger.claims.find(
+        (claim) => claim.template === "cost-drivers",
+      );
+
+      expect(ledger.agents.some((agent) => agent.contextReductions === 3)).toBe(
+        false,
+      );
+      expect(costClaim?.values.contextReductionsOthers).toBe(3);
     });
   });
 
@@ -3537,6 +3640,7 @@ describe("retrospective ledger", () => {
         cacheReadPerTurnOthers: 100, // 1000 / 10
         compactionsMain: 2,
         contextReductionsMain: 0,
+        contextReductionsOthers: 0,
         postCompactionCacheReadPerTurnMain: 2000, // 4000 / 2
         maxCacheReadMain: 5000,
         mainToolCalls: 10,
@@ -5290,6 +5394,42 @@ describe("retrospective ledger", () => {
       expect(claim).toBeDefined();
       expect(claim?.values.distinctCommands).toBe(62);
       expect(claim?.values.commandsShown).toBe(50);
+    });
+
+    it("projects request sources and approver channels from node stats", () => {
+      const node = {
+        ...createNodeUsage(0),
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: {
+            bash: { asked: 2, allow: 2, deny: 0, other: 0, unanswered: 0 },
+          },
+          programs: {},
+          commands: {},
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      };
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes: [node] }),
+      });
+
+      expect(ledger.permissionRequests?.sources).toEqual({
+        notifications: 1,
+        toolApprovals: 1,
+        joined: 1,
+      });
+      expect(ledger.permissionRequests?.approvers).toEqual({
+        local: 1,
+        extension: 1,
+        unknown: 0,
+      });
     });
 
     it("emits agg:permreq:command:<index>:<verdict> evidence entries and claim values", () => {

@@ -303,12 +303,20 @@ ledger fields.
   grouped or compared.
 - **Permission response attempts versus requests.** `permission-answers` counts recorded
   `respond_to_permission` tool-call attempts; it does not establish that the host applied a response.
-  These attempt totals are separate from request-level counts.
+  An attempt is counted in allow/deny/other only when its tool result was observed and did not
+  error: errored results are reported separately as `failed`, and calls with no observed result
+  (including a cutoff between call and result) as `resultMissing`. The displayed attempt total is
+  allow + deny + other + failed + resultMissing. These attempt totals are separate from
+  request-level counts.
 - **Request-count basis and category selection.** With complete event capture, request totals,
   tool/program breakdowns and response categories deduplicate actor+request identities across nodes.
   The earliest valid timestamped response supplies each category; ties keep the first observed
   response. When capture is incomplete, those aggregate counts fall back to raw observations and
-  may duplicate. `answeredWithoutRequest` follows the same selected basis.
+  may duplicate. `answeredWithoutRequest` follows the same selected basis. Request identities are
+  also counted by source (`notifications`, `toolApprovals`, `joined`) so an unshared id shows two
+  source totals rather than implying deduplication. When both sources carry the same id, the
+  notification's tool, program, agent and command detail wins even if the approval rows arrived
+  first.
 - **Raw command observation rows.** Command rows always report raw per-node observation counts,
   including unmatched observations, so their units can differ from aggregate request totals.
   Unmatched observations are not unique unanswered requests.
@@ -373,8 +381,8 @@ external URLs, and full HTML escaping:
     allowing only safe relative store paths with no scheme, query/fragment, control characters, or
     arbitrary `..` traversal). Omitted when rendered standalone without a valid `indexHref`.
   - *Section jump pills* — `#sec-*` anchor links for every rendered section with status badges/counts
-   (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
-    `Lookups`, `Trend`, `Agents`, `Provider failures`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
+    (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
+    `Lookups`, `Trend`, `Agents`, `Provider stops`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
     `Tool failures`, `Error stops`, and unresolved-friction pills carry alert styling. Clicking a pill
     jumps to a fragment target inside the matching `<details>` body; browsers open a
   collapsed section when its content is targeted.
@@ -406,6 +414,10 @@ external URLs, and full HTML escaping:
     `guardrail-answers` improvement has `level === "act"`; collapsed otherwise. With complete event
     capture, aggregate request/tool/program totals deduplicate actor+request identities across nodes
     and use the earliest valid timestamped response (ties keep the first observed) for each category.
+    Source totals (`notifications`, `tool-approvals`, `joined`) are printed; without a shared request
+    id the two sources stay separate instead of being presented as deduplicated. `tool_approval_resolved`
+    rows are joined by `toolCallId` when no request id exists; approved/denied and wait time come from
+    that row, and its `by` channel is reported separately as local, extension or unknown.
     Incomplete capture falls back to raw observations, which may duplicate. Command rows show raw
     per-node observation counts; unmatched observations are not unique unanswered requests. Command
     text undergoes linear-time secret redaction (2000 chars ceiling); operators are advised to check
@@ -458,12 +470,16 @@ external URLs, and full HTML escaping:
     `agent-error-concentration` or `human-intervention` improvement has `level === "act"`; collapsed
     otherwise. Table of up to 12 observed agents (plus an overflow summary row if more), kind, model,
     turns, cost, cached tokens per turn, compactions, tool errors/calls, and permission-response
-    attempts. Kind is `editing` when the agent ran an edit or file write, `commands-only` when it ran
-    shell commands but no edits, and `read-only` otherwise.
-  - *Provider failures* (`#sec-provider-failures`; headline: provider count) — rendered only when the
-    session recorded error or aborted assistant turns. Groups error and aborted stops by provider and
-    is stated as not agent performance, because the failure belongs to the provider route rather than
-    the agent that used it.
+    attempts. Kind is labelled by what was observed: explicit edit/write calls, shell calls without
+    edit calls, or neither. For formats without an edit counter (Codex) the kind says edits are
+    unknown rather than implying zero edits; shell writes can only be described as shell calls.
+  - *Provider stops* (`#sec-provider-failures`; headline: provider count) — rendered only when the
+    session recorded error or aborted assistant turns. Groups observed error and aborted stops by
+    provider into a separate section stated as not agent performance. Aborted turns are stops, not
+    confirmed provider failures. Only known public provider names are printed; any other recorded
+    value becomes an opaque `provider-<hash>` label so private paths or account-like ids never reach
+    the report. The list is capped at 20 and the aggregate provider map at 50; truncation and
+    assistant turns with no recorded provider are disclosed in the section.
   - *Limits* (`#sec-limits`) — **collapsed by default**. Fixed engine bounds, disclaimers, and
     pricing table notes.
   - *For the maintainer* (`#sec-maintainer`; headline: e.g. `X items`) — **collapsed by default**.

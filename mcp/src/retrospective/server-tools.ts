@@ -1,4 +1,5 @@
 import { decisionInputSchema, type DecisionInput } from "./decision-contract";
+import { SKILL_DIR_CANDIDATES } from "../config";
 
 /**
  * Structural identity of this MCP server's own tool calls, shared by session
@@ -58,6 +59,14 @@ export function extractEmbeddedServerToolName(op: unknown): string | null {
 
 /** URI prefix of the host's own skill-loading reads (`read skill://<name>`). */
 export const HOST_SKILL_URI_PREFIX = "skill://";
+
+/** Editor install roots (without the trailing `/skills`) that a direct read may name. */
+const EDITOR_SKILL_ROOTS: Record<string, true> = Object.fromEntries(
+  SKILL_DIR_CANDIDATES.filter((dir) => dir !== "skills").map((dir) => [
+    dir.slice(0, -"/skills".length),
+    true,
+  ]),
+);
 
 const SKILL_ID_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_HOST_SKILL_ID_LENGTH = 96;
@@ -130,6 +139,10 @@ export function extractHostSkillId(
   if (parts[parts.length - 1] !== "SKILL.md") return null;
   const skillsIdx = parts.lastIndexOf("skills");
   if (skillsIdx < 0) return null;
+  const isRegistryRoot = skillsIdx === 0;
+  const isEditorRoot =
+    skillsIdx > 0 && EDITOR_SKILL_ROOTS[parts[skillsIdx - 1]] === true;
+  if (!isRegistryRoot && !isEditorRoot) return null;
   const rel = parts.slice(skillsIdx + 1, parts.length - 1);
   if (rel.length < 1 || rel.length > 2) return null;
   for (const segment of rel) {

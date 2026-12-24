@@ -487,4 +487,6 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),
   candidates: storedCandidatesSchema,
   providerFailures: storedProviderFailuresSchema,
+  providerFailuresTruncated: z.boolean().optional(),
+  providerFailuresUnattributedTurns: count.optional(),
 });

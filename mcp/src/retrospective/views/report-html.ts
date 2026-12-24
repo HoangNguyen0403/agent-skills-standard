@@ -134,6 +134,16 @@ export type LedgerPermissionRequests = {
   commands: LedgerPermissionCommand[];
   distinctCommands: number;
   commandsOmitted: number;
+  sources?: {
+    notifications: number;
+    toolApprovals: number;
+    joined: number;
+  };
+  approvers?: {
+    local: number;
+    extension: number;
+    unknown: number;
+  };
 };
 
 type ViewLedger = Ledger & {
@@ -692,12 +702,19 @@ function renderTiles(
     const asks = countOf(permClaim.values, "askCalls");
     const failed =
       typeof permClaim.values.failed === "number" ? permClaim.values.failed : 0;
+    const resultMissing =
+      typeof permClaim.values.resultMissing === "number"
+        ? permClaim.values.resultMissing
+        : 0;
+    const attempts = answers + failed + resultMissing;
     const failedSuffix = failed > 0 ? `, ${failed} failed` : "";
-    permAnswersFormatted = String(answers);
-    if (answers === 0 && failed === 0) {
+    const missingSuffix =
+      resultMissing > 0 ? `, ${resultMissing} result missing` : "";
+    permAnswersFormatted = String(attempts);
+    if (attempts === 0) {
       permDetailText = "none observed";
     } else {
-      permDetailText = `${deny} requested deny, ${other} other${failedSuffix}, ${plural(
+      permDetailText = `${deny} requested deny, ${other} other${failedSuffix}${missingSuffix}, ${plural(
         asks,
         "ask-tool call",
       )}`;
@@ -848,7 +865,7 @@ function getManagerImprovementFields(
           ? ` ${plural(sideCalls, "side/helper call")}${sideCost > 0 ? ` (${formatMoney(sideCost)})` : ""} are excluded from that share.`
           : "";
       title = `Main agent carries ${val.sharePercent ?? 0}% of measured turn cost`;
-      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edits and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
+      saw = `main runs at ${ctxMain} cached tokens per turn (workers ${ctxOthers}) with ${val.compactionsMain ?? 0} compactions; it made ${val.mainReadCalls ?? 0} reads, ${val.mainEditCalls ?? 0} edit-tool calls and ${val.mainCoordinationCalls ?? 0} coordination calls itself.${sideNote}`;
       change =
         "check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert";
       metric = "cached tokens per main turn";
@@ -857,7 +874,7 @@ function getManagerImprovementFields(
     }
     case "unguarded-edits": {
       title = `${val.unguardedEdits ?? 0} of ${val.editEpisodes ?? 0} edits ran without a file-routed lookup`;
-      saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
+      saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
       change =
         "check the router trigger and the brief given to agents that edit files";
       metric = "unguarded edit share";
@@ -1163,6 +1180,14 @@ function renderPermissionRequests(
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
   body += `<p>Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId).</p>\n`;
+  if (permissionRequests.sources) {
+    const sources = permissionRequests.sources;
+    body += `<p>Request sources: ${plural(sources.notifications, "notification row")}, ${plural(sources.toolApprovals, "tool-approval row")}, ${sources.joined} joined by shared id.</p>\n`;
+  }
+  if (permissionRequests.approvers) {
+    const approvers = permissionRequests.approvers;
+    body += `<p>Approvers: ${approvers.local} local, ${approvers.extension} extension, ${approvers.unknown} unknown.</p>\n`;
+  }
   body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
 <div class="table-wrap">
@@ -1623,9 +1648,14 @@ function renderCostAndModels(
       costDriversClaim.values,
       "contextReductionsMain",
     );
-    const contextReductionsOthers = (ledger.agents ?? [])
-      .filter((a) => a.label !== "main")
-      .reduce((sum, a) => sum + (a.contextReductions ?? 0), 0);
+    const contextReductionsOthers = Object.hasOwn(
+      costDriversClaim.values,
+      "contextReductionsOthers",
+    )
+      ? countOf(costDriversClaim.values, "contextReductionsOthers")
+      : (ledger.agents ?? [])
+          .filter((a) => a.label !== "main")
+          .reduce((sum, a) => sum + (a.contextReductions ?? 0), 0);
 
     const reads = countOf(costDriversClaim.values, "mainReadCalls");
     const edits = countOf(costDriversClaim.values, "mainEditCalls");
@@ -1655,7 +1685,7 @@ function renderCostAndModels(
 ${contextReductionsMeasured ? `<tr><td>Context reductions (not full compactions)</td><td>${contextReductionsMain}</td><td>${contextReductionsOthers}</td></tr>\n` : ""}</tbody>
 </table>
 </div>
-<p>Main made ${escapeHtml(plural(reads, "read"))}, ${escapeHtml(plural(edits, "edit"))}, ${bash} bash and ${escapeHtml(plural(coord, "coordination call"))} itself; call-share estimate: reads ${escapeHtml(costReads)}, coordination ${escapeHtml(costCoord)} (estimate).</p>\n`;
+<p>Main made ${escapeHtml(plural(reads, "read"))}, ${escapeHtml(plural(edits, "edit-tool call"))}, ${bash} bash and ${escapeHtml(plural(coord, "coordination call"))} itself; call-share estimate: reads ${escapeHtml(costReads)}, coordination ${escapeHtml(costCoord)} (estimate).</p>\n`;
   }
 
   if (models.length > 0) {
@@ -2577,19 +2607,43 @@ function renderProviderFailures(ledger: ViewLedger): RenderedSection | null {
     (p) =>
       `${escapeHtml(p.provider)} ${p.errorStops} error/${p.abortedStops} aborted in ${escapeHtml(plural(p.turns, "turn"))}`,
   );
+  const notes: string[] = [];
+  const unattributed = ledger.providerFailuresUnattributedTurns ?? 0;
+  if (unattributed > 0) {
+    notes.push(
+      `${escapeHtml(plural(unattributed, "assistant turn"))} had no provider attribution`,
+    );
+  }
+  if (ledger.providerFailuresTruncated === true) {
+    notes.push("provider list capped at 20; later providers omitted");
+  }
   return {
     html: wrapCollapsed(
-      "<h3>Provider failures</h3>",
+      "<h3>Provider stops</h3>",
       `${failures.length} provider${failures.length === 1 ? "" : "s"}`,
-      `<p>Provider failures (not agent performance): ${parts.join(", ")}. Grouped by provider; these are not attributed to the agents that used them.</p>`,
+      `<p>Provider stops (observed; not agent performance): ${parts.join(", ")}.${
+        notes.length > 0 ? ` ${notes.join("; ")}.` : ""
+      } Grouped by provider; these are not attributed to the agents that used them. Aborted turns are stops, not confirmed provider failures.</p>`,
       { id: "sec-provider-failures", open: false },
     ),
     nav: {
       id: "sec-provider-failures",
-      label: "Provider failures",
+      label: "Provider stops",
       badge: `${failures.length}`,
     },
   };
+}
+
+function formatAgentKind(agent: LedgerAgent): string {
+  if (agent.kind === "editing") return "edit or write calls observed";
+  if (agent.kind === "commands-only") {
+    return agent.editsMeasured === false
+      ? "shell calls; edits unknown"
+      : "shell calls; no edit calls observed";
+  }
+  return agent.editsMeasured === false
+    ? "no edit counter; no shell calls"
+    : "no edit or shell calls observed";
 }
 
 function renderAgentsTable(
@@ -2623,7 +2677,7 @@ function renderAgentsTable(
   for (const a of displayed) {
     const trClass = a.label === "main" ? ' class="main"' : "";
     const activeSpan = a.activeSeconds === null ? "n/a" : `${a.activeSeconds}s`;
-    body += `<tr${trClass}><td>${escapeHtml(a.label)}</td><td>${escapeHtml(a.kind)}</td><td>${escapeHtml(a.model)}</td><td>${a.turns}</td><td>${escapeHtml(activeSpan)}</td><td>${escapeHtml(formatMoney(a.costCents))}</td><td>${escapeHtml(formatTokensK(a.cacheReadPerTurn))}</td><td>${a.compactions}</td><td>${a.toolErrors}/${a.toolCalls}</td><td>${a.permissionAnswers}</td></tr>\n`;
+    body += `<tr${trClass}><td>${escapeHtml(a.label)}</td><td>${escapeHtml(formatAgentKind(a))}</td><td>${escapeHtml(a.model)}</td><td>${a.turns}</td><td>${escapeHtml(activeSpan)}</td><td>${escapeHtml(formatMoney(a.costCents))}</td><td>${escapeHtml(formatTokensK(a.cacheReadPerTurn))}</td><td>${a.compactions}</td><td>${a.toolErrors}/${a.toolCalls}</td><td>${a.permissionAnswers}</td></tr>\n`;
   }
 
   if (otherAgents && otherAgents.count > 0) {

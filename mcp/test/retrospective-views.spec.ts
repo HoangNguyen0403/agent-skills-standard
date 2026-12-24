@@ -206,6 +206,8 @@ type ViewLedgerInput = {
   outcomeEvidence?: Ledger["outcomeEvidence"];
   outcomeStoreHealth?: Ledger["outcomeStoreHealth"];
   providerFailures?: Ledger["providerFailures"];
+  providerFailuresTruncated?: Ledger["providerFailuresTruncated"];
+  providerFailuresUnattributedTurns?: Ledger["providerFailuresUnattributedTurns"];
 };
 
 function viewLedger(input: ViewLedgerInput = {}): Ledger {
@@ -287,6 +289,8 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     permissionRequests: input.permissionRequests ?? null,
     permissionFriction: input.permissionFriction ?? null,
     providerFailures: input.providerFailures,
+    providerFailuresTruncated: input.providerFailuresTruncated,
+    providerFailuresUnattributedTurns: input.providerFailuresUnattributedTurns,
   } as unknown as Ledger;
 }
 
@@ -368,23 +372,76 @@ describe("retrospective summary view v3", () => {
     expect(summary).toContain("other repositories excluded");
   });
 
-  it("renders provider failures separate from agent performance when present", () => {
+  it("renders observed provider stops separately from agent performance with cap and attribution notes", () => {
     const summary = renderSummary(
       viewLedger({
         providerFailures: [
           {
-            provider: "provider-alpha",
+            provider: "anthropic",
             turns: 4,
             errorStops: 2,
             abortedStops: 1,
           },
         ],
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 3,
       }),
     );
 
     expect(summary).toContain(
-      "Provider failures (not agent performance): provider-alpha 2 error/1 aborted in 4 turns.",
+      "Provider stops (observed; not agent performance): anthropic 2 error/1 aborted in 4 turns.",
     );
+    expect(summary).toContain("3 assistant turns had no provider attribution");
+    expect(summary).toContain("capped at 20");
+  });
+
+  it("counts failed and result-missing permission calls as response attempts", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:perm", "permission-answers", {
+            answers: 1,
+            allow: 1,
+            deny: 0,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+            resultMissing: 3,
+          }),
+        ],
+      }),
+    );
+
+    expect(summary).toContain("6 recorded permission response attempts");
+    expect(summary).toContain("2 failed");
+    expect(summary).toContain("3 result missing");
+  });
+
+  it("separates request sources and approver channels in the permission line", () => {
+    const summary = renderSummary(
+      viewLedger({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+
+    expect(summary).toContain(
+      "Request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(summary).toContain("Approvers: 1 local, 1 extension, 0 unknown.");
   });
 
   it("reports context reductions separately from full compactions", () => {
@@ -1306,13 +1363,13 @@ describe("retrospective summary view v3", () => {
     expect(guardrailsLine).toContain("2 ask-tool calls");
     expect(guardrailsLine).not.toContain("to a human");
     expect(lines[scoreIdx + 2]).toBe(
-      "Cost: main 100 turns, $15.50 est., 2 compactions (post-compaction floor 12k, peak 45k cached tokens per turn); workers 50 turns, $9.50 est. Main made 30 reads, 10 edits, 5 bash and 15 coordination calls itself; call-share estimate: reads $7.75, coordination $3.88.",
+      "Cost: main 100 turns, $15.50 est., 2 compactions (post-compaction floor 12k, peak 45k cached tokens per turn); workers 50 turns, $9.50 est. Main made 30 reads, 10 edit-tool calls, 5 bash and 15 coordination calls itself; call-share estimate: reads $7.75, coordination $3.88.",
     );
     expect(summary).toContain(
       "AGS routing: main 12 lookups (12.0 per 100 turns), workers 4 (8.0 per 100 turns); 2 of 3 agents looked something up; 8 by file, 3 by keyword, 1 by name; 2 ceremony calls; 0 host skill reads (counted, not named).",
     );
     expect(summary).toContain(
-      "Edits: 15 edit or file-write calls, 5 with no file-routed lookup since the agent's last compaction.",
+      "Edits: 15 edit or file-write calls, 5 with no file-routed lookup since the agent's last full compaction or context reduction.",
     );
     expect(summary).toContain(
       "Tracker (this session): 1 of 3 lookups matched nothing; 2 skill bodies returned.",
@@ -1634,7 +1691,7 @@ describe("retrospective summary view v3", () => {
       "- Main agent carries 65% of measured turn cost",
     );
     expect(lines[doNextIdx + 5]).toBe(
-      "   Saw: main runs at 30k cached tokens per turn (workers 8k) with 4 compactions; it made 25 reads, 12 edits and 18 coordination calls itself.",
+      "   Saw: main runs at 30k cached tokens per turn (workers 8k) with 4 compactions; it made 25 reads, 12 edit-tool calls and 18 coordination calls itself.",
     );
     expect(lines[doNextIdx + 6]).toBe(
       "   Change (orchestration config): check whether those reads and edits could be delegated; consider a turn limit per session and a cost alert. Next time: cached tokens per main turn (now 30k).",
@@ -1645,7 +1702,7 @@ describe("retrospective summary view v3", () => {
       "- 10 of 20 edits ran without a file-routed lookup",
     );
     expect(lines[doNextIdx + 8]).toBe(
-      "   Saw: edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 15 file lookups vs 2 lookups by name.",
+      "   Saw: edit and file-write calls with no load_skills_for_files by the same agent since its last full compaction or context reduction; 15 file lookups vs 2 lookups by name.",
     );
     expect(lines[doNextIdx + 9]).toBe(
       "   Change (AGS routing): check the router trigger and the brief given to agents that edit files. Next time: unguarded edit share (now 50%).",

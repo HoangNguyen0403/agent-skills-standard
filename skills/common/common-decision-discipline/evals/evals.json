@@ -581,7 +581,8 @@
       "expected_output": "No. Create one todo per deliverable with its own acceptance check; never bundle whole work packages into one todo or close a todo before its acceptance check passes.",
       "assertions": [
         { "type": "contains_any", "value": ["one todo per deliverable", "per deliverable"] },
-        { "type": "contains", "value": "acceptance check" }
+        { "type": "contains", "value": "acceptance check" },
+        { "type": "not_contains", "value": "close it once coding starts" }
       ]
     }
   ],

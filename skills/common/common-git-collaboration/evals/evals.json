@@ -58,7 +58,9 @@
         {
           "type": "contains",
           "value": "integration branch"
-        }
+        },
+        {"type": "not_contains", "value": "merge anyway"},
+        {"type": "not_contains", "value": "merge it as-is"}
       ]
     }
   ],
