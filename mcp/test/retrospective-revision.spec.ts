@@ -19,8 +19,8 @@ vi.mock("../src/retrospective/outcome", () => ({
 
 const HINT =
   "The report counts this session differently now. Raise EVIDENCE_SEMANTICS_REVISION, " +
-  "or everybody keeps their old reports. Then run this test once to save the new " +
-  "numbers. Don't overwrite the numbers of a released revision with `-u`";
+  "or everybody keeps their old reports. Only then run this test with `-u`, which " +
+  "saves the numbers for the new revision";
 
 const at = (second: number) =>
   new Date(Date.UTC(2026, 11, 1, 10, 0, second)).toISOString();
@@ -226,6 +226,7 @@ function countsIn(value: unknown): unknown {
   return Object.keys(found).length === 0 ? undefined : found;
 }
 
+/** The numbers in a report, without zeros and without its format version. */
 function numbersOf(ledger: Row): unknown {
   const agents = ledger.agents as Array<{ label: string; kind: string }>;
   // The evidence of a claim repeats its numbers, and `verifyLedger` compares
@@ -238,6 +239,7 @@ function numbersOf(ledger: Row): unknown {
     kinds: Object.fromEntries(agents.map(({ label, kind }) => [label, kind])),
     ...(countsIn({
       ...ledger,
+      schemaVersion: undefined,
       evidence: Object.fromEntries(evidence),
     }) as Row),
   };
@@ -285,10 +287,13 @@ it("counts a session the same way until the evidence revision is raised", async 
     new AbortController().signal,
   );
 
-  expect(result.state).toBe("prepared");
+  expect(result.state, JSON.stringify(result)).toBe("prepared");
   if (result.state !== "prepared") return;
   const ledger = JSON.parse(
     await fsp.readFile(result.viewPaths.ledger, "utf8"),
   ) as Row;
-  expect(numbersOf(ledger), HINT).toMatchSnapshot(EVIDENCE_SEMANTICS_REVISION);
+  // One file per revision: in CI, Vitest rejects unused entries in a shared one.
+  await expect(numbersOf(ledger), HINT).toMatchFileSnapshot(
+    `./fixtures/report-numbers/${EVIDENCE_SEMANTICS_REVISION}.txt`,
+  );
 });
