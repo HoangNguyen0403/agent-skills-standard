@@ -71,7 +71,7 @@ Without it, a second agent in the same folder reuses the first agent's server pr
 
 #### Configuring OMP by hand
 
-When MCP is enabled and `omp` is in `agents`, `ags` writes OMP's own config. OMP prefers it to the files of the other runtimes. If you register AGS in `.omp/mcp.json` (project) or `~/.omp/agent/mcp.json` (user) yourself, declare the variable in the entry:
+With MCP enabled at project or user scope and `omp` in `agents`, `ags` writes OMP's own config. OMP prefers it to the files of the other runtimes. If you register AGS in `.omp/mcp.json` (project) or `~/.omp/agent/mcp.json` (user) yourself, declare the variable in the entry:
 
 ```json
 {
