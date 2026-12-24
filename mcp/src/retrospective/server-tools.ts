@@ -97,25 +97,47 @@ export function extractHostSkillId(
   if (typeof args !== "object" || args === null) return null;
   if (!("path" in args) || typeof args.path !== "string") return null;
   const targetPath = args.path;
-  if (!targetPath.startsWith(HOST_SKILL_URI_PREFIX)) return null;
 
-  const remainder = targetPath.slice(HOST_SKILL_URI_PREFIX.length);
-  const cutIndex = remainder.search(/[?#]/);
-  const rest = cutIndex >= 0 ? remainder.slice(0, cutIndex) : remainder;
+  if (targetPath.startsWith(HOST_SKILL_URI_PREFIX)) {
+    const remainder = targetPath.slice(HOST_SKILL_URI_PREFIX.length);
+    const cutIndex = remainder.search(/[?#]/);
+    const rest = cutIndex >= 0 ? remainder.slice(0, cutIndex) : remainder;
 
-  const segments = rest.split("/");
-  // A trailing slash names the same package; every other empty segment is invalid.
-  if (segments[segments.length - 1] === "") segments.pop();
-  if (segments.length === 0) return null;
-  for (const segment of segments) {
-    if (!SKILL_ID_SEGMENT.test(segment)) return null;
+    const segments = rest.split("/");
+    // A trailing slash names the same package; every other empty segment is invalid.
+    if (segments[segments.length - 1] === "") segments.pop();
+    if (segments.length === 0) return null;
+    for (const segment of segments) {
+      if (!SKILL_ID_SEGMENT.test(segment)) return null;
+    }
+
+    const firstSegment = segments[0];
+    const skillId =
+      segments.length >= 2 && isSkillNameSegment(segments[1])
+        ? `${firstSegment}/${segments[1]}`
+        : firstSegment;
+    if (skillId.length > MAX_HOST_SKILL_ID_LENGTH) return null;
+    return skillId;
   }
 
-  const firstSegment = segments[0];
-  const skillId =
-    segments.length >= 2 && isSkillNameSegment(segments[1])
-      ? `${firstSegment}/${segments[1]}`
-      : firstSegment;
+  // Direct reads of installed SKILL.md files (e.g. .agents/skills/<cat>/<skill>/SKILL.md
+  // or .claude/skills/<skill>/SKILL.md).
+  const cutIndex = targetPath.search(/[?#]/);
+  const cleanPath = (
+    cutIndex >= 0 ? targetPath.slice(0, cutIndex) : targetPath
+  ).replace(/\\/g, "/");
+  const parts = cleanPath.split("/");
+  if (parts[parts.length - 1] !== "SKILL.md") return null;
+  const skillsIdx = parts.lastIndexOf("skills");
+  if (skillsIdx < 0) return null;
+  const rel = parts.slice(skillsIdx + 1, parts.length - 1);
+  if (rel.length < 1 || rel.length > 2) return null;
+  for (const segment of rel) {
+    if (!SKILL_ID_SEGMENT.test(segment) || !isSkillNameSegment(segment)) {
+      return null;
+    }
+  }
+  const skillId = rel.join("/");
   if (skillId.length > MAX_HOST_SKILL_ID_LENGTH) return null;
   return skillId;
 }

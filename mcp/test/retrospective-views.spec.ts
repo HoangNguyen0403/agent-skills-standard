@@ -205,6 +205,7 @@ type ViewLedgerInput = {
   candidates?: Ledger["candidates"];
   outcomeEvidence?: Ledger["outcomeEvidence"];
   outcomeStoreHealth?: Ledger["outcomeStoreHealth"];
+  providerFailures?: Ledger["providerFailures"];
 };
 
 function viewLedger(input: ViewLedgerInput = {}): Ledger {
@@ -285,6 +286,7 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     outcome: input.outcome ?? { source: "unavailable", reason: "not-measured" },
     permissionRequests: input.permissionRequests ?? null,
     permissionFriction: input.permissionFriction ?? null,
+    providerFailures: input.providerFailures,
   } as unknown as Ledger;
 }
 
@@ -363,6 +365,67 @@ describe("retrospective summary view v3", () => {
     );
 
     expect(summary).toContain("the session folder's repository");
+    expect(summary).toContain("other repositories excluded");
+  });
+
+  it("renders provider failures separate from agent performance when present", () => {
+    const summary = renderSummary(
+      viewLedger({
+        providerFailures: [
+          {
+            provider: "provider-alpha",
+            turns: 4,
+            errorStops: 2,
+            abortedStops: 1,
+          },
+        ],
+      }),
+    );
+
+    expect(summary).toContain(
+      "Provider failures (not agent performance): provider-alpha 2 error/1 aborted in 4 turns.",
+    );
+  });
+
+  it("reports context reductions separately from full compactions", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:cost", "cost-drivers", {
+            turnsMain: 10,
+            compactionsMain: 1,
+            contextReductionsMain: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(summary).toContain(
+      "Cost: main 10 turns, $0.00 est., 1 compaction, 2 context reductions without a full compaction",
+    );
+  });
+
+  it("reports failed permission answers separately from allowed and denied", () => {
+    const summary = renderSummary(
+      viewLedger({
+        claims: [
+          viewClaim("claim:perm", "permission-answers", {
+            answers: 0,
+            allow: 0,
+            deny: 0,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(summary).toContain("0 recorded permission response attempt");
+    expect(summary).toContain("2 failed");
   });
 
   it("labels capped failure counts and missing main timing as partial measurements", () => {
@@ -652,9 +715,11 @@ describe("retrospective summary view v3", () => {
         ],
       }),
     );
-    expect(summary).toContain("- 5 of 10 edits ran without a file lookup");
+    expect(summary).toContain(
+      "- 5 of 10 edits ran without a file-routed lookup",
+    );
     expect(summary).not.toContain(
-      "[5 of 10 edits ran without a file lookup](report.html#",
+      "[5 of 10 edits ran without a file-routed lookup](report.html#",
     );
   });
 
@@ -1247,7 +1312,7 @@ describe("retrospective summary view v3", () => {
       "AGS routing: main 12 lookups (12.0 per 100 turns), workers 4 (8.0 per 100 turns); 2 of 3 agents looked something up; 8 by file, 3 by keyword, 1 by name; 2 ceremony calls; 0 host skill reads (counted, not named).",
     );
     expect(summary).toContain(
-      "Edits: 15 edit or file-write calls, 5 with no file lookup since the agent's last compaction.",
+      "Edits: 15 edit or file-write calls, 5 with no file-routed lookup since the agent's last compaction.",
     );
     expect(summary).toContain(
       "Tracker (this session): 1 of 3 lookups matched nothing; 2 skill bodies returned.",
@@ -1577,7 +1642,7 @@ describe("retrospective summary view v3", () => {
 
     // Rule 3: unguarded-edits
     expect(lines[doNextIdx + 7]).toBe(
-      "- 10 of 20 edits ran without a file lookup",
+      "- 10 of 20 edits ran without a file-routed lookup",
     );
     expect(lines[doNextIdx + 8]).toBe(
       "   Saw: edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 15 file lookups vs 2 lookups by name.",
@@ -1687,7 +1752,9 @@ describe("retrospective summary view v3", () => {
     expect(lines[doNextIdx + 10]).toContain(
       "2 additional actions; see report.html.",
     );
-    expect(summary).not.toContain("5 of 10 edits ran without a file lookup");
+    expect(summary).not.toContain(
+      "5 of 10 edits ran without a file-routed lookup",
+    );
     expect(summary).not.toContain(
       "Main agent carries 61% of measured turn cost",
     );
@@ -3196,7 +3263,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 4 commits in the session window from the session folder's repository, all branches (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
+        "Outcome: 4 commits in the session window from the session folder's repository, all branches, other repositories excluded (8 files changed, +120 -45), 2 reverts, 2 merge commits; branch now feat/mcp-native-retrospective.",
       );
     });
 
@@ -3217,7 +3284,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches, other repositories excluded (1 file changed, +5 -2), 1 revert, 1 merge commit; branch now main.",
       );
     });
 
@@ -3238,7 +3305,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 2 commits in the session window from the session folder's repository, all branches (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 2 commits in the session window from the session folder's repository, all branches, other repositories excluded (3 files changed, +50 -10), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 
@@ -3259,7 +3326,7 @@ describe("retrospective summary view v3", () => {
       });
       const summary = renderSummary(ledger);
       expect(summary).toContain(
-        "Outcome: 3 commits in the session window from the session folder's repository, all branches (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
+        "Outcome: 3 commits in the session window from the session folder's repository, all branches, other repositories excluded (2 files changed, +25 -8), 0 reverts, 1 merge commit; branch now detached HEAD.",
       );
     });
 
@@ -3384,7 +3451,7 @@ describe("retrospective summary view v3", () => {
       expect(summary).toContain("Edits:");
       expect(summary).toContain("Coverage:");
       expect(summary).toContain(
-        "Outcome: 1 commit in the session window from the session folder's repository, all branches (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
+        "Outcome: 1 commit in the session window from the session folder's repository, all branches, other repositories excluded (1 file changed, +10 -2), 0 reverts, 0 merge commits; branch now main.",
       );
     });
 

@@ -373,8 +373,8 @@ external URLs, and full HTML escaping:
     allowing only safe relative store paths with no scheme, query/fragment, control characters, or
     arbitrary `..` traversal). Omitted when rendered standalone without a valid `indexHref`.
   - *Section jump pills* — `#sec-*` anchor links for every rendered section with status badges/counts
-    (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
-    `Lookups`, `Trend`, `Agents`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
+   (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
+    `Lookups`, `Trend`, `Agents`, `Provider failures`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
     `Tool failures`, `Error stops`, and unresolved-friction pills carry alert styling. Clicking a pill
     jumps to a fragment target inside the matching `<details>` body; browsers open a
   collapsed section when its content is targeted.
@@ -411,16 +411,18 @@ external URLs, and full HTML escaping:
     text undergoes linear-time secret redaction (2000 chars ceiling); operators are advised to check
     commands before sharing.
   - *Outcome* (`#sec-outcome`; headline: commit and file counts) — **collapsed by default**.
-    Repository outcome metrics across all branches in the session window (commits, merge commits,
-    reverts, files changed, insertions, deletions; branch now) read via `execFile` from the session
-    folder outside source roots; or an unavailability reason (`folder-missing`, `not-a-repo`,
-    `git-error`, `not-measured`).
+    Repository outcome metrics across all branches of the session folder's repository in the session
+    window (commits, merge commits, reverts, files changed, insertions, deletions; branch now) read via
+    `execFile` from the session folder outside source roots. Commits in other repositories are
+    excluded, not counted. An unavailability reason (`folder-missing`, `not-a-repo`, `git-error`,
+    `not-measured`) is shown instead when collection fails.
   - *Timeline* (`#sec-timeline`; headline: e.g. `X days`) — **collapsed by default**. Per-day
     assistant turns, cost, and error stops.
   - *Cost and models* (`#sec-cost`; headline: e.g. `$X.XX est., Y models`) — **expanded by default**
     when the `cost-concentration` improvement has `level === "act"`; collapsed otherwise.
-    Main-versus-workers cost breakdown (price-table estimate in dollars), and per-model rows with
-    turns, input/output/cached tokens, and error stops.
+    Main-versus-workers cost breakdown (price-table estimate in dollars), with compactions and
+    context reductions shown as separate rows (a printed context reduction is not a full compaction),
+    and per-model rows with turns, input/output/cached tokens, and error stops.
   - *Tool failures* (`#sec-tools`; headline: e.g. `X of Y tool calls failed`) — **expanded by
     default** when tool failures > 0 and at least one `act`-level improvement is present; collapsed
     otherwise. Calls and error counts per tool.
@@ -456,7 +458,12 @@ external URLs, and full HTML escaping:
     `agent-error-concentration` or `human-intervention` improvement has `level === "act"`; collapsed
     otherwise. Table of up to 12 observed agents (plus an overflow summary row if more), kind, model,
     turns, cost, cached tokens per turn, compactions, tool errors/calls, and permission-response
-    attempts.
+    attempts. Kind is `editing` when the agent ran an edit or file write, `commands-only` when it ran
+    shell commands but no edits, and `read-only` otherwise.
+  - *Provider failures* (`#sec-provider-failures`; headline: provider count) — rendered only when the
+    session recorded error or aborted assistant turns. Groups error and aborted stops by provider and
+    is stated as not agent performance, because the failure belongs to the provider route rather than
+    the agent that used it.
   - *Limits* (`#sec-limits`) — **collapsed by default**. Fixed engine bounds, disclaimers, and
     pricing table notes.
   - *For the maintainer* (`#sec-maintainer`; headline: e.g. `X items`) — **collapsed by default**.
@@ -569,7 +576,7 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
    badge, with fixed owners:
    - *Permission answers* -> permission setup
    - *Main agent carries most of the cost* -> orchestration config
-   - *Edits without a file lookup* -> agent routing
+   - *Edits without a file-routed lookup* -> agent routing
    - *Lookups that matched nothing* -> agent routing
    - *Human interventions* -> orchestration config
    - *Agents ending in errors* -> provider route monitoring

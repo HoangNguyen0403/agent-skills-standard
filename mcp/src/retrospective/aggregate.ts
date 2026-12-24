@@ -240,6 +240,8 @@ export type PermissionAnswers = {
   allow: number;
   deny: number;
   other: number;
+  /** Number of respond_to_permission calls whose toolResult had isError: true. */
+  failed?: number;
   /** key = agentId first 8 chars when /^[A-Za-z0-9-]{8,128}$/.test(id) else `target-<sha256(id) first 8 hex>`; at most 20 keys. */
   byTarget: Record<string, number>;
   /** answers whose target key could not be added because 20 keys exist (still counted in allow/deny/other). */
@@ -365,6 +367,8 @@ export type SessionAggregate = {
   assistantTurns: number;
   userMessages: number;
   compactions: number;
+  /** Context-reducing host records that are not full compactions (e.g. shake deltas). */
+  contextReductions?: number;
   tokens: {
     input: number;
     output: number;
@@ -376,6 +380,10 @@ export type SessionAggregate = {
   costUnknownTurns: number;
   models: Record<string, number>;
   stopReasons: Record<string, number>;
+  providerErrors?: Record<
+    string,
+    { turns: number; errorStops: number; abortedStops: number }
+  >;
   sideCalls: SideCalls;
   toolCalls: Record<string, number>;
   toolErrors: Record<string, number>;
@@ -494,6 +502,8 @@ export type NodeUsage = {
   cost: number;
   costKnownTurns: number;
   compactions: number;
+  /** Context-reducing host records that are not full compactions (e.g. shake deltas). */
+  contextReductions?: number;
   tokens: {
     input: number;
     output: number;
@@ -529,6 +539,10 @@ export type NodeUsage = {
     humanSteering?: number;
     automaticSteering?: number;
   };
+  providerErrors?: Record<
+    string,
+    { turns: number; errorStops: number; abortedStops: number }
+  >;
   failureRuns?: Record<string, { runs: number; longest: number }>;
   failureRunsTruncated?: boolean;
   idleGaps?: number[];
@@ -550,6 +564,8 @@ export type TreeAggregate = {
   assistantTurns: number;
   userMessages: number;
   compactions: number;
+  /** Context-reducing host records that are not full compactions (e.g. shake deltas). */
+  contextReductions?: number;
   tokens: {
     input: number;
     output: number;
@@ -561,6 +577,10 @@ export type TreeAggregate = {
   costUnknownTurns: number;
   models: Record<string, number>;
   stopReasons: Record<string, number>;
+  providerErrors?: Record<
+    string,
+    { turns: number; errorStops: number; abortedStops: number }
+  >;
   // Optional so out-of-scope TreeAggregate fixtures keep compiling; rollUp always emits it.
   sideCalls?: SideCalls;
   toolCalls: Record<string, number>;
@@ -1028,6 +1048,7 @@ export async function captureSnapshot(
     }
 
     const prefixDigest = hash.digest("hex");
+
     return {
       node: { ...source.node },
       bytesCaptured,
@@ -1099,6 +1120,7 @@ export async function aggregateSession(
     let assistantTurns = 0;
     let userMessages = 0;
     let compactions = 0;
+    let contextReductions = 0;
     const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     let cost = 0;
     let costKnownTurns = 0;
@@ -1157,6 +1179,16 @@ export async function aggregateSession(
         actorKey: string;
       }
     >();
+    const pendingPermissionAnswers: Array<{
+      toolCallId?: string;
+      behavior: "allow" | "deny" | "other";
+      targetKey: string;
+      identity: string | null;
+      answeredAtMs: number | null;
+      actorKey: string;
+    }> = [];
+    const pendingPermissionCallIds = new Set<string>();
+    const erroredPermissionCallIds = new Set<string>();
     const permissionLatencySeconds: number[] = [];
     const activity = {
       steering: 0,
@@ -1167,6 +1199,10 @@ export async function aggregateSession(
       humanSteering: 0,
       automaticSteering: 0,
     };
+    const providerErrorsMap = new Map<
+      string,
+      { turns: number; errorStops: number; abortedStops: number }
+    >();
     const idleGaps: number[] = [];
     let priorRowMillis: number | null = null;
     const failureRuns = new Map<
@@ -1516,6 +1552,11 @@ export async function aggregateSession(
           filesLookupSeen = false;
           return;
         }
+        if (row.customType === "shake-delta-v1") {
+          contextReductions += 1;
+          filesLookupSeen = false;
+          return;
+        }
         if (
           (row.customType === "tool_approval_requested" ||
             row.customType === "tool_approval_resolved") &&
@@ -1527,12 +1568,20 @@ export async function aggregateSession(
             /^[A-Za-z0-9._:-]{1,128}$/.test(data.toolCallId)
               ? data.toolCallId
               : null;
-          if (toolCallId !== null) {
-            const actorKey = permissionActorKey(undefined, permissionScope);
-            const identity = permissionRequestIdentity(
-              actorKey,
-              `approval:${toolCallId}`,
+          const requestId =
+            typeof data.requestId === "string" &&
+            /^[A-Za-z0-9-]{1,64}$/.test(data.requestId)
+              ? data.requestId
+              : null;
+          const keyPart =
+            requestId ??
+            (toolCallId !== null ? `approval:${toolCallId}` : null);
+          if (keyPart !== null) {
+            const actorKey = permissionActorKey(
+              typeof data.agentId === "string" ? data.agentId : undefined,
+              permissionScope,
             );
+            const identity = permissionRequestIdentity(actorKey, keyPart);
             if (row.customType === "tool_approval_requested") {
               const tool =
                 typeof data.toolName === "string" &&
@@ -1553,7 +1602,7 @@ export async function aggregateSession(
                 const existing = permissionRequestsMap.get(identity);
                 if (existing === undefined) {
                   permissionRequestsMap.set(identity, {
-                    requestId: toolCallId,
+                    requestId: requestId ?? toolCallId ?? keyPart,
                     tool,
                     program: null,
                     agent: "approval",
@@ -1759,6 +1808,14 @@ export async function aggregateSession(
           if (toolName) {
             recordFailureResult(toolName, msg.isError === true);
           }
+          if (
+            msg.isError === true &&
+            toolCallId &&
+            (toolName === "respond_to_permission" ||
+              pendingPermissionCallIds.has(toolCallId))
+          ) {
+            erroredPermissionCallIds.add(toolCallId);
+          }
           const resultMillis = toEpochMillis(msg.timestamp ?? row.timestamp);
           finishDecisionCall(
             toolCallId,
@@ -1809,6 +1866,25 @@ export async function aggregateSession(
                 : "other";
           if (stopReason) {
             recordBoundedMap(stopReasons, stopReason);
+          }
+
+          if (
+            typeof msg.provider === "string" &&
+            msg.provider.trim().length > 0
+          ) {
+            const providerName = boundIdentifier(msg.provider);
+            const existing = providerErrorsMap.get(providerName);
+            if (existing !== undefined) {
+              existing.turns += 1;
+              if (stopReason === "error") existing.errorStops += 1;
+              if (stopReason === "aborted") existing.abortedStops += 1;
+            } else if (providerErrorsMap.size < 50) {
+              providerErrorsMap.set(providerName, {
+                turns: 1,
+                errorStops: stopReason === "error" ? 1 : 0,
+                abortedStops: stopReason === "aborted" ? 1 : 0,
+              });
+            }
           }
 
           let turnCost: number | null = null;
@@ -2037,57 +2113,38 @@ export async function aggregateSession(
                       }
                     }
 
-                    if (behavior === "allow") {
-                      permissionAnswers.allow += 1;
-                    } else if (behavior === "deny") {
-                      permissionAnswers.deny += 1;
-                    } else {
-                      permissionAnswers.other += 1;
-                    }
-
                     const rawAgentId =
                       args !== null && typeof args.agentId === "string"
                         ? args.agentId
                         : "";
                     const targetKey = derivePermissionTargetKey(rawAgentId);
-                    recordPermissionTarget(permissionAnswers, targetKey);
-                    if (
+                    const hasRequestId =
                       args !== null &&
                       typeof args.requestId === "string" &&
-                      /^[A-Za-z0-9-]{1,64}$/.test(args.requestId)
-                    ) {
-                      const actorKey = permissionActorKey(
-                        args.agentId,
-                        permissionScope,
-                      );
-                      const identity = permissionRequestIdentity(
-                        actorKey,
-                        args.requestId,
-                      );
-                      if (
-                        permissionVerdictsMap.size < MAX_REQUEST_VERDICTS_CAP ||
-                        permissionVerdictsMap.has(identity)
-                      ) {
-                        const answeredAtMs =
-                          toEpochMillis(msg.timestamp) ??
-                          toEpochMillis(row.timestamp);
-                        const existing = permissionVerdictsMap.get(identity);
-                        // One selection rule everywhere: the earliest valid
-                        // observed answer record wins; ties keep the first seen.
-                        const shouldReplace =
-                          existing === undefined ||
-                          (answeredAtMs !== null &&
-                            (existing.answeredAtMs === null ||
-                              answeredAtMs < existing.answeredAtMs));
-                        if (shouldReplace) {
-                          permissionVerdictsMap.set(identity, {
-                            verdict: behavior,
-                            answeredAtMs,
-                            actorKey,
-                          });
-                        }
-                      }
+                      /^[A-Za-z0-9-]{1,64}$/.test(args.requestId);
+                    const actorKey = hasRequestId
+                      ? permissionActorKey(args?.agentId, permissionScope)
+                      : "";
+                    const identity = hasRequestId
+                      ? permissionRequestIdentity(
+                          actorKey,
+                          args!.requestId as string,
+                        )
+                      : null;
+                    const answeredAtMs =
+                      toEpochMillis(msg.timestamp) ??
+                      toEpochMillis(row.timestamp);
+                    if (toolCallId) {
+                      pendingPermissionCallIds.add(toolCallId);
                     }
+                    pendingPermissionAnswers.push({
+                      toolCallId,
+                      behavior,
+                      targetKey,
+                      identity,
+                      answeredAtMs,
+                      actorKey,
+                    });
                   }
                 }
               }
@@ -2568,6 +2625,42 @@ export async function aggregateSession(
       partialReason = "unknown-time-exclusions";
     }
 
+    for (const entry of pendingPermissionAnswers) {
+      if (entry.toolCallId && erroredPermissionCallIds.has(entry.toolCallId)) {
+        permissionAnswers.failed = (permissionAnswers.failed ?? 0) + 1;
+        continue;
+      }
+      if (entry.behavior === "allow") {
+        permissionAnswers.allow += 1;
+      } else if (entry.behavior === "deny") {
+        permissionAnswers.deny += 1;
+      } else {
+        permissionAnswers.other += 1;
+      }
+      recordPermissionTarget(permissionAnswers, entry.targetKey);
+      if (
+        entry.identity !== null &&
+        (permissionVerdictsMap.size < MAX_REQUEST_VERDICTS_CAP ||
+          permissionVerdictsMap.has(entry.identity))
+      ) {
+        const existing = permissionVerdictsMap.get(entry.identity);
+        // One selection rule everywhere: the earliest valid
+        // observed answer record wins; ties keep the first seen.
+        const shouldReplace =
+          existing === undefined ||
+          (entry.answeredAtMs !== null &&
+            (existing.answeredAtMs === null ||
+              entry.answeredAtMs < existing.answeredAtMs));
+        if (shouldReplace) {
+          permissionVerdictsMap.set(entry.identity, {
+            verdict: entry.behavior,
+            answeredAtMs: entry.answeredAtMs,
+            actorKey: entry.actorKey,
+          });
+        }
+      }
+    }
+
     decisions.unconfirmed += pendingDecisions.size;
     const permissionRequests: PermissionRequestStats =
       source.format === "codex"
@@ -2669,6 +2762,14 @@ export async function aggregateSession(
       failureRunRecord[tool] = { runs: value.runs, longest: value.longest };
     }
 
+    const providerErrorsRecord = Object.create(null) as Record<
+      string,
+      { turns: number; errorStops: number; abortedStops: number }
+    >;
+    for (const [provider, counts] of providerErrorsMap) {
+      providerErrorsRecord[provider] = { ...counts };
+    }
+
     return {
       node: { ...source.node },
       format: source.format,
@@ -2678,6 +2779,7 @@ export async function aggregateSession(
       assistantTurns,
       userMessages,
       compactions,
+      ...(contextReductions > 0 ? { contextReductions } : {}),
       tokens,
       cost,
       costKnownTurns,
@@ -2696,6 +2798,9 @@ export async function aggregateSession(
       permissionRequestEvents,
       permissionCapture: source.format === "omp" ? "captured" : "unsupported",
       activity,
+      ...(providerErrorsMap.size > 0
+        ? { providerErrors: providerErrorsRecord }
+        : {}),
       failureRuns: failureRunRecord,
       failureRunsTruncated,
       idleGaps,
@@ -2759,8 +2864,14 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
   let cost = 0;
   let costKnownTurns = 0;
   let costUnknownTurns = 0;
+  let contextReductions = 0;
   const models: Record<string, number> = {};
   const stopReasons: Record<string, number> = {};
+  const providerErrors: Record<
+    string,
+    { turns: number; errorStops: number; abortedStops: number }
+  > = Object.create(null);
+  let hasProviderErrors = false;
   const sideCalls: SideCalls = {
     calls: 0,
     stopReasons: {},
@@ -2817,6 +2928,7 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     assistantTurns += agg.assistantTurns;
     userMessages += agg.userMessages;
     compactions += agg.compactions;
+    contextReductions += agg.contextReductions ?? 0;
     tokens.input += agg.tokens.input;
     tokens.output += agg.tokens.output;
     tokens.cacheRead += agg.tokens.cacheRead;
@@ -2831,6 +2943,23 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     }
     for (const [k, v] of Object.entries(agg.stopReasons)) {
       stopReasons[k] = (stopReasons[k] ?? 0) + v;
+    }
+    if (agg.providerErrors) {
+      for (const [provider, counts] of Object.entries(agg.providerErrors)) {
+        if (Object.hasOwn(providerErrors, provider)) {
+          providerErrors[provider].turns += counts.turns;
+          providerErrors[provider].errorStops += counts.errorStops;
+          providerErrors[provider].abortedStops += counts.abortedStops;
+          hasProviderErrors = true;
+        } else if (Object.keys(providerErrors).length < 50) {
+          providerErrors[provider] = {
+            turns: counts.turns,
+            errorStops: counts.errorStops,
+            abortedStops: counts.abortedStops,
+          };
+          hasProviderErrors = true;
+        }
+      }
     }
     if (agg.sideCalls !== undefined) {
       sideCalls.calls += agg.sideCalls.calls;
@@ -2916,6 +3045,9 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
         cost: agg.cost,
         costKnownTurns: agg.costKnownTurns,
         compactions: agg.compactions,
+        ...(agg.contextReductions !== undefined
+          ? { contextReductions: agg.contextReductions }
+          : {}),
         tokens: { ...agg.tokens },
         errorStops: agg.stopReasons.error ?? 0,
         abortedStops: agg.stopReasons.aborted ?? 0,
@@ -2934,6 +3066,9 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
           allow: agg.permissionAnswers.allow,
           deny: agg.permissionAnswers.deny,
           other: agg.permissionAnswers.other,
+          ...(agg.permissionAnswers.failed !== undefined
+            ? { failed: agg.permissionAnswers.failed }
+            : {}),
           byTarget: { ...agg.permissionAnswers.byTarget },
           untrackedTargets: agg.permissionAnswers.untrackedTargets,
         },
@@ -3056,12 +3191,14 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     assistantTurns,
     userMessages,
     compactions,
+    ...(contextReductions > 0 ? { contextReductions } : {}),
     tokens,
     cost,
     costKnownTurns,
     costUnknownTurns,
     models,
     stopReasons,
+    ...(hasProviderErrors ? { providerErrors } : {}),
     sideCalls,
     toolCalls,
     toolErrors,

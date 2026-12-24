@@ -404,10 +404,11 @@ const storedInventorySchema = z
 
 const storedAgentSchema = z.strictObject({
   label: z.string().min(1),
-  kind: z.enum(["read-only", "editing"]),
+  kind: z.enum(["read-only", "commands-only", "editing"]),
   turns: z.number().int().nonnegative(),
   costCents: z.number().int().nonnegative(),
   compactions: z.number().int().nonnegative(),
+  contextReductions: z.number().int().nonnegative().optional(),
   cacheReadPerTurn: z.number().int().nonnegative(),
   errorStops: z.number().int().nonnegative(),
   toolCalls: z.number().int().nonnegative(),

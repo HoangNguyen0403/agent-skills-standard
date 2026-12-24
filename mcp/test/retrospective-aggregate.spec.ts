@@ -3094,6 +3094,52 @@ describe("retrospective aggregate pass", () => {
     });
   });
 
+  it("counts direct reads of installed SKILL.md files as host skill reads and ignores non-skill SKILL.md paths", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "direct-skill-read.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "c1",
+            name: "read",
+            arguments: {
+              path: "/workspace/.agents/skills/typescript/typescript-language/SKILL.md",
+            },
+          },
+          {
+            id: "c2",
+            name: "read",
+            arguments: {
+              path: "/home/user/.claude/skills/common-tdd/SKILL.md",
+            },
+          },
+          {
+            id: "c3",
+            name: "read",
+            arguments: {
+              path: "/tmp/unrelated/SKILL.md",
+            },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.skillLoad.hostSkillReadCalls).toBe(2);
+    expect(result.skillLoad.callsBeforeFirstSkillAccess).toBe(0);
+    expect(result.hostSkillReads).toEqual({
+      "typescript/typescript-language": 1,
+      "common-tdd": 1,
+    });
+  });
+
   it("caps rolled-up skill-load nodes at 256 and counts the extras as omitted", () => {
     const many = Array.from({ length: 300 }, (_, index) =>
       aggregatedSession({
@@ -3414,6 +3460,63 @@ describe("retrospective aggregate pass", () => {
     ]);
 
     expect(result.routing.editEpisodes).toBe(5);
+    expect(result.routing.unguardedEditEpisodes).toBe(3);
+  });
+
+  it("counts shake-delta context reductions separately and resets the edit-lookup guard", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "shake-delta.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          serverCall({ id: "c1", tool: "load_skills_for_files" }),
+          { id: "c2", name: "edit" },
+        ],
+      }),
+      {
+        type: "custom",
+        customType: "shake-delta-v1",
+        timestamp: "2026-10-01T10:00:15.000Z",
+        data: { anchor: "synthetic" },
+      },
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        calls: [{ id: "c3", name: "edit" }],
+      }),
+      {
+        type: "compaction",
+        timestamp: "2026-10-01T10:00:25.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m3",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c4", name: "edit" }],
+      }),
+      {
+        type: "custom",
+        customType: "shake-delta-v1",
+        timestamp: "2026-10-01T10:00:35.000Z",
+        data: { anchor: "synthetic" },
+      },
+      ompAssistantRow({
+        messageId: "m4",
+        timestamp: "2026-10-01T10:00:40.000Z",
+        calls: [{ id: "c5", name: "edit" }],
+      }),
+    ]);
+
+    expect(result.compactions).toBe(1);
+    expect(result.contextReductions).toBe(2);
+    expect(result.routing.editEpisodes).toBe(4);
+    // m1 edit is guarded; each shake and the full compaction reset the guard.
     expect(result.routing.unguardedEditEpisodes).toBe(3);
   });
 
@@ -6809,5 +6912,248 @@ describe("retrospective tool approval rows", () => {
       unanswered: 0,
     });
     expect(result.permissionRequestEvents).toHaveLength(4);
+  });
+
+  it("does not count an errored respond_to_permission call as allowed or denied and reports failed separately", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "perm-err-allow",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-err-1",
+              response: { behavior: "allow" },
+            },
+          },
+          {
+            id: "perm-err-deny",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-err-2",
+              response: { behavior: "deny" },
+            },
+          },
+          {
+            id: "perm-ok-allow",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-ok-1",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        id: "tr-1",
+        parentId: "m1",
+        timestamp: "2026-10-01T10:00:11.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-err-allow",
+          toolName: "respond_to_permission",
+          isError: true,
+          content: [{ type: "text", text: "request already closed" }],
+        },
+      },
+      {
+        type: "message",
+        id: "tr-2",
+        parentId: "tr-1",
+        timestamp: "2026-10-01T10:00:12.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-err-deny",
+          toolName: "respond_to_permission",
+          isError: true,
+          content: [{ type: "text", text: "request already closed" }],
+        },
+      },
+      {
+        type: "message",
+        id: "tr-3",
+        parentId: "tr-2",
+        timestamp: "2026-10-01T10:00:13.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "perm-ok-allow",
+          toolName: "respond_to_permission",
+          isError: false,
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "permission-errored.jsonl", rows);
+
+    expect(result.permissionAnswers.allow).toBe(1);
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.other).toBe(0);
+    expect(result.permissionAnswers.failed).toBe(2);
+    expect(result.permissionAnswers.byTarget["agent-al"]).toBe(1);
+  });
+
+  it("joins a permission-required notification and a tool_approval_requested/resolved pair sharing requestId so one approval counts once", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-10-01T10:00:01.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: '<permission-request event="permission-required" requestId="req-shared-1" agentId="agent-alpha-001" tool="bash" kind="exec">echo hi</permission-request>',
+            },
+          ],
+        },
+      },
+      {
+        type: "custom",
+        id: "app-req-1",
+        parentId: "u1",
+        timestamp: "2026-10-01T10:00:01.500Z",
+        customType: "tool_approval_requested",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approvalMode: "exec",
+          requestedAt: "2026-10-01T10:00:01.500Z",
+        },
+      },
+      {
+        type: "custom",
+        id: "app-res-1",
+        parentId: "app-req-1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        customType: "tool_approval_resolved",
+        data: {
+          toolCallId: "call-shared-1",
+          requestId: "req-shared-1",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+          approved: true,
+          resolvedAt: "2026-10-01T10:00:02.000Z",
+        },
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        calls: [
+          {
+            id: "perm-shared-1",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-shared-1",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+    ];
+
+    const result = await aggregateRows(root, "permission-joined.jsonl", rows);
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 1,
+      deny: 0,
+      other: 0,
+      unanswered: 0,
+    });
+    expect(result.permissionRequestEvents).toHaveLength(1);
+  });
+
+  it("groups provider error and aborted stops by provider and counts system-reminder rows", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "assistant",
+          provider: "provider-alpha",
+          model: "provider/model-a",
+          stopReason: "error",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a2",
+        parentId: "a1",
+        timestamp: "2026-10-01T10:00:03.000Z",
+        message: {
+          role: "assistant",
+          provider: "provider-alpha",
+          model: "provider/model-a",
+          stopReason: "stop",
+          usage: { input: 1, output: 1, cost: { total: 0.001 } },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        id: "a3",
+        parentId: "a2",
+        timestamp: "2026-10-01T10:00:04.000Z",
+        message: {
+          role: "assistant",
+          provider: "provider-beta",
+          model: "provider/model-b",
+          stopReason: "aborted",
+          usage: { input: 1, output: 0, cost: { total: 0 } },
+          content: [],
+        },
+      },
+    ];
+
+    const result = await aggregateRows(root, "provider-errors.jsonl", rows);
+    expect(result.providerErrors).toEqual({
+      "provider-alpha": { turns: 2, errorStops: 1, abortedStops: 0 },
+      "provider-beta": { turns: 1, errorStops: 0, abortedStops: 1 },
+    });
+
+    const tree = rollUp([result]);
+    expect(tree.providerErrors).toEqual({
+      "provider-alpha": { turns: 2, errorStops: 1, abortedStops: 0 },
+      "provider-beta": { turns: 1, errorStops: 0, abortedStops: 1 },
+    });
   });
 });
