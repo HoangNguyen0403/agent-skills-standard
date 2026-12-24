@@ -21,7 +21,7 @@ npx agent-skills-standard@latest sync   # install skills
 - **Published version:** Read it from the [npm package page](https://www.npmjs.com/package/agent-skills-standard) badge or your installed binary (`ags --version`). That is the version consumers get from `@latest`.
 - **Source target:** `2.8.2` (see [package.json](package.json)). This patch makes `ags sync` honor hand-edited `.skillsrc` filters without deleting the lockfile or changing the pinned ref. The source version is not a publication claim.
 - **Upgrade:** Run `ags upgrade` to update the CLI and refresh MCP to the compatible version. MCP is checked even when the CLI is already current. Use `ags upgrade --cli-only` to leave MCP alone, or `ags upgrade --dry-run` to check the CLI version without making changes.
-- If `ags -V` still shows an older version after an upgrade, your shell probably finds another `ags` first, for example one that npm or another pnpm version installed. `ags upgrade` then tells you which folder has to come first in your `PATH`. `type -a ags` lists all of them in order (on Windows: `where.exe ags`).
+- If `ags -V` still shows an older version after an upgrade, your shell probably finds another `ags` first, for example one that npm or another pnpm version installed, or an alias. `type -a ags` lists all of them in order (on Windows: `where.exe ags`). If `ags upgrade` finds the new version, it names the folder that has to come first in your `PATH`.
 - **`ags skills` command availability:** Run `ags --help` to check whether your installed build supports `ags skills`. If it does not, edit `.skillsrc` directly.
 
 ---

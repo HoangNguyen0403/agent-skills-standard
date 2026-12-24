@@ -83,7 +83,7 @@ export class UpgradeCommand {
         execSync(fallbackCmd, { stdio: 'inherit' });
       }
 
-      const shellVersion = this.getShellVersion();
+      const shellVersion = this.lastLineOf('ags -V');
       cliVerified = shellVersion === latestVersion;
 
       if (cliVerified) {
@@ -109,27 +109,10 @@ export class UpgradeCommand {
     }
   }
 
-  /**
-   * The version that `ags` reports in the shell, or would report if `binDir`
-   * came first in PATH. Null if it doesn't start.
-   */
-  private getShellVersion(binDir?: string): string | null {
-    const env = binDir
-      ? {
-          ...process.env,
-          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-        }
-      : process.env;
-    return this.lastLineOf('ags -V', env);
-  }
-
-  private lastLineOf(command: string, env = process.env): string | null {
+  /** The last line that a command prints, or null if it fails. */
+  private lastLineOf(command: string): string | null {
     try {
-      const output = execSync(command, {
-        encoding: 'utf8',
-        stdio: 'pipe',
-        env,
-      });
+      const output = execSync(command, { encoding: 'utf8', stdio: 'pipe' });
       return output.trim().split('\n').at(-1)?.trim() || null;
     } catch {
       return null;
@@ -237,8 +220,8 @@ export class UpgradeCommand {
 
   /**
    * Called when `ags` in the shell isn't the version that was just installed,
-   * usually because another installation comes first in PATH. The advice is
-   * tried out before it is given, so it holds for every package manager.
+   * usually because another installation comes first in PATH. Runs the new one
+   * by its full path before recommending its folder.
    */
   private explainShellVersion(
     pm: 'npm' | 'pnpm' | 'yarn',
@@ -246,12 +229,16 @@ export class UpgradeCommand {
     latestVersion: string,
   ): void {
     const binDir = this.getGlobalBinDir(pm);
-    if (!binDir || this.getShellVersion(binDir) !== latestVersion) {
+    const installed =
+      binDir && this.lastLineOf(`"${path.join(binDir, 'ags')}" -V`);
+    if (!binDir || installed !== latestVersion) {
+      const result = installed
+        ? `its \`ags\` is v${installed} instead of v${latestVersion}`
+        : `v${latestVersion} can't be found`;
+      console.log('\n' + pc.red(`❌ ${pm} finished, but ${result}.`));
       console.log(
-        '\n' +
-          pc.red(`❌ ${pm} finished, but v${latestVersion} can't be found.`),
+        pc.gray('   Its messages above may say why. Try again later.'),
       );
-      this.printManualInstructions(pm, latestVersion);
       return;
     }
 
@@ -286,6 +273,8 @@ export class UpgradeCommand {
   ) {
     const isWindows = process.platform === 'win32';
     const sudoPrefix = isWindows ? '' : 'sudo ';
+    // pnpm installs into the home folder, so sudo is wrong there.
+    const ownPrefix = pm === 'pnpm' ? '' : sudoPrefix;
 
     console.log(pc.yellow('Possible reasons:'));
     console.log(pc.gray(' - Permission denied (requires sudo/administrator)'));
@@ -296,9 +285,7 @@ export class UpgradeCommand {
       '\n' + pc.cyan('👉 Please run the following command manually:'),
     );
     console.log(
-      pc.white(
-        pc.bold(`  ${sudoPrefix}${this.getUpgradeCommand(pm, version)}`),
-      ),
+      pc.white(pc.bold(`  ${ownPrefix}${this.getUpgradeCommand(pm, version)}`)),
     );
 
     if (pm !== 'npm') {

@@ -133,7 +133,7 @@ describe('UpgradeCommand', () => {
   );
 
   describe('when ags -V does not report the installed version', () => {
-    /** `ags` is v2.0.0 only if `bin` comes first in PATH. */
+    /** Only the `ags` in `bin` is v2.0.0. */
     const upgrade = async (setup: {
       pm: string;
       asks: string;
@@ -143,18 +143,15 @@ describe('UpgradeCommand', () => {
     }): Promise<void> => {
       const { pm, asks, gets, bin, shellVersion } = setup;
       vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue(pm);
-      vi.mocked(execSync).mockImplementation((input, options) => {
+      vi.mocked(execSync).mockImplementation((input) => {
         if (input === 'npm view agent-skills-standard version')
           return '2.0.0\n';
         if (input === 'type -a ags') return 'ags is /old/ags\n';
         if (input === asks && gets) return `${gets}\n`;
-        if (input === 'ags -V') {
-          if (options?.env?.PATH?.startsWith(`${bin}${path.delimiter}`))
-            return '2.0.0\n';
-          if (shellVersion) return `${shellVersion}\n`;
-        }
+        if (input === `"${path.join(bin, 'ags')}" -V`) return '2.0.0\n';
+        if (input === 'ags -V' && shellVersion) return `${shellVersion}\n`;
         if (input === asks || input === 'ags -V') throw new Error('failed');
-        return '';
+        return input.endsWith(' -V') ? '1.0.0\n' : '';
       });
       await upgradeCommand.run({});
       expect(execSync).not.toHaveBeenCalledWith(
@@ -173,7 +170,13 @@ describe('UpgradeCommand', () => {
         gets: '/x/pnpm/bin',
         bin: '/x/pnpm/bin',
       },
-      { pm: 'npm', asks: 'npm prefix -g', gets: '/x/npm', bin: '/x/npm/bin' },
+      {
+        pm: 'npm',
+        asks: 'npm prefix -g',
+        gets: '/x/npm',
+        bin:
+          process.platform === 'win32' ? '/x/npm' : path.join('/x/npm', 'bin'),
+      },
       { pm: 'yarn', asks: 'yarn global bin', gets: '/x/yarn', bin: '/x/yarn' },
     ])('recommends $bin, where $pm put it', async (setup) => {
       await upgrade({ ...setup, shellVersion: '1.0.0' });
@@ -199,9 +202,17 @@ describe('UpgradeCommand', () => {
     });
 
     it.each([
-      { why: 'the folder is unknown', gets: null },
-      { why: 'that folder has no new version', gets: '/x/other' },
-    ])('gives no PATH advice if $why', async ({ gets }) => {
+      {
+        why: 'the folder is unknown',
+        gets: null,
+        says: "v2.0.0 can't be found",
+      },
+      {
+        why: 'that folder has an old version too',
+        gets: '/x/other',
+        says: 'its `ags` is v1.0.0 instead of v2.0.0',
+      },
+    ])('gives no PATH advice if $why', async ({ gets, says }) => {
       await upgrade({
         pm: 'pnpm',
         asks: 'pnpm bin -g',
@@ -210,8 +221,7 @@ describe('UpgradeCommand', () => {
         shellVersion: '1.0.0',
       });
 
-      expect(output()).toContain("pnpm finished, but v2.0.0 can't be found.");
-      expect(output()).toContain('pnpm add -g agent-skills-standard@2.0.0');
+      expect(output()).toContain(`❌ pnpm finished, but ${says}.`);
       expect(output()).not.toContain('first in PATH');
     });
   });
@@ -390,7 +400,7 @@ describe('UpgradeCommand', () => {
   });
 
   describe('printManualInstructions', () => {
-    it('should show sudo prefix on non-windows', () => {
+    it('should show sudo prefix on non-windows, except for pnpm', () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux' });
 
@@ -398,6 +408,9 @@ describe('UpgradeCommand', () => {
       expect(consoleLogMock).toHaveBeenCalledWith(
         expect.stringContaining('sudo npm install -g'),
       );
+      upgradeCommand.printManualInstructions('pnpm', '2.0.0');
+      expect(output()).toContain('  pnpm add -g agent-skills-standard@2.0.0');
+      expect(output()).not.toContain('sudo pnpm');
 
       Object.defineProperty(process, 'platform', { value: originalPlatform });
     });
