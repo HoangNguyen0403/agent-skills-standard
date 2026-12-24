@@ -137,11 +137,11 @@ OMP uses the MCP-native route through a local stdio server. There is no OMP
 adapter package, extension, or slash command.
 
 OMP hands no session file or session ID to MCP servers. Under Paseo, AGS reaches the session
-through the agent ID: an entry that names `PASEO_AGENT_ID` in `env` (`.mcp.json`) or `env_vars`
-(`.codex/config.toml`) gets its own server process, and the server follows the agent record to the
-session file. Without Paseo, OMP gives AGS nothing to read the session file with, so at most the
-tool makes the `tracker-only` record from its own tool calls; for a full record, name the file in a
-terminal with `ags retrospective prepare --session <file>`.
+through the agent ID: an entry that names `PASEO_AGENT_ID` in `env` (`.omp/mcp.json`, `.mcp.json`) or
+`env_vars` (`.codex/config.toml`) gives the agent its own server process, and the server follows the
+agent record to the session file. Without Paseo, OMP gives AGS nothing to read the session file with,
+so at most the tool makes the `tracker-only` record from its own tool calls; for a full record, name
+the file in a terminal with `ags retrospective prepare --session <file>`.
 
 OMP is also the only provider whose native session files currently yield per-session timing and
 host skill reads (`read skill://<name>` calls). Only a path-derived, sanitized skill id is kept, and

@@ -913,6 +913,40 @@ describe('McpCommand — actionStatus mismatch detection', () => {
       );
     });
 
+    it('status names a missing agent ID in an old OMP entry', async () => {
+      const entry = {
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      };
+      mockMcpService.buildEntry.mockReturnValue(entry);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        {
+          agent: Agent.Omp,
+          project: true,
+          user: false,
+          // Only a variable a person added; ours is missing.
+          projectEntry: { ...entry, env: { FOO: '1' } },
+          userEntry: null,
+        },
+      ]);
+
+      await command.run('status');
+
+      expect(output()).toContain(
+        'omp project does not name the agent ID, so several agents in one folder can share one server.',
+      );
+      expect(output()).not.toContain('MCP pin drift');
+    });
+
     it('status stays silent when only extra variables were added', async () => {
       const entry = {
         command: 'npx',

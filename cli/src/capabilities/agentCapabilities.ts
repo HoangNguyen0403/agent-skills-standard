@@ -172,13 +172,7 @@ export interface McpSpec {
   key: string;
   shape: 'map' | 'list';
   format?: 'json' | 'toml';
-  /**
-   * Keys added to the generated entry. OMP starts one server for every
-   * session in a folder unless a named variable differs between them; naming
-   * the Paseo agent ID gives each agent its own process and its own record.
-   * `${VAR:-}` is required because Claude Code warns and passes the raw text
-   * when the variable is unset.
-   */
+  /** Extra keys for the generated entry; see `PASEO_AGENT_ENTRY_ADDITIONS`. */
   entryAdditions?: {
     env?: Record<string, string>;
     env_vars?: string[];
@@ -188,6 +182,17 @@ export interface McpSpec {
     userFile: (home: string) => string | null;
   };
 }
+
+/**
+ * Keys added to the entries of runtimes that can name a variable. OMP starts
+ * one server for every session in a folder unless a named variable differs
+ * between them; naming the Paseo agent ID gives each agent its own process and
+ * its own record. `${VAR:-}` is required because Claude Code warns and passes
+ * the raw text when the variable is unset.
+ */
+const PASEO_AGENT_ENTRY_ADDITIONS: NonNullable<McpSpec['entryAdditions']> = {
+  env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
+};
 
 export interface AgentDefinition {
   // --- existing fields, unchanged names and meaning ---
@@ -245,6 +250,7 @@ export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
       userFile: (home) => path.join(home, '.omp', 'agent', 'mcp.json'),
       key: 'mcpServers',
       shape: 'map',
+      entryAdditions: PASEO_AGENT_ENTRY_ADDITIONS,
     },
     limits: { skillBodyBytes: null },
   },
@@ -349,9 +355,7 @@ export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
       userFile: (home) => path.join(home, '.claude', '.mcp.json'),
       key: 'mcpServers',
       shape: 'map',
-      entryAdditions: {
-        env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
-      },
+      entryAdditions: PASEO_AGENT_ENTRY_ADDITIONS,
     },
     limits: { skillBodyBytes: null },
   },
