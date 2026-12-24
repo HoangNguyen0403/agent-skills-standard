@@ -1336,26 +1336,16 @@ describe("private store claims and publication", () => {
     await fs.writeFile(metaPath, JSON.stringify(raw), { mode: 0o600 });
     const realSession = await fs.lstat(sessionDir, { bigint: true });
     const realGenerations = await fs.lstat(generationsDir, { bigint: true });
-    const forge = (
-      real: typeof realSession,
-      dev: bigint,
-      ino: bigint,
-    ): typeof realSession =>
+    // Only the inode is authoritative for a persisted identity; the saved
+    // device number is metadata that must still round-trip unchanged.
+    const forge = (real: typeof realSession, ino: bigint): typeof realSession =>
       Object.assign(
         Object.create(Object.getPrototypeOf(real)) as typeof real,
         real,
-        { dev, ino },
+        { ino },
       );
-    const forgedSession = forge(
-      realSession,
-      9007199254740992n,
-      9007199254740993n,
-    );
-    const forgedGenerations = forge(
-      realGenerations,
-      9007199254740994n,
-      9007199254740995n,
-    );
+    const forgedSession = forge(realSession, 9007199254740993n);
+    const forgedGenerations = forge(realGenerations, 9007199254740995n);
     const original = fs.lstat.bind(fs);
     const spy = vi.spyOn(fs, "lstat").mockImplementation((async (
       target: string,
@@ -1384,6 +1374,212 @@ describe("private store claims and publication", () => {
         dev: "9007199254740994",
         ino: "9007199254740995",
       },
+    });
+  });
+
+  it("accepts a persisted identity whose device number changed, inode unchanged", async () => {
+    const root = await privateFixtureRoot();
+    const claim = await claimRun(root, MAIN, "cp-restart");
+    const published = await publishRun(claim, safeArtifacts("restart"));
+    const sessionDir = path.join(root, "sessions", sessionToken(MAIN));
+    const metaPath = path.join(sessionDir, "meta.json");
+    const raw = JSON.parse(await fs.readFile(metaPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const current = await fs.lstat(sessionDir, { bigint: true });
+    const staleDev = (current.dev + 1n).toString();
+    const generations = raw.generations as Record<string, unknown>;
+    raw.dev = staleDev;
+    raw.generations = { ...generations, dev: staleDev };
+    await fs.writeFile(metaPath, JSON.stringify(raw), { mode: 0o600 });
+
+    // Opening the session rebuilds state under the new device number.
+    const reopened = await claimRun(root, MAIN, "cp-after-startup");
+    const republished = await publishRun(
+      reopened,
+      safeArtifacts("after-startup"),
+    );
+    const resolved = await resolveArtifact(root, published.artifactIds[0]);
+    expect(await fs.readFile(resolved.absolutePath, "utf8")).toContain(
+      "Retrospective restart",
+    );
+    const ids = await publishedIds(root);
+    expect([...ids].sort()).toEqual(
+      [...published.artifactIds, ...republished.artifactIds].sort(),
+    );
+
+    const deleted = await deleteSession(root, MAIN);
+    expect(deleted.deleted).toBe(true);
+    expect(deleted.removedArtifacts).toBe(4);
+    expect(await publishedIds(root)).toEqual([]);
+    await expect(fs.lstat(sessionDir)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("still refuses a persisted inode that differs from the directory", async () => {
+    const root = await privateFixtureRoot();
+    const claim = await claimRun(root, MAIN, "cp-forged-inode");
+    const published = await publishRun(claim, safeArtifacts("forged-inode"));
+    const sessionDir = path.join(root, "sessions", sessionToken(MAIN));
+    const metaPath = path.join(sessionDir, "meta.json");
+    const raw = JSON.parse(await fs.readFile(metaPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const current = await fs.lstat(sessionDir, { bigint: true });
+    raw.ino = (current.ino + 1n).toString();
+    await fs.writeFile(metaPath, JSON.stringify(raw), { mode: 0o600 });
+
+    await expect(
+      claimRun(root, MAIN, "cp-forged-higher"),
+    ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+    await expect(
+      resolveArtifact(root, published.artifactIds[0]),
+    ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+    await expect(deleteSession(root, MAIN)).rejects.toMatchObject({
+      code: "PATH_CHANGED",
+    });
+    // The refusal precedes every state change: no tombstone, the claim is
+    // untouched, and the index still lists both artifacts.
+    await expect(
+      fs.lstat(path.join(root, "fences", `${sessionToken(MAIN)}.json`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(
+      JSON.parse(
+        await fs.readFile(
+          path.join(root, "claims", `${sessionToken(MAIN)}.json`),
+          "utf8",
+        ),
+      ) as { state: string; claimToken: string },
+    ).toMatchObject({ state: "published", claimToken: claim.claimToken });
+    expect(await publishedIds(root)).toEqual(published.artifactIds);
+    expect((await fs.lstat(sessionDir)).isDirectory()).toBe(true);
+  });
+
+  it("refuses a session tree on another volume than the store root", async () => {
+    const root = await privateFixtureRoot();
+    const claim = await claimRun(root, MAIN, "cp-other-volume");
+    const published = await publishRun(claim, safeArtifacts("other-volume"));
+    const sessionsDir = path.join(root, "sessions");
+    const sessionDir = path.join(sessionsDir, sessionToken(MAIN));
+    const generationsDir = path.join(sessionDir, "generations");
+    const original = fs.lstat.bind(fs);
+    // The device number is taken from the store root, so every directory in
+    // the session subtree must agree with it even though inodes still match.
+    const spy = vi.spyOn(fs, "lstat").mockImplementation((async (
+      target: string,
+      options?: { bigint?: boolean },
+    ) => {
+      const stats = await original(target, options as never);
+      if (
+        options?.bigint !== true ||
+        (target !== sessionsDir &&
+          target !== sessionDir &&
+          target !== generationsDir)
+      )
+        return stats;
+      return Object.assign(
+        Object.create(Object.getPrototypeOf(stats)) as typeof stats,
+        stats,
+        { dev: stats.dev + 1n },
+      );
+    }) as never);
+    try {
+      await expect(
+        claimRun(root, MAIN, "cp-other-volume-sibling"),
+      ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+      await expect(
+        resolveArtifact(root, published.artifactIds[0]),
+      ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+      await expect(deleteSession(root, MAIN)).rejects.toMatchObject({
+        code: "PATH_CHANGED",
+      });
+      expect(await publishedIds(root)).toEqual(published.artifactIds);
+      await expect(
+        fs.lstat(path.join(root, "fences", `${sessionToken(MAIN)}.json`)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await fs.lstat(sessionDir)).isDirectory()).toBe(true);
+
+    // The same guard applies before metadata exists: claiming and deleting a
+    // session tree on another volume must refuse without creating, writing or
+    // removing anything.
+    const bareRoot = await privateFixtureRoot();
+    await prepareStore(bareRoot);
+    const bareToken = sessionToken(MAIN);
+    const bareSessions = path.join(bareRoot, "sessions");
+    const bareDir = path.join(bareSessions, bareToken);
+    const bareGenerations = path.join(bareDir, "generations");
+    await ensurePrivateDirectory(bareDir);
+    await ensurePrivateDirectory(bareGenerations);
+    const bareSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+      target: string,
+      options?: { bigint?: boolean },
+    ) => {
+      const stats = await original(target, options as never);
+      if (
+        options?.bigint !== true ||
+        (target !== bareSessions &&
+          target !== bareDir &&
+          target !== bareGenerations)
+      )
+        return stats;
+      return Object.assign(
+        Object.create(Object.getPrototypeOf(stats)) as typeof stats,
+        stats,
+        { dev: stats.dev + 1n },
+      );
+    }) as never);
+    try {
+      await expect(
+        claimRun(bareRoot, MAIN, "cp-no-meta"),
+      ).rejects.toMatchObject({ code: "PATH_CHANGED" });
+      await expect(deleteSession(bareRoot, MAIN)).rejects.toMatchObject({
+        code: "PATH_CHANGED",
+      });
+      expect(await fs.readdir(bareSessions)).toEqual([bareToken]);
+      expect(await fs.readdir(bareDir)).toEqual(["generations"]);
+      expect(await fs.readdir(bareGenerations)).toEqual([]);
+      for (const control of ["claims", "fences", "state"])
+        expect(await fs.readdir(path.join(bareRoot, control))).toEqual([]);
+      await expect(
+        fs.lstat(path.join(bareDir, "meta.json")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      bareSpy.mockRestore();
+    }
+    expect((await fs.lstat(bareDir)).isDirectory()).toBe(true);
+  });
+
+  it("finishes deleting a session whose generations directory is gone", async () => {
+    const root = await privateFixtureRoot();
+    const claim = await claimRun(root, MAIN, "cp-partial-removal");
+    const published = await publishRun(claim, safeArtifacts("partial-removal"));
+    const sessionDir = path.join(root, "sessions", sessionToken(MAIN));
+    await fs.rm(path.join(sessionDir, "generations"), {
+      recursive: true,
+      force: true,
+    });
+
+    // Opening the session is still refused: a claim there could never
+    // publish, and the refusal must not touch the existing claim record.
+    const claimPath = path.join(root, "claims", `${sessionToken(MAIN)}.json`);
+    const claimBefore = await fs.readFile(claimPath, "utf8");
+    await expect(
+      claimRun(root, MAIN, "cp-partial-removal-retry"),
+    ).rejects.toMatchObject({ code: "UNSAFE_PATH" });
+    expect(await fs.readFile(claimPath, "utf8")).toBe(claimBefore);
+
+    const deleted = await deleteSession(root, MAIN);
+    expect(deleted.deleted).toBe(true);
+    expect(deleted.removedArtifacts).toBe(published.artifactIds.length);
+    expect(await publishedIds(root)).toEqual([]);
+    await expect(fs.lstat(sessionDir)).rejects.toMatchObject({
+      code: "ENOENT",
     });
   });
 
