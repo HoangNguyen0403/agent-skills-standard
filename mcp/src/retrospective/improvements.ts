@@ -461,6 +461,11 @@ export function deriveImprovements(
         costClaim.values,
         "costCentsMainCoordination",
       );
+      const sideCalls = getNumber(costClaim.values, "sideCalls");
+      const sideCallCostCents = getNumber(
+        costClaim.values,
+        "sideCallCostCents",
+      );
 
       const isAct =
         compactionsMain >=
@@ -490,6 +495,8 @@ export function deriveImprovements(
           costCentsMain,
           costCentsMainReads,
           costCentsMainCoordination,
+          sideCalls,
+          sideCallCostCents,
         },
       });
     }
@@ -646,8 +653,11 @@ export function deriveImprovements(
   // repeatedRequests*4 >= requests (>= 25%). level 'watch'.
   // values: requests, answered, unanswered, repeatedRequests, repeatedPercent.
   // claimIds: []; evidence: [].
+  // Not emitted when rows may be the same request: repeat counts are then not
+  // assessed, so the rule has no measured basis.
   if (
     friction !== null &&
+    friction.overlapUnresolved !== true &&
     friction.requests >=
       IMPROVEMENT_THRESHOLDS.REPEATED_PERMISSIONS_MIN_REQUESTS &&
     friction.repeatedRequests >=
@@ -766,8 +776,11 @@ export function deriveImprovements(
   // Candidate measurement gap (not an observed burden claim): answered requests
   // exist but no request/answer timestamp pair supports a wait measurement.
   // Audience: maintainer, Destination: tracker-binding, level: 'watch'.
+  // Overlap withholds wait evidence instead of leaving it unmeasured, so this
+  // measurement gap cannot be claimed for the same rows.
   if (
     friction !== null &&
+    friction.overlapUnresolved !== true &&
     friction.answered > 0 &&
     friction.waitMeasuredRequests === 0
   ) {

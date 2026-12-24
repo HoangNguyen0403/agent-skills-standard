@@ -1407,7 +1407,7 @@ describe("prepare --finished through the CLI", () => {
     expect(result.stderr).toContain(
       "Another process is writing to the report store",
     );
-  }, 30_000);
+  });
 
   it("says in one line that the disk is unsuitable and exits 1", async () => {
     const fixture = await makeFixture("ags-finished-no-links-");

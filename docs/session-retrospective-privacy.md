@@ -46,18 +46,20 @@ The reader accepts only documented structural fields. New retrospective fields a
 | Session and parent-session identifiers | session header/metadata | bind files and detect child sessions | identifiers |
 | Model, stop reason, tool name and tool-call id | structured event rows | group usage, failures and decisions | bounded identifiers; ids only for de-duplication |
 | Server tool name for this server's own MCP calls | `write` device path | bind and count lookups | tool name only |
-| Sanitized skill id | `read skill://...` URI | count host skill reads | sanitized id only |
+| Sanitized skill id | `read skill://...` URI, or a direct `read` of an installed `SKILL.md` path (read selectors such as `:1-20` or `:raw` stripped) | count host skill reads | sanitized id only; a direct-file read keeps only `skill-<8 hex of sha256(id)>`, so no directory or skill name is stored |
 | Permission requests | structured permission notifications | count and review requests | opaque id, tool, kind, redacted command/title and verdict; command/title only in ledger and report |
 | Folder label and optional title | session header `cwd`; caller title | identify folder and report | `{name,parent}` only; title is agent-supplied and unverified |
 | Git outcome counts | bounded git calls in the session folder | measure repository changes | counts only; no names, messages, hashes or content |
 | User-row attribution and steering | structured user-role rows | distinguish row categories | bounded attribution bucket and boolean; user-role rows are not inferred human turns |
 | Row ordering and timestamps | structured rows | failure streaks, durations and permission latency | timestamps and derived counts; missing timestamps are not zero |
-| Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
+| Decision record arguments | a direct `record_decision` call only, bounded input; a `record_decision` call embedded in an `eval` cell or `bash` tool command is counted without reading its arguments | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only; nothing from an embedded call beyond the count |
 | Incoming messages of the main session | OMP user-role rows, only with version-7 consent | count typed prompts, and estimate go-ahead prompts and corrections | counts only; text, words, lengths and hashes are not stored |
 | Finish-check records | OMP `custom` rows with `customType: "ags-finish-check"` | count fixed results and retain the last result | fixed result counts only; rules are ignored |
 | First prompt of a finished session | OMP user-role row, only with `prepare --finished` and version-7 consent | leave out sessions that another agent started | nothing |
 | Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
 | Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
+| Provider name on an assistant turn | assistant `provider` field | group error and aborted stops by provider | a key from the closed public list (`anthropic`, `openai`, `openai-codex`, `google`, `google-antigravity`, `antigravity`, `xai`, `openrouter`, `deepseek`, `mistral`, `groq`, `amazon-bedrock`, `azure`, `ollama`), lowercased; anything else becomes `other`; the recorded value is never stored |
+| Permission approver channel | `tool_approval_resolved` `by` field | report who answered a request | `local`, `extension` or `unknown` only |
 
 Outcome records are read from the private store under the consented store root, not from arbitrary
 transcript fields. The store contains only validated hashed references, the passed/failed

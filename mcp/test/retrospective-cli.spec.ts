@@ -998,7 +998,7 @@ describe("retrospective CLI consent commands", () => {
       removed: true,
     });
     await expect(fs.access(targetConsentPath)).rejects.toThrow();
-  }, 30_000);
+  });
 
   it("two disables at once both wait for the very first report", async () => {
     const { storeDir, sourceDir, targetConsentPath, createIo } =

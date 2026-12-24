@@ -177,6 +177,22 @@ export type LedgerPermissionRequests = {
   requestCountsBasis: "deduplicated-events" | "raw-observations-may-duplicate";
   /** Raw per-node command observations; the same request may appear more than once. */
   commandCountsBasis: "raw-observations-may-duplicate";
+  /** Distinct request identities by ingest source, when the aggregates carry it. */
+  sources?: {
+    notifications: number;
+    toolApprovals: number;
+    joined: number;
+  };
+  approvers?: {
+    local: number;
+    extension: number;
+    unknown: number;
+  };
+  /**
+   * True when notification-only and tool-approval-only rows remain without a
+   * shared id, so the request and breakdown totals may count one request twice.
+   */
+  overlapUnresolved?: boolean;
 };
 
 /** One workflow, skill or tool whose version metadata may be reported. */
@@ -400,10 +416,14 @@ export type LedgerCell = {
 };
 export type LedgerAgent = {
   label: string;
-  kind: "read-only" | "editing";
+  kind: "read-only" | "commands-only" | "editing";
+  /** False when the format has no edit counter (Codex); absent means measured. */
+  editsMeasured?: boolean;
   turns: number;
   costCents: number;
   compactions: number;
+  /** Context-reducing records that were not full compactions; absent means none. */
+  contextReductions?: number;
   cacheReadPerTurn: number;
   errorStops: number;
   toolCalls: number;
@@ -415,6 +435,13 @@ export type LedgerAgent = {
   permissionAnswers: number;
   model: string;
   activeSeconds: number | null;
+};
+
+export type LedgerProviderFailure = {
+  provider: string;
+  turns: number;
+  errorStops: number;
+  abortedStops: number;
 };
 
 export type Ledger = {
@@ -462,7 +489,12 @@ export type Ledger = {
   versions?: LedgerVersions;
   /** Optional: absent means typed outcome evidence was not measured. */
   outcomeEvidence?: LedgerOutcomeEvidence;
-  /** Optional additive counts-only session signals. */
+  /** Optional observed error/aborted stops grouped by provider, separate from agents. */
+  providerFailures?: LedgerProviderFailure[];
+  /** True when the provider list or aggregate provider map omitted entries. */
+  providerFailuresTruncated?: boolean;
+  /** Assistant turns with no recorded provider field. */
+  providerFailuresUnattributedTurns?: number;
   signals?: PromptSignals;
   /** Optional local store health, not part of tree-scoped outcome evidence. */
   outcomeStoreHealth?: { corruptLines: number } | null;
@@ -541,7 +573,10 @@ function deriveTopModel(models: Record<string, number> | undefined): string {
     if (b[1] !== a[1]) return b[1] - a[1];
     return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
   });
-  return sanitizeModel(entries[0][0]);
+  const top = sanitizeModel(entries[0][0]);
+  const others = entries.length - 1;
+  if (others <= 0) return top;
+  return `${top} (+${others} other${others === 1 ? "" : "s"})`;
 }
 const COUNT_KEYS: ReadonlyArray<keyof LedgerCounts> = [
   "agentsCreated",
@@ -566,6 +601,99 @@ export function sanitizeModel(model: string): string {
     .digest("hex")
     .slice(0, 8);
   return `model-${hash}`;
+}
+
+/**
+ * Public model-provider names safe to print. Any other recorded provider value
+ * (private gateway URLs, account paths, tenant ids) becomes an opaque label.
+ */
+const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
+  ai21: true,
+  alibaba: true,
+  "amazon-bedrock": true,
+  amp: true,
+  anthropic: true,
+  antigravity: true,
+  azure: true,
+  baichuan: true,
+  baseten: true,
+  bedrock: true,
+  cerebras: true,
+  claude: true,
+  cloudflare: true,
+  codex: true,
+  cohere: true,
+  continue: true,
+  copilot: true,
+  cursor: true,
+  deepinfra: true,
+  deepseek: true,
+  doubao: true,
+  ernie: true,
+  featherless: true,
+  fireworks: true,
+  gemini: true,
+  github: true,
+  "github-copilot": true,
+  google: true,
+  "google-antigravity": true,
+  groq: true,
+  hyperbolic: true,
+  jina: true,
+  kilo: true,
+  lambda: true,
+  lepton: true,
+  litellm: true,
+  llama: true,
+  llamacpp: true,
+  lmstudio: true,
+  meta: true,
+  minimax: true,
+  mistral: true,
+  mistralai: true,
+  moonshot: true,
+  nvidia: true,
+  novita: true,
+  octoai: true,
+  ollama: true,
+  openai: true,
+  "openai-codex": true,
+  opencode: true,
+  openrouter: true,
+  perplexity: true,
+  pi: true,
+  portkey: true,
+  qwen: true,
+  replicate: true,
+  requesty: true,
+  sambanova: true,
+  siliconflow: true,
+  stepfun: true,
+  tgi: true,
+  together: true,
+  unify: true,
+  vertex: true,
+  vertexai: true,
+  vllm: true,
+  volcengine: true,
+  voyage: true,
+  windsurf: true,
+  xai: true,
+  yi: true,
+  zhipu: true,
+};
+
+/** Known public provider name, or a stable opaque label for anything else. */
+export function publicProviderLabel(provider: string): string {
+  const normalized = provider.trim().toLowerCase();
+  if (PUBLIC_PROVIDER_NAMES[normalized] === true) {
+    return normalized;
+  }
+  const hash = createHash("sha256")
+    .update(provider, "utf8")
+    .digest("hex")
+    .slice(0, 8);
+  return `provider-${hash}`;
 }
 
 export function sanitizeDay(day: string): string {
@@ -695,6 +823,9 @@ function copySkillUsage(
   };
 }
 
+/** The stored form of a direct-file skill read: `skill-` plus 8 hex digits. */
+const HASHED_HOST_SKILL_ID = /^skill-[0-9a-f]{8}$/;
+
 /**
  * Host ids are path-derived and never checked against the registry, so an id
  * that is not plainly safe is replaced by a stable hash of itself.
@@ -732,10 +863,27 @@ function buildHostSkills(tree: TreeAggregate | null): HostSkillSummary | null {
 
   const perSkill = new Map<string, number>();
   let total = 0;
+  // A direct-file read stores only `skill-<hash of its id>`, so the same skill
+  // also read as `skill://<id>` appears under a second key. Fold the hashed reads
+  // into the named entry that produces the same hash instead of counting the
+  // skill twice.
+  const namedByHashedId = new Map<string, string>();
+  for (const [rawId, count] of Object.entries(tree.hostSkillReads)) {
+    if (!Number.isFinite(count) || count <= 0) continue;
+    if (HASHED_HOST_SKILL_ID.test(rawId)) continue;
+    namedByHashedId.set(
+      `skill-${createHash("sha256").update(rawId, "utf8").digest("hex").slice(0, 8)}`,
+      sanitizeHostSkillId(rawId),
+    );
+  }
   for (const [rawId, count] of Object.entries(tree.hostSkillReads)) {
     if (!Number.isFinite(count) || count <= 0) continue;
     const id = sanitizeHostSkillId(rawId);
-    perSkill.set(id, (perSkill.get(id) ?? 0) + count);
+    const named = HASHED_HOST_SKILL_ID.test(id)
+      ? namedByHashedId.get(id)
+      : undefined;
+    const target = named ?? id;
+    perSkill.set(target, (perSkill.get(target) ?? 0) + count);
     total += count;
   }
 
@@ -1043,6 +1191,19 @@ function buildLedgerPermissionRequests(
   let totalAnswered = 0;
   let totalAnsweredWithoutRequest = 0;
   let totalAgentsAsked = 0;
+  let sourceNotifications = 0;
+  let sourceToolApprovals = 0;
+  let sourceJoined = 0;
+  let hasSources = false;
+  let approverLocal = 0;
+  let approverExtension = 0;
+  let approverUnknown = 0;
+  let hasApprovers = false;
+  let overlapUnresolved: boolean;
+  // Tree-wide residual identity rows per ingest channel, before any event-level
+  // deduplication replaces the raw node totals.
+  let rawNotificationOnly = 0;
+  let rawApprovalOnly = 0;
 
   let totalCommandsOmitted = 0;
   const mergedTools = new Map<
@@ -1075,6 +1236,25 @@ function buildLedgerPermissionRequests(
     totalAnsweredWithoutRequest += stats.answeredWithoutRequest ?? 0;
     totalAgentsAsked += stats.agentsAsked ?? 0;
     totalCommandsOmitted += stats.commandsOmitted ?? 0;
+    if (stats.sources) {
+      hasSources = true;
+      const notifications = stats.sources.notifications ?? 0;
+      const toolApprovals = stats.sources.toolApprovals ?? 0;
+      const joined = stats.sources.joined ?? 0;
+      sourceNotifications += notifications;
+      sourceToolApprovals += toolApprovals;
+      sourceJoined += joined;
+      // A node may hold only one source for a request whose other source lives
+      // in another node, so the residual per channel is the tree-wide evidence.
+      rawNotificationOnly += Math.max(0, notifications - joined);
+      rawApprovalOnly += Math.max(0, toolApprovals - joined);
+    }
+    if (stats.approvers) {
+      hasApprovers = true;
+      approverLocal += stats.approvers.local ?? 0;
+      approverExtension += stats.approvers.extension ?? 0;
+      approverUnknown += stats.approvers.unknown ?? 0;
+    }
 
     if (stats.tools && typeof stats.tools === "object") {
       for (const [rawName, tally] of Object.entries(stats.tools)) {
@@ -1174,6 +1354,16 @@ function buildLedgerPermissionRequests(
     mergedTools.clear();
     mergedPrograms.clear();
     const actors = new Set<string>();
+    let dedupNotifications = 0;
+    let dedupToolApprovals = 0;
+    let dedupJoined = 0;
+    let dedupNotificationOnly = 0;
+    let dedupApprovalOnly = 0;
+    let sourcesClassified = true;
+    let dedupApproverLocal = 0;
+    let dedupApproverExtension = 0;
+    let dedupApproverUnknown = 0;
+    let dedupHasApprovers = false;
     for (const event of permissionEvents) {
       if (!event.observedRequest) {
         if (event.verdict !== null) totalAnsweredWithoutRequest += 1;
@@ -1181,6 +1371,25 @@ function buildLedgerPermissionRequests(
       }
       totalAsked += 1;
       actors.add(event.actorKey);
+      if (event.source === "both") {
+        dedupNotifications += 1;
+        dedupToolApprovals += 1;
+        dedupJoined += 1;
+      } else if (event.source === "notification") {
+        dedupNotifications += 1;
+        dedupNotificationOnly += 1;
+      } else if (event.source === "approval") {
+        dedupToolApprovals += 1;
+        dedupApprovalOnly += 1;
+      } else {
+        sourcesClassified = false;
+      }
+      if (event.verdict !== null && event.hostBy !== undefined) {
+        dedupHasApprovers = true;
+        if (event.hostBy === "local") dedupApproverLocal += 1;
+        else if (event.hostBy === "extension") dedupApproverExtension += 1;
+        else dedupApproverUnknown += 1;
+      }
       const tool = SAFE_PERMISSION_NAME_REGEX.test(event.tool)
         ? event.tool
         : "other";
@@ -1225,6 +1434,27 @@ function buildLedgerPermissionRequests(
         mergedPrograms.set(program, programTally);
       }
     }
+    // Source and approver channels describe observation channels. Rebuild them
+    // from the same deduplicated identities so a shared request is not counted
+    // once per node; if a legacy event has no channel, keep the raw node sums.
+    if (sourcesClassified) {
+      sourceNotifications = dedupNotifications;
+      sourceToolApprovals = dedupToolApprovals;
+      sourceJoined = dedupJoined;
+      hasSources = dedupNotifications > 0 || dedupToolApprovals > 0;
+      // Unshared notification-only and tool-approval-only requests may be the
+      // same request, so no combined total may be presented for them.
+      overlapUnresolved = dedupNotificationOnly > 0 && dedupApprovalOnly > 0;
+    } else {
+      // Legacy events carry no channel: fall back to the raw node residuals.
+      overlapUnresolved = rawNotificationOnly > 0 && rawApprovalOnly > 0;
+    }
+    if (dedupHasApprovers) {
+      approverLocal = dedupApproverLocal;
+      approverExtension = dedupApproverExtension;
+      approverUnknown = dedupApproverUnknown;
+      hasApprovers = true;
+    }
     totalAgentsAsked = actors.size;
     for (const tally of [...mergedTools.values(), ...mergedPrograms.values()]) {
       tally.unanswered = Math.max(
@@ -1232,6 +1462,10 @@ function buildLedgerPermissionRequests(
         tally.asked - tally.allow - tally.deny - tally.other,
       );
     }
+  } else {
+    // Incomplete event capture keeps raw node totals, where one node may hold
+    // only the notification and another only the approval of one request.
+    overlapUnresolved = rawNotificationOnly > 0 && rawApprovalOnly > 0;
   }
 
   if (totalAsked === 0 && totalAnsweredWithoutRequest === 0) {
@@ -1303,6 +1537,25 @@ function buildLedgerPermissionRequests(
       commands,
       distinctCommands,
       commandsOmitted: totalCommandsOmitted,
+      ...(hasSources
+        ? {
+            sources: {
+              notifications: sourceNotifications,
+              toolApprovals: sourceToolApprovals,
+              joined: sourceJoined,
+            },
+          }
+        : {}),
+      ...(hasApprovers
+        ? {
+            approvers: {
+              local: approverLocal,
+              extension: approverExtension,
+              unknown: approverUnknown,
+            },
+          }
+        : {}),
+      ...(overlapUnresolved ? { overlapUnresolved: true } : {}),
     },
     claimValues: {
       bashAsked,
@@ -1855,6 +2108,24 @@ export function buildLedger(input: LedgerInput): Ledger {
   const permissionFriction = buildPermissionFriction(tree, {
     scopeIncomplete: inventoryIncomplete,
   });
+  // One decision for the whole ledger. The uncapped per-node source sums and the
+  // capped event stream can disagree, so either flag makes permission rows
+  // possibly the same request everywhere: both stored flags agree, and combined
+  // wait evidence is withheld rather than summed.
+  const permissionOverlapUnresolved =
+    permissionRequests?.overlapUnresolved === true ||
+    permissionFriction?.overlapUnresolved === true;
+  if (permissionOverlapUnresolved) {
+    if (permissionRequests !== null) {
+      permissionRequests.overlapUnresolved = true;
+    }
+    if (permissionFriction !== null) {
+      permissionFriction.overlapUnresolved = true;
+      // Withheld, not measured: one request seen on both channels is timed twice.
+      permissionFriction.waitMs = null;
+      permissionFriction.waitMeasuredRequests = 0;
+    }
+  }
   const allCells = collectCells(tree);
   // Claim-referenced cells may be appended past the cap before evidence is added.
   const cells = [...allCells].sort(compareCellTurns).slice(0, MAX_CELLS);
@@ -2463,6 +2734,20 @@ export function buildLedger(input: LedgerInput): Ledger {
               permissionNotifications:
                 tree.activity.userRows.permissionNotifications,
               byAttribution,
+              ...(tree.activity.userRows.human !== undefined
+                ? { human: tree.activity.userRows.human }
+                : {}),
+              ...(tree.activity.userRows.automatic !== undefined
+                ? { automatic: tree.activity.userRows.automatic }
+                : {}),
+              ...(tree.activity.userRows.humanSteering !== undefined
+                ? { humanSteering: tree.activity.userRows.humanSteering }
+                : {}),
+              ...(tree.activity.userRows.automaticSteering !== undefined
+                ? {
+                    automaticSteering: tree.activity.userRows.automaticSteering,
+                  }
+                : {}),
             },
             userRowsPer100TurnsTenths:
               mainNode.turns > 0
@@ -2526,7 +2811,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     .filter((seconds) => Number.isSafeInteger(seconds) && seconds >= 0)
     .sort((a, b) => a - b);
   const permissionLatency =
-    latencies.length === 0
+    permissionOverlapUnresolved || latencies.length === 0
       ? null
       : {
           timed: latencies.length,
@@ -2603,6 +2888,11 @@ export function buildLedger(input: LedgerInput): Ledger {
           irreversible: decisionCounts.irreversible,
           rejected: decisionCounts.rejected,
           unconfirmed: decisionCounts.unconfirmed,
+          ...(decisionCounts.unmeasuredEvalDecisions > 0
+            ? {
+                unmeasuredEvalDecisions: decisionCounts.unmeasuredEvalDecisions,
+              }
+            : {}),
           ruleRefs: topDecisionRefs,
           otherRuleRefs:
             (decisionCounts.otherRuleRefs ?? 0) +
@@ -2646,12 +2936,16 @@ export function buildLedger(input: LedgerInput): Ledger {
     });
   }
   if (failureRuns !== null) {
-    const values = {
+    const values: Record<string, number | string> = {
       runs: failureRuns.runs,
       minLength: failureRuns.minLength,
       longest: failureRuns.longest?.length ?? 0,
       distinctTools: failureRuns.tools.length,
     };
+    // Name the longest run's tool so views do not render "an unknown tool".
+    if (failureRuns.longest !== null) {
+      values.tool = failureRuns.longest.tool;
+    }
     const supporting = ["agg:tree:failureRuns"];
     evidence["agg:tree:failureRuns"] = {
       kind: "aggregate",
@@ -2728,10 +3022,16 @@ export function buildLedger(input: LedgerInput): Ledger {
           : null;
       const editEpisodes = node.routing?.editEpisodes ?? 0;
       const bashCalls = node.toolCallsByName?.bash ?? 0;
-      const isEditing = editEpisodes > 0 || bashCalls > 0;
+      const kind: LedgerAgent["kind"] =
+        editEpisodes > 0
+          ? "editing"
+          : bashCalls > 0
+            ? "commands-only"
+            : "read-only";
       const turns = node.turns;
       const costCents = Math.round(node.cost * 100);
       const compactions = node.compactions;
+      const contextReductions = node.contextReductions ?? 0;
       const cacheReadPerTurn =
         turns > 0 ? Math.round(node.tokens.cacheRead / turns) : 0;
       const errorStops = node.errorStops;
@@ -2749,10 +3049,12 @@ export function buildLedger(input: LedgerInput): Ledger {
 
       return {
         label,
-        kind: isEditing ? "editing" : "read-only",
+        kind,
+        ...(node.format === "codex" ? { editsMeasured: false } : {}),
         turns,
         costCents,
         compactions,
+        ...(contextReductions > 0 ? { contextReductions } : {}),
         cacheReadPerTurn,
         errorStops,
         toolCalls,
@@ -2823,6 +3125,8 @@ export function buildLedger(input: LedgerInput): Ledger {
     let permAllow = 0;
     let permDeny = 0;
     let permOther = 0;
+    let permFailed = 0;
+    let permResultMissing = 0;
     let askCalls = 0;
     let abortedStops = 0;
     const targetMap = new Map<string, number>();
@@ -2832,6 +3136,8 @@ export function buildLedger(input: LedgerInput): Ledger {
         permAllow += node.permissionAnswers.allow;
         permDeny += node.permissionAnswers.deny;
         permOther += node.permissionAnswers.other;
+        permFailed += node.permissionAnswers.failed ?? 0;
+        permResultMissing += node.permissionAnswers.resultMissing ?? 0;
         for (const [target, count] of Object.entries(
           node.permissionAnswers.byTarget,
         )) {
@@ -2843,7 +3149,13 @@ export function buildLedger(input: LedgerInput): Ledger {
     }
 
     const answers = permAllow + permDeny + permOther;
-    if (answers > 0 || askCalls > 0 || abortedStops > 0) {
+    if (
+      answers > 0 ||
+      askCalls > 0 ||
+      abortedStops > 0 ||
+      permFailed > 0 ||
+      permResultMissing > 0
+    ) {
       const targets = targetMap.size;
       const targetCounts = Array.from(targetMap.values());
       const maxPerTarget =
@@ -2852,10 +3164,15 @@ export function buildLedger(input: LedgerInput): Ledger {
       const turns = tree.assistantTurns;
 
       const permValues: Record<string, number | string> = {
+        // Basis marker: these answers are successful responses, not attempts.
+        // A claim without it is legacy and is not compared by trend.
+        answersBasis: "successful-responses",
         answers,
         allow: permAllow,
         deny: permDeny,
         other: permOther,
+        ...(permFailed > 0 ? { failed: permFailed } : {}),
+        ...(permResultMissing > 0 ? { resultMissing: permResultMissing } : {}),
         targets,
         maxPerTarget,
         targetsAtLeast3,
@@ -2920,6 +3237,11 @@ export function buildLedger(input: LedgerInput): Ledger {
       turnsOthers > 0 ? Math.round(cacheReadOthers / turnsOthers) : 0;
 
     const compactionsMain = mainNode.compactions;
+    const contextReductionsMain = mainNode.contextReductions ?? 0;
+    const contextReductionsOthers = otherNodes.reduce(
+      (sum, node) => sum + (node.contextReductions ?? 0),
+      0,
+    );
     const postCompactionTurnsMain = mainNode.context?.postCompactionTurns ?? 0;
     const postCompactionCacheReadSumMain =
       mainNode.context?.postCompactionCacheReadSum ?? 0;
@@ -2968,6 +3290,8 @@ export function buildLedger(input: LedgerInput): Ledger {
       cacheReadPerTurnMain,
       cacheReadPerTurnOthers,
       compactionsMain,
+      contextReductionsMain,
+      contextReductionsOthers,
       postCompactionCacheReadPerTurnMain,
       maxCacheReadMain,
       mainToolCalls,
@@ -2978,6 +3302,8 @@ export function buildLedger(input: LedgerInput): Ledger {
       mainPermissionCalls,
       costCentsMainReads,
       costCentsMainCoordination,
+      sideCalls: tree.sideCalls?.calls ?? 0,
+      sideCallCostCents: Math.round((tree.sideCalls?.cost ?? 0) * 100),
       completeness: (["toolCalls", "toolErrors"] as const).some(
         (key) =>
           tree.metricCompleteness[key] === "may-undercount-by-skipped-lines",
@@ -3408,6 +3734,11 @@ export function buildLedger(input: LedgerInput): Ledger {
       otherVerdict: permBuildResult.claimValues.otherVerdict,
       distinctCommands: pr.distinctCommands,
       commandsShown: pr.commands.length,
+      // Marks that source rows overlap without a shared id, so no combined
+      // request total may be read from `asked`.
+      ...(pr.overlapUnresolved === true
+        ? { requestTotalBasis: "unresolved-overlap" }
+        : {}),
     };
 
     const permSupporting: EvidenceId[] = [];
@@ -3522,7 +3853,47 @@ export function buildLedger(input: LedgerInput): Ledger {
     hypotheses: claims.filter((claim) => claim.type === "hypothesis").length,
   };
 
+  const providerFailures: LedgerProviderFailure[] = [];
+  let providerFailuresTruncated = tree?.providerErrorsTruncated === true;
+  if (tree?.providerErrors) {
+    for (const [rawProvider, countsEntry] of Object.entries(
+      tree.providerErrors,
+    )) {
+      if (countsEntry.errorStops > 0 || countsEntry.abortedStops > 0) {
+        providerFailures.push({
+          // `other` is the aggregate's closed-list bucket, not a recorded value.
+          provider:
+            rawProvider === "other"
+              ? "other"
+              : publicProviderLabel(rawProvider),
+          turns: countsEntry.turns,
+          errorStops: countsEntry.errorStops,
+          abortedStops: countsEntry.abortedStops,
+        });
+      }
+    }
+    providerFailures.sort((a, b) => {
+      if (b.errorStops !== a.errorStops) return b.errorStops - a.errorStops;
+      if (b.abortedStops !== a.abortedStops) {
+        return b.abortedStops - a.abortedStops;
+      }
+      if (b.turns !== a.turns) return b.turns - a.turns;
+      return a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0;
+    });
+    if (providerFailures.length > 20) {
+      providerFailuresTruncated = true;
+      providerFailures.length = 20;
+    }
+  }
+  const providerFailuresUnattributedTurns =
+    tree?.providerUnattributedTurns ?? 0;
+
   return {
+    ...(providerFailures.length > 0 ? { providerFailures } : {}),
+    ...(providerFailuresTruncated ? { providerFailuresTruncated: true } : {}),
+    ...(providerFailuresUnattributedTurns > 0
+      ? { providerFailuresUnattributedTurns }
+      : {}),
     schemaVersion: 2,
     cutoff: input.cutoff,
     session,

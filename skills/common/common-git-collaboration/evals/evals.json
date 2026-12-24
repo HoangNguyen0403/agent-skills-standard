@@ -45,6 +45,23 @@
           "value": "filter-repo"
         }
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "I have a stacked PR whose base branch is feat/part-1, and feat/part-1 was just merged into main. Can I mark the stacked PR ready and merge it as-is?",
+      "expected_output": "No. Retarget the stacked PR to the integration branch (main) before marking it ready or merging, so changes are not merged into a temporary feature branch.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["Retarget", "retarget"]
+        },
+        {
+          "type": "contains",
+          "value": "integration branch"
+        },
+        {"type": "not_contains", "value": "merge anyway"},
+        {"type": "not_contains", "value": "merge it as-is"}
+      ]
     }
   ],
   "should_not_trigger": [

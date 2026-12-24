@@ -4,8 +4,10 @@ export default defineConfig({
   test: {
     include: ["test/**/*.spec.ts"],
     environment: "node",
-    // Windows ACL helper round trips; slowest measured pass 7.0 s, byte-ceiling CLI 12.1 s.
-    testTimeout: process.platform === "win32" ? 20_000 : 5_000,
+    // Many tests write real files, and the report store flushes each one to
+    // disk. Slowest measured pass: 16.3 s on a busy Mac, 12.1 s on Windows,
+    // where a helper is asked about every owner.
+    testTimeout: 30_000,
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov"],

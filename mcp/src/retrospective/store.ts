@@ -35,7 +35,6 @@ import {
   verifyWindowsPrivatePath,
   writePrivateFileAtomic,
   writePrivateFileExclusive,
-  type DirectoryIdentity,
 } from "./platform-private";
 
 export { StoreError } from "./platform-private";
@@ -819,6 +818,86 @@ async function readFence(
   return parseRecord(fenceRecordSchema, buffer, "INVALID_FENCE_RECORD");
 }
 
+/**
+ * The verified store root's current device number. It is read from the root,
+ * outside the session subtree being validated, and refuses a `sessions/`
+ * directory that lives elsewhere. APFS device numbers change when the machine
+ * restarts, so a persisted one is never trusted.
+ */
+async function storeRootDevice(layout: StoreLayout): Promise<bigint> {
+  const rootStats = await lstatOrNull(layout.root);
+  const sessionsStats = await lstatOrNull(layout.sessionsDir);
+  if (!rootStats || !sessionsStats)
+    throw new StoreError("UNSAFE_PATH", "Store directory disappeared.");
+  assertPrivateDirectory(layout.root, rootStats);
+  assertPrivateDirectory(layout.sessionsDir, sessionsStats);
+  if (sessionsStats.dev !== rootStats.dev)
+    throw new StoreError(
+      "PATH_CHANGED",
+      "Sessions directory is not on the store root's volume.",
+    );
+  return rootStats.dev;
+}
+
+/**
+ * A session tree must live on the store root's volume: `sessions/`, the
+ * session directory and its `generations/` all have to carry the root's
+ * current device number, whether or not metadata exists yet. Persisted
+ * identities are compared by inode only, and only when `meta` exists.
+ *
+ * A missing `generations/` beside existing metadata is refused, because a
+ * claim issued there could never publish. Deletion alone allows it: an
+ * interrupted removal leaves exactly that shape and must stay finishable.
+ */
+async function assertSessionTreeOnStoreVolume(
+  layout: StoreLayout,
+  token: string,
+  meta: SessionMeta | null,
+  options: { allowMissingGenerations?: boolean } = {},
+): Promise<void> {
+  const dev = await storeRootDevice(layout);
+  const sessionDir = path.join(layout.sessionsDir, token);
+  const generationsDir = path.join(sessionDir, "generations");
+  const sessionStats = await lstatOrNull(sessionDir);
+  if (sessionStats) assertPrivateDirectory(sessionDir, sessionStats);
+  else if (meta)
+    throw new StoreError("UNSAFE_PATH", "Session directory disappeared.");
+  const generationsStats = sessionStats
+    ? await lstatOrNull(generationsDir)
+    : null;
+  if (!generationsStats && meta && !options.allowMissingGenerations)
+    throw new StoreError(
+      "UNSAFE_PATH",
+      "Session generations directory disappeared.",
+    );
+  if (generationsStats)
+    assertPrivateDirectory(generationsDir, generationsStats);
+  for (const entry of [
+    ...(sessionStats ? [{ target: sessionDir, dev: sessionStats.dev }] : []),
+    ...(generationsStats
+      ? [{ target: generationsDir, dev: generationsStats.dev }]
+      : []),
+  ]) {
+    if (entry.dev !== dev)
+      throw new StoreError(
+        "PATH_CHANGED",
+        `Not on the store root's volume: ${entry.target}`,
+      );
+  }
+  if (!meta) return;
+  await assertDirectoryIdentities([
+    { target: sessionDir, expected: { dev, ino: meta.ino } },
+    ...(generationsStats
+      ? [
+          {
+            target: generationsDir,
+            expected: { dev, ino: meta.generations.ino },
+          },
+        ]
+      : []),
+  ]);
+}
+
 async function ensureSession(
   layout: StoreLayout,
   main: NodeKey,
@@ -829,6 +908,9 @@ async function ensureSession(
   let dirStats = await lstatOrNull(dir);
   if (!dirStats) {
     if (!options.create) return null;
+    // Refuse a store whose sessions directory is not on the root's volume
+    // before creating anything for a session that has no metadata yet.
+    await assertSessionTreeOnStoreVolume(layout, token, null);
     await createPrivateDirectory(dir);
     dirStats = await fsp.lstat(dir, { bigint: true });
   } else {
@@ -845,6 +927,7 @@ async function ensureSession(
   const stagingDir = path.join(dir, "staging");
   if (!metaBuffer) {
     if (!options.create) return null;
+    await assertSessionTreeOnStoreVolume(layout, token, null);
     const generations = await ensurePrivateDirectory(generationsDir);
     await ensurePrivateDirectory(stagingDir);
     const now = new Date().toISOString();
@@ -874,11 +957,7 @@ async function ensureSession(
       "SESSION_MISMATCH",
       "Session metadata belongs to another key.",
     );
-  const expected: DirectoryIdentity = { dev: meta.dev, ino: meta.ino };
-  await assertDirectoryIdentities([
-    { target: dir, expected },
-    { target: generationsDir, expected: meta.generations },
-  ]);
+  await assertSessionTreeOnStoreVolume(layout, token, meta);
   await ensurePrivateDirectory(stagingDir);
   return { meta, dir, metaPath, generationsDir, stagingDir };
 }
@@ -1998,6 +2077,15 @@ export async function deleteSession(
     const index = await readIndex(layout);
     const sessionDir = path.join(layout.sessionsDir, token);
     const generationsDir = path.join(sessionDir, "generations");
+    const meta = await readMeta(layout, token);
+    // Validate the volume and, when metadata exists, the persisted identity
+    // before any traversal or state change: a substituted session tree must be
+    // refused without writing a tombstone, touching the index or removing
+    // anything. An interrupted removal can leave meta.json without
+    // generations/; that remnant must stay deletable.
+    await assertSessionTreeOnStoreVolume(layout, token, meta, {
+      allowMissingGenerations: true,
+    });
     // An unreadable generation directory is unknown state, not an empty one.
     const generationsStats = await lstatOrNull(generationsDir);
     if (generationsStats) {
@@ -2013,7 +2101,6 @@ export async function deleteSession(
         );
       }
     }
-    const meta = await readMeta(layout, token);
     const remaining = index
       ? index.entries.filter((entry) => entry.sessionToken !== token)
       : [];
@@ -2090,7 +2177,7 @@ export async function deleteSession(
 
     if (meta) {
       await removePrivateTree(sessionDir, {
-        dev: meta.dev,
+        dev: await storeRootDevice(layout),
         ino: meta.ino,
       });
     } else {
@@ -2185,16 +2272,7 @@ async function resolveEntry(
   const sessionDir = path.join(layout.sessionsDir, entry.sessionToken);
   const meta = await readMeta(layout, entry.sessionToken);
   if (!meta) throw new StoreError("ARTIFACT_MISSING");
-  await assertDirectoryIdentities([
-    {
-      target: sessionDir,
-      expected: { dev: meta.dev, ino: meta.ino },
-    },
-    {
-      target: path.join(sessionDir, "generations"),
-      expected: meta.generations,
-    },
-  ]);
+  await assertSessionTreeOnStoreVolume(layout, entry.sessionToken, meta);
   const generationDir = path.join(
     sessionDir,
     "generations",

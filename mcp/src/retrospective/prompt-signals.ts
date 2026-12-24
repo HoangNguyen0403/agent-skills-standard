@@ -165,6 +165,24 @@ const SYSTEM_PREFIXES = [
   "<paseo-system",
 ] as const;
 
+const AGENT_MESSAGE_KIND = /\bkind="(?:agent-notification|agent-message)"/;
+
+/**
+ * True when a row is an agent-delivered message rather than a typed prompt:
+ * its final paseo-message tag (self-closing or closing) names an agent kind.
+ * A tag mentioned mid-body, or a trailing user-message part, stays typed.
+ */
+export function isAgentDeliveredPromptText(text: string): boolean {
+  const trimmed = text.trimEnd();
+  if (trimmed.endsWith("</paseo-message>")) {
+    const opening = trimmed.lastIndexOf("<paseo-message");
+    if (opening === -1) return false;
+    return AGENT_MESSAGE_KIND.test(trimmed.slice(opening));
+  }
+  const selfClosing = /<paseo-message\b[^>]*\/>$/.exec(trimmed);
+  return selfClosing !== null && AGENT_MESSAGE_KIND.test(selfClosing[0]);
+}
+
 function normalizePrompt(text: string): string {
   return text.replaceAll("’", "'").trim().toLowerCase();
 }
@@ -323,6 +341,9 @@ function classifyMessage(message: unknown): PromptCounts {
   let goAheadPrompts = 0;
   let corrections = 0;
   const text = texts.join("");
+  if (isAgentDeliveredPromptText(text)) {
+    return { state: "measured", typedPrompts, goAheadPrompts, corrections };
+  }
   if (!TERMINAL_PART_TAG.test(text)) {
     if (SYSTEM_PREFIXES.some((prefix) => text.startsWith(prefix)))
       return { state: "measured", typedPrompts, goAheadPrompts, corrections };

@@ -2249,7 +2249,7 @@ describe('C# category opt-in sync (real filesystem)', () => {
       process.chdir(originalCwd);
       await realFs.remove(tempDir);
     }
-  }, 20_000);
+  });
 
   it('does not install or serve C# for an unselected consumer using the same local registry', async () => {
     const localMetadata = await metadata();
@@ -2307,7 +2307,7 @@ describe('C# category opt-in sync (real filesystem)', () => {
       process.chdir(originalCwd);
       await realFs.remove(tempDir);
     }
-  }, 20_000);
+  });
 
   it('does not emit a C# router row when the default branch metadata lacks the routes', async () => {
     const localMetadata = await metadata();
@@ -2375,5 +2375,5 @@ describe('C# category opt-in sync (real filesystem)', () => {
       process.chdir(originalCwd);
       await realFs.remove(tempDir);
     }
-  }, 20_000);
+  });
 });
