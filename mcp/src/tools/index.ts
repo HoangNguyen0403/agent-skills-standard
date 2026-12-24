@@ -616,9 +616,10 @@ export async function auditSessionCompliance(
 }
 
 /**
- * Flags categories probed through file lookup without a returned skill body.
- * The routing is the one the lookup itself used, so a compound name
- * (`spec.ts`) or an exact name (`Dockerfile`) counts.
+ * Flags categories that a file lookup routes to without a returned skill body.
+ * Uses the routing table of the lookup, so compound names (`spec.ts`) and exact
+ * names (`Dockerfile`) count. Categories that the lookup left out for a package
+ * are not known here and can still show up as a gap.
  * `assessed` is false when no recorded lookup path routes to a category, so an
  * empty gap list would prove nothing either way.
  */
