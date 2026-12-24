@@ -1,23 +1,10 @@
 import { execSync } from 'child_process';
-import { existsSync, readFileSync, unlinkSync } from 'fs';
+import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import inquirer from 'inquirer';
 
 vi.mock('child_process', () => ({
   execSync: vi.fn(),
-}));
-
-vi.mock('fs', () => ({
-  existsSync: vi.fn(),
-  readFileSync: vi.fn(),
-  unlinkSync: vi.fn(),
-}));
-
-vi.mock('inquirer', () => ({
-  default: {
-    prompt: vi.fn(),
-  },
 }));
 
 const runMcp = vi.hoisted(() => vi.fn());
@@ -32,15 +19,13 @@ vi.mock('../../package.json', () => ({
   version: '1.0.0',
 }));
 
-/** What every pnpm version prints for `pnpm ls -g --json`, shortened. */
-const listed = (version: string): string =>
-  JSON.stringify([{ dependencies: { 'agent-skills-standard': { version } } }]);
-
 describe('UpgradeCommand', () => {
   let UpgradeCommand: any;
   let upgradeCommand: any;
   let consoleLogMock: any;
   let savedExitCode: typeof process.exitCode;
+  const output = (): string =>
+    stripVTControlCharacters(consoleLogMock.mock.calls.flat().join('\n'));
 
   beforeEach(async () => {
     savedExitCode = process.exitCode;
@@ -58,7 +43,6 @@ describe('UpgradeCommand', () => {
     consoleLogMock = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.clearAllMocks();
     runMcp.mockReset();
-    vi.mocked(readFileSync).mockReturnValue('stale content');
   });
 
   afterEach(() => {
@@ -101,14 +85,15 @@ describe('UpgradeCommand', () => {
   );
 
   it.each([
-    { cliOnly: false, shellVersion: '2.0.0', mcpFails: false },
-    { cliOnly: true, shellVersion: '2.0.0', mcpFails: false },
-    { cliOnly: false, shellVersion: '12.0.0', mcpFails: false },
-    { cliOnly: false, shellVersion: '2.0.0', mcpFails: true },
+    { pm: 'npm', cliOnly: false, shellVersion: '2.0.0', mcpFails: false },
+    { pm: 'pnpm', cliOnly: false, shellVersion: '2.0.0', mcpFails: false },
+    { pm: 'npm', cliOnly: true, shellVersion: '2.0.0', mcpFails: false },
+    { pm: 'npm', cliOnly: false, shellVersion: '12.0.0', mcpFails: false },
+    { pm: 'npm', cliOnly: false, shellVersion: '2.0.0', mcpFails: true },
   ])(
     'isolates the upgraded CLI and MCP results (%j)',
-    async ({ cliOnly, shellVersion, mcpFails }) => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('npm');
+    async ({ pm, cliOnly, shellVersion, mcpFails }) => {
+      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue(pm);
       const steps: string[] = [];
       vi.mocked(execSync).mockImplementation((input) => {
         steps.push(input);
@@ -125,8 +110,9 @@ describe('UpgradeCommand', () => {
       const verified = shellVersion === '2.0.0';
       const mcpStep = 'ags mcp upgrade --compatible';
       if (verified && !cliOnly) {
+        expect(output()).toContain('Successfully upgraded to v2.0.0!');
         expect(steps.slice(-3)).toEqual([
-          'npm install -g agent-skills-standard@2.0.0',
+          upgradeCommand.getUpgradeCommand(pm, '2.0.0'),
           'ags -V',
           mcpStep,
         ]);
@@ -146,158 +132,88 @@ describe('UpgradeCommand', () => {
     },
   );
 
-  it('recognizes the new version when pnpm 11 installed it', async () => {
-    vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-    // pnpm 11 has one folder per installation, so its global root itself
-    // doesn't contain the package.
-    vi.mocked(readFileSync).mockImplementation(() => {
-      throw new Error('ENOENT');
-    });
-    vi.mocked(execSync).mockImplementation((input) => {
-      if (input === 'pnpm root -g')
-        return '/Users/test/Library/pnpm/global/v11\n';
-      if (input.startsWith('pnpm ls -g')) return listed('2.0.0');
-      if (
-        input === 'ags -V' ||
-        input === 'npm view agent-skills-standard version'
-      )
-        return '2.0.0\n';
-      return '';
-    });
-
-    await upgradeCommand.run({});
-
-    expect(execSync).toHaveBeenCalledWith('ags mcp upgrade --compatible', {
-      stdio: 'inherit',
-    });
-    expect(process.exitCode).toBeUndefined();
-  });
-
-  it.each([
-    { pnpm: 10, bin: '/home/test/pnpm', other: '/home/test/pnpm/bin' },
-    { pnpm: 11, bin: '/home/test/pnpm/bin', other: '/home/test/pnpm' },
-  ])(
-    'recommends the folder of pnpm $pnpm when another ags comes first in PATH',
-    async ({ bin, other }) => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-      vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(execSync).mockImplementation((input) => {
+  describe('when ags -V does not report the installed version', () => {
+    /** `ags` is v2.0.0 only if `bin` comes first in PATH. */
+    const upgrade = async (setup: {
+      pm: string;
+      asks: string;
+      gets: string | null;
+      bin: string;
+      shellVersion: string | null;
+    }): Promise<void> => {
+      const { pm, asks, gets, bin, shellVersion } = setup;
+      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue(pm);
+      vi.mocked(execSync).mockImplementation((input, options) => {
         if (input === 'npm view agent-skills-standard version')
           return '2.0.0\n';
-        if (input.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (input === 'pnpm bin -g') return `${bin}\n`;
-        if (input === 'ags -V') return '1.0.0\n';
-        if (input === 'type -a ags')
-          return `ags is ${other}/ags\nags is ${bin}/ags\n`;
+        if (input === 'type -a ags') return 'ags is /old/ags\n';
+        if (input === asks && gets) return `${gets}\n`;
+        if (input === 'ags -V') {
+          if (options?.env?.PATH?.startsWith(`${bin}${path.delimiter}`))
+            return '2.0.0\n';
+          if (shellVersion) return `${shellVersion}\n`;
+        }
+        if (input === asks || input === 'ags -V') throw new Error('failed');
         return '';
       });
-
       await upgradeCommand.run({});
-
-      const output = stripVTControlCharacters(
-        consoleLogMock.mock.calls.flat().join('\n'),
+      expect(execSync).not.toHaveBeenCalledWith(
+        'ags mcp upgrade --compatible',
+        expect.anything(),
       );
-      expect(output).toContain(`Make sure ${bin} comes first in PATH`);
       expect(process.exitCode).toBe(1);
-    },
-  );
+    };
 
-  it('should perform upgrade using detected package manager (pnpm)', async () => {
-    vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
+    it.each([
+      // pnpm 10 and 11 keep their commands in different folders.
+      { pm: 'pnpm', asks: 'pnpm bin -g', gets: '/x/pnpm', bin: '/x/pnpm' },
+      {
+        pm: 'pnpm',
+        asks: 'pnpm bin -g',
+        gets: '/x/pnpm/bin',
+        bin: '/x/pnpm/bin',
+      },
+      { pm: 'npm', asks: 'npm prefix -g', gets: '/x/npm', bin: '/x/npm/bin' },
+      { pm: 'yarn', asks: 'yarn global bin', gets: '/x/yarn', bin: '/x/yarn' },
+    ])('recommends $bin, where $pm put it', async (setup) => {
+      await upgrade({ ...setup, shellVersion: '1.0.0' });
 
-    vi.mocked(execSync).mockImplementation((command: unknown) => {
-      const text = String(command);
-      if (text.includes('npm view agent-skills-standard version')) {
-        return '2.0.0\n' as any;
-      }
-      if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0')) {
-        return '' as any;
-      }
-      if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-      if (text === 'ags -V') {
-        return '2.0.0\n' as any;
-      }
-      if (text === 'type -a ags') {
-        return 'ags is /Users/test/Library/pnpm/ags\n' as any;
-      }
-
-      return '' as any;
+      expect(output()).toContain(
+        "v2.0.0 is installed, but 'ags -V' still reports v1.0.0.",
+      );
+      expect(output()).toContain('Resolved binary:\nags is /old/ags');
+      expect(output()).toContain(`Put ${setup.bin} first in PATH`);
     });
 
-    await upgradeCommand.run({});
+    it('recommends the folder if the shell finds no ags', async () => {
+      await upgrade({
+        pm: 'pnpm',
+        asks: 'pnpm bin -g',
+        gets: '/x/pnpm',
+        bin: '/x/pnpm',
+        shellVersion: null,
+      });
 
-    expect(execSync).toHaveBeenCalledWith(
-      expect.stringContaining('pnpm add -g agent-skills-standard@2.0.0'),
-      expect.anything(),
-    );
-    expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining('Successfully upgraded to v2.0.0!'),
-    );
-  });
-
-  it('should report pnpm install success even if the shell shim is stale', async () => {
-    vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-    vi.mocked(execSync).mockImplementation((command: unknown) => {
-      const text = String(command);
-      if (text.includes('npm view agent-skills-standard version'))
-        return '2.0.0\n' as any;
-      if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-        return '' as any;
-      if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-      if (text === 'ags -V') return '1.0.0\n' as any;
-      if (text === 'type -a ags')
-        return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
-      if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
-      return '' as any;
+      expect(output()).toContain("'ags -V' doesn't work in your shell.");
+      expect(output()).toContain('Put /x/pnpm first in PATH');
     });
 
-    // No stale shim file — falls through to PATH hint
-    vi.mocked(existsSync).mockReturnValue(false);
+    it.each([
+      { why: 'the folder is unknown', gets: null },
+      { why: 'that folder has no new version', gets: '/x/other' },
+    ])('gives no PATH advice if $why', async ({ gets }) => {
+      await upgrade({
+        pm: 'pnpm',
+        asks: 'pnpm bin -g',
+        gets,
+        bin: '/x/pnpm',
+        shellVersion: '1.0.0',
+      });
 
-    await upgradeCommand.run({});
-
-    expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "pnpm installed v2.0.0, but 'ags -V' still reports v1.0.0.",
-      ),
-    );
-    expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining('Another `ags` comes first in your PATH'),
-    );
-  });
-
-  it('should detect and remove a stale pnpm shim after upgrade', async () => {
-    vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-    vi.mocked(execSync).mockImplementation((command: unknown) => {
-      const text = String(command);
-      if (text.includes('npm view agent-skills-standard version'))
-        return '2.0.0\n' as any;
-      if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-        return '' as any;
-      if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-      if (text === 'ags -V') return '1.0.0\n' as any;
-      if (text === 'type -a ags')
-        return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
-      if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
-      return '' as any;
+      expect(output()).toContain("pnpm finished, but v2.0.0 can't be found.");
+      expect(output()).toContain('pnpm add -g agent-skills-standard@2.0.0');
+      expect(output()).not.toContain('first in PATH');
     });
-
-    // Stale shim exists at <pnpm-bin>/bin/ags; correct shim at <pnpm-bin>/ags
-    vi.mocked(existsSync).mockImplementation((p) => {
-      const s = String(p);
-      return s.endsWith('/bin/ags') || s.endsWith('/pnpm/ags');
-    });
-    // User confirms removal.
-    vi.mocked(inquirer.prompt).mockResolvedValue({ remove: true });
-
-    await upgradeCommand.run({});
-
-    expect(unlinkSync).toHaveBeenCalledWith('/Users/test/Library/pnpm/bin/ags');
-    expect(consoleLogMock).toHaveBeenCalledWith(
-      expect.stringContaining('Stale shim removed.'),
-    );
   });
 
   it('should handle upgrade failure and print manual instructions', async () => {
@@ -507,201 +423,6 @@ describe('UpgradeCommand', () => {
     });
   });
 
-  describe('detectAndFixStaleShim additional branches', () => {
-    it('should warn and exit if correct shim does not exist', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (text === 'ags -V') return '1.0.0\n' as any;
-        if (text === 'type -a ags')
-          return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
-        if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
-        return '' as any;
-      });
-
-      // Stale shim exists, but correct shim does not exist
-      vi.mocked(existsSync).mockImplementation((p) => {
-        const s = String(p);
-        if (s.endsWith('/bin/ags')) return true;
-        if (s.endsWith('/pnpm/ags')) return false;
-        return false;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Correct shim not found at /Users/test/Library/pnpm/ags',
-        ),
-      );
-      expect(inquirer.prompt).not.toHaveBeenCalled();
-    });
-
-    it('should not remove the stale shim if user declines', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (text === 'ags -V') return '1.0.0\n' as any;
-        if (text === 'type -a ags')
-          return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
-        if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
-        return '' as any;
-      });
-
-      vi.mocked(existsSync).mockImplementation((p) => {
-        const s = String(p);
-        return s.endsWith('/bin/ags') || s.endsWith('/pnpm/ags');
-      });
-      vi.mocked(inquirer.prompt).mockResolvedValue({ remove: false });
-
-      await upgradeCommand.run({});
-
-      expect(unlinkSync).not.toHaveBeenCalled();
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('comes first in PATH'),
-      );
-    });
-
-    it('should catch errors and call printShimPathHint on failure', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (text === 'ags -V') return '1.0.0\n' as any;
-        if (text === 'type -a ags')
-          return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
-        if (text === 'pnpm bin -g') {
-          throw new Error('pnpm bin failed');
-        }
-        return '' as any;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('comes first in PATH'),
-      );
-    });
-  });
-
-  describe('detectAndFixStaleShim and getInstalledVersionFromPnpm edge cases', () => {
-    it('should handle failure in getInstalledVersionFromPnpm gracefully', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) throw new Error('pnpm ls failed');
-        return '' as any;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('installed package still reports vunknown'),
-      );
-    });
-
-    it('reports a package that pnpm does not list without running MCP', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return '[{"dependencies":{}}]';
-        return '' as any;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('installed package still reports vunknown'),
-      );
-      expect(execSync).not.toHaveBeenCalledWith(
-        'ags mcp upgrade --compatible',
-        expect.anything(),
-      );
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should handle type -a ags failure gracefully', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (text === 'ags -V') return '1.0.0\n' as any;
-        if (text === 'type -a ags') throw new Error('type -a failed');
-        if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
-        return '' as any;
-      });
-
-      // No stale shim file — falls through to PATH hint (Case 1)
-      vi.mocked(existsSync).mockReturnValue(false);
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "pnpm installed v2.0.0, but 'ags -V' still reports v1.0.0.",
-        ),
-      );
-    });
-
-    it('should skip removal if stale shim content is already correct', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (text === 'ags -V') return '1.0.0\n' as any;
-        if (text === 'type -a ags')
-          return 'ags is /Users/test/Library/pnpm/bin/ags\n' as any;
-        if (text === 'pnpm bin -g') return '/Users/test/Library/pnpm\n' as any;
-        return '' as any;
-      });
-
-      vi.mocked(existsSync).mockReturnValue(true);
-      // Shim content has the correct version
-      vi.mocked(readFileSync).mockReturnValue('agent-skills-standard@2.0.0');
-
-      await upgradeCommand.run({});
-
-      expect(unlinkSync).not.toHaveBeenCalled();
-    });
-  });
-
   describe('Additional upgrade command verification and check updates error cases', () => {
     it('should print error and return if npm view throws an exception', async () => {
       vi.mocked(execSync).mockImplementation((cmd: unknown) => {
@@ -715,87 +436,6 @@ describe('UpgradeCommand', () => {
 
       expect(consoleLogMock).toHaveBeenCalledWith(
         expect.stringContaining('Failed to check for updates via npm.'),
-      );
-    });
-
-    it('should show stale warning when npm installed success but ags -V still reports old version', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('npm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('npm install -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text === 'ags -V') return '1.0.0\n' as any;
-        if (text === 'type -a ags') return 'ags is /usr/local/bin/ags\n' as any;
-        return '' as any;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "Installation complete, but 'ags -V' still reports v1.0.0.",
-        ),
-      );
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('Resolved binary:\nags is /usr/local/bin/ags'),
-      );
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('comes first in PATH'),
-      );
-      expect(consoleLogMock).not.toHaveBeenCalledWith(
-        expect.stringContaining('pnpm'),
-      );
-    });
-
-    it('should verify silently if ags -V throws during npm upgrade verification', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('npm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('npm install -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text === 'ags -V') throw new Error('Command failed');
-        return '' as any;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('Upgrade command finished.'),
-      );
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('Unable to verify version automatically'),
-      );
-    });
-
-    it('should verify silently if ags -V throws during pnpm upgrade verification', async () => {
-      vi.spyOn(upgradeCommand, 'detectPackageManager').mockReturnValue('pnpm');
-
-      vi.mocked(execSync).mockImplementation((command: unknown) => {
-        const text = String(command);
-        if (text.includes('npm view agent-skills-standard version'))
-          return '2.0.0\n' as any;
-        if (text.startsWith('pnpm add -g agent-skills-standard@2.0.0'))
-          return '' as any;
-        if (text.startsWith('pnpm ls -g')) return listed('2.0.0');
-        if (text === 'ags -V') throw new Error('Command failed');
-        return '' as any;
-      });
-
-      await upgradeCommand.run({});
-
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('Upgrade command finished.'),
-      );
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Installed version verified via pnpm; please check the shell command',
-        ),
       );
     });
   });
