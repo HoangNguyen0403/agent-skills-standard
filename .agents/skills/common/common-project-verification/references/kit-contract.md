@@ -10,7 +10,7 @@ When a task requires verification against an application:
 2. **Project documentation inspection**: If no explicit reference is supplied, inspect project documentation for an existing operational kit.
 3. **Standard placement convention**: Search `docs/verification/<app>/`. If an equivalent kit exists under another location, reuse it; do not rename or duplicate solely for convention compliance.
 4. **Multiple candidates**: If multiple incompatible kit candidates exist, escalate to the project owner for explicit selection; never automatically merge conflicting recipes.
-5. **No kit found**: Creating a new kit requires approved task scope and target permissions. Do not launch or drive an application simply because a directory exists.
+5. **No kit found**: Creating a new kit requires approved task scope and target permissions. Do not launch or drive an application simply because a directory exists. The first user-visible change may instead add the one-time starter kit in [User Journey Runs](user-journey-runs.md) §2 — the same pull request, one commit, marked as a starter — which is the only exception to this section's approval rule, the `brief`-lane ban on `docs/` files, and §3's three-journey minimum.
 
 ## 2. Project Kit README Contract
 
