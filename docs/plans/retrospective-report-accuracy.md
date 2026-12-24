@@ -8,8 +8,19 @@ One long multi-agent session was retrospected, then an independent reviewer comp
 report with the session. Most raw counts held up. Several labels and derived values did not,
 and a reader would have drawn wrong conclusions from them.
 
-Line numbers refer to `develop` at `b5057625f`. The installed package that produced the report
-may differ, so reproduce each defect with a synthetic fixture before fixing it.
+The report came from an installed package older than current `develop`. Each item below was
+checked against `develop` at `38f2d3737`. Line numbers refer to that revision.
+
+## Already fixed on `develop` (no work here)
+
+Fixed by #441:
+
+- permission answers sent as a JSON string were counted as "other";
+- failed agent launches were counted as created, which also made coverage partial;
+- agent messages and system notices were counted as typed by the user.
+
+#441 also added the host's tool-approval records, and the commit line now says it covers the
+session folder's repository, all branches.
 
 ## Rules for this work
 
@@ -20,24 +31,23 @@ may differ, so reproduce each defect with a synthetic fixture before fixing it.
 
 ## Phase 1: wrong numbers
 
-| # | Report said | Actual | Cause | Fix | Test must show |
-|---|---|---|---|---|---|
-| 1 | 0 permissions allowed, 4 denied, 20 other | 16 allow and 8 deny calls, 3 of which failed because the request had closed | `aggregate.ts:1861-1885` reads `response.behavior` only when `response` is an object; 20 of 24 calls sent it as a JSON string. The tool result is never checked, so failed answers count as answers. | Parse a JSON-string `response`. Count an answer only when the result is not an error; report failed answers separately. | String and object forms classify alike; an errored call is not allowed or denied. |
-| 2 | 35 agents created, 31 linked, 4 unresolved | 4 launch calls failed; the other 31 were all read | `discovery.ts:717-739` counts `create_agent`/`task` calls without their results (`ledger.ts:1863-1918`, `views/summary.ts:814`). | Pair each launch with its result. Report attempted, failed and created. Only a created, unread agent is unresolved, and only that makes coverage partial. | A failed launch leaves coverage complete and is listed as failed. |
-| 3 | 0 compactions on the main session | Context was cut 5 times | `aggregate.ts:1427-1470,1588-1593` does not recognise the host's `custom` / `shake-delta-v1` records. | Count context-reducing records, reported as their own kind if they are not full compactions. Apply the same reset to the edit guard. | Each record kind is counted once and resets lookup state. |
+| # | Problem | Cause | Fix | Test must show |
+|---|---|---|---|---|
+| 1 | 0 compactions on a main session whose context was cut 5 times | `aggregate.ts:1475-1481,1513-1515,1732-1734` does not recognise the host's `custom` / `shake-delta-v1` records | Count context-reducing records, reported as their own kind if they are not full compactions. Apply the same reset to the edit guard | Each record kind is counted once and resets lookup state |
+| 2 | A permission answer whose call failed (the request had already closed) still counts as allowed or denied | `permissionAnswers` is incremented from the call arguments; an error result does not reverse it | Count an answer only when its result is not an error; report failed answers separately | An errored answer is neither allowed nor denied |
+| 3 | One approval can count twice (stated as not verified in #441) | Permission requests from two sources are not joined | Join them by request or call id, or show the two sources separately | One approval seen by both sources counts once |
 
 ## Phase 2: misleading labels
 
 | # | Problem | Cause | Fix | Test must show |
 |---|---|---|---|---|
-| 4 | "Outcome: 6 commits, 47 files" covered one coordination repository; the work was in other repositories | `run.ts:1229-1243` and `1722-1731` pass only the main session's working directory to `outcome.ts` | Collect outcomes for each distinct repository among linked sessions, named per repository, or label the line "main session repository only" | Child commits in a second repository appear, or the label says they are excluded |
-| 5 | 152 user rows attributed to the user; about 38 were typed | `aggregate.ts:1523` counts every `role: user` row; the host also marks agent messages and notices that way | Classify by envelope: typed, agent message, system notice. Show all three | Agent notifications are not counted as typed |
-| 6 | Edits "with no file lookup" overstated; skill files read directly were ignored | Only the lookup tools and `skill://` reads count (`server-tools.ts:53,85-115`), and only file routing clears the guard (`aggregate.ts:1214,1762`) | Count direct reads of installed `SKILL.md` files. Name the metric for what it measures ("no file-routed lookup") | A direct skill read is counted |
-| 7 | Reviewers shown as "editing" workers | `ledger.ts:2729-2731`: any shell call means editing | Three kinds: edited, ran commands only, read only | A worker that only ran a search is not "edited" |
-| 8 | One model shown for a session that used three | `deriveTopModel` (`ledger.ts:536-549`) | Show the top model and how many others | A switched session lists the others |
+| 4 | Edits "with no file lookup" overstated; skill files read directly are ignored | Only `skill://` reads count as host reads (`server-tools.ts:60-100`), and only `load_skills_for_files` clears the guard (`aggregate.ts:1261,1906`) | Count direct reads of installed `SKILL.md` files, and name the metric for what it measures ("no file-routed lookup") | A direct skill read is counted |
+| 5 | A reviewer that only ran searches is shown as "editing" | `ledger.ts:2748-2749`: any shell call means editing | Three kinds: edited, ran commands only, read only | A worker that only ran a search is not "edited" |
+| 6 | One model shown for a session that used several | `deriveTopModel` (`ledger.ts:536-544`) | Show the top model and how many others | A switched session lists the others |
+| 7 | Commits cover only the session folder's repository, although the work was in others | `run.ts:1229-1233` passes only the main session's directory | Collect outcomes per distinct repository among linked sessions, or say other repositories are excluded | Child commits in a second repository appear, or the line says they are excluded |
 
-To investigate, not yet a confirmed defect: the longest idle gap (`aggregate.ts:2205-2265`)
-was about 16,000 seconds shorter than the gap between the matching user turns.
+To investigate, not yet a confirmed defect: the longest idle gap was about 16,000 seconds
+shorter than the gap between the matching user turns.
 
 ## Phase 3: learning the report missed
 
