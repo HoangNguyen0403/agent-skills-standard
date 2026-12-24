@@ -2419,10 +2419,8 @@ describe("private store claims and publication", () => {
       expect(await fs.readdir(locks)).toHaveLength(2);
 
       goOn.resolve();
-      await vi.waitFor(
-        async () => expect(await fs.readdir(locks)).toEqual([]),
-        { timeout: 20_000 },
-      );
+      // Ends with the test at the latest: the clean-up deletes this folder.
+      while ((await fs.readdir(locks)).length > 0) await delay(25);
     },
   );
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
