@@ -38,7 +38,7 @@ Goal: Prove the delivered change works against explicit acceptance criteria befo
 ## Runtime Contract
 - Use after implementation, before handoff, or when validating a bug fix.
 - Required inputs: explicit scope plus acceptance criteria or expected behavior.
-- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate.
+- Load `common-decision-discipline` and apply its §8 continuation contract at entry and every handoff: the settled result selects the successor and specialized gates dominate. Use `references/reporting.md` for this human result's presentation only.
 - Return BLOCKED when a required lane lacks its driver or evidence, or when
   environment, credentials, or approval prevents proof; return FAIL for an
   observed defect or missed requirement. Feature verified status is retained
@@ -72,6 +72,12 @@ driver: playwright-cli | playwright-mcp | appium-mcp | none (BLOCKED); evidence_
 ## Output Template
 ```md
 # Verification Report: [Name]
+## Technical Verification
+- Verdict: PASS | FAIL | BLOCKED — [scope and exact ACs]
+- Impact and assessed revision/build/delta: [confirmed effect; exact identity or unknown]
+- Decision / authority: [required ruling and source | none]
+- Next action / owner: [action; named owner or unassigned; suggested role stays a suggestion]
+- Evidence / unknowns: [criterion, target, direct proof, gaps]
 ## Delivery Mode And Work Item
 - Mode: brief | standard | extended; work item + revision: [ref @ rev]; approval: [ref]
 ## Scope

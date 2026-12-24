@@ -48,6 +48,11 @@ test("resolveFilesToStage stages only explicit website release artifacts", () =>
     "website/package.json",
     "CHANGELOG.md",
   ]);
+  assert.deepEqual(resolveFilesToStage(true, ["changes/note.md"]), [
+    "website/package.json",
+    "CHANGELOG.md",
+    "changes/note.md",
+  ]);
 });
 
 test("buildWebsiteReleasePlan builds transitions, staged files, commit message, and push commands", () => {
@@ -65,6 +70,7 @@ test("buildWebsiteReleasePlan builds transitions, staged files, commit message, 
     commitMessage: "chore(release): website-v0.1.1",
     filesToStage: ["website/package.json"],
     notes: "",
+    changeFiles: [],
     pushCommands: [
       ["git", "push"],
       ["git", "push", "origin", "website-v0.1.1"],
@@ -76,6 +82,7 @@ test("buildWebsiteReleasePlan builds transitions, staged files, commit message, 
     nextVersion: "0.2.0",
     notes: "### Added\n- Cloudflare Pages workflow",
     hasChangelog: true,
+    changeFiles: ["changes/note.md"],
   });
 
   assert.deepEqual(withChangelog, {
@@ -83,8 +90,9 @@ test("buildWebsiteReleasePlan builds transitions, staged files, commit message, 
     nextVersion: "0.2.0",
     tagName: "website-v0.2.0",
     commitMessage: "chore(release): website-v0.2.0",
-    filesToStage: ["website/package.json", "CHANGELOG.md"],
+    filesToStage: ["website/package.json", "CHANGELOG.md", "changes/note.md"],
     notes: "### Added\n- Cloudflare Pages workflow",
+    changeFiles: ["changes/note.md"],
     pushCommands: [
       ["git", "push"],
       ["git", "push", "origin", "website-v0.2.0"],

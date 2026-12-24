@@ -123,12 +123,14 @@ async function aggregateRows(
   rows: unknown[],
   format: "omp" | "codex" = "omp",
   node: NodeKey = format === "omp" ? MAIN : CODEX_NODE,
+  promptSignalsEnabled = false,
 ): Promise<AggregatedSessionResult> {
   const filePath = await writeJsonl(root, filename, rows);
   const source = {
     node,
     format,
     absolutePath: filePath,
+    promptSignalsEnabled,
   };
   const snapshot = await captureSnapshot(source, 10_000_000);
   return aggregateSession(
@@ -227,6 +229,103 @@ afterEach(async () => {
 });
 
 describe("retrospective aggregate pass", () => {
+  it("does not count prompts without the new consent gate", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "no-consent.jsonl",
+      [
+        { type: "session", timestamp: "2026-12-01T10:00:00.000Z" },
+        { type: "message", message: { role: "user", content: [{ type: "text", text: "PRIVATE_PROMPT_MARKER_99" }] } },
+      ],
+    );
+    expect(result.promptSignals).toBeUndefined();
+  });
+
+  it("counts multiple typed parts and finish-check results without retaining text", async () => {
+    const root = await temporaryRoot();
+    const part = (body: string, kind: string) =>
+      `${body}\n\n<paseo-message kind="${kind}" length="${body.length}"/>`;
+    const rows = [
+      { type: "session", timestamp: "2026-12-01T10:00:00.000Z" },
+      {
+        type: "message",
+        message: {
+          role: "user",
+          content: [{
+            type: "text",
+            text: [
+              part('Quoted <paseo-message kind="user-message" length="2"/> 🙌 FINISH_PRIVATE_MARKER_88', "agent-message"),
+              part("Go ahead", "user-message"),
+              part("That's wrong PRIVATE_PROMPT_MARKER_47", "user-message"),
+              part("Can you explain how continue works in a for loop here?", "user-message"),
+            ].join("\n\n"),
+          }],
+        },
+      },
+      { type: "custom", customType: "ags-finish-check", data: { v: 1, result: "passed", rules: ["FINISH_RULE_TEXT_MARKER"] } },
+      { type: "custom", customType: "ags-finish-check", data: { v: 1, result: "not_verified", rules: ["private"] } },
+      { type: "custom", customType: "ags-finish-check", data: { v: 2, result: "reminded", rules: ["ignored"] } },
+    ];
+    const result = await aggregateRows(root, "prompt-signals.jsonl", rows, "omp", MAIN, true);
+    expect(result.promptSignals).toEqual({
+      prompts: { state: "measured", typedPrompts: 3, goAheadPrompts: 1, corrections: 1 },
+      finishChecks: { state: "measured", passed: 1, reminded: 0, notVerified: 1, last: "not_verified" },
+    });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_PROMPT_MARKER_47");
+    expect(JSON.stringify(result)).not.toContain("FINISH_PRIVATE_MARKER_88");
+    expect(JSON.stringify(result)).not.toContain("FINISH_RULE_TEXT_MARKER");
+  });
+
+  it("measures finish checks separately when prompts are too old or absent", async () => {
+    const root = await temporaryRoot();
+    const oldSession = await aggregateRows(
+      root,
+      "old-signals.jsonl",
+      [
+        { type: "session", timestamp: "2026-11-29T23:59:59.000Z" },
+        { type: "message", message: { role: "user", content: [{ type: "text", text: "private text" }] } },
+        { type: "custom", customType: "ags-finish-check", data: { v: 1, result: "passed", rules: [] } },
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(oldSession.promptSignals?.prompts).toEqual({
+      state: "not-measured",
+      reason: "started-before-30-november",
+      typedPrompts: null,
+      goAheadPrompts: null,
+      corrections: null,
+    });
+    expect(oldSession.promptSignals?.finishChecks).toMatchObject({
+      state: "measured",
+      passed: 1,
+      last: "passed",
+    });
+  });
+
+  it("keeps a missing finish check as not measured while prompts remain measured", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "no-finish.jsonl",
+      [{ type: "session", timestamp: "2026-12-01T10:00:00.000Z" }],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(result.promptSignals?.prompts.state).toBe("measured");
+    expect(result.promptSignals?.finishChecks).toEqual({
+      state: "not-measured",
+      reason: "no-records",
+      passed: null,
+      reminded: null,
+      notVerified: null,
+      last: null,
+    });
+  });
+
   it("keeps both passes on the approved inode after its path is replaced", async () => {
     const root = await temporaryRoot();
     const approvedPath = path.join(root, "session.jsonl");
@@ -3755,6 +3854,7 @@ describe("retrospective aggregate pass", () => {
         errorCalls: 0,
         bodiesReturned: 1,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       });
       expect(result.lookups.tools.load_skills_for_keywords).toEqual({
         calls: 1,
@@ -3762,6 +3862,7 @@ describe("retrospective aggregate pass", () => {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       });
       expect(result.lookups.tools.get_skill).toEqual({
         calls: 1,
@@ -3769,6 +3870,7 @@ describe("retrospective aggregate pass", () => {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 1,
+        unrecordedCalls: 0,
       });
       expect(result.lookups.tools.get_workflow).toEqual({
         calls: 1,
@@ -3776,6 +3878,7 @@ describe("retrospective aggregate pass", () => {
         errorCalls: 0,
         bodiesReturned: 1,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       });
       expect(result.lookups.tools.get_category_guide).toEqual({
         calls: 1,
@@ -3783,6 +3886,7 @@ describe("retrospective aggregate pass", () => {
         errorCalls: 0,
         bodiesReturned: 0,
         reusedBodies: 0,
+        unrecordedCalls: 0,
       });
       expect(result.lookups.skills).toEqual({ "nextjs/app-router": 1 });
     });
@@ -6023,5 +6127,253 @@ describe("retrospective aggregate pass", () => {
       expect(result.assistantTurns).toBe(2);
       expect(result.skippedLines).toBe(0);
     });
+  });
+});
+
+describe("embedded server calls recorded on tool result rows", () => {
+  function evalResultRow(options: {
+    toolCallId: string;
+    timestamp: string;
+    statusEvents: unknown[];
+    cells?: unknown;
+  }): Record<string, unknown> {
+    return {
+      type: "message",
+      id: `r-${options.toolCallId}`,
+      timestamp: options.timestamp,
+      message: {
+        role: "toolResult",
+        toolCallId: options.toolCallId,
+        toolName: "eval",
+        content: [{ type: "text", text: "ok" }],
+        details: {
+          cells: options.cells ?? [{ statusEvents: options.statusEvents }],
+        },
+      },
+    };
+  }
+
+  function bashResultRow(options: {
+    toolCallId: string;
+    timestamp: string;
+    toolCommands: unknown[];
+  }): Record<string, unknown> {
+    return {
+      type: "message",
+      id: `r-${options.toolCallId}`,
+      timestamp: options.timestamp,
+      message: {
+        role: "toolResult",
+        toolCallId: options.toolCallId,
+        toolName: "bash",
+        content: [{ type: "text", text: "ok" }],
+        details: { toolCommands: options.toolCommands },
+      },
+    };
+  }
+
+  it("counts an eval-only lookup and guards a later edit", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "eval-lookup.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "eval" }],
+      }),
+      evalResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        statusEvents: [
+          { op: "mcp__agent_skills_standard_load_skills_for_files", chars: 12 },
+          { op: "fs.read", chars: 3 },
+          { op: "mcp__agent_skills_standard_audit_session_compliance" },
+        ],
+      }),
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c2", name: "edit" }],
+      }),
+    ]);
+
+    expect(result.serverToolCalls).toEqual({
+      edit: 1,
+      eval: 1,
+      load_skills_for_files: 1,
+      audit_session_compliance: 1,
+    });
+    expect(result.skillLoad.skillLoadCalls).toBe(1);
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(1);
+    expect(result.lookups.tools.load_skills_for_files.noMatchCalls).toBe(0);
+    expect(result.lookups.tools.load_skills_for_files.unrecordedCalls).toBe(1);
+    expect(result.routing.editEpisodes).toBe(1);
+    expect(result.routing.unguardedEditEpisodes).toBe(0);
+  });
+
+  it("counts bash execute calls, skips help, and parses a recorded result", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "bash-lookup.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "bash" }],
+      }),
+      bashResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        toolCommands: [
+          {
+            tool: "mcp__agent_skills_standard_get_skill",
+            mode: "execute",
+            exitCode: 0,
+            args: { secret: "never stored" },
+            inner: {
+              mcpToolName: "get_skill",
+              rawContent: "does not contain a skill named alpha",
+            },
+          },
+          {
+            tool: "mcp__agent_skills_standard_get_workflow",
+            mode: "help",
+            exitCode: 0,
+            inner: { mcpToolName: "get_workflow", rawContent: "help text" },
+          },
+          {
+            tool: "npm test",
+            mode: "execute",
+            exitCode: 0,
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.serverToolCalls).toEqual({ bash: 1, get_skill: 1 });
+    expect(result.lookups.tools.get_skill.calls).toBe(1);
+    expect(result.lookups.tools.get_skill.noMatchCalls).toBe(1);
+    expect(result.lookups.tools.get_skill.unrecordedCalls).toBe(0);
+    expect(result.lookups.tools.get_workflow.calls).toBe(0);
+    expect(JSON.stringify(result)).not.toContain("never stored");
+  });
+
+  it("leaves the outcome unknown when no result text was recorded", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "bash-no-content.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "bash" }],
+      }),
+      bashResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        toolCommands: [
+          {
+            tool: "mcp__agent_skills_standard_load_skills_for_keywords",
+            mode: "execute",
+            exitCode: 0,
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.lookups.tools.load_skills_for_keywords.calls).toBe(1);
+    expect(result.lookups.tools.load_skills_for_keywords.noMatchCalls).toBe(0);
+    expect(result.lookups.tools.load_skills_for_keywords.unrecordedCalls).toBe(
+      1,
+    );
+    expect(result.lookups.otherReturns).toBe(0);
+  });
+
+  it("still resets the edit guard at compaction", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "embedded-compaction.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "eval" }],
+      }),
+      evalResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        statusEvents: [
+          { op: "mcp__agent_skills_standard_load_skills_for_files" },
+        ],
+      }),
+      { type: "compaction", timestamp: "2026-10-01T10:00:25.000Z" },
+      ompAssistantRow({
+        messageId: "m2",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        calls: [{ id: "c2", name: "edit" }],
+      }),
+    ]);
+
+    expect(result.routing.editEpisodes).toBe(1);
+    expect(result.routing.unguardedEditEpisodes).toBe(1);
+  });
+
+  it("ignores malformed details and unrelated operations", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "embedded-malformed.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "eval" }],
+      }),
+      evalResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        statusEvents: [
+          { op: "mcp__agent_skills_standard_" },
+          { op: "mcp__agent_skills_standard_bad tool" },
+          { op: 42 },
+          null,
+          { op: "shell.exec" },
+        ],
+      }),
+      bashResultRow({
+        toolCallId: "c2",
+        timestamp: "2026-10-01T10:00:30.000Z",
+        toolCommands: [
+          null,
+          {},
+          { tool: 7, mode: "execute" },
+          { tool: "mcp__agent_skills_standard_get_skill", mode: "dry-run" },
+        ],
+      }),
+    ]);
+
+    expect(result.serverToolCalls).toEqual({ eval: 1 });
+    expect(result.skillLoad.skillLoadCalls).toBe(0);
+    expect(result.lookups.tools.get_skill.calls).toBe(0);
   });
 });

@@ -9,6 +9,7 @@ import {
   type TreeAggregate,
 } from "./aggregate";
 import { MAX_COMMAND_CHARS } from "./permission-requests";
+import type { PromptSignals } from "./prompt-signals";
 
 export { LOOKUP_TOOLS, type LookupToolName };
 import type { NodeKey } from "./contracts";
@@ -72,6 +73,8 @@ export type LedgerLookupTool = {
   reusedBodies: number;
   mainCalls: number;
   workerCalls: number;
+  /** Calls whose result was not recorded; optional so older ledgers still load. */
+  unrecordedCalls?: number;
 };
 export type LedgerLookupSkill = {
   id: string;
@@ -365,6 +368,8 @@ export type LedgerInput = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Frozen Task 1 collection coverage for native discovery. */
   collectionCoverage?: CollectionCoverage | null;
+  /** Local prompt/finish counts; never contains transcript-derived text. */
+  promptSignals?: PromptSignals;
 };
 
 export type LedgerCounts = {
@@ -457,6 +462,8 @@ export type Ledger = {
   versions?: LedgerVersions;
   /** Optional: absent means typed outcome evidence was not measured. */
   outcomeEvidence?: LedgerOutcomeEvidence;
+  /** Optional additive counts-only session signals. */
+  signals?: PromptSignals;
   /** Optional local store health, not part of tree-scoped outcome evidence. */
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Optional: redacted learning candidates, never adopted by preparation. */
@@ -1353,6 +1360,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
     let reusedBodies = 0;
     let mainCalls = 0;
     let workerCalls = 0;
+    let unrecordedCalls = 0;
 
     for (const node of nodes) {
       const stats = node.lookups?.tools?.[toolName];
@@ -1362,6 +1370,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
       errorCalls += stats.errorCalls;
       bodiesReturned += stats.bodiesReturned;
       reusedBodies += stats.reusedBodies;
+      unrecordedCalls += stats.unrecordedCalls ?? 0;
 
       const isMain = node.ordinal === 0 || node === mainNode;
       if (isMain) {
@@ -1380,6 +1389,7 @@ function buildLedgerLookups(nodes: NodeUsage[]): LedgerLookups {
       reusedBodies,
       mainCalls,
       workerCalls,
+      unrecordedCalls,
     });
   }
 
@@ -3149,14 +3159,21 @@ export function buildLedger(input: LedgerInput): Ledger {
         ),
         reusedBodies: lookups.tools.reduce((sum, t) => sum + t.reusedBodies, 0),
         distinctSkills: lookups.distinctSkills,
+        unrecordedCalls: lookups.tools.reduce(
+          (sum, t) => sum + (t.unrecordedCalls ?? 0),
+          0,
+        ),
         mainCalls: lookups.tools.reduce((sum, t) => sum + t.mainCalls, 0),
         workerCalls: lookups.tools.reduce((sum, t) => sum + t.workerCalls, 0),
         filesCalls: filesTool?.calls ?? 0,
         filesNoMatch: filesTool?.noMatchCalls ?? 0,
+        filesUnrecorded: filesTool?.unrecordedCalls ?? 0,
         keywordsCalls: keywordsTool?.calls ?? 0,
         keywordsNoMatch: keywordsTool?.noMatchCalls ?? 0,
+        keywordsUnrecorded: keywordsTool?.unrecordedCalls ?? 0,
         nameCalls: getSkillTool?.calls ?? 0,
         nameNoMatch: getSkillTool?.noMatchCalls ?? 0,
+        nameUnrecorded: getSkillTool?.unrecordedCalls ?? 0,
         workflowCalls: workflowTool?.calls ?? 0,
         guideCalls: guideTool?.calls ?? 0,
         completeness:
@@ -3535,6 +3552,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     evidenceCoverage,
     versions,
     outcomeEvidence: ledgerOutcomeEvidence,
+    ...(input.promptSignals === undefined ? {} : { signals: input.promptSignals }),
     ...(input.outcomeStoreHealth === undefined
       ? {}
       : { outcomeStoreHealth: input.outcomeStoreHealth }),
@@ -3946,6 +3964,7 @@ export function verifyLedger(
     JSON.stringify(ledger.versions) !== JSON.stringify(expected.versions) ||
     JSON.stringify(ledger.outcomeEvidence) !==
       JSON.stringify(expected.outcomeEvidence) ||
+    JSON.stringify(ledger.signals) !== JSON.stringify(expected.signals) ||
     JSON.stringify(ledger.candidates) !== JSON.stringify(expected.candidates)
   ) {
     problems.add("NUMBER_MISMATCH");

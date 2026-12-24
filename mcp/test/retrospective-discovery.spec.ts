@@ -9,6 +9,7 @@ import {
   writeConsent,
   type ConsentRecord,
 } from "../src/retrospective/consent";
+import { DEFAULT_LIMITS } from "../src/retrospective/contracts";
 import {
   adoptNativeReadSource,
   discoverSession,
@@ -122,6 +123,55 @@ function assistantTurn(id: string): string {
 }
 
 describe("retrospective tree collection", () => {
+  it("accepts the exact source byte limit and reports a larger selected root explicitly", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const consent = createConsent([sessions], path.join(root, "store"));
+    const limit = DEFAULT_LIMITS.sourceBytes;
+
+    const writeSparseSession = async (
+      filePath: string,
+      size: number,
+    ): Promise<void> => {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const handle = await fs.open(filePath, "w");
+      try {
+        await handle.writeFile(
+          `${sessionHeader({ id: path.basename(filePath, ".jsonl"), cwd: workspace })}\n${assistantTurn("turn-large")}\n`,
+        );
+        await handle.truncate(size);
+      } finally {
+        await handle.close();
+      }
+    };
+
+    const exactPath = path.join(sessions, "main-limit.jsonl");
+    await writeSparseSession(exactPath, limit);
+    const exact = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: exactPath,
+        sessionId: "main-limit",
+      }),
+    );
+    expect(exact.state).toBe("bound");
+
+    const oversizedPath = path.join(sessions, "main-oversized.jsonl");
+    await writeSparseSession(oversizedPath, limit + 1);
+    const oversized = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: oversizedPath,
+        sessionId: "main-oversized",
+      }),
+    );
+    expect(oversized).toEqual({ state: "source-too-large" });
+    // Reads a full 128 MiB source; slower than the 5 s default under coverage.
+  }, 30_000);
+
   it("binds an archived root from host selection with an empty live tracker", async () => {
     const root = await temporaryDirectory();
     const sessions = path.join(root, "sessions");
@@ -432,7 +482,11 @@ describe("retrospective tree collection", () => {
       sessionHeader({
         id: "child-0008",
         cwd: workspace,
-        parentSession: path.join(sessions, "other", path.basename(alternateParentFile)),
+        parentSession: path.join(
+          sessions,
+          "other",
+          path.basename(alternateParentFile),
+        ),
       }),
       assistantTurn("turn-child"),
     ]);
@@ -623,10 +677,7 @@ describe("retrospective tree collection", () => {
         }),
         assistantTurn("turn-duplicate-0020"),
       ]);
-      const consent = createConsent(
-        [sessions],
-        path.join(root, "store"),
-      );
+      const consent = createConsent([sessions], path.join(root, "store"));
 
       const discovery = await discoverSession(
         consent,

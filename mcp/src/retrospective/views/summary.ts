@@ -8,7 +8,18 @@ import type {
 } from "../ledger";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
-import { formatMoney, formatRate, formatTokensK, plural } from "./format";
+import {
+  actionEvidenceSection,
+  errorStopExposureCount,
+  formatEvidenceCoverageSummary,
+  formatMoney,
+  formatRate,
+  formatSessionReadCoverage,
+  formatSessionSignals,
+  formatTokensK,
+  plural,
+  rosterGapDetails,
+} from "./format";
 const MAX_SUMMARY_LINES = 80;
 const MAX_SUMMARY_BYTES = 8192;
 
@@ -325,9 +336,21 @@ function renderOutcomeEvidenceLine(
   )}); declared passed ${declared.passed}, failed ${declared.failed} (agent declaration, not a verified failure), unknown ${declared.unknown}; sources observed ${sources.observed}, agent declaration ${sources.agentDeclaration}, attributed correction ${sources.attributedCorrection}, unknown ${sources.unknown}; invocations ok ${invocations.ok}, error ${invocations.error}, missing ${invocations.missing}; retries ${retries.total} (same check ${retries.sameCheck}, different check ${retries.differentCheck}, unresolved ${retries.unresolvedCheck}); verifications ${verifications.total} (separate declared actor ${verifications.separateActor} — not proof of independent verification, same actor ${verifications.sameActor}, check mismatch ${verifications.checkMismatch}, unresolved ${verifications.unresolved}, declared passed ${verifications.declaredPassed}, declared failed ${verifications.declaredFailed}).`;
 }
 
-function renderManagerImprovement(imp: LedgerImprovement, k: number): string[] {
-  const levelStr = imp.level.toUpperCase();
-  const destLabel = DESTINATION_LABELS[imp.destination] ?? imp.destination;
+interface ManagerImprovementDetails {
+  title: string;
+  saw: string;
+  change: string;
+  metric: string;
+  value: string;
+  level: string;
+  destination: string;
+}
+
+function getManagerImprovementDetails(
+  imp: LedgerImprovement,
+): ManagerImprovementDetails | null {
+  const level = imp.level.toUpperCase();
+  const destination = DESTINATION_LABELS[imp.destination] ?? imp.destination;
   const val = imp.values;
 
   let title: string;
@@ -400,8 +423,18 @@ function renderManagerImprovement(imp: LedgerImprovement, k: number): string[] {
       break;
     }
     case "lookup-misses": {
-      title = `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`;
-      saw = `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`;
+      const unrecorded = val.unrecordedCalls ?? 0;
+      const recorded = Math.max(0, (val.calls ?? 0) - unrecorded);
+      title =
+        unrecorded === 0
+          ? `${val.noMatchCalls ?? 0} of ${val.calls ?? 0} lookups matched nothing`
+          : recorded === 0
+            ? `${val.calls ?? 0} lookups made; matches not measured`
+            : `${val.noMatchCalls ?? 0} of ${recorded} recorded lookups matched nothing (${unrecorded} unrecorded)`;
+      saw =
+        unrecorded === 0
+          ? `AGS returned no skill for ${val.percent ?? 0}% of lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword).`
+          : `AGS returned no skill for ${val.percent ?? 0}% of ${recorded} recorded lookups (${val.filesNoMatch ?? 0} by file, ${val.keywordsNoMatch ?? 0} by keyword); ${unrecorded} lookups had no recorded result.`;
       change = `check the trigger words and file patterns of the skills these lookups should have found, and the file types the lookups were for`;
       metric = "lookups that matched nothing";
       valueStr = `${val.percent ?? 0}%`;
@@ -424,15 +457,11 @@ function renderManagerImprovement(imp: LedgerImprovement, k: number): string[] {
       break;
     }
     default: {
-      return [];
+      return null;
     }
   }
 
-  return [
-    `${k}. [${levelStr}] ${title}`,
-    `   Saw: ${saw}`,
-    `   Change (${destLabel}): ${change}. Next time: ${metric} (now ${valueStr}).`,
-  ];
+  return { title, saw, change, metric, value: valueStr, level, destination };
 }
 
 function renderMaintainerImprovement(
@@ -443,7 +472,7 @@ function renderMaintainerImprovement(
     case "coverage-gap": {
       const inventoryGaps = imp.values.inventoryGaps ?? 0;
       if (inventoryGaps > 0) {
-        return `- Declared inventory gap: ${plural(inventoryGaps, "entry unread or unlinked")}; created-agent linkage lower bound: ${imp.values.unlinkedAgents ?? 0} of ${imp.values.agentsCreated ?? 0} (session-linkage).`;
+        return `- Declared inventory gap: ${inventoryGaps} ${inventoryGaps === 1 ? "entry" : "entries"} unread or unlinked; created-agent linkage lower bound: ${imp.values.unlinkedAgents ?? 0} of ${imp.values.agentsCreated ?? 0} (session-linkage).`;
       }
       const workerLabel = inventoryKnown
         ? "declared worker"
@@ -458,6 +487,24 @@ function renderMaintainerImprovement(
       return null;
   }
 }
+function renderLookupKind(
+  label: string,
+  calls: number,
+  noMatch: number,
+  unrecorded: number,
+  verbose: boolean,
+): string {
+  if (calls > 0 && unrecorded >= calls) {
+    return `${label} ${calls} (results not recorded)`;
+  }
+  if (unrecorded > 0) {
+    return `${label} ${calls} (${noMatch} of ${calls - unrecorded} recorded matched nothing; ${unrecorded} unrecorded)`;
+  }
+  return verbose
+    ? `${label} ${calls} (${noMatch} matched nothing)`
+    : `${label} ${calls} (${noMatch})`;
+}
+
 function renderAgsLookupsLine(lookupsClaim: Claim): string {
   const v = lookupsClaim.values;
   const bodiesReturned = countOf(v, "bodiesReturned");
@@ -466,12 +513,50 @@ function renderAgsLookupsLine(lookupsClaim: Claim): string {
   const noMatchCalls = countOf(v, "noMatchCalls");
   const reusedBodies = countOf(v, "reusedBodies");
   const errorCalls = countOf(v, "errorCalls");
+  const unrecordedCalls = countOf(v, "unrecordedCalls");
   const filesCalls = countOf(v, "filesCalls");
   const filesNoMatch = countOf(v, "filesNoMatch");
   const keywordsCalls = countOf(v, "keywordsCalls");
   const keywordsNoMatch = countOf(v, "keywordsNoMatch");
   const nameCalls = countOf(v, "nameCalls");
   const nameNoMatch = countOf(v, "nameNoMatch");
+  const recordedCalls = Math.max(0, calls - unrecordedCalls);
+  const kinds = `Calls ${renderLookupKind(
+    "by file",
+    filesCalls,
+    filesNoMatch,
+    countOf(v, "filesUnrecorded"),
+    true,
+  )}, ${renderLookupKind(
+    "by keyword",
+    keywordsCalls,
+    keywordsNoMatch,
+    countOf(v, "keywordsUnrecorded"),
+    false,
+  )}, ${renderLookupKind(
+    "by name",
+    nameCalls,
+    nameNoMatch,
+    countOf(v, "nameUnrecorded"),
+    false,
+  )}`;
+
+  if (unrecordedCalls > 0) {
+    if (recordedCalls === 0) {
+      const errorsOnly =
+        errorCalls > 0 ? `; ${plural(errorCalls, "error")}` : "";
+      return `AGS lookups: matches and returned skills are not measured${errorsOnly}. ${kinds}.`;
+    }
+    const measured = `${
+      distinctSkills > 0
+        ? `${plural(bodiesReturned, "skill body", "skill bodies")} returned from ${plural(distinctSkills, "distinct skill")}`
+        : "no skill bodies returned"
+    } across ${plural(recordedCalls, "recorded lookup")}; ${noMatchCalls} matched nothing; ${reusedBodies} already loaded; ${plural(
+      errorCalls,
+      "error",
+    )}; ${plural(unrecordedCalls, "lookup")} unrecorded`;
+    return `AGS lookups: ${measured}. ${kinds}. Skill-level detail is in report.html.`;
+  }
 
   return `AGS lookups: ${plural(
     bodiesReturned,
@@ -486,7 +571,7 @@ function renderAgsLookupsLine(lookupsClaim: Claim): string {
   )} matched nothing; ${reusedBodies} already loaded; ${plural(
     errorCalls,
     "error",
-  )}. Calls by file ${filesCalls} (${filesNoMatch} matched nothing), by keyword ${keywordsCalls} (${keywordsNoMatch}), by name ${nameCalls} (${nameNoMatch}). Skill-level detail is in report.html.`;
+  )}. ${kinds}. Skill-level detail is in report.html.`;
 }
 
 function renderPermissionRequestsLine(
@@ -558,10 +643,16 @@ function renderPermissionRequestsLine(
 function renderCoverageWarning(
   coverage: "complete" | "partial",
   inventory: CoverageInventory | null,
+  coverageClaim: Claim | undefined,
+  trackerOnly: boolean,
 ): string | null {
+  const sessions = formatSessionReadCoverage(
+    coverageClaim?.values,
+    trackerOnly,
+  );
   if (inventory === null) {
     return coverage === "partial"
-      ? "Warning: evidence coverage is partial; no session-file delegation completeness is claimed."
+      ? `Warning: evidence coverage is partial; no session-file delegation completeness is claimed. ${sessions}`
       : null;
   }
   const gaps =
@@ -577,20 +668,12 @@ function renderCoverageWarning(
   ) {
     return null;
   }
-  const details: string[] = [];
-  if (inventory.missing > 0) details.push(`${inventory.missing} missing`);
-  if (inventory.restricted > 0)
-    details.push(`${inventory.restricted} restricted`);
-  if (inventory.unavailable > 0)
-    details.push(`${inventory.unavailable} unavailable`);
-  if (inventory.remote > 0) details.push(`${inventory.remote} remote`);
-  if (inventory.unlinked > 0)
-    details.push(`${inventory.unlinked} unlinked or unproven`);
+  const details = rosterGapDetails(inventory);
   const detailText = details.length > 0 ? ` (${details.join(", ")})` : "";
-  return `Warning: evidence coverage is partial — ${inventory.read} of ${plural(
+  return `Warning: evidence coverage is partial — ${sessions} ${inventory.read} of ${plural(
     inventory.expected,
     "declared actor",
-  )} read${detailText}. Delegation completeness is not claimed.`;
+  )} opened${detailText}. Delegation completeness is not claimed.`;
 }
 
 const ACTOR_STATE_LABELS: Record<string, string> = {
@@ -644,6 +727,34 @@ function renderFrictionLine(friction: PermissionFriction): string {
   return parts.join(" ");
 }
 
+function escapeMarkdownLinkText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\\/g, "\\\\")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]");
+}
+
+const ACTION_DECISIONS: Readonly<Record<string, string>> = {
+  "guardrail-answers":
+    "review repeated requested-allow entries and inspect each requested-deny entry under the existing approval policy?",
+  "repeated-permission-requests":
+    "review repeated requests against the existing approval policy?",
+  "cost-concentration":
+    "split the orchestrator session and hand reads and edits to workers, or accept the cost?",
+  "unguarded-edits": "require a file lookup before edits in the worker brief?",
+  "lookup-misses":
+    "fix the trigger words and file patterns of the skills these lookups missed?",
+  "human-intervention":
+    "review ask-tool calls and aborted-stop observations before changing setup?",
+  "agent-error-concentration": "check the provider route before the next run?",
+  "failure-run": "inspect and fix the repeated tool failure source?",
+  "decision-review-backlog":
+    "who reviews the agent-declared pending decisions before action?",
+};
+
 function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   const lines: string[] = [];
   const inventory = ledger.inventory ?? null;
@@ -673,15 +784,39 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     (c) => (c.template as string) === "ags-lookups",
   );
 
+  const renderedEvidenceIds = new Set([
+    "sec-signals",
+    "sec-decisions",
+    "sec-lookups",
+  ]);
+  if (ledger.permissionRequests != null)
+    renderedEvidenceIds.add("sec-permissions");
+  if (
+    ledger.claims.some((claim) => claim.template === "cost-drivers") ||
+    (ledger.models?.length ?? 0) > 0
+  ) {
+    renderedEvidenceIds.add("sec-cost");
+  }
+  if (
+    (ledger.cells ?? []).some((cell) => cell.errorStops > 0) ||
+    (errorStopExposureCount(ledger.claims) ?? 0) > 0
+  ) {
+    renderedEvidenceIds.add("sec-errors");
+  }
+  if (ledger.permissionFriction != null)
+    renderedEvidenceIds.add("sec-friction");
+  if ((ledger.agents?.length ?? 0) > 0) renderedEvidenceIds.add("sec-agents");
+
   const treeCoverage = ledger.treeCoverage;
   const treeHeader =
     treeCoverage.state === "not-measured"
       ? "Tree: not measured"
       : `Tree: ${treeCoverage.state} (${treeCoverage.agentsRead} of ${treeCoverage.agentsCreated} observed agents read; created counts use observed task/create_agent calls and may include failures)`;
 
-  // Line 1: Header
+  // Line 1: Header. `Session files` describes session files only; the worker
+  // roster is reported separately as `Delegation`.
   lines.push(
-    `Coverage: ${ledger.coverage} | ${treeHeader} | Evidence: ${evidenceStr} | Root: ${rootStr} | Delegation: ${renderDelegationSegment(
+    `Session files: ${ledger.evidenceMode === "tracker-only" ? "not read" : ledger.coverage} | ${treeHeader} | Evidence: ${evidenceStr} | Root: ${rootStr} | Delegation: ${renderDelegationSegment(
       ledger,
       coverageClaim,
     )} | Cutoff: ${ledger.cutoff}`,
@@ -707,10 +842,125 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   }
 
   // Coverage warning first: it qualifies every number that follows.
-  const warning = renderCoverageWarning(ledger.coverage, inventory);
+  const warning = renderCoverageWarning(
+    ledger.coverage,
+    inventory,
+    coverageClaim,
+    ledger.evidenceMode === "tracker-only",
+  );
   if (warning !== null) {
     lines.push("");
     lines.push(warning);
+  }
+
+  const managerImps = (ledger.improvements ?? []).filter(
+    (imp) => imp.audience === "manager",
+  );
+  const selectedManager = managerImps.slice(0, options.maxManagerImprovements);
+  const coverageSummary = formatEvidenceCoverageSummary(
+    ledger,
+    coverageClaim?.values,
+  );
+  const summaryToolErrorsClaim = ledger.claims.find(
+    (claim) => claim.template === "tool-errors",
+  );
+  const failedToolCalls =
+    ledger.evidenceMode === "tracker-only"
+      ? null
+      : typeof summaryToolErrorsClaim?.values.failedToolCalls === "number"
+        ? summaryToolErrorsClaim.values.failedToolCalls
+        : null;
+  const errorStops =
+    ledger.evidenceMode === "tracker-only"
+      ? null
+      : errorStopExposureCount(ledger.claims);
+  lines.push("");
+  lines.push("## Summary");
+  lines.push(`Evidence coverage: ${coverageSummary}`);
+  lines.push(
+    `Signals: ${failedToolCalls ?? "not measured"} failed tool calls and ${errorStops ?? "not measured"} error stops. These are session signals, not product or test failures.`,
+  );
+  lines.push("Impact: not assessed.");
+  lines.push("Next:");
+  if (selectedManager.length === 0 && managerImps.length === 0) {
+    lines.push(
+      "No actions suggested from the measured signals. This is not a judgment of session quality.",
+    );
+  } else if (selectedManager.length === 0) {
+    lines.push(
+      `${managerImps.length} actions omitted for length; see report.html.`,
+    );
+  } else {
+    selectedManager.forEach((imp) => {
+      const details = getManagerImprovementDetails(imp);
+      if (details === null) return;
+      const title = details.title;
+      const decision = ACTION_DECISIONS[imp.rule] ?? details.change;
+      const evidenceId = actionEvidenceSection(
+        imp.rule,
+        imp.values,
+        ledger,
+        renderedEvidenceIds,
+      );
+      const safeTitle = escapeMarkdownLinkText(title);
+      const evidenceLink =
+        evidenceId !== null
+          ? `[${safeTitle}](report.html#${evidenceId})`
+          : safeTitle;
+      lines.push(`- ${evidenceLink} — Decide: ${decision}`);
+      lines.push("  Owner: unassigned");
+    });
+    const omitted = managerImps.length - selectedManager.length;
+    if (omitted > 0) {
+      lines.push(
+        selectedManager.length < Math.min(3, managerImps.length)
+          ? `${omitted} actions omitted for length; see report.html.`
+          : `${omitted} additional actions; see report.html.`,
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push("## Do next");
+  if (selectedManager.length === 0) {
+    if (managerImps.length > 0) {
+      lines.push(
+        `${managerImps.length} actions omitted for length; see report.html.`,
+      );
+    } else {
+      lines.push(
+        "No actions suggested from the measured signals. This is not a judgment of session quality.",
+      );
+    }
+  } else {
+    selectedManager.forEach((imp) => {
+      const details = getManagerImprovementDetails(imp);
+      if (details === null) return;
+      const evidenceId = actionEvidenceSection(
+        imp.rule,
+        imp.values,
+        ledger,
+        renderedEvidenceIds,
+      );
+      const safeTitle = escapeMarkdownLinkText(details.title);
+      const linkedTitle =
+        evidenceId !== null
+          ? `[${safeTitle}](report.html#${evidenceId})`
+          : safeTitle;
+      lines.push(`- ${linkedTitle}`);
+      lines.push(`   Saw: ${details.saw}`);
+      lines.push(
+        `   Change (${details.destination}): ${details.change}. Next time: ${details.metric} (now ${details.value}).`,
+      );
+    });
+    const omitted = managerImps.length - selectedManager.length;
+    if (omitted > 0) {
+      lines.push(
+        selectedManager.length < Math.min(3, managerImps.length)
+          ? `${omitted} actions omitted for length; see report.html.`
+          : `${omitted} additional actions; see report.html.`,
+      );
+    }
   }
 
   if (inventory !== null) {
@@ -725,9 +975,8 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   lines.push(
     renderCandidatesLine(ledger.candidates, ledger.evidenceCoverage?.state),
   );
-  lines.push(
-    renderOutcomeEvidenceLine(ledger.outcomeEvidence),
-  );
+  lines.push(renderOutcomeEvidenceLine(ledger.outcomeEvidence));
+  lines.push(formatSessionSignals(ledger.signals));
   if (ledger.outcomeStoreHealth != null) {
     lines.push(
       `Local store health at preparation time: ${ledger.outcomeStoreHealth.corruptLines} corrupt lines.`,
@@ -1077,7 +1326,11 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   }
 
   // Coverage scorecard line
-  if (coverageClaim && treeIsUnmeasured(ledger)) {
+  if (ledger.evidenceMode === "tracker-only") {
+    lines.push(
+      `Coverage: ${formatSessionReadCoverage(coverageClaim?.values, true)}`,
+    );
+  } else if (coverageClaim && treeIsUnmeasured(ledger)) {
     lines.push("Coverage: not measured (tracker only; no session files read).");
   } else if (coverageClaim) {
     const observed = countOf(coverageClaim.values, "agentsRead");
@@ -1085,15 +1338,14 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     const workers = (ledger.agents ?? []).filter((a) => a.label !== "main");
     const n = workers.filter((a) => a.kind === "read-only").length;
     const m = workers.filter((a) => a.kind === "editing").length;
-    const files = countOf(coverageClaim.values, "sessions");
-    const skipped = countOf(coverageClaim.values, "skippedLines");
+    const sessionCoverage = formatSessionReadCoverage(coverageClaim.values);
     lines.push(
       `Coverage: ${observed} worker files read of ${plural(
         created,
         ledger.inventory?.known === true
           ? "declared worker"
           : "estimated worker",
-      )}; observed workers: ${n} read-only, ${m} editing; ${plural(files, "session")} read in full (${plural(skipped, "line")} skipped).`,
+      )}; observed workers: ${n} read-only, ${m} editing; ${sessionCoverage}`,
     );
   }
   // Outcome scorecard line
@@ -1118,26 +1370,6 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
         outcome.reason as keyof typeof OUTCOME_UNAVAILABLE_REASONS
       ] ?? "not measured for this run";
     lines.push(`Outcome: not measured (${reasonText}).`);
-  }
-
-  // ## Do next
-  lines.push("");
-  lines.push("## Do next");
-
-  const managerImps = (ledger.improvements ?? []).filter(
-    (imp) => imp.audience === "manager",
-  );
-  const selectedManager = managerImps.slice(0, options.maxManagerImprovements);
-
-  if (selectedManager.length === 0) {
-    lines.push(
-      "No actions suggested from the measured signals. This is not a judgment of session quality.",
-    );
-  } else {
-    selectedManager.forEach((imp, idx) => {
-      const block = renderManagerImprovement(imp, idx + 1);
-      lines.push(...block);
-    });
   }
 
   // ## For the maintainer
@@ -1201,10 +1433,8 @@ export function renderSummary(rawLedger: Ledger): string {
   const ledger = rawLedger as ViewLedger;
 
   const candidates: RenderOptions[] = [
-    { maxManagerImprovements: 4, maxMaintainerImprovements: 3 },
-    { maxManagerImprovements: 4, maxMaintainerImprovements: 2 },
-    { maxManagerImprovements: 4, maxMaintainerImprovements: 1 },
-    { maxManagerImprovements: 4, maxMaintainerImprovements: 0 },
+    { maxManagerImprovements: 3, maxMaintainerImprovements: 2 },
+    { maxManagerImprovements: 3, maxMaintainerImprovements: 1 },
     { maxManagerImprovements: 3, maxMaintainerImprovements: 0 },
     { maxManagerImprovements: 2, maxMaintainerImprovements: 0 },
     { maxManagerImprovements: 1, maxMaintainerImprovements: 0 },

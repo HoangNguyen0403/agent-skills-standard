@@ -95,6 +95,16 @@ async function writeSessionFile(
     await fs.chmod(filePath, 0o600);
   }
 }
+async function listFiles(root: string): Promise<string[]> {
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  const nested = await Promise.all(
+    entries.map((entry) => {
+      const filePath = path.join(root, entry.name);
+      return entry.isDirectory() ? listFiles(filePath) : [filePath];
+    }),
+  );
+  return nested.flat();
+}
 
 function sessionHeader(options: {
   id: string;
@@ -646,6 +656,9 @@ describe("retrospective MCP tools and nudge", () => {
 
     // 5. prepared state (single session)
     const validSessionFile = path.join(allowed, "valid-session.jsonl");
+    const promptSecret = "PRIVATE_PROMPT_MARKER_TOOL";
+    const agentSecret = "PRIVATE_AGENT_MARKER_TOOL";
+    const finishSecret = "PRIVATE_FINISH_MARKER_TOOL";
     await writeSessionFile(validSessionFile, [
       sessionHeader({ id: "valid-1", cwd: workspace, sentinel }),
       ompMcpToolCall({
@@ -655,6 +668,29 @@ describe("retrospective MCP tools and nudge", () => {
         sentinel,
       }),
       toolResult({ callId: "c_valid", timestamp: ambigResTs, sentinel }),
+      JSON.stringify({
+        type: "message",
+        id: "private-prompt",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "text", text: `continue ${promptSecret}` }],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "private-agent-message",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: agentSecret }],
+        },
+      }),
+      JSON.stringify({
+        type: "custom",
+        customType: "ags-finish-check",
+        data: { v: 1, result: "passed", rules: [finishSecret] },
+      }),
     ]);
     const validTracker = new SessionTracker();
     validTracker.record({
@@ -675,15 +711,76 @@ describe("retrospective MCP tools and nudge", () => {
     delete process.env.PI_SESSION_ID;
     delete process.env.PASEO_AGENT_ID;
     process.env.PI_SESSION_FILE = validSessionFile;
+    await fs.writeFile(
+      consentPath,
+      JSON.stringify({
+        ...createConsentRecord([allowed], store),
+        consentTextVersion: "6",
+      }),
+      { mode: 0o600 },
+    );
+    const consent6Res = await prepareRetrospective(validCtx);
+    expect(consent6Res.content[0].text).toContain("Retrospective prepared");
+    expect(consent6Res.content[0].text).not.toContain(promptSecret);
+    expect(consent6Res.content[0].text).not.toContain(agentSecret);
+    expect(consent6Res.content[0].text).not.toContain(finishSecret);
+    const consent6Files = await listFiles(store);
+    const consent6LedgerPath = consent6Files.find((file) =>
+      file.endsWith("ledger.json"),
+    );
+    expect(consent6LedgerPath).toBeDefined();
+    if (consent6LedgerPath === undefined) {
+      throw new Error("Version-6 ledger was not written");
+    }
+    const consent6Ledger = JSON.parse(
+      await fs.readFile(consent6LedgerPath, "utf8"),
+    ) as { signals: { prompts: { reason: string } } };
+    expect(consent6Ledger.signals.prompts.reason).toBe("needs-consent");
+
+    await writeConsent(createConsentRecord([allowed], store), consentPath);
     const prepRes = await prepareRetrospective(validCtx);
     expect(prepRes.content[0].text).toContain("Retrospective prepared");
     expect(prepRes.content[0].text).toContain("Coverage:");
     expect(prepRes.content[0].text).toContain("Counts:");
     expect(prepRes.content[0].text).toContain("View paths:");
     expect(prepRes.content[0].text).not.toContain(sentinel);
+    expect(prepRes.content[0].text).not.toContain(promptSecret);
+    expect(prepRes.content[0].text).not.toContain(agentSecret);
+    expect(prepRes.content[0].text).not.toContain(finishSecret);
     expect(validCtx.retrospectiveMark?.preparedAtProgress).toBe(
       validTracker.summary().toolCalls,
     );
+    const consent7Files = await listFiles(store);
+    const consent7LedgerPaths = consent7Files.filter((file) =>
+      file.endsWith("ledger.json"),
+    );
+    expect(consent7LedgerPaths.length).toBeGreaterThan(1);
+    const consent7Ledgers = await Promise.all(
+      consent7LedgerPaths.map(async (file) =>
+        JSON.parse(await fs.readFile(file, "utf8")) as {
+          signals: {
+            prompts: {
+              state: string;
+              typedPrompts: number | null;
+              goAheadPrompts: number | null;
+            };
+          };
+        },
+      ),
+    );
+    const consent7Ledger = consent7Ledgers.find(
+      (ledger) => ledger.signals.prompts.state === "measured",
+    );
+    expect(consent7Ledger?.signals.prompts).toMatchObject({
+      typedPrompts: 1,
+      goAheadPrompts: 1,
+    });
+    for (const file of consent7Files) {
+      const content = await fs.readFile(file, "utf8");
+      expect(content).not.toContain(promptSecret);
+      expect(content).not.toContain(agentSecret);
+      expect(content).not.toContain(finishSecret);
+    }
 
     // 6. already-prepared state
     const alreadyRes = await prepareRetrospective(validCtx);
@@ -701,6 +798,9 @@ describe("retrospective MCP tools and nudge", () => {
     expect(alreadyArtifactMatch).toBeTruthy();
     expect(alreadyArtifactMatch![1]).toBe(prepArtifactMatch![1]);
     expect(alreadyRes.content[0].text).not.toContain(sentinel);
+    expect(alreadyRes.content[0].text).not.toContain(promptSecret);
+    expect(alreadyRes.content[0].text).not.toContain(agentSecret);
+    expect(alreadyRes.content[0].text).not.toContain(finishSecret);
     // 7. failed state (aborted controller or failing condition)
     const brokenCtx: ToolContext = {
       projectRoot: workspace,
@@ -755,6 +855,13 @@ describe("retrospective MCP tools and nudge", () => {
           "Retrospective preparation failed: native ingress could not be loaded (NATIVE_LOAD_FAILED).",
         automaticText:
           "Automatic retrospective preparation failed: native ingress could not be loaded (NATIVE_LOAD_FAILED); no retrospective was published.",
+      },
+      {
+        code: "SOURCE_TOO_LARGE",
+        manualText:
+          "Retrospective preparation failed: selected native session source exceeds the 134,217,728-byte (128 MiB) limit (SOURCE_TOO_LARGE).",
+        automaticText:
+          "Automatic retrospective preparation failed: selected native session source exceeds the 134,217,728-byte (128 MiB) limit (SOURCE_TOO_LARGE); no retrospective was published.",
       },
       {
         code: unsafeCode,
@@ -1005,6 +1112,9 @@ describe("retrospective MCP tools and nudge", () => {
     );
     expect(registeredTools["prepare_retrospective"].description).toContain(
       "Selector refusals (`unavailable-session`, `ambiguous-session`, `child-session`) are returned before fallback.",
+    );
+    expect(registeredTools["prepare_retrospective"].description).toContain(
+      "A selected main source over the 128 MiB native discovery byte budget fails with `SOURCE_TOO_LARGE`; it is not treated as `unavailable-session` or replaced by tracker-only evidence.",
     );
     expect(registeredTools["prepare_retrospective"].description).toContain(
       "with no activity it returns `unavailable-session`",

@@ -3,7 +3,7 @@
 [![NPM Version](https://img.shields.io/npm/v/agent-skills-standard.svg?style=flat-square)](https://www.npmjs.com/package/agent-skills-standard)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](https://github.com/HoangNguyen0403/agent-skills-standard/blob/main/LICENSE)
 
-**Sync 242 AI coding standards to any project in one command.** Works with Cursor, Claude Code, GitHub Copilot, Gemini, Windsurf, Trae, Kiro, and Roo.
+**Sync 242 AI coding standards to any project in one command.** Works with Cursor, Claude Code, GitHub Copilot, Gemini, Windsurf, Trae, Kiro, Roo, and OMP.
 
 ```bash
 npx agent-skills-standard@latest init   # detect your stack
@@ -71,6 +71,7 @@ Kiro skills installed before this change have no `metadata.triggers`, so MCP fil
 | `verify`    | Check installed files against `.skills-lock.json` (`--strict`, `--attestation`)                                                                                   |
 | `policy`    | Manage and check project agent policies (status, check, validate, compile, adopt)                                                                                  |
 | `hooks`    | Manage pre-edit reminder hooks (status, install, install --enforce, uninstall)                                                                                     |
+| `retrospective` | Local reports about your agent sessions (enable, disable, status, index, prepare)                                                                                          |
 
 ### Install Safety & Sync Options
 
@@ -121,6 +122,20 @@ Sync and skill-selection apply serialize cooperating writers through `.ags/routi
 - A failure after saving keeps the saved desired selection, reports the stage, and offers an in-command Retry. If `.skillsrc` changed on disk, the command reloads and asks you to review again instead of overwriting it. If saving failed, the attempted selection was not saved; reopen `ags skills`, review, and Apply again after fixing the reported failure. If installation failed after saving and you decline Retry, run `agent-skills-standard sync` after fixing the reported failure; when sync asks “Do you want to update .skillsrc with these versions?”, answer No to keep the saved refs.
 - Retained files (`custom_overrides`, `prune: false`, edited or unowned files) are reported as "applied with retained files", not as deleted.
 
+### Session reports: `ags retrospective`
+
+Local reports about your own agent sessions. Nothing is read before you accept the consent text in a terminal.
+
+```bash
+ags retrospective enable               # read and accept the consent text once
+ags retrospective status               # is it switched on?
+ags retrospective prepare --finished   # one report for every finished session
+ags retrospective index                # one page with all sessions
+ags retrospective disable              # switch it off
+```
+
+Your own scheduler can run `prepare --finished` every night. AGS never starts it. How to set that up: [Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
+
 ### Restore & Uninstall
 
 - `ags restore [--list] [id]`: List backups or restore files from `.ags/backups/<id>` (replace-only; does not delete newer files or modify lockfile).
@@ -164,6 +179,36 @@ ags hooks install                # (Re)install the reminder hook — advisory on
 ags hooks install --enforce      # Claude also BLOCKS edits to SOUL.md, MEMORY.md, .env*, .ssh/, credentials*.json|yaml
 ags hooks uninstall              # Deregister the hook (keeps the script file)
 ```
+
+### OMP: rules reminder and finish check
+
+For OMP, `ags` installs one file, `.omp/hooks/pre/ags.js`. It does two things:
+
+- **Reminder:** after an agent's first change, it asks the agent to load your project's rules, if that hasn't happened yet. It also names the check that the changed file needs.
+- **Finish check:** if the agent wants to stop although that check hasn't passed since its last change, it is sent back with the exact command, at most twice. After that, the answer is marked `NOT VERIFIED: <command>`. The hook never runs a command itself.
+
+Declare your checks in `.ags/policy.json`. Without this file, there is no finish check:
+
+```json
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "unit-tests",
+      "kind": "required_check",
+      "when_changed": ["src/**"],
+      "checks": ["npm test"],
+      "action": "block",
+      "reason": "Run all unit tests.",
+      "source": { "origin": "declared" }
+    }
+  ]
+}
+```
+
+With `"action": "warn"`, the agent isn't sent back, and the answer only gets the label. A check counts when it succeeds after the last change and nothing hides its result, such as `| tail` or `|| true`. The agent must run it the way you wrote it, in the project folder. Extra arguments are fine, so it can run only the tests it needs.
+
+`ags hooks uninstall` removes the file. A file with the same name that `ags` didn't write is never changed or deleted.
 
 ---
 

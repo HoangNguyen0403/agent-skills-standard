@@ -36,6 +36,7 @@ MANUAL_BLOCKED = "blocked"
 
 _MACHINE_KINDS = ("jest", "junit", "flutter")
 _CANDIDATE_FIELDS = ("app", "revision", "build", "catalog")
+_CANDIDATE_OPTIONAL_FIELDS = ("local_delta",)
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class Candidate:
     revision: str
     build: str
     catalog: str
+    local_delta: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -113,17 +115,57 @@ class EvidenceError(ValueError):
     """Rejected evidence input; never converted into a passing result."""
 
 
+def unique_json_object(pairs):
+    """Build one JSON object, rejecting duplicate keys instead of shadowing."""
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        value[key] = item
+    return value
+
+
 def parse_candidate(value: Any, source: str = "<candidate>") -> Candidate:
     """Validate the exact candidate identity mapping."""
     if not isinstance(value, Mapping):
         raise EvidenceError(f"{source}: candidate must be an object")
+    allowed = set(_CANDIDATE_FIELDS + _CANDIDATE_OPTIONAL_FIELDS)
+    extra = set(value) - allowed
+    if extra:
+        raise EvidenceError(f"{source}: candidate has unsupported fields {sorted(extra)}")
     fields = {}
     for field in _CANDIDATE_FIELDS:
         item = value.get(field)
         if not isinstance(item, str) or not item.strip():
             raise EvidenceError(f"{source}: candidate.{field} must be a non-empty string")
         fields[field] = item.strip()
+    if "local_delta" in value:
+        delta = value["local_delta"]
+        if not isinstance(delta, str) or (
+            delta != "clean"
+            and (
+                len(delta) != 64
+                or any(character not in "0123456789abcdef" for character in delta)
+            )
+        ):
+            raise EvidenceError(
+                f"{source}: candidate.local_delta must be 'clean' or a lower-case SHA-256 digest"
+            )
+        fields["local_delta"] = delta
     return Candidate(**fields)
+
+
+def candidate_mapping(candidate: Candidate) -> dict[str, str]:
+    """Return the canonical, backward-compatible candidate identity mapping."""
+    value = {
+        "app": candidate.app,
+        "revision": candidate.revision,
+        "build": candidate.build,
+        "catalog": candidate.catalog,
+    }
+    if candidate.local_delta is not None:
+        value["local_delta"] = candidate.local_delta
+    return value
 
 
 def normalize_evidence(
@@ -201,8 +243,10 @@ def load_evidence_file(path: Union[str, Path]) -> Tuple[Union[StreamReport, Manu
         raise EvidenceError(f"{path.name}: cannot read evidence: {error}") from error
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        envelope = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        envelope = json.loads(
+            raw.decode("utf-8-sig"), object_pairs_hook=unique_json_object
+        )
+    except (UnicodeDecodeError, ValueError) as error:
         raise EvidenceError(f"{path.name}: invalid evidence JSON: {error}") from error
     return normalize_evidence(envelope, source=path.name, sha256=digest), digest
 

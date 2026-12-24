@@ -43,6 +43,12 @@ Goal: Evaluate post-release product value by comparing observed outcomes against
 
 ```md
 # Product Value Review: [Name]
+<!-- Optional pilot only when requested. Product-value recommendations are advisory, not authority. -->
+## Optional Product-Value Pilot
+- Advisory recommendation / scope: scale | iterate | stop | inconclusive; retain delivery `feature_status`.
+- Impact and decision authority: [observed consequence; host decision required for capital/roadmap/retirement, or none].
+- Next action / owner: [evidence-selected follow-up; named owner or unassigned].
+- Evidence / unknowns: registered MET, baseline/context, attribution, confounders, and missing evidence.
 ## Investment Baseline & Scope
 ## Observed Outcomes & Cost Evidence
 ## Guardrail Performance & Anomalies
@@ -53,6 +59,7 @@ Goal: Evaluate post-release product value by comparing observed outcomes against
 {schema_version: 1, run_id: "[run-id]", slug: "[slug]", workflow: review-product-value, feature_status: "[carried from parent handoff]", started_at: "[timestamp]", completed_at: "[timestamp]", requirement_trace: {brd_objectives: [], requirements: [], acceptance_criteria: [], srs: []}, completed_evidence: [], missing_evidence: [], decision_needed: [], recommended_next_workflow: "[evidence-selected workflow or null]", cost: {source: unavailable}, agent: {identity: "[agent-identity]", model: "[model]"}}
 ## Next Workflow
 incident-hotfix | retro-learn | plan-feature
+
 ## Cost Report
 Call `get_session_cost(workflow="review-product-value")` before final handoff.
 ```

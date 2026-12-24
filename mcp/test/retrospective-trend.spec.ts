@@ -8,6 +8,7 @@ import {
   claimRun,
   publishRun,
   resolveArtifact,
+  sessionToken,
   type PublishArtifact,
 } from "../src/retrospective/store";
 import {
@@ -33,6 +34,15 @@ afterEach(async () => {
   for (const dir of roots.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+/** The store key of a session, which is what tells sessions apart. */
+function keyOf(sessionId: string): string {
+  return sessionToken({ hostId: "test-host", sessionId });
+}
+const OTHER_SESSION = sessionToken({
+  hostId: "test-host",
+  sessionId: "sess-elsewhere",
 });
 
 function makeSampleLedger(
@@ -614,7 +624,7 @@ describe("trend comparability", () => {
     const reports = await loadPreviousReports(
       root,
       { name: "my-repo", parent: "workspace-a" },
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
     expect(reports).toHaveLength(1);
@@ -634,12 +644,12 @@ describe("loadPreviousReports", () => {
 
   it("returns empty array when folder is null or limit is non-positive", async () => {
     const root = await newRoot();
-    expect(await loadPreviousReports(root, null, "sess-1", 5)).toEqual([]);
-    expect(await loadPreviousReports(root, TARGET_FOLDER, "sess-1", 0)).toEqual(
-      [],
-    );
+    expect(await loadPreviousReports(root, null, OTHER_SESSION, 5)).toEqual([]);
     expect(
-      await loadPreviousReports(root, TARGET_FOLDER, "sess-1", -1),
+      await loadPreviousReports(root, TARGET_FOLDER, OTHER_SESSION, 0),
+    ).toEqual([]);
+    expect(
+      await loadPreviousReports(root, TARGET_FOLDER, OTHER_SESSION, -1),
     ).toEqual([]);
   });
   it("reads version 1 and 2 ledgers while skipping unknown versions", async () => {
@@ -664,7 +674,7 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
 
@@ -720,17 +730,17 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
     expect(reports).toHaveLength(1);
     expect(reports[0].session).toBe("sess-match");
   });
 
-  it("excludes reports matching currentSession", async () => {
+  it("excludes the current session by its store key, not its short id", async () => {
     const root = await newRoot();
     const currentLedger = makeSampleLedger(
-      "sess-current",
+      "01a2a1b5",
       TARGET_FOLDER,
       "2026-10-01T10:00:00Z",
     );
@@ -742,7 +752,7 @@ describe("loadPreviousReports", () => {
 
     await publishTestLedger(
       root,
-      "sess-current",
+      "01a2a1b5-d04b-71dc-b90c-000000000001",
       "cp-1",
       JSON.stringify(currentLedger),
     );
@@ -756,7 +766,7 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      keyOf("01a2a1b5-d04b-71dc-b90c-000000000001"),
       10,
     );
     expect(reports).toHaveLength(1);
@@ -788,7 +798,7 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
     expect(reports.map((r) => r.to)).toEqual([
@@ -823,11 +833,50 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       2,
     );
     expect(reports).toHaveLength(2);
     expect(reports.map((r) => r.session)).toEqual(["sess-b", "sess-c"]);
+  });
+
+  it("keeps two sessions whose ids share their first eight characters apart", async () => {
+    const root = await newRoot();
+    const first = makeSampleLedger(
+      "01a2a1b5",
+      TARGET_FOLDER,
+      "2026-10-01T10:00:00Z",
+    );
+    const second = makeSampleLedger(
+      "01a2a1b5",
+      TARGET_FOLDER,
+      "2026-10-02T10:00:00Z",
+    );
+
+    await publishTestLedger(
+      root,
+      "01a2a1b5-d04b-71dc-b90c-000000000001",
+      "cp-1",
+      JSON.stringify(first),
+    );
+    await publishTestLedger(
+      root,
+      "01a2a1b5-d04b-71dc-b90c-000000000002",
+      "cp-2",
+      JSON.stringify(second),
+    );
+
+    const reports = await loadPreviousReports(
+      root,
+      TARGET_FOLDER,
+      OTHER_SESSION,
+      10,
+    );
+    expect(reports.map((report) => report.to)).toEqual([
+      "2026-10-02T10:00:00Z",
+      "2026-10-01T10:00:00Z",
+    ]);
+    expect(new Set(reports.map((report) => report.sessionToken)).size).toBe(2);
   });
 
   it("deduplicates reports by session keeping only the newest", async () => {
@@ -870,7 +919,7 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
     expect(reports).toHaveLength(2);
@@ -916,11 +965,58 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
     expect(reports).toHaveLength(1);
     expect(reports[0].session).toBe("sess-valid");
+  });
+
+  it("reads the index once however many reports are stored", async () => {
+    const root = await newRoot();
+    for (const id of ["sess-a", "sess-b", "sess-c"]) {
+      await publishTestLedger(
+        root,
+        id,
+        "cp-1",
+        JSON.stringify(
+          makeSampleLedger(id, TARGET_FOLDER, "2026-10-01T10:00:00Z"),
+        ),
+      );
+    }
+
+    const indexDir = path.join(root, "index");
+    const pointer = path.join(indexDir, "current");
+    const generations = path.join(indexDir, "generations");
+    const opened: string[] = [];
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation((async (
+      target: Parameters<typeof fs.open>[0],
+      flags?: Parameters<typeof fs.open>[1],
+      mode?: Parameters<typeof fs.open>[2],
+    ) => {
+      const name = String(target);
+      if (name.startsWith(indexDir)) opened.push(name);
+      return await realOpen(target as never, flags as never, mode as never);
+    }) as typeof fs.open);
+
+    let reports: SessionRates[] = [];
+    try {
+      reports = await loadPreviousReports(
+        root,
+        TARGET_FOLDER,
+        OTHER_SESSION,
+        10,
+      );
+    } finally {
+      open.mockRestore();
+    }
+
+    expect(reports).toHaveLength(3);
+    expect(opened.filter((name) => name === pointer)).toHaveLength(1);
+    expect(opened.filter((name) => name.startsWith(generations))).toHaveLength(
+      1,
+    );
   });
 
   it("never throws on a missing root directory", async () => {
@@ -929,7 +1025,7 @@ describe("loadPreviousReports", () => {
       "ags-missing-root-" + Date.now(),
     );
     await expect(
-      loadPreviousReports(missingRoot, TARGET_FOLDER, "sess-1", 5),
+      loadPreviousReports(missingRoot, TARGET_FOLDER, OTHER_SESSION, 5),
     ).resolves.toEqual([]);
   });
   it("computes relative reportHref when sibling report.html exists and omits or nulls when absent", async () => {
@@ -970,7 +1066,7 @@ describe("loadPreviousReports", () => {
     const reports = await loadPreviousReports(
       root,
       TARGET_FOLDER,
-      "sess-current",
+      OTHER_SESSION,
       10,
     );
     expect(reports).toHaveLength(2);

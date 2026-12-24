@@ -53,6 +53,9 @@ The reader accepts only documented structural fields. New retrospective fields a
 | User-row attribution and steering | structured user-role rows | distinguish row categories | bounded attribution bucket and boolean; user-role rows are not inferred human turns |
 | Row ordering and timestamps | structured rows | failure streaks, durations and permission latency | timestamps and derived counts; missing timestamps are not zero |
 | Decision record arguments | this server's own `record_decision` call, bounded input | report agent-recorded decisions | validated fields; label redacted/sanitized for the generated ledger/report only |
+| Incoming messages of the main session | OMP user-role rows, only with version-7 consent | count typed prompts, and estimate go-ahead prompts and corrections | counts only; text, words, lengths and hashes are not stored |
+| Finish-check records | OMP `custom` rows with `customType: "ags-finish-check"` | count fixed results and retain the last result | fixed result counts only; rules are ignored |
+| First prompt of a finished session | OMP user-role row, only with `prepare --finished` and version-7 consent | leave out sessions that another agent started | nothing |
 | Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
 | Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
 
@@ -84,7 +87,7 @@ Permission request commands are read only from structured permission records and
 
 Git outcome metrics read repository activity from the session folder outside the listed source roots, as disclosed at consent. Safe bounded `execFile` calls collect counts only; commit messages, file names, hashes and contents are never stored or reported.
 
-Everything else in session files remains unread: message text, reasoning, system/developer prompts, arbitrary tool arguments, tool output and raw file contents.
+With consent version 7, the messages that arrived in the main session are read on your machine to find the prompts you typed and to count them. This counting stores numbers only: no text, words, lengths or hashes of messages. The commands in permission requests are stored as described above. As before, a fingerprint of the whole session file can be one part of a report's id; it can't be turned back into text. All other message text, reasoning, system/developer prompts, arbitrary tool arguments, tool output and raw file contents remain unread.
 
 **What the tool returns.** `prepare_retrospective` returns fixed receipt fields and artifact paths,
 never transcript text, a claim sentence, report body, decision label or agent-record path.
@@ -98,9 +101,7 @@ the session source roots.
 
 Session transcripts are read only inside the recorded source roots; optional Paseo records are read
 only inside the separately recorded agent-record roots. Repository activity metrics are read from
-git in the session folder outside source roots as disclosed at consent. The consent text is version
-`6`; existing version 1–5 records fail closed with reason `version` and require the human to enable
-again. Consent version 6 does not itself enable consent on any machine.
+git in the session folder outside source roots as disclosed at consent. The consent text is version `7`; version 6 remains readable for existing collection but does not authorize prompt counting. Older versions 1–5 fail closed with reason `version`. To accept the new prompt-counting text, run `ags retrospective enable` and type `yes`; run `ags retrospective disable` to withdraw consent.
 
 The consent file remains owner-only and fail-closed. Missing, malformed, unknown-key, unsafe,
 permissive, linked or unsupported-version records never authorize reads.
@@ -141,8 +142,8 @@ The MCP-native path is opt-in, once, by the human. `ags retrospective enable` re
 interactive terminal (otherwise it refuses `TTY_REQUIRED` and writes nothing), prints the fixed
 consent text plus the store root and the exact source roots that will be read, and accepts only the
 exact word `yes` (otherwise `CONSENT_DECLINED`, and nothing is written). `ags retrospective disable`
-needs no terminal. `ags retrospective status` prints the state and, when enabled, the store root and
-the allowed source roots.
+needs no terminal, and waits for a report that is just being saved. `ags retrospective status` prints
+the state and, when enabled, the store root and the allowed source roots.
 Command detail, including the root flags, is in
 [./session-retrospective.md](./session-retrospective.md).
 
@@ -179,8 +180,7 @@ session files only inside the recorded source roots and writes only under the re
 Repository activity metrics (commit and file counts) are read from git in the session's working folder,
 which is outside the listed source roots, as explicitly disclosed in consent text version 2 and later.
 
-The consent text is version `6`. Existing records at versions 1–5 are disabled with reason `version`
-and require a human to run `ags retrospective enable` again. Version 6 permits local agent-declared
+The consent text is version `7`. Version 6 remains valid for existing collection but does not authorize prompt-signal counting. Existing records at versions 1–5 are disabled with reason `version` and require a human to run `ags retrospective enable` again. Version 7 permits local agent-declared
 outcome records through `record_outcome`; it does not grant consent on a machine automatically.
 
 The file is owner-only, and the reader fails closed. Each of these is a disabled state, never an
@@ -394,7 +394,7 @@ Unsupported historical store layouts (including earlier two-file v2 generations)
   sync-provider version history and copies you made elsewhere are outside it. The tool cannot
   perform secure erasure: deletion removes files, it does not guarantee that bytes are
   unrecoverable from disk, SSD wear-levelling, snapshots or backups.
-- Store caps are 268,435,456 bytes and 256 published generations. Hitting a cap refuses a new
+- Store caps are 268,435,456 bytes and 2,048 published generations. Hitting a cap refuses a new
   generation; it never deletes an older one to make room.
 
 ## Sync folders, backups and acknowledgement

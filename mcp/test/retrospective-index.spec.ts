@@ -535,6 +535,132 @@ describe("parseIndexQuery", () => {
 });
 
 describe("collectIndex", () => {
+  it("keeps two sessions whose ids share their first eight characters apart", async () => {
+    const root = await newRoot();
+    const first = makeMinimalLedger({
+      session: "01a2a1b5",
+      label: "First",
+      to: "2026-10-02T10:00:00.000Z",
+    });
+    const second = makeMinimalLedger({
+      session: "01a2a1b5",
+      label: "Second",
+      to: "2026-10-03T10:00:00.000Z",
+    });
+    await publishTestLedger(
+      root,
+      "01a2a1b5-d04b-71dc-b90c-000000000001",
+      "cp-1",
+      JSON.stringify(first),
+    );
+    await publishTestLedger(
+      root,
+      "01a2a1b5-d04b-71dc-b90c-000000000002",
+      "cp-1",
+      JSON.stringify(second),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.matched).toBe(2);
+    expect(result.storeSessions).toBe(2);
+    expect(result.rows.map((row) => row.title)).toEqual(["Second", "First"]);
+    // The short id stays on the row for display only.
+    expect(result.rows.map((row) => row.sessionShort)).toEqual([
+      "01a2a1b5",
+      "01a2a1b5",
+    ]);
+  });
+
+  it("reads the index once however many reports are stored", async () => {
+    const root = await newRoot();
+    for (const id of ["sess-a", "sess-b", "sess-c"]) {
+      await publishTestLedger(
+        root,
+        id,
+        "cp-1",
+        JSON.stringify(makeMinimalLedger({ session: id })),
+      );
+    }
+
+    const indexDir = path.join(root, "index");
+    const pointer = path.join(indexDir, "current");
+    const generations = path.join(indexDir, "generations");
+    const opened: string[] = [];
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation((async (
+      target: Parameters<typeof fs.open>[0],
+      flags?: Parameters<typeof fs.open>[1],
+      mode?: Parameters<typeof fs.open>[2],
+    ) => {
+      const name = String(target);
+      if (name.startsWith(indexDir)) opened.push(name);
+      return await realOpen(target as never, flags as never, mode as never);
+    }) as typeof fs.open);
+
+    let result: IndexResult | undefined;
+    try {
+      result = await collectIndex(root, {
+        since: "2026-09-01",
+        until: "2026-10-31",
+        folder: null,
+      });
+    } finally {
+      open.mockRestore();
+    }
+
+    expect(result?.matched).toBe(3);
+    expect(opened.filter((name) => name === pointer)).toHaveLength(1);
+    expect(opened.filter((name) => name.startsWith(generations))).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps each report without a session file as a session of its own", async () => {
+    const root = await newRoot();
+    const first = makeMinimalLedger({
+      session: null,
+      label: "Tracker A",
+      to: "2026-10-02T10:00:00.000Z",
+    });
+    const second = makeMinimalLedger({
+      session: null,
+      label: "Tracker B",
+      to: "2026-10-03T10:00:00.000Z",
+    });
+    // One workspace, so both share the synthetic store key of its tracker.
+    await publishTestLedger(root, "tracker-abc", "cp-1", JSON.stringify(first));
+    await publishTestLedger(
+      root,
+      "tracker-abc",
+      "cp-2",
+      JSON.stringify(second),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.matched).toBe(2);
+    expect(result.storeSessions).toBe(2);
+    expect(result.rows.map((row) => row.title)).toEqual([
+      "Tracker B",
+      "Tracker A",
+    ]);
+    expect(result.rows.map((row) => row.sessionShort)).toEqual([
+      "unknown",
+      "unknown",
+    ]);
+  });
+
   it("keeps only the latest generation for a session and counts total generations", async () => {
     const root = await newRoot();
     const sessionId = "session-multi-gen";
@@ -638,7 +764,12 @@ describe("collectIndex", () => {
       "cp-unknown",
       JSON.stringify(legacy),
     );
-    await publishTestLedger(root, "legacy-zero", "cp-zero", JSON.stringify(zero));
+    await publishTestLedger(
+      root,
+      "legacy-zero",
+      "cp-zero",
+      JSON.stringify(zero),
+    );
 
     const result = await collectIndex(root, {
       since: "2026-09-01",

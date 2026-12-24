@@ -258,7 +258,14 @@ ags retrospective enable [--store-root <absolute>] [--source-root <absolute>]...
 ags retrospective disable
 ags retrospective status
 ags retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]
+ags retrospective prepare --finished [--since YYYY-MM-DD]
+ags retrospective prepare --session <absolute>
+ags retrospective prepare --manifest <absolute>
 ```
+
+`prepare --finished` is made for your own scheduler. It prepares a report for every finished session that has none, or only an outdated one, and prints one line of JSON with counts, without names or paths. How to set it up: [Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
+
+With consent text version 7, reports also count the prompts you typed, how many only say to go on, how many reject something, and how finish checks ended. Prompts are read on your machine, and only the numbers are stored. If you accepted version 6, run `ags retrospective enable` again to switch this on; until then these numbers show "not measured".
 
 `enable` prints `{"schemaVersion":1,"enabled":true}`. `disable` needs no terminal and prints
 `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. `status` (forwarded as `consent-status` in the package) prints
@@ -275,7 +282,7 @@ Contract constraints to preserve when the binary ships:
 
 - stdout is exactly one JSON line. `index` prints `{"schemaVersion":1,"state":"written","path":<path>,"sessions":<number>,"omitted":<number>,"unreadable":<number>,"since":<string|null>,"until":<string|null>}`.
 - Refusals print `{"schemaVersion":1,"error":{"code":"<STABLE_CODE>"}}` to stderr — code only, never a manifest path, fs/runtime message, stack trace or file content. Codes include `TTY_REQUIRED`, `CONSENT_DECLINED`, `NO_SOURCE_ROOTS`, `SOURCE_ROOT_UNSUPPORTED_STORE`, `SOURCE_ROOT_CANONICALIZATION_FAILED`, `ROOT_PERMISSIVE`, `ROOT_SYMLINK`, `ROOT_OWNER_MISMATCH`, `PRIVATE_MODE`, `STORE_ROOT_INSIDE_PROJECT`, `STORE_ROOT_UNRESOLVED`, `INVALID_DATE`, `INVALID_RANGE`, `INVALID_FOLDER`, `FAILED`. An existing root with group/other permissions is `ROOT_PERMISSIVE`; remediate with `mkdir -m 700` or `chmod 700` on a dedicated directory, never a shared/synced folder.
-- Exit codes: usage `2`, refusal or failure `1`, successful index publication `0`.
+- Exit codes: usage `2`, refusal or failure `1`, success `0`. `prepare --finished` prints a plain sentence instead of a code when retrospectives are disabled, the accepted consent text is older than version 7, the store is full or on an unsuitable disk, or another process is writing to it.
 - Three tools are exposed on stdio: `prepare_retrospective`, `get_retrospective_status`, and `prepare_retrospective_index`. They never return transcript text or report bodies — only state, numbers, an artifact id, or paths (`summary.md`, `ledger.json`, `report.html`, or `<storeRoot>/index.html`); file contents stay on local disk.
 
 Full behaviour, privacy model and host versions: [`../docs/session-retrospective.md`](../docs/session-retrospective.md), with the privacy boundary in [`../docs/session-retrospective-privacy.md`](../docs/session-retrospective-privacy.md) and provider coverage in [`../docs/session-retrospective-hosts.md`](../docs/session-retrospective-hosts.md). Status: published in `0.8.0` and inert until consent; fresh build, passing MCP test suite and packed-tarball consumer smoke pass locally on macOS. No host-integration, Windows/Linux or process-level egress claim is made; no CI job runs on Windows. Skill, workflow and rule text that would trigger `prepare_retrospective` is not part of this change; it arrives later, after a value pilot.

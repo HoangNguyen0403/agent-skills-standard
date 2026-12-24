@@ -7,7 +7,7 @@
 
 **Agent Skills Standard is the portable coding standards and workflow layer for AI coding agents — sync once with `ags`, then work in your existing IDE or CLI runtime.**
 
-It provides a modular, version-controlled catalog of engineering rules, architectural guidelines, and software development lifecycle (SDLC) workflows compiled into native configurations for **Cursor, Claude Code, GitHub Copilot, Gemini CLI, OpenAI Codex, Windsurf, Trae, Kiro, Roo Code, OpenCode, and Antigravity**, plus an optional **Model Context Protocol (MCP) server** (`agent-skills-standard-mcp`) for on-demand runtime loading and consultation auditing.
+It provides a modular, version-controlled catalog of engineering rules, architectural guidelines, and software development lifecycle (SDLC) workflows compiled into native configurations for **Cursor, Claude Code, GitHub Copilot, Gemini CLI, OpenAI Codex, Windsurf, Trae, Kiro, Roo Code, OpenCode, Antigravity, and OMP**, plus an optional **Model Context Protocol (MCP) server** (`agent-skills-standard-mcp`) for on-demand runtime loading and consultation auditing.
 
 > [!NOTE]
 > **Specification & Runtime Boundary**: This repository is an open-source skill catalog, distribution CLI (`ags`), and companion MCP server (`agent-skills-standard-mcp`). It provides skills conforming to the open Agent Skills format, but it does **not** own or govern the underlying specification, nor does it replace your existing AI coding assistant, IDE, or agent runtime.
@@ -158,7 +158,7 @@ Skills provide structured guidance (Markdown, JSON, JSDoc conventions, and inert
 
 ### Which AI coding agents and IDEs are supported?
 
-Cursor, Claude Code, GitHub Copilot, Gemini CLI, OpenAI Codex, Windsurf, Trae, Kiro, Roo Code, OpenCode, and Antigravity. The `ags` CLI compiles native configurations for each tool with no custom editor plugins required.
+Cursor, Claude Code, GitHub Copilot, Gemini CLI, OpenAI Codex, Windsurf, Trae, Kiro, Roo Code, OpenCode, Antigravity, and OMP. The `ags` CLI compiles native configurations for each tool with no custom editor plugins required.
 
 ### How does this differ from `.cursorrules` or system prompts?
 

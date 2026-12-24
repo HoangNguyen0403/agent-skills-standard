@@ -42,7 +42,12 @@ Goal: Stop user-facing harm immediately, then hand off to root-cause discipline 
 
 ```md
 # Incident Hotfix: [Name]
-
+<!-- Optional pilot only when requested. This is a mitigation receipt, not release or lifecycle status. -->
+## Optional Incident Pilot
+- Mitigation result: effect and stabilized/unstable state; exact target/artifact and identity or unknown.
+- Impact / decision: user-harm state; pending authority or none.
+- Next action / owner: evidenced route; named owner or unassigned.
+- Evidence / unknowns: mitigation and stabilization proof, gaps, refused actions.
 ## Severity And Blast Radius
 
 ## Mitigation Applied
@@ -67,6 +72,7 @@ Goal: Stop user-facing harm immediately, then hand off to root-cause discipline 
 ## Next Workflow
 dev-fix | verify-work | retro-learn
 - Blocked or unstable: `recommended_next_workflow: null`
+
 
 ## Cost Report
 Call `get_session_cost(workflow="incident-hotfix")` before final handoff.
