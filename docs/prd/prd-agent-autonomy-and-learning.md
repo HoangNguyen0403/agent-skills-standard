@@ -79,12 +79,12 @@ If corrections rise, restore the old section 8 and investigate before going furt
 
 | Req ID | Requirement | Owner | Priority | Status |
 | --- | --- | --- | --- | --- |
-| REQ-001 | AGS hooks run in OMP | CLI engineer | P0 | Draft |
-| REQ-002 | Unchecked finishes are caught or labelled | CLI engineer | P0 | Draft |
-| REQ-003 | An approved plan runs to its finish line without extra prompts | Skills author | P0 | Draft |
+| REQ-001 | AGS hooks run in OMP | CLI engineer | P0 | Delivered in #432 |
+| REQ-002 | Unchecked finishes are caught or labelled | CLI engineer | P0 | Delivered in #432 |
+| REQ-003 | An approved plan runs to its finish line without extra prompts | Skills author | P0 | Delivered in #433 |
 | REQ-004 | Release notes and generated files don't cause manual conflict work | Release engineer | P1 | Delivered in #428 |
-| REQ-005 | Reports count the signals that show wasted human effort | MCP engineer | P0 | Draft |
-| REQ-006 | Reports are prepared without a person asking | MCP engineer | P1 | Draft |
+| REQ-005 | Reports count the signals that show wasted human effort | MCP engineer | P0 | Delivered in #430 |
+| REQ-006 | Reports are prepared without a person asking | MCP engineer | P1 | Delivered in #434 |
 | REQ-007 | Repeated problems become one tested proposal at a time | Skills author | P1 | Draft |
 | REQ-008 | Changes that don't help are removed | Evaluation lead | P1 | Draft |
 
