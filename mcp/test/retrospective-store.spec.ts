@@ -2367,12 +2367,12 @@ describe("private store claims and publication", () => {
       },
     });
   });
-  it.skipIf(process.platform === "win32").each([
+  it.skipIf(process.platform === "win32").for([
     { when: "at the deadline", code: "PREPARATION_WAIT_DEADLINE" },
     { when: "on abort", code: "PREPARATION_WAIT_ABORTED" },
   ])(
     "settles a pending observation $when and releases late locks",
-    async ({ code }) => {
+    async ({ code }, { signal }) => {
       const root = await privateFixtureRoot();
       const locks = path.join(root, "locks");
       const access = await acquirePreparation(root, MAIN, "cp-pending-io");
@@ -2419,8 +2419,8 @@ describe("private store claims and publication", () => {
       expect(await fs.readdir(locks)).toHaveLength(2);
 
       goOn.resolve();
-      // Ends with the test at the latest: the clean-up deletes this folder.
-      while ((await fs.readdir(locks)).length > 0) await delay(25);
+      while ((await fs.readdir(locks)).length > 0)
+        await delay(25, undefined, { signal });
     },
   );
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
