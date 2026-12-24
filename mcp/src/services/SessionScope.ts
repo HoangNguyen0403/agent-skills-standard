@@ -36,7 +36,7 @@ export function recordScopeNote(options: {
 }): string | null {
   if (options.transport === "sse") return HTTP_NOTE;
   if (!isProcessSharingClient(options.clientName)) return null;
-  const agentId = options.env[HOST_AGENT_ID_ENV];
+  const agentId = options.env[HOST_AGENT_ID_ENV]?.trim();
   if (
     agentId === undefined ||
     agentId.length === 0 ||

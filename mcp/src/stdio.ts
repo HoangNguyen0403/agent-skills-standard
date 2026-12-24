@@ -284,10 +284,13 @@ export interface StdioServerOptions {
   startFolder?: FolderIdentity | null;
 }
 
-/** `server/discover` request from a client that shares server processes. */
-function sharedClientDiscoverId(
+/**
+ * Whether a `server/discover` request comes from a client that shares server
+ * processes; `undefined` for every other message.
+ */
+function discoverFromSharedClient(
   message: JSONRPCMessage,
-): string | number | undefined {
+): boolean | undefined {
   if (
     !("method" in message) ||
     message.method !== "server/discover" ||
@@ -299,7 +302,7 @@ function sharedClientDiscoverId(
   const params = message.params as
     { _meta?: Record<string, unknown> } | undefined;
   const clientName = clientNameOf(params?._meta?.[CLIENT_INFO_META_KEY]);
-  return isProcessSharingClient(clientName) ? message.id : undefined;
+  return isProcessSharingClient(clientName);
 }
 
 /**
@@ -310,12 +313,16 @@ function sharedClientDiscoverId(
  * server behind the same command).
  */
 function createProtocolScopeTransport(inner: Transport): Transport {
-  const scopedAnswers = new Set<string>();
+  // One stdio connection has one client, and only the `server/discover` answer
+  // carries `supportedVersions`, so a flag is enough; a cancelled request
+  // leaves nothing behind.
+  let sharedClient = false;
 
   function scopedAnswer(message: JSONRPCMessage): JSONRPCMessage {
-    const key = responseKey(message);
-    if (key === undefined || !scopedAnswers.delete(key)) return message;
+    if (!sharedClient) return message;
     if (!("result" in message)) return message;
+    const result = message.result as { supportedVersions?: unknown };
+    if (!Array.isArray(result.supportedVersions)) return message;
     return {
       ...message,
       result: {
@@ -333,8 +340,8 @@ function createProtocolScopeTransport(inner: Transport): Transport {
   };
 
   inner.onmessage = (message, extra) => {
-    const discoverId = sharedClientDiscoverId(message);
-    if (discoverId !== undefined) scopedAnswers.add(requestIdKey(discoverId));
+    const shared = discoverFromSharedClient(message);
+    if (shared !== undefined) sharedClient = shared;
     transport.onmessage?.(message, extra);
   };
   inner.onerror = (error) => transport.onerror?.(error);

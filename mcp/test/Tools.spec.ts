@@ -1234,6 +1234,7 @@ describe("tools — session scope warnings and coverage gaps", () => {
     const hostEnvs: NodeJS.ProcessEnv[] = [
       {},
       { PASEO_AGENT_ID: "" },
+      { PASEO_AGENT_ID: "  " },
       { PASEO_AGENT_ID: "${PASEO_AGENT_ID:-}" },
     ];
     for (const hostEnv of hostEnvs) {
@@ -1244,13 +1245,15 @@ describe("tools — session scope warnings and coverage gaps", () => {
   });
 
   it("names the Paseo agent the process was started for, as a condition", async () => {
-    const { audit, cost } = await noticesFor({
-      hostEnv: { PASEO_AGENT_ID: "agent-abc-123" },
-    });
-    for (const body of [audit, cost]) {
-      expect(body).toContain("started for Paseo agent `agent-abc-123`");
-      expect(body).toContain("unless the MCP entry names `PASEO_AGENT_ID`");
-      expect(body).not.toContain("This is not a record of your session.");
+    for (const agentId of ["agent-abc-123", " agent-abc-123 "]) {
+      const { audit, cost } = await noticesFor({
+        hostEnv: { PASEO_AGENT_ID: agentId },
+      });
+      for (const body of [audit, cost]) {
+        expect(body).toContain("started for Paseo agent `agent-abc-123`");
+        expect(body).toContain("unless the MCP entry names `PASEO_AGENT_ID`");
+        expect(body).not.toContain("This is not a record of your session.");
+      }
     }
   });
 
@@ -1284,6 +1287,43 @@ describe("tools — session scope warnings and coverage gaps", () => {
     );
     expect(audit).toContain("Server process started:");
     expect(audit).toContain("Lookups before that are not listed.");
+  });
+
+  it("judges coverage with the routing the lookup used", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-routing-"));
+    try {
+      const skills = path.join(root, "skills");
+      await fs.ensureDir(skills);
+      await fs.writeJson(path.join(skills, "metadata.json"), {
+        file_routing: {
+          "spec.ts": ["quality-engineering"],
+          Dockerfile: ["infra"],
+        },
+        broad_globs: [],
+        base_language_skills: {},
+      });
+      await writeSkill(
+        skills,
+        "quality-engineering",
+        "quality-engineering-specs",
+        { files: ["**/*.spec.ts"] },
+      );
+      const ctx = await makeCtx(skills);
+
+      await loadSkillsForFiles({ files: ["src/demo.spec.ts"] }, ctx);
+      const covered = text(await auditSessionCompliance({}, ctx));
+      expect(covered).toContain(
+        "none — every routed category loaded at least one skill",
+      );
+      expect(covered).not.toContain("not assessed");
+
+      await loadSkillsForFiles({ files: ["Dockerfile"] }, ctx);
+      const gap = text(await auditSessionCompliance({}, ctx));
+      expect(gap).toContain('Lookup paths with Dockerfile route to "infra"');
+      expect(gap).not.toContain("not assessed");
+    } finally {
+      await fs.remove(root);
+    }
   });
 
   it("reports coverage gaps as not assessed when no file lookup is recorded", async () => {

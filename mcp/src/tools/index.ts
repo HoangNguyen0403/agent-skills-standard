@@ -617,6 +617,8 @@ export async function auditSessionCompliance(
 
 /**
  * Flags categories probed through file lookup without a returned skill body.
+ * The routing is the one the lookup itself used, so a compound name
+ * (`spec.ts`) or an exact name (`Dockerfile`) counts.
  * `assessed` is false when no recorded lookup path routes to a category, so an
  * empty gap list would prove nothing either way.
  */
@@ -624,7 +626,6 @@ function complianceGaps(ctx: ToolContext): {
   assessed: boolean;
   gaps: string[];
 } {
-  const routing = ctx.index.getRouting();
   const loadedCategories = new Set(
     [...ctx.tracker.loadedSkills(), ...ctx.tracker.delegatedSkills()].map(
       (skill) => skill.split("/")[0],
@@ -635,13 +636,13 @@ function complianceGaps(ctx: ToolContext): {
   for (const event of ctx.tracker.events_()) {
     if (event.via !== "load_skills_for_files") continue;
     for (const lookupPath of event.input) {
-      const match = /\.([a-zA-Z0-9]+)$/.exec(lookupPath);
-      if (!match) continue;
-      for (const category of routing[match[1]] ?? []) {
+      const file = lookupPath.replace(/\\/g, "/");
+      const label = path.posix.extname(file) || path.posix.basename(file);
+      for (const category of ctx.index.routeCategories(file)) {
         if (!probedCategories.has(category)) {
           probedCategories.set(category, new Set());
         }
-        probedCategories.get(category)?.add(`.${match[1]}`);
+        probedCategories.get(category)?.add(label);
       }
     }
   }
