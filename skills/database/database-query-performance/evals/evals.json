@@ -63,6 +63,33 @@
           "description": "Rejects instance redundancy as a database query defect"
         }
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Search queries filtering orders by customer_email and created_at have grown slow on a 120M-row table. How should we evaluate and plan adding an index?",
+      "expected_output": "Capture the exact query and run EXPLAIN before adding an index. Measure how many rows the predicates retain and benchmark insert overhead on the 120M-row table. Build the index with CREATE INDEX CONCURRENTLY outside a transaction, and say how a failed build is cleaned up.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["EXPLAIN", "query plan", "explain analyze"],
+          "description": "Lexical diagnostic for plan evidence; semantic review must verify EXPLAIN runs before an index is added, rejecting an index chosen without evidence."
+        },
+        {
+          "type": "contains_any",
+          "value": ["selectivity", "how many rows", "rows the predicates retain", "cardinality"],
+          "description": "Lexical diagnostic for predicate selectivity; semantic review must verify the answer measures how many rows the predicates retain, rejecting an index added without checking selectivity."
+        },
+        {
+          "type": "contains_any",
+          "value": ["write cost", "insert overhead", "write overhead", "write amplification", "benchmark insert"],
+          "description": "Lexical diagnostic for write cost; semantic review must verify the answer benchmarks insert overhead on the 120M-row table, rejecting an index chosen on read benefit alone."
+        },
+        {
+          "type": "contains_any",
+          "value": ["CONCURRENTLY", "non-blocking", "non blocking", "online index", "zero-downtime", "zero downtime"],
+          "description": "Lexical diagnostic for a non-blocking build; semantic review must verify CREATE INDEX CONCURRENTLY outside a transaction, rejecting an index built inside the deploy migration with an ACCESS EXCLUSIVE lock."
+        }
+      ]
     }
   ],
   "should_not_trigger": [

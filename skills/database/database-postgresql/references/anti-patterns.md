@@ -47,4 +47,4 @@ Synthesized from the official Postgres Wiki.
   - **Do:** Commit as soon as the logical unit of work is done.
 - **Don't use `LOCK TABLE`**:
   - **Why?** serializes all access to the table, killing performance.
-  - **Do:** rely on Row-Level locks or advisory locks (`pg_advisory_lock`) if needed.
+  - **Do:** rely on row-level locks; for cross-row work follow the advisory-lock rule in [best-practices.md §5](best-practices.md#5-concurrency--locking).

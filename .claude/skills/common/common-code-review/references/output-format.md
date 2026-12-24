@@ -4,6 +4,7 @@
 
 - A current orchestrator-observed required-check `FAIL` yields `CHANGES REQUESTED` for that failure before semantic lens review.
 - Missing, unknown, `NOT RUN`, stale, or mismatched receipt data is an explicit evidence gap, never a pass. Continue useful static analysis without claiming technical readiness.
+- Any safety fact below `run` (`asserted`, `cited`, or `traced`) is listed as `unproven` under evidence gaps and does not change the verdict by itself.
 
 ## Finding
 
