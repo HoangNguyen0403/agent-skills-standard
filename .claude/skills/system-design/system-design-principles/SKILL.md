@@ -74,6 +74,7 @@ See [implementation examples](references/implementation.md) for dependency flow 
 
 - [Distributed Systems & CAP Theorem](references/distributed-systems.md)
 - [Resilience Patterns (Circuit Breaker, Bulkhead, Retry)](references/resilience-patterns.md)
+- [Database Transactions](../../database/database-transactions/SKILL.md) — transaction boundaries, locking, and atomic SQL execution
 
 ## Anti-Patterns
 

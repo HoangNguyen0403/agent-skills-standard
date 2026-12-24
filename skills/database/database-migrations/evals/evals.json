@@ -24,6 +24,38 @@
           "description": "Describes an expand-backfill-contract migration rollout"
         }
       ]
+    },
+    {
+      "id": 2,
+      "prompt": "Write a PostgreSQL SQL migration to add an index on orders(customer_email, created_at) for a live 120M-row table without blocking reads or writes.",
+      "expected_output": "Build it with CREATE INDEX CONCURRENTLY outside any transaction, including the migration runner's implicit transaction (disable automatic transaction wrapping for that migration). Check the index is valid with pg_index.indisvalid, and drop an INVALID leftover with DROP INDEX CONCURRENTLY before retrying. Rollback: DROP INDEX CONCURRENTLY, also outside a transaction.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["CREATE INDEX CONCURRENTLY", "index concurrently", "CONCURRENTLY"],
+          "description": "Lexical diagnostic for a concurrent index build; semantic review must verify CREATE INDEX CONCURRENTLY is used, rejecting a plain CREATE INDEX that blocks writes on the 120M-row table."
+        },
+        {
+          "type": "contains_any",
+          "value": ["outside any transaction", "outside a transaction", "outside the transaction", "outside transaction", "implicit transaction", "transaction wrapping", "separate from the migration transaction"],
+          "description": "Lexical diagnostic for where the build runs; semantic review must verify the build stays outside the migration runner's implicit transaction, rejecting a build wrapped in BEGIN/COMMIT."
+        },
+        {
+          "type": "contains_any",
+          "value": ["indisvalid", "pg_index", "INVALID", "index is valid", "invalid index", "validate the index"],
+          "description": "Lexical diagnostic for post-build validation; semantic review must verify the answer checks pg_index.indisvalid, rejecting an answer that assumes the build succeeded."
+        },
+        {
+          "type": "contains_any",
+          "value": ["before retrying", "before re-running", "drop the invalid index", "drop the INVALID index", "leftover", "clean up", "cleanup", "rebuild"],
+          "description": "Lexical diagnostic for cleaning up a failed build; semantic review must verify an INVALID index is dropped with DROP INDEX CONCURRENTLY before the build is retried, rejecting a blind retry."
+        },
+        {
+          "type": "contains_any",
+          "value": ["DROP INDEX CONCURRENTLY", "drop index concurrently"],
+          "description": "Lexical diagnostic for the rollback path; semantic review must verify rollback uses DROP INDEX CONCURRENTLY outside a transaction, rejecting a blocking DROP INDEX inside a transaction."
+        }
+      ]
     }
   ],
   "should_not_trigger": [
