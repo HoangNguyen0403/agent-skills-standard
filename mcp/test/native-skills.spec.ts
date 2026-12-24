@@ -694,7 +694,7 @@ describe("native workflow discovery through the MCP Skills extension", () => {
       await client.close();
       await fs.remove(root);
     }
-  }, 20_000);
+  });
 
   it("keeps tool access and legacy skills for older clients over stdio", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-native-"));
@@ -760,5 +760,5 @@ describe("native workflow discovery through the MCP Skills extension", () => {
     } finally {
       await fs.remove(root);
     }
-  }, 20_000);
+  });
 });

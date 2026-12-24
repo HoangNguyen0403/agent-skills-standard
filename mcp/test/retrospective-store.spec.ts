@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { NodeKey } from "../src/retrospective/contracts";
 import {
   assertDirectoryIdentity,
@@ -30,6 +30,7 @@ import {
 import {
   CLAIM_STALE_MS,
   STORE_LIMITS,
+  STORE_LOCK_TIMEOUT_MS,
   StoreError,
   acquirePreparation,
   cancelRun,
@@ -165,13 +166,6 @@ async function treeBytes(directory: string): Promise<number> {
     else if (stats.isFile()) total += Number(stats.size);
   }
   return total;
-}
-
-async function waitForEmptyDirectory(directory: string): Promise<void> {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    if ((await fs.readdir(directory)).length === 0) return;
-    await delay(25);
-  }
 }
 
 function storeErrorFrom(run: () => unknown): unknown {
@@ -455,45 +449,43 @@ describe("private store claims and publication", () => {
     expect(await publishedIds(root)).toEqual([]);
   });
 
-  // Seeding to the configured generation cap is inherently bounded by that
-  // cap, so this test gets its own budget instead of the 5 s default.
   it("refuses a full store without deleting published output", async () => {
     const root = await privateFixtureRoot();
     const layout = await prepareStore(root);
     const firstClaim = await claimRun(root, MAIN, "cp-1");
     await publishRun(firstClaim, safeArtifacts("keep"));
     const before = await listPublished(root);
-    const seedToken = "a".repeat(32);
-    const seed = async (index: number): Promise<void> => {
-      const generation = path.join(
-        layout.sessionsDir,
-        seedToken,
-        "generations",
-        `${String(index).padStart(6, "0")}-${"b".repeat(12)}`,
-      );
-      await fs.mkdir(generation, { recursive: true, mode: 0o700 });
-      await fs.writeFile(path.join(generation, "report.md"), "seed", {
-        mode: 0o600,
-      });
-    };
-    const batch: Promise<void>[] = [];
-    for (let index = 1; index < STORE_LIMITS.generations; index += 1) {
-      batch.push(seed(index));
-      if (batch.length >= 64) {
-        await Promise.all(batch);
-        batch.length = 0;
-      }
-    }
-    await Promise.all(batch);
+    const seeded = path.join(layout.sessionsDir, "a".repeat(32), "generations");
+    await fs.mkdir(path.join(seeded, `000001-${"b".repeat(12)}`), {
+      recursive: true,
+      mode: 0o700,
+    });
     const next = await claimRun(root, MAIN, "cp-2");
-    await expect(
-      publishRun(next, safeArtifacts("overflow")),
-    ).rejects.toMatchObject({ code: "STORE_GENERATION_LIMIT" });
+    const realReaddir = fs.readdir;
+    // One folder listed again and again fills the store as well as thousands
+    // of real ones, which a busy disk needs many seconds to create and delete.
+    const spy = vi.spyOn(fs, "readdir").mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const entries = await (
+        realReaddir as unknown as (...inner: unknown[]) => Promise<unknown[]>
+      )(...args);
+      return String(args[0]) === seeded
+        ? new Array(STORE_LIMITS.generations - 1).fill(entries[0])
+        : entries;
+    }) as unknown as typeof fs.readdir);
+    try {
+      await expect(
+        publishRun(next, safeArtifacts("overflow")),
+      ).rejects.toMatchObject({ code: "STORE_GENERATION_LIMIT" });
+    } finally {
+      spy.mockRestore();
+    }
     const after = await listPublished(root);
     expect(after.entries).toEqual(before.entries);
     const kept = await resolveArtifact(root, before.entries[0].artifactId);
     expect(kept.bytes).toBeGreaterThan(0);
-  }, 30_000);
+  });
 
   it("refuses a byte-full store without deleting published output", async () => {
     const root = await privateFixtureRoot();
@@ -1937,11 +1929,13 @@ describe("private store claims and publication", () => {
       }),
       { mode: 0o600 },
     );
+    const started = Date.now();
     await expect(claimRun(root, MAIN, "cp-locked")).rejects.toMatchObject({
       code: "STORE_BUSY",
     });
+    expect(Date.now() - started).toBeLessThan(2 * STORE_LOCK_TIMEOUT_MS);
     expect(await fs.readFile(lock, "utf8")).toContain("old-owner");
-  }, 7_000);
+  });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "surfaces a lock release failure instead of swallowing it",
@@ -2373,70 +2367,60 @@ describe("private store claims and publication", () => {
       },
     });
   });
-  it.skipIf(process.platform === "win32")(
-    "settles a pending observation at the deadline and releases late locks",
-    async () => {
+  it.skipIf(process.platform === "win32").for([
+    { when: "at the deadline", code: "PREPARATION_WAIT_DEADLINE" },
+    { when: "on abort", code: "PREPARATION_WAIT_ABORTED" },
+  ])(
+    "settles a pending observation $when and releases late locks",
+    async ({ code }, { signal }) => {
       const root = await privateFixtureRoot();
+      const locks = path.join(root, "locks");
       const access = await acquirePreparation(root, MAIN, "cp-pending-io");
-      expect(access.role).toBe("owner");
       if (access.role !== "owner")
         throw new Error("Expected preparation owner.");
-      const pointerPath = path.join(root, "index", "current");
-      await fs.rm(pointerPath, { force: true });
-      const fifo = spawnSync("mkfifo", [pointerPath], { encoding: "utf8" });
-      expect(fifo.status).toBe(0);
-      await fs.chmod(pointerPath, 0o600);
-
-      const started = performance.now();
-      await expect(
-        waitForPublishedPreparation(root, MAIN, "cp-pending-io", {
-          signal: new AbortController().signal,
-          deadline: performance.now() + 100,
-          expectedRunId: access.claim.runId,
-        }),
-      ).rejects.toMatchObject({ code: "PREPARATION_WAIT_DEADLINE" });
-      expect(performance.now() - started).toBeLessThan(2_000);
-
-      const writer = await fs.open(pointerPath, "w");
-      await writer.close();
-      await waitForEmptyDirectory(path.join(root, "locks"));
-      expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
-    },
-  );
-  it.skipIf(process.platform === "win32")(
-    "settles a pending observation on abort and releases late locks",
-    async () => {
-      const root = await privateFixtureRoot();
-      const access = await acquirePreparation(root, MAIN, "cp-pending-abort");
-      expect(access.role).toBe("owner");
-      if (access.role !== "owner")
-        throw new Error("Expected preparation owner.");
-      const pointerPath = path.join(root, "index", "current");
-      await fs.rm(pointerPath, { force: true });
-      const fifo = spawnSync("mkfifo", [pointerPath], { encoding: "utf8" });
-      expect(fifo.status).toBe(0);
-      await fs.chmod(pointerPath, 0o600);
+      const pointer = path.join(root, "index", "current");
+      const reached = Promise.withResolvers<void>();
+      const goOn = Promise.withResolvers<void>();
+      const realOpen = fs.open.bind(fs);
+      const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        if (String(args[0]) === pointer) {
+          reached.resolve();
+          await goOn.promise;
+        }
+        return await realOpen(...args);
+      });
+      // How soon the observation gets to the pointer depends on the disk, so
+      // the clock stands still until it is there and holds both locks.
+      let now = performance.now();
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      // Unlike `finally`, this also runs when the test hits its time limit.
+      onTestFinished(() => {
+        goOn.resolve();
+        open.mockRestore();
+        clock.mockRestore();
+      });
 
       const controller = new AbortController();
-      const aborter = setTimeout(() => controller.abort(), 50);
-      const started = performance.now();
-      try {
-        await expect(
-          waitForPublishedPreparation(root, MAIN, "cp-pending-abort", {
-            signal: controller.signal,
-            deadline: performance.now() + 5_000,
-            expectedRunId: access.claim.runId,
-          }),
-        ).rejects.toMatchObject({ code: "PREPARATION_WAIT_ABORTED" });
-      } finally {
-        clearTimeout(aborter);
+      const settled = expect(
+        waitForPublishedPreparation(root, MAIN, "cp-pending-io", {
+          signal: controller.signal,
+          deadline: now + 100,
+          expectedRunId: access.claim.runId,
+        }),
+      ).rejects.toMatchObject({ code });
+      await Promise.race([reached.promise, settled]);
+      if (code === "PREPARATION_WAIT_ABORTED") controller.abort();
+      else {
+        now += 100;
+        await vi.advanceTimersByTimeAsync(100);
       }
-      expect(performance.now() - started).toBeLessThan(2_000);
+      await settled;
+      expect(await fs.readdir(locks)).toHaveLength(2);
 
-      const writer = await fs.open(pointerPath, "w");
-      await writer.close();
-      await waitForEmptyDirectory(path.join(root, "locks"));
-      expect(await fs.readdir(path.join(root, "locks"))).toEqual([]);
+      goOn.resolve();
+      while ((await fs.readdir(locks)).length > 0)
+        await delay(25, undefined, { signal });
     },
   );
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
