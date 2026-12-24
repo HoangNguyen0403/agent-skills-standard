@@ -179,7 +179,7 @@ Why no persistence:
 
 - Each AI session is independent. Cross-session audit data is the AI runtime's job (transcript logs), not the MCP's.
 - Persisting would require a config dir, write permissions, and a privacy story we don't want to own.
-- `audit_session_compliance()` reads from RAM. Fast, accurate, scoped.
+- `audit_session_compliance()` reads from RAM. Fast, and scoped to the process. ADR-MCP-006 says how a process stays with one session.
 
 ### Opt-in retrospective (separate local store)
 
@@ -290,6 +290,7 @@ The principle: **the server starts even when nothing is set up**. Tools are resp
 | `services/SkillParser.ts`       | Reads a single `SKILL.md` and extracts frontmatter `metadata.triggers`. Pure function.                                                     |
 | `services/SkillIndex.ts`        | Owns the in-memory index. Loads `metadata.json`, scans skills, exposes `matchFiles` / `matchKeywords` / `findSkill`.                       |
 | `services/SessionTracker.ts`    | Append-only log of tool calls in this process. Backs `audit_session_compliance` and `get_session_cost`.                                    |
+| `services/SessionScope.ts`      | Knows which hosts share or stop server processes, and says whose lookups the tracker's list can contain.                                  |
 | `services/WorkflowTelemetry.ts` | Host-side helpers for assembling workflow-end usage/pricing payloads and triggering `get_session_cost` only on terminal workflow states.   |
 | `services/PolicyIndex.ts`      | Reads and validates `.ags/policy.json`, monitors mtime, and evaluates path rules and required checks.     |
 | `tools/index.ts`                | The tool handlers. Integrates policy rules alongside skills; all graceful-empty-state checks live here.    |
@@ -333,7 +334,16 @@ The principle: **the server starts even when nothing is set up**. Tools are resp
 
 **Decision**: `SessionTracker` lives in process memory only. State is lost on restart.
 
-**Reason**: Persistence would require a config directory, write permissions, a cleanup story, and a privacy story for what amounts to debug data. AI runtimes already persist their session transcripts — the MCP doesn't need to duplicate that. `audit_session_compliance` is scoped to the current MCP process, which exactly matches an AI session's lifetime.
+**Reason**: Persistence would require a config directory, write permissions, a cleanup story, and a privacy story for what amounts to debug data. AI runtimes already persist their session transcripts — the MCP doesn't need to duplicate that. `audit_session_compliance` is scoped to the current MCP process. That is one AI session on every host that starts one process per session and keeps it, such as Claude Code.
+
+**OMP** does neither by default ([#450](https://github.com/HoangNguyen0403/agent-skills-standard/issues/450)): it gives one process to all sessions with the same command, folder and declared `env`, and it stops a server of the stateless 2026-07-28 revision after five idle minutes.
+
+- **Idle:** when OMP asks `server/discover`, the server lists only the handshake revisions. OMP then uses the handshake and keeps the process as long as a session is attached. OMP remembers its choice for each command, folder and declared `env`, and never checks the new revision again. So a server that was upgraded in place still serves OMP over 2026-07-28, as before, until one of the three changes.
+- **Sharing:** only the MCP entry can prevent it. When the entry names `PASEO_AGENT_ID`, OMP starts one process for each Paseo agent. The server cannot see whether it does, because OMP hands the variable down in both cases. So the audit names the agent its process was started for, and the condition.
+
+OMP without Paseo and the HTTP server have nothing that separates sessions. There the audit says that it is not a record of one session.
+
+**Trade-off**: On OMP the process stays until the last session is gone (measured on macOS: about 40 MB when idle), no longer only until five idle minutes have passed. The list starts anew when the host restarts the process.
 
 ### ADR-MCP-007: Composite-trigger expansion honoring `foundational_composite_rules`
 

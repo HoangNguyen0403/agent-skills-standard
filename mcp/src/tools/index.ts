@@ -36,6 +36,7 @@ import {
 } from "../services/EvalsIndex";
 import { PolicyView } from "../services/PolicyIndex";
 import { getRoutingStatus } from "../services/RoutingManifest";
+import { recordScopeNote } from "../services/SessionScope";
 
 import {
   automaticRetrospectiveText,
@@ -530,6 +531,7 @@ export const auditSessionComplianceSchema = z.object({});
 export async function auditSessionCompliance(
   _args: Record<string, never>,
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   const loaded = ctx.tracker.loadedSkills();
   const delegated = ctx.tracker.delegatedSkills();
@@ -541,12 +543,18 @@ export async function auditSessionCompliance(
   const workflows = ctx.tracker.loadedWorkflows();
   const guides = ctx.tracker.loadedGuides();
   const events = ctx.tracker.events_();
-  const gaps = complianceGaps(ctx);
+  const coverage = complianceGaps(ctx);
+  const warning = recordScopeNote({
+    transport: ctx.transport,
+    clientName: ctx.clientNameOf?.(requestContext),
+    env: ctx.hostEnv ?? process.env,
+  });
   const lines: string[] = [
     "# Session compliance",
     "",
-    `Session started: ${ctx.tracker.startedAt_()}`,
-    "AGS consultation/body-return observations are limited to this MCP session. Delegated native skills are pointers: this server did not send those bodies. Observations do not establish fresh-worker delivery or observed edits, checks, or enforcement.",
+    ...(warning ? [warning, ""] : []),
+    `Server process started: ${ctx.tracker.startedAt_()}. Lookups before that are not listed.`,
+    "AGS consultation/body-return observations are limited to this server process. Delegated native skills are pointers: this server did not send those bodies. Observations do not establish fresh-worker delivery or observed edits, checks, or enforcement.",
     `Skills loaded: ${loaded.length}`,
     `Skills delegated to a native mirror: ${delegated.length}`,
     `Skill matches selected: ${selected.length} unique`,
@@ -575,9 +583,11 @@ export async function auditSessionCompliance(
     ...(guides.length ? guides.map((guide) => `- ${guide}`) : ["_(none)_"]),
     "",
     "## Coverage gaps",
-    ...(gaps.length
-      ? gaps.map((g) => `- ⚠️  ${g}`)
-      : ["_(none — every routed category loaded at least one skill)_"]),
+    ...(coverage.assessed
+      ? coverage.gaps.length
+        ? coverage.gaps.map((g) => `- ⚠️  ${g}`)
+        : ["_(none — every routed category loaded at least one skill)_"]
+      : ["_(not assessed: no recorded file lookup routes to a category)_"]),
     "",
     "## Tool calls",
     ...(events.length ? events.map(formatConsultationEvent) : ["_(none yet)_"]),
@@ -607,8 +617,13 @@ export async function auditSessionCompliance(
 
 /**
  * Flags categories probed through file lookup without a returned skill body.
+ * `assessed` is false when no recorded lookup path routes to a category, so an
+ * empty gap list would prove nothing either way.
  */
-function complianceGaps(ctx: ToolContext): string[] {
+function complianceGaps(ctx: ToolContext): {
+  assessed: boolean;
+  gaps: string[];
+} {
   const routing = ctx.index.getRouting();
   const loadedCategories = new Set(
     [...ctx.tracker.loadedSkills(), ...ctx.tracker.delegatedSkills()].map(
@@ -639,7 +654,7 @@ function complianceGaps(ctx: ToolContext): string[] {
       );
     }
   }
-  return gaps;
+  return { assessed: probedCategories.size > 0, gaps };
 }
 
 // ---------- get_session_cost ----------
@@ -811,12 +826,18 @@ export async function getSessionCost(
       ? `${Math.round((skillCost.totalEstimatedTokens / args.promptTokens) * 100)}%`
       : "[Agent: provide promptTokens to compute share]";
   const unavailableMsg = "unavailable (host did not expose token usage)";
+  const warning = recordScopeNote({
+    transport: ctx.transport,
+    clientName: ctx.clientNameOf?.(requestContext),
+    env: ctx.hostEnv ?? process.env,
+  });
 
   const lines: string[] = [
     "# Session Telemetry",
     "",
+    ...(warning ? [warning, ""] : []),
     "Exact LLM token usage depends on the host runtime. MCP-observed fields below are measured directly; token and cost fields carry caller-declared source labels; host authenticity is unverified.",
-    "AGS consultation/body-return observations are limited to this MCP session. They do not establish fresh-worker delivery or observed edits, checks, or enforcement.",
+    "AGS consultation/body-return observations are limited to this server process. They do not establish fresh-worker delivery or observed edits, checks, or enforcement.",
     "Mounted MCP deployment identity is unknown to this stdio process; callers cannot restart or reconfigure the live service.",
     "| Metric | Value |",
     "|---|---|",

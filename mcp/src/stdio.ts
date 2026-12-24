@@ -1,5 +1,10 @@
 import { PassThrough, type Readable } from "node:stream";
-import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/server";
+import {
+  CLIENT_INFO_META_KEY,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  type JSONRPCMessage,
+  type Transport,
+} from "@modelcontextprotocol/server";
 import {
   StdioServerTransport,
   serveStdio,
@@ -8,6 +13,8 @@ import {
 } from "@modelcontextprotocol/server/stdio";
 import type { ResolvedConfig } from "./config";
 import { buildServer } from "./server";
+import { clientNameOf } from "./services/ClientIdentity";
+import { isProcessSharingClient } from "./services/SessionScope";
 import type { SessionTracker } from "./services/SessionTracker";
 import type { FolderIdentity } from "./retrospective/project-identity";
 
@@ -277,6 +284,65 @@ export interface StdioServerOptions {
   startFolder?: FolderIdentity | null;
 }
 
+/** `server/discover` request from a client that shares server processes. */
+function sharedClientDiscoverId(
+  message: JSONRPCMessage,
+): string | number | undefined {
+  if (
+    !("method" in message) ||
+    message.method !== "server/discover" ||
+    !("id" in message) ||
+    message.id === undefined
+  ) {
+    return undefined;
+  }
+  const params = message.params as
+    { _meta?: Record<string, unknown> } | undefined;
+  const clientName = clientNameOf(params?._meta?.[CLIENT_INFO_META_KEY]);
+  return isProcessSharingClient(clientName) ? message.id : undefined;
+}
+
+/**
+ * The server keeps one list per process, so a host that shares processes must
+ * not treat it as stateless: its `server/discover` answer offers only the
+ * handshake revisions. Answering with a result rather than an error keeps a
+ * host working that already remembers the stateless revision (an upgraded
+ * server behind the same command).
+ */
+function createProtocolScopeTransport(inner: Transport): Transport {
+  const scopedAnswers = new Set<string>();
+
+  function scopedAnswer(message: JSONRPCMessage): JSONRPCMessage {
+    const key = responseKey(message);
+    if (key === undefined || !scopedAnswers.delete(key)) return message;
+    if (!("result" in message)) return message;
+    return {
+      ...message,
+      result: {
+        ...message.result,
+        supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+      },
+    };
+  }
+
+  const transport: Transport = {
+    start: () => inner.start(),
+    close: () => inner.close(),
+    send: (message, sendOptions) =>
+      inner.send(scopedAnswer(message), sendOptions),
+  };
+
+  inner.onmessage = (message, extra) => {
+    const discoverId = sharedClientDiscoverId(message);
+    if (discoverId !== undefined) scopedAnswers.add(requestIdKey(discoverId));
+    transport.onmessage?.(message, extra);
+  };
+  inner.onerror = (error) => transport.onerror?.(error);
+  inner.onclose = () => transport.onclose?.();
+
+  return transport;
+}
+
 /**
  * Serves MCP over stdio with the SDK's era negotiation: 2025-era clients keep
  * the existing surface, while 2026-07-28 clients get `server/discover` and the
@@ -294,7 +360,9 @@ export function createStdioServer(
   }
   const transport =
     options.transport ??
-    createDrainingStdioTransport({ onClose: options.onClose });
+    createProtocolScopeTransport(
+      createDrainingStdioTransport({ onClose: options.onClose }),
+    );
   const serveOptions: ServeStdioOptions = {
     transport,
     onerror:
