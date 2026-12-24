@@ -6,7 +6,10 @@ import {
   type PermissionRequestEvent,
   type TreeAggregate,
 } from "../src/retrospective/aggregate";
-import { buildPermissionFriction } from "../src/retrospective/permission-friction";
+import {
+  buildPermissionFriction,
+  deduplicatePermissionEvents,
+} from "../src/retrospective/permission-friction";
 
 function event(
   overrides: Partial<PermissionRequestEvent> & { requestKey: string },
@@ -111,6 +114,54 @@ describe("buildPermissionFriction", () => {
     expect(buildPermissionFriction(null)).toBeNull();
   });
 
+  it("marks overlap when notification-only and tool-approval-only rows remain", () => {
+    const notificationNode = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "notification-only",
+          tool: "bash",
+          source: "notification",
+        }),
+      ],
+    });
+    const approvalNode = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "approval-only",
+          tool: "bash",
+          source: "approval",
+        }),
+      ],
+    });
+
+    const friction = buildPermissionFriction(
+      treeOf([notificationNode, approvalNode]),
+    );
+    expect(friction?.overlapUnresolved).toBe(true);
+    expect(friction?.limitations).toContain(
+      "Notification-only and tool-approval-only rows may describe the same request, so no combined request total is given and repeats are not assessed.",
+    );
+  });
+
+  it("does not mark overlap when one shared id joins both channels", () => {
+    const notificationNode = nodeWith({
+      asked: 1,
+      events: [event({ requestKey: "shared", source: "notification" })],
+    });
+    const approvalNode = nodeWith({
+      asked: 1,
+      events: [event({ requestKey: "shared", source: "approval" })],
+    });
+
+    const friction = buildPermissionFriction(
+      treeOf([notificationNode, approvalNode]),
+    );
+    expect(friction?.overlapUnresolved).toBeUndefined();
+    expect(friction?.requests).toBe(1);
+  });
+
   it("counts one identity once across parent and child observations", () => {
     const parent = nodeWith({
       asked: 1,
@@ -181,6 +232,74 @@ describe("buildPermissionFriction", () => {
     expect(friction?.byTool).toEqual([
       { tool: "bash", requests: 1, repeatedRequests: 0 },
     ]);
+  });
+
+  it("keeps the approver channel from a resolution-only node in either merge order", () => {
+    const requestNode = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          requestedAtMs: 1_000,
+          answeredAtMs: 5_000,
+          verdict: "allow",
+        }),
+      ],
+    });
+    const resolutionNode = nodeWith({
+      asked: 0,
+      answeredWithoutRequest: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          observedRequest: false,
+          answeredAtMs: 8_000,
+          verdict: "deny",
+          hostBy: "local",
+        }),
+      ],
+    });
+
+    for (const nodes of [
+      [requestNode, resolutionNode],
+      [resolutionNode, requestNode],
+    ]) {
+      const merged = deduplicatePermissionEvents(treeOf(nodes));
+      expect(merged).toHaveLength(1);
+      expect(merged[0].verdict).toBe("allow");
+      expect(merged[0].hostBy).toBe("local");
+    }
+  });
+
+  it("prefers notification metadata when a shared request is observed as approval first", () => {
+    const approval = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          tool: "other",
+          program: null,
+          kind: "other",
+          source: "approval",
+        }),
+      ],
+    });
+    const notification = nodeWith({
+      asked: 1,
+      events: [
+        event({
+          requestKey: "shared",
+          tool: "bash",
+          program: "git",
+          kind: "command",
+          source: "notification",
+        }),
+      ],
+    });
+
+    expect(
+      buildPermissionFriction(treeOf([approval, notification]))?.byTool,
+    ).toEqual([{ tool: "bash", requests: 1, repeatedRequests: 0 }]);
   });
 
   it("never turns an unmatched answer into a request", () => {

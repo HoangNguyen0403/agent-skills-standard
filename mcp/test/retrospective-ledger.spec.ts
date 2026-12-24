@@ -979,6 +979,19 @@ describe("retrospective ledger", () => {
     expect(
       storedLedgerV2FieldsSchema.safeParse({
         ...legacy,
+        providerFailures: [
+          {
+            provider: "provider-alpha",
+            turns: 4,
+            errorStops: 1,
+            abortedStops: 0,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...legacy,
         versions: {
           state: "measured",
           collectionMode: "native-files",
@@ -1340,6 +1353,8 @@ describe("retrospective ledger", () => {
       cacheReadPerTurnMain: 10,
       cacheReadPerTurnOthers: 10,
       compactionsMain: 0,
+      contextReductionsMain: 0,
+      contextReductionsOthers: 0,
       postCompactionCacheReadPerTurnMain: 0,
       maxCacheReadMain: 100,
       mainToolCalls: 8,
@@ -1350,6 +1365,8 @@ describe("retrospective ledger", () => {
       mainPermissionCalls: 0,
       costCentsMainReads: 500,
       costCentsMainCoordination: 0,
+      sideCalls: 0,
+      sideCallCostCents: 0,
       completeness: "complete",
     });
     expect(costClaim.denominator).toEqual({
@@ -2308,6 +2325,37 @@ describe("retrospective ledger", () => {
     expect(verifyLedger(ledger, input)).toEqual({ ok: true });
   });
 
+  it("merges a hashed direct-file skill read into the named skill it identifies", () => {
+    const hashedId = `skill-${crypto
+      .createHash("sha256")
+      .update("nextjs/app-router", "utf8")
+      .digest("hex")
+      .slice(0, 8)}`;
+    const input: LedgerInput = {
+      ...DEFAULT_INPUT,
+      tree: hostSkillTree({
+        hostSkillReads: {
+          "nextjs/app-router": 2,
+          [hashedId]: 1,
+          "typescript/strict": 1,
+        },
+      }),
+    };
+
+    const ledger = buildLedger(input);
+
+    expect(ledger.hostSkills).toEqual({
+      total: 4,
+      unique: 2,
+      top: [
+        { id: "nextjs/app-router", reads: 3 },
+        { id: "typescript/strict", reads: 1 },
+      ],
+    });
+    expect(JSON.stringify(ledger)).not.toContain(hashedId);
+    expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+  });
+
   it("counts a session as having skill access when either route was used", () => {
     const input: LedgerInput = {
       ...DEFAULT_INPUT,
@@ -3034,9 +3082,11 @@ describe("retrospective ledger", () => {
         expect(ledger.agents[i].costCents).toBe(500);
       }
 
-      // Check kind determination: editing when editEpisodes > 0 or bash > 0
+      // Odd workers have bash but no edits; even workers have edits.
       for (let i = 1; i < 51; i += 1) {
-        expect(ledger.agents[i].kind).toBe("editing");
+        expect(ledger.agents[i].kind).toBe(
+          i % 2 === 1 ? "commands-only" : "editing",
+        );
       }
 
       // otherAgents captures remaining 3 workers (53 - 50 = 3)
@@ -3069,6 +3119,227 @@ describe("retrospective ledger", () => {
       }
 
       expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+    });
+
+    it("classifies a worker that only ran bash commands as commands-only, not editing", () => {
+      const nodes: NodeUsage[] = [
+        createNodeUsage(0, {
+          cost: 5,
+          routing: { editEpisodes: 1, unguardedEditEpisodes: 0 },
+          toolCallsByName: { edit: 1 },
+        }),
+        createNodeUsage(1, {
+          cost: 3,
+          routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+          toolCallsByName: { bash: 4, read: 2 },
+        }),
+        createNodeUsage(2, {
+          cost: 1,
+          routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+          toolCallsByName: { read: 5 },
+        }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.agents[0].kind).toBe("editing");
+      expect(ledger.agents[1].kind).toBe("commands-only");
+      expect(ledger.agents[2].kind).toBe("read-only");
+    });
+
+    it("lists the top model and how many other models were used when a node switched models", () => {
+      const nodes: NodeUsage[] = [
+        createNodeUsage(0, {
+          cost: 5,
+          models: {
+            "provider/model-a": 10,
+            "provider/model-b": 3,
+            "provider/model-c": 1,
+          },
+        }),
+        createNodeUsage(1, {
+          cost: 2,
+          models: {
+            "provider/model-a": 4,
+            "provider/model-b": 2,
+          },
+        }),
+        createNodeUsage(2, {
+          cost: 1,
+          models: {
+            "provider/model-a": 5,
+          },
+        }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.agents[0].model).toBe("provider/model-a (+2 others)");
+      expect(ledger.agents[1].model).toBe("provider/model-a (+1 other)");
+      expect(ledger.agents[2].model).toBe("provider/model-a");
+    });
+
+    it("projects providerFailures sorted by errorStops and abortedStops separate from agents", () => {
+      const tree = createTreeFixture({
+        nodes: [createNodeUsage(0, { turns: 5, cost: 1 })],
+        providerErrors: {
+          google: { turns: 3, errorStops: 0, abortedStops: 0 },
+          openai: { turns: 2, errorStops: 1, abortedStops: 2 },
+          anthropic: { turns: 4, errorStops: 2, abortedStops: 0 },
+        },
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree,
+      });
+
+      expect(ledger.providerFailures).toEqual([
+        {
+          provider: "anthropic",
+          turns: 4,
+          errorStops: 2,
+          abortedStops: 0,
+        },
+        {
+          provider: "openai",
+          turns: 2,
+          errorStops: 1,
+          abortedStops: 2,
+        },
+      ]);
+    });
+
+    it("maps unknown provider strings to opaque labels in JSON, Markdown and HTML", () => {
+      const privatePath = "/Users/private-account-123/provider-billing";
+      const privateUrl = "https://alice:secret@example.invalid/v1";
+      const tree = createTreeFixture({
+        nodes: [createNodeUsage(0)],
+        providerErrors: {
+          anthropic: { turns: 4, errorStops: 2, abortedStops: 0 },
+          [privatePath]: { turns: 2, errorStops: 1, abortedStops: 0 },
+          [privateUrl]: { turns: 1, errorStops: 1, abortedStops: 0 },
+        },
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+      const providers = (ledger.providerFailures ?? []).map((p) => p.provider);
+
+      expect(providers).toContain("anthropic");
+      for (const provider of providers.filter((p) => p !== "anthropic")) {
+        expect(provider).toMatch(/^provider-[0-9a-f]{8}$/);
+      }
+
+      for (const output of [
+        JSON.stringify(ledger),
+        renderSummary(ledger),
+        renderReportHtml(ledger),
+      ]) {
+        expect(output).not.toContain("private-account-123");
+        expect(output).not.toContain("alice");
+        expect(output).not.toContain("example.invalid");
+      }
+    });
+
+    it("discloses provider cap truncation and unattributed turns", () => {
+      const providerErrors: NonNullable<TreeAggregate["providerErrors"]> = {};
+      for (let i = 0; i < 21; i += 1) {
+        providerErrors[`provider-${String(i).padStart(2, "0")}`] = {
+          turns: 1,
+          errorStops: 1,
+          abortedStops: 0,
+        };
+      }
+      const tree = createTreeFixture({
+        nodes: [createNodeUsage(0)],
+        providerErrors,
+        providerErrorsTruncated: true,
+        providerUnattributedTurns: 3,
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+
+      expect(ledger.providerFailures).toHaveLength(20);
+      expect(ledger.providerFailuresTruncated).toBe(true);
+      expect(ledger.providerFailuresUnattributedTurns).toBe(3);
+    });
+
+    it("marks edit evidence as not measured for codex nodes", () => {
+      const tree = createTreeFixture({
+        nodes: [
+          createNodeUsage(0, { format: "omp" }),
+          createNodeUsage(1, {
+            format: "codex",
+            routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+            toolCallsByName: { bash: 2 },
+          }),
+          createNodeUsage(2, {
+            format: "omp",
+            routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+            toolCallsByName: { bash: 2 },
+          }),
+        ],
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+
+      expect(ledger.agents[1].kind).toBe("commands-only");
+      expect(ledger.agents[1].editsMeasured).toBe(false);
+      expect(ledger.agents[2].kind).toBe("commands-only");
+      expect(ledger.agents[2].editsMeasured).toBeUndefined();
+    });
+
+    it("reports context reductions separately from full compactions", () => {
+      const nodes: NodeUsage[] = [
+        createNodeUsage(0, { compactions: 1, contextReductions: 2 }),
+        createNodeUsage(1, { compactions: 0, contextReductions: 1 }),
+        createNodeUsage(2, { compactions: 3 }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.agents[0]).toMatchObject({
+        compactions: 1,
+        contextReductions: 2,
+      });
+      expect(ledger.agents[1].contextReductions).toBe(1);
+      expect(ledger.agents[2].contextReductions).toBeUndefined();
+      const costClaim = ledger.claims.find(
+        (claim) => claim.template === "cost-drivers",
+      );
+      expect(costClaim?.values.contextReductionsMain).toBe(2);
+      expect(costClaim?.values.contextReductionsOthers).toBe(1);
+    });
+
+    it("computes worker context reductions from the aggregate even when the roster is capped", () => {
+      const nodes: NodeUsage[] = Array.from({ length: 60 }, (_, ordinal) =>
+        createNodeUsage(
+          ordinal,
+          ordinal === 55 ? { contextReductions: 3 } : {},
+        ),
+      );
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+      const costClaim = ledger.claims.find(
+        (claim) => claim.template === "cost-drivers",
+      );
+
+      expect(ledger.agents.some((agent) => agent.contextReductions === 3)).toBe(
+        false,
+      );
+      expect(costClaim?.values.contextReductionsOthers).toBe(3);
     });
   });
 
@@ -3121,6 +3392,10 @@ describe("retrospective ledger", () => {
           steering: 1,
           permissionNotifications: 1,
           byAttribution: { human_editor: 2 },
+          human: 2,
+          automatic: 1,
+          humanSteering: 1,
+          automaticSteering: 0,
         },
         stopReasons: {
           host_notification: 2,
@@ -3139,6 +3414,10 @@ describe("retrospective ledger", () => {
     });
     const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
     expect(ledger.activity?.userRowsPer100TurnsTenths).toBe(300);
+    expect(ledger.activity?.userRows.human).toBe(2);
+    expect(ledger.activity?.userRows.automatic).toBe(1);
+    expect(ledger.activity?.userRows.humanSteering).toBe(1);
+    expect(ledger.activity?.userRows.automaticSteering).toBe(0);
     expect(ledger.activity?.userRows.byAttribution).toContainEqual({
       key: "human_editor",
       count: 2,
@@ -3161,7 +3440,12 @@ describe("retrospective ledger", () => {
       maxSeconds: 0,
     });
     expect(ledger.failureRuns?.longest?.agent).toBe("worker-1");
+    expect(ledger.failureRuns?.longest?.tool).toBe("bash");
     expect(ledger.failureRuns?.truncated).toBe(false);
+    expect(claimFor(ledger.claims, "failure-runs").values).toMatchObject({
+      tool: "bash",
+      longest: 3,
+    });
     expect(ledger.decisions?.items[0].agent).toBe("worker-1");
     expect(ledger.agents.map((agent) => agent.label)).toEqual([
       "main",
@@ -3263,6 +3547,8 @@ describe("retrospective ledger", () => {
 
       expect(permClaim.type).toBe("observation");
       expect(permClaim.values).toEqual({
+        // Basis marker: successful responses, not legacy attempts.
+        answersBasis: "successful-responses",
         answers: 5,
         allow: 3,
         deny: 1,
@@ -3300,6 +3586,39 @@ describe("retrospective ledger", () => {
       expect(
         zeroLedger.claims.some((c) => c.template === "permission-answers"),
       ).toBe(false);
+    });
+
+    it("reports errored permission answers separately from allowed and denied", () => {
+      const tree = createTreeFixture({
+        nodes: [
+          createNodeUsage(0, {
+            permissionAnswers: {
+              allow: 0,
+              deny: 0,
+              other: 0,
+              failed: 2,
+              byTarget: {},
+              untrackedTargets: 0,
+            },
+            toolCallsByName: {},
+            abortedStops: 0,
+          }),
+        ],
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+      const permClaim = ledger.claims.find(
+        (c) => c.template === "permission-answers",
+      );
+
+      expect(permClaim).toBeDefined();
+      expect(permClaim?.values).toMatchObject({
+        answers: 0,
+        allow: 0,
+        deny: 0,
+        other: 0,
+        failed: 2,
+      });
     });
 
     it("builds cost-drivers claim with call-share attribution and handles zero mainToolCalls edge case", () => {
@@ -3353,6 +3672,8 @@ describe("retrospective ledger", () => {
         cacheReadPerTurnMain: 200, // 3000 / 15
         cacheReadPerTurnOthers: 100, // 1000 / 10
         compactionsMain: 2,
+        contextReductionsMain: 0,
+        contextReductionsOthers: 0,
         postCompactionCacheReadPerTurnMain: 2000, // 4000 / 2
         maxCacheReadMain: 5000,
         mainToolCalls: 10,
@@ -3363,6 +3684,8 @@ describe("retrospective ledger", () => {
         mainPermissionCalls: 1,
         costCentsMainReads: 400, // round(1000 * 4 / 10)
         costCentsMainCoordination: 300, // round(1000 * 3 / 10)
+        sideCalls: 0,
+        sideCallCostCents: 0,
         completeness: "complete",
       });
 
@@ -5106,6 +5429,298 @@ describe("retrospective ledger", () => {
       expect(claim?.values.commandsShown).toBe(50);
     });
 
+    it("projects request sources and approver channels from node stats", () => {
+      const node = {
+        ...createNodeUsage(0),
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: {
+            bash: { asked: 2, allow: 2, deny: 0, other: 0, unanswered: 0 },
+          },
+          programs: {},
+          commands: {},
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      };
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes: [node] }),
+      });
+
+      expect(ledger.permissionRequests?.sources).toEqual({
+        notifications: 1,
+        toolApprovals: 1,
+        joined: 1,
+      });
+      expect(ledger.permissionRequests?.approvers).toEqual({
+        local: 1,
+        extension: 1,
+        unknown: 0,
+      });
+      // No event rows, so the fallback totals stay labelled raw observations.
+      expect(ledger.permissionRequests?.requestCountsBasis).toBe(
+        "raw-observations-may-duplicate",
+      );
+    });
+
+    it("deduplicates source and approver channels across nodes sharing one request", () => {
+      const requestStats = (
+        source: "notification" | "approval",
+      ): NodeUsage["permissionRequests"] => ({
+        asked: 1,
+        answered: 1,
+        answeredWithoutRequest: 0,
+        agentsAsked: 1,
+        tools: {
+          bash: { asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+        },
+        programs: {},
+        commands: {},
+        commandsOmitted: 0,
+        sources:
+          source === "notification"
+            ? { notifications: 1, toolApprovals: 0, joined: 0 }
+            : { notifications: 0, toolApprovals: 1, joined: 0 },
+        approvers: { local: 1, extension: 0, unknown: 0 },
+      });
+      const approvalNode = createNodeUsage(0, {
+        permissionRequests: requestStats("approval"),
+        permissionRequestEvents: [
+          {
+            requestKey: "shared-request",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: null,
+            kind: "ask",
+            requestedAtMs: 1_000,
+            answeredAtMs: 5_000,
+            verdict: "allow",
+            source: "approval",
+            hostBy: "local",
+          },
+        ],
+      });
+      const notificationNode = createNodeUsage(1, {
+        permissionRequests: requestStats("notification"),
+        permissionRequestEvents: [
+          {
+            requestKey: "shared-request",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: "git",
+            kind: "command",
+            requestedAtMs: 1_200,
+            answeredAtMs: 5_000,
+            verdict: "allow",
+            source: "notification",
+            hostBy: "local",
+          },
+        ],
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes: [approvalNode, notificationNode] }),
+      });
+
+      expect(ledger.permissionRequests?.asked).toBe(1);
+      expect(ledger.permissionRequests?.answered).toBe(1);
+      expect(ledger.permissionRequests?.requestCountsBasis).toBe(
+        "deduplicated-events",
+      );
+      expect(ledger.permissionRequests?.sources).toEqual({
+        notifications: 1,
+        toolApprovals: 1,
+        joined: 1,
+      });
+      expect(ledger.permissionRequests?.approvers).toEqual({
+        local: 1,
+        extension: 0,
+        unknown: 0,
+      });
+      // The notification observation supplies the richer program even when the
+      // approval observation is merged first.
+      expect(ledger.permissionRequests?.programs).toEqual([
+        { name: "git", asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+      ]);
+    });
+
+    it("derives tree-wide overlap when each node holds one source only", () => {
+      const requestStats = (
+        source: "notification" | "approval",
+      ): NodeUsage["permissionRequests"] => ({
+        asked: 1,
+        answered: 1,
+        answeredWithoutRequest: 0,
+        agentsAsked: 1,
+        tools: {
+          bash: { asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+        },
+        programs: {},
+        commands: {},
+        commandsOmitted: 0,
+        sources:
+          source === "notification"
+            ? { notifications: 1, toolApprovals: 0, joined: 0 }
+            : { notifications: 0, toolApprovals: 1, joined: 0 },
+      });
+      const nodes = [
+        createNodeUsage(0, {
+          permissionRequests: requestStats("notification"),
+        }),
+        createNodeUsage(1, { permissionRequests: requestStats("approval") }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.permissionRequests?.overlapUnresolved).toBe(true);
+      expect(ledger.permissionRequests?.requestCountsBasis).toBe(
+        "raw-observations-may-duplicate",
+      );
+      const claim = ledger.claims.find(
+        (c) => c.template === "permission-requests",
+      );
+      expect(claim?.values.requestTotalBasis).toBe("unresolved-overlap");
+    });
+
+    it("withholds combined timing, wait and repeats when only the uncapped source sums flag overlap", () => {
+      const node = createNodeUsage(0, {
+        // Uncapped sums keep both channels; the capped event stream keeps only
+        // the notification, so friction alone would see no overlap.
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: {
+            bash: { asked: 2, allow: 2, deny: 0, other: 0, unanswered: 0 },
+          },
+          programs: {},
+          commands: {},
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+        },
+        permissionRequestEvents: [
+          {
+            requestKey: "notification-only",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: "git",
+            kind: "command",
+            requestedAtMs: 1_000,
+            answeredAtMs: 2_000,
+            verdict: "allow",
+            source: "notification",
+          },
+        ],
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({
+          nodes: [node],
+          permissionLatencySeconds: [1, 1],
+        }),
+      });
+
+      expect(ledger.permissionRequests?.overlapUnresolved).toBe(true);
+      expect(ledger.permissionFriction?.overlapUnresolved).toBe(true);
+      expect(ledger.time?.permissionLatency).toBeNull();
+      expect(ledger.permissionFriction?.waitMs).toBeNull();
+      expect(ledger.permissionFriction?.waitMeasuredRequests).toBe(0);
+      expect(
+        (ledger.improvements ?? []).some(
+          (item) =>
+            item.rule === "repeated-permission-requests" ||
+            item.rule === "permission-timing-unmeasured",
+        ),
+      ).toBe(false);
+
+      const summary = renderSummary(ledger);
+      expect(summary).toContain("repeats and wait time are not assessed");
+      expect(summary).not.toContain("ms across");
+      expect(summary).not.toContain("matched");
+      const html = renderReportHtml(ledger);
+      expect(html).toContain(
+        "wait: not assessed (permission rows may be the same request)",
+      );
+      expect(html).toContain(
+        "Not assessed: permission rows may be the same request",
+      );
+      expect(html).not.toContain("matched pairs;");
+      expect(html).not.toContain("Friction (");
+    });
+
+    it("applies the event-derived overlap to the request stats when the raw sums do not flag it", () => {
+      const node = createNodeUsage(0, {
+        permissionCapture: "unsupported",
+        permissionRequests: {
+          asked: 1,
+          answered: 1,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: {
+            bash: { asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+          },
+          programs: {},
+          commands: {},
+          commandsOmitted: 0,
+          sources: { notifications: 1, toolApprovals: 0, joined: 0 },
+        },
+        permissionRequestEvents: [
+          {
+            requestKey: "notification-only",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: "git",
+            kind: "command",
+            requestedAtMs: 1_000,
+            answeredAtMs: 2_000,
+            verdict: "allow",
+            source: "notification",
+          },
+          {
+            requestKey: "approval-only",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: null,
+            kind: "ask",
+            requestedAtMs: 3_000,
+            answeredAtMs: 4_000,
+            verdict: "allow",
+            source: "approval",
+          },
+        ],
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({
+          nodes: [node],
+          permissionLatencySeconds: [1, 1],
+        }),
+      });
+
+      expect(ledger.permissionRequests?.overlapUnresolved).toBe(true);
+      expect(ledger.permissionFriction?.overlapUnresolved).toBe(true);
+      expect(ledger.time?.permissionLatency).toBeNull();
+      expect(ledger.permissionFriction?.waitMs).toBeNull();
+    });
+
     it("emits agg:permreq:command:<index>:<verdict> evidence entries and claim values", () => {
       const node = {
         ...createNodeUsage(0),
@@ -5556,6 +6171,62 @@ describe("retrospective ledger", () => {
         },
       };
       expect(checkClaimRules(tooManyCmds)).toContain("UNSAFE_VALUE");
+    });
+  });
+});
+
+describe("retrospective child permissions and side-call cost", () => {
+  it("sums permission requests observed in child nodes", () => {
+    const tally = (
+      asked: number,
+      allow: number,
+      deny: number,
+    ): PermissionRequestStats => ({
+      asked,
+      answered: allow + deny,
+      answeredWithoutRequest: 0,
+      agentsAsked: 1,
+      tools: {
+        bash: { asked, allow, deny, other: 0, unanswered: 0 },
+      },
+      programs: {},
+      commands: {},
+      commandsOmitted: 0,
+    });
+    const main = createNodeUsage(0, {
+      permissionRequests: tally(2, 1, 1),
+    });
+    const child = createNodeUsage(1, {
+      permissionRequests: tally(3, 2, 1),
+    });
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ nodes: [main, child] }),
+    });
+
+    expect(ledger.permissionRequests?.asked).toBe(5);
+    expect(ledger.permissionRequests?.answered).toBe(5);
+    expect(
+      ledger.permissionRequests?.tools.find((tool) => tool.name === "bash"),
+    ).toMatchObject({ asked: 5, allow: 3, deny: 2 });
+  });
+
+  it("carries helper and side-call cost separately from turn cost", () => {
+    const ledger = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({
+        sideCalls: {
+          calls: 4,
+          stopReasons: { stop: 4 },
+          cost: 0.12,
+          costKnownCalls: 3,
+        },
+      }),
+    });
+
+    expect(claimFor(ledger.claims, "cost-drivers").values).toMatchObject({
+      sideCalls: 4,
+      sideCallCostCents: 12,
     });
   });
 });

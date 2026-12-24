@@ -20,6 +20,7 @@ metadata:
 - Substance > style. Find behavioral, security, and design defects; do not nitpick.
 - Findings first; no strengths or praise section. Every finding cites evidence and explains risk.
 - **Deterministic gate:** a current orchestrator-observed required-check `FAIL` returns `CHANGES REQUESTED` before semantic lens review. Missing, unknown, `NOT RUN`, or stale status is an evidence gap, never PASS.
+- **Reviewed revision:** record the reviewed revision; after post-review edits, re-review changed behavior or explicitly mark them unreviewed—never call them ready.
 - **Blind first:** phase one receives only the brief, cumulative diff, and orchestrator-observed check receipt. Freeze findings and SHA-256 before author claims; this declared sequence is not filesystem isolation.
 - **Reproduce only when every provenance, host-enforced isolation, verified prevention of shared-worktree writes, no-credentials/no-publication, default-deny-network, and orchestrator-published-command predicate is verified.** Otherwise stay static-only and name the gap; never execute author-controlled commands in a privileged reviewer runtime.
 - Compare authorized reproduction command, output, and source identity with the receipt. Observed/claimed mismatch is a Blocker.

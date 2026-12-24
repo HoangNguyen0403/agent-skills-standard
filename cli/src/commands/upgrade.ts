@@ -1,8 +1,6 @@
 import { execSync } from 'child_process';
-import { existsSync, readFileSync, unlinkSync } from 'fs';
 import path from 'path';
 import pc from 'picocolors';
-import inquirer from 'inquirer';
 import pkg from '../../package.json';
 import { McpCommand } from './mcp';
 
@@ -66,7 +64,7 @@ export class UpgradeCommand {
 
     const pm = this.detectPackageManager();
     const upgradeCmd = this.getUpgradeCommand(pm, latestVersion);
-    let cliVerified = false;
+    let cliVerified: boolean;
 
     console.log(pc.yellow(`📦 Upgrading to v${latestVersion} using ${pm}...`));
 
@@ -85,107 +83,19 @@ export class UpgradeCommand {
         execSync(fallbackCmd, { stdio: 'inherit' });
       }
 
-      if (pm === 'pnpm') {
-        const installedVersion = this.getInstalledVersionFromPnpm();
+      const shellVersion = this.lastLineOf('ags -V');
+      cliVerified = shellVersion === latestVersion;
 
-        if (installedVersion !== latestVersion) {
-          console.log(
-            '\n' +
-              pc.red(
-                `❌ pnpm install completed, but the installed package still reports v${installedVersion ?? 'unknown'}.`,
-              ),
-          );
-          console.log(
-            pc.gray(
-              '   This means the global install itself is stale or incomplete, not just the shell shim.',
-            ),
-          );
-          this.printShellMismatchHint();
-          if (!options.cliOnly) this.reportMcpSkipped();
-          return;
-        }
-
-        try {
-          const shellVersion = this.getShellVersion();
-          cliVerified = shellVersion === latestVersion;
-
-          if (cliVerified) {
-            console.log(
-              pc.green(`✅ Successfully upgraded to v${latestVersion}!`),
-            );
-          } else {
-            console.log(
-              '\n' +
-                pc.yellow(
-                  `⚠️  pnpm installed v${latestVersion}, but 'ags -V' still reports v${shellVersion}.`,
-                ),
-            );
-            console.log(
-              pc.gray(
-                '   Your shell is still resolving a stale shim or PATH entry.',
-              ),
-            );
-            if (await this.detectAndFixStaleShim(latestVersion)) {
-              cliVerified = this.getShellVersion() === latestVersion;
-            }
-          }
-        } catch {
-          console.log(pc.green('\n✅ Upgrade command finished.'));
-          console.log(
-            pc.gray(
-              "   (Installed version verified via pnpm; please check the shell command with 'ags -V')",
-            ),
-          );
-        }
+      if (cliVerified) {
+        console.log(pc.green(`✅ \`ags\` is now v${latestVersion}.`));
+        console.log(
+          pc.cyan(
+            '\nNote: You may need to restart your terminal session for changes to take effect.',
+          ),
+        );
       } else {
-        // Soft Verification
-        try {
-          const installedVersion = this.getShellVersion();
-          cliVerified = installedVersion === latestVersion;
-
-          if (cliVerified) {
-            console.log(
-              pc.green(`✅ Successfully upgraded to v${latestVersion}!`),
-            );
-          } else {
-            const resolvedBinary = execSync('type -a ags', {
-              encoding: 'utf8',
-              stdio: 'pipe',
-            }).trim();
-
-            console.log(
-              '\n' +
-                pc.yellow(
-                  `⚠️  Installation complete, but 'ags -V' still reports v${installedVersion}.`,
-                ),
-            );
-            console.log(
-              pc.gray(
-                '   This usually means your shell is still resolving a stale shim or PATH entry.',
-              ),
-            );
-            console.log(pc.gray(`   Resolved binary:\n${resolvedBinary}`));
-            console.log(
-              pc.cyan(
-                `👉 Recommendation: make sure ${pc.bold('~/Library/pnpm')} comes before ${pc.bold('~/Library/pnpm/bin')} in PATH, then run ${pc.bold('hash -r')} and recheck with 'ags -V'.`,
-              ),
-            );
-          }
-        } catch {
-          console.log(pc.green('\n✅ Upgrade command finished.'));
-          console.log(
-            pc.gray(
-              "   (Unable to verify version automatically, please check with 'ags -V')",
-            ),
-          );
-        }
+        this.explainShellVersion(pm, shellVersion, latestVersion);
       }
-
-      console.log(
-        pc.cyan(
-          '\nNote: You may need to restart your terminal session for changes to take effect.',
-        ),
-      );
     } catch {
       console.log('\n' + pc.red('❌ Automatic upgrade failed.'));
       this.printManualInstructions(pm, latestVersion);
@@ -199,14 +109,18 @@ export class UpgradeCommand {
     }
   }
 
-  private getShellVersion(): string {
-    return (
-      execSync('ags -V', { encoding: 'utf8', stdio: 'pipe' })
-        .trim()
-        .split('\n')
-        .at(-1)
-        ?.trim() ?? ''
-    );
+  /** The last line that a command prints, or null if it fails. */
+  private lastLineOf(command: string, cwd?: string): string | null {
+    try {
+      const output = execSync(command, {
+        encoding: 'utf8',
+        stdio: 'pipe',
+        cwd,
+      });
+      return output.trim().split('\n').at(-1)?.trim() || null;
+    } catch {
+      return null;
+    }
   }
 
   private reportMcpSkipped(): void {
@@ -298,32 +212,48 @@ export class UpgradeCommand {
     }
   }
 
-  private getInstalledVersionFromPnpm(): string | null {
-    try {
-      const globalRoot = execSync('pnpm root -g', {
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }).trim();
-      if (!path.isAbsolute(globalRoot)) return null;
-      // The public package link follows pnpm's store layout and peer suffixes.
-      const manifest: { version?: unknown } | null = JSON.parse(
-        readFileSync(
-          path.join(globalRoot, 'agent-skills-standard', 'package.json'),
-          'utf8',
-        ),
-      );
-      const version = manifest?.version;
-      return typeof version === 'string' && version ? version : null;
-    } catch {
-      return null;
-    }
+  /** The folder where the package manager puts global commands. */
+  private getGlobalBinDir(pm: 'npm' | 'pnpm' | 'yarn'): string | null {
+    if (pm === 'pnpm') return this.lastLineOf('pnpm bin -g');
+    if (pm === 'yarn') return this.lastLineOf('yarn global bin');
+    const prefix = this.lastLineOf('npm prefix -g');
+    return prefix && process.platform !== 'win32'
+      ? path.join(prefix, 'bin')
+      : prefix;
   }
 
   /**
-   * Shown when the pnpm package store itself is stale/incomplete (Case 1).
-   * Falls back to a resolved-binary hint and PATH guidance.
+   * Called when `ags` in the shell isn't the version that was just installed,
+   * usually because another installation comes first in PATH. Runs the new one
+   * in its own folder before recommending that folder.
    */
-  private printShellMismatchHint(): void {
+  private explainShellVersion(
+    pm: 'npm' | 'pnpm' | 'yarn',
+    shellVersion: string | null,
+    latestVersion: string,
+  ): void {
+    const binDir = this.getGlobalBinDir(pm);
+    const installed = binDir && this.lastLineOf(`.${path.sep}ags -V`, binDir);
+    if (!binDir || installed !== latestVersion) {
+      const result = installed
+        ? `its \`ags\` is v${installed} instead of v${latestVersion}`
+        : `v${latestVersion} can't be found`;
+      console.log('\n' + pc.red(`❌ ${pm} finished, but ${result}.`));
+      console.log(
+        pc.gray('   Its messages above may say why. Try again later.'),
+      );
+      return;
+    }
+
+    const problem = shellVersion
+      ? `still reports v${shellVersion}`
+      : "doesn't work in your shell";
+    console.log(
+      '\n' +
+        pc.yellow(
+          `⚠️  v${latestVersion} is installed, but 'ags -V' ${problem}.`,
+        ),
+    );
     try {
       const resolvedBinary = execSync('type -a ags', {
         encoding: 'utf8',
@@ -333,103 +263,11 @@ export class UpgradeCommand {
     } catch {
       /* non-fatal */
     }
-    this.printShimPathHint();
-  }
-
-  /**
-   * Prints the standard PATH-order fix recommendation.
-   */
-  private printShimPathHint(): void {
     console.log(
       pc.cyan(
-        `👉 Make sure ${pc.bold('~/Library/pnpm')} comes before ${pc.bold('~/Library/pnpm/bin')} in PATH, then run ${pc.bold('hash -r')} and recheck with ${pc.bold('ags -V')}.`,
+        `👉 Put ${pc.bold(binDir)} first in PATH, then open a new terminal and recheck with ${pc.bold('ags -V')}.`,
       ),
     );
-  }
-
-  /**
-   * Called when the pnpm store is correct but `ags -V` still reports an old
-   * version (Case 2 — stale shim).  Attempts to locate and remove the stale
-   * shim file at <pnpm-bin>/bin/ags, which is created by older pnpm versions
-   * using a content-addressed hash path that is never updated on reinstall.
-   */
-  private async detectAndFixStaleShim(latestVersion: string): Promise<boolean> {
-    // Show resolved binary for diagnostics
-    try {
-      const resolvedBinary = execSync('type -a ags', {
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }).trim();
-      console.log(pc.gray(`   Resolved binary:\n${resolvedBinary}`));
-    } catch {
-      /* non-fatal */
-    }
-
-    try {
-      const pnpmBin = execSync('pnpm bin -g', {
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }).trim();
-
-      // Old pnpm shims live in <pnpm-bin>/bin/ags; new ones in <pnpm-bin>/ags
-      const staleShimPath = path.join(pnpmBin, 'bin', 'ags');
-
-      if (!existsSync(staleShimPath)) {
-        this.printShimPathHint();
-        return false;
-      }
-
-      const shimContent = readFileSync(staleShimPath, 'utf8');
-
-      // If the shim already embeds the correct version tag it is not stale
-      if (shimContent.includes(`agent-skills-standard@${latestVersion}`)) {
-        this.printShimPathHint();
-        return false;
-      }
-
-      // Confirm the replacement shim exists before offering to remove the stale one
-      const correctShimPath = path.join(pnpmBin, 'ags');
-      if (!existsSync(correctShimPath)) {
-        console.log(
-          pc.yellow(
-            `⚠️  Correct shim not found at ${correctShimPath}. Re-run: ${pc.bold('pnpm add -g agent-skills-standard@latest')}`,
-          ),
-        );
-        this.printShimPathHint();
-        return false;
-      }
-
-      console.log('\n' + pc.yellow(`🔍 Stale shim detected: ${staleShimPath}`));
-      console.log(
-        pc.gray(
-          '   It points to an old install path and will always report the wrong version.',
-        ),
-      );
-
-      const { remove } = await inquirer.prompt([
-        {
-          type: 'confirm',
-          name: 'remove',
-          message: `Remove stale shim at ${staleShimPath}?`,
-          default: true,
-        },
-      ]);
-
-      if (remove) {
-        unlinkSync(staleShimPath);
-        console.log(pc.green('✅ Stale shim removed.'));
-        console.log(
-          pc.cyan(
-            `   Run ${pc.bold('hash -r')} then ${pc.bold('ags -V')} to confirm the correct version.`,
-          ),
-        );
-        return true;
-      }
-    } catch {
-      // Non-fatal — fall back to manual guidance.
-    }
-    this.printShimPathHint();
-    return false;
   }
 
   private printManualInstructions(
@@ -438,6 +276,8 @@ export class UpgradeCommand {
   ) {
     const isWindows = process.platform === 'win32';
     const sudoPrefix = isWindows ? '' : 'sudo ';
+    // pnpm installs into the home folder, so sudo is wrong there.
+    const ownPrefix = pm === 'pnpm' ? '' : sudoPrefix;
 
     console.log(pc.yellow('Possible reasons:'));
     console.log(pc.gray(' - Permission denied (requires sudo/administrator)'));
@@ -448,9 +288,7 @@ export class UpgradeCommand {
       '\n' + pc.cyan('👉 Please run the following command manually:'),
     );
     console.log(
-      pc.white(
-        pc.bold(`  ${sudoPrefix}${this.getUpgradeCommand(pm, version)}`),
-      ),
+      pc.white(pc.bold(`  ${ownPrefix}${this.getUpgradeCommand(pm, version)}`)),
     );
 
     if (pm !== 'npm') {

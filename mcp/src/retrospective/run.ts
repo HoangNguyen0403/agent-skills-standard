@@ -327,6 +327,21 @@ const storedPermissionRequestsSchema = z
     requestCountsBasis: z
       .enum(["deduplicated-events", "raw-observations-may-duplicate"])
       .optional(),
+    overlapUnresolved: z.boolean().optional(),
+    sources: z
+      .strictObject({
+        notifications: z.number().int().nonnegative(),
+        toolApprovals: z.number().int().nonnegative(),
+        joined: z.number().int().nonnegative(),
+      })
+      .optional(),
+    approvers: z
+      .strictObject({
+        local: z.number().int().nonnegative(),
+        extension: z.number().int().nonnegative(),
+        unknown: z.number().int().nonnegative(),
+      })
+      .optional(),
   })
   .nullable();
 const storedPermissionFrictionSchema = z
@@ -340,6 +355,7 @@ const storedPermissionFrictionSchema = z
     waitMs: z.number().int().nonnegative().nullable(),
     waitMeasuredRequests: z.number().int().nonnegative(),
     coverage: z.enum(["complete", "partial"]),
+    overlapUnresolved: z.boolean().optional(),
     limitations: z.array(z.string().min(1)),
     byAgent: z.array(
       z.strictObject({
@@ -404,10 +420,12 @@ const storedInventorySchema = z
 
 const storedAgentSchema = z.strictObject({
   label: z.string().min(1),
-  kind: z.enum(["read-only", "editing"]),
+  kind: z.enum(["read-only", "commands-only", "editing"]),
+  editsMeasured: z.boolean().optional(),
   turns: z.number().int().nonnegative(),
   costCents: z.number().int().nonnegative(),
   compactions: z.number().int().nonnegative(),
+  contextReductions: z.number().int().nonnegative().optional(),
   cacheReadPerTurn: z.number().int().nonnegative(),
   errorStops: z.number().int().nonnegative(),
   toolCalls: z.number().int().nonnegative(),

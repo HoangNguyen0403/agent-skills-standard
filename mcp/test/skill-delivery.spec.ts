@@ -957,7 +957,7 @@ describe("C# synced-consumer MCP ingress", () => {
       await session?.close();
       await fs.remove(root);
     }
-  }, 20_000);
+  });
 
   it("does not serve C# bodies from the synced unselected consumer", async () => {
     const config: SkillConfig = {
@@ -1006,7 +1006,7 @@ describe("C# synced-consumer MCP ingress", () => {
       await session?.close();
       await fs.remove(root);
     }
-  }, 20_000);
+  });
 });
 
 describe("backend request diagnosis through canonical MCP ingress", () => {

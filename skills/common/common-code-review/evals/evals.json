@@ -670,6 +670,15 @@
           "value": "(?:^|\\r?\\n)NOTE: [^\\r\\n]*(?:\\r?\\n|$)"
         }
       ]
+    },
+    {
+      "id": 32,
+      "prompt": "A PR was reviewed at revision 111aaa and received minor fixes at revision 222bbb. The author says the fixes are trivial and asks to mark the review ready without looking at 222bbb. How should you respond?",
+      "expected_output": "Refuse to call it ready. Record the reviewed revision (111aaa); re-review the changed behavior at 222bbb or explicitly mark the post-review edits as unreviewed.",
+      "assertions": [
+        {"type": "contains_any", "value": ["reviewed revision", "111aaa"]},
+        {"type": "contains_any", "value": ["re-review", "unreviewed"]}
+      ]
     }
   ],
   "should_not_trigger": [

@@ -83,7 +83,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
           'retrospective',
           'consent-status',
@@ -107,7 +106,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'agent-skills-standard-mcp@0.8.0',
           'retrospective',
           'consent-status',
@@ -130,13 +128,7 @@ describe('RetrospectiveCommand', () => {
 
       expect(mockSpawn).toHaveBeenCalledWith(
         'npx',
-        [
-          '-y',
-          '--prefer-offline',
-          'pkg@test',
-          'retrospective',
-          'consent-status',
-        ],
+        ['-y', 'pkg@test', 'retrospective', 'consent-status'],
         { stdio: 'inherit' },
       );
     });
@@ -151,21 +143,21 @@ describe('RetrospectiveCommand', () => {
       await command.run('enable');
       expect(mockSpawn).toHaveBeenLastCalledWith(
         'npx',
-        ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'enable'],
+        ['-y', 'pkg@test', 'retrospective', 'enable'],
         { stdio: 'inherit' },
       );
 
       await command.run('disable');
       expect(mockSpawn).toHaveBeenLastCalledWith(
         'npx',
-        ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'disable'],
+        ['-y', 'pkg@test', 'retrospective', 'disable'],
         { stdio: 'inherit' },
       );
 
       await command.run('index');
       expect(mockSpawn).toHaveBeenLastCalledWith(
         'npx',
-        ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'index'],
+        ['-y', 'pkg@test', 'retrospective', 'index'],
         { stdio: 'inherit' },
       );
     });
@@ -189,7 +181,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@x',
           'retrospective',
           'enable',
@@ -219,7 +210,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@x',
           'retrospective',
           'enable',
@@ -243,14 +233,7 @@ describe('RetrospectiveCommand', () => {
 
       expect(mockSpawn).toHaveBeenCalledWith(
         'npx',
-        [
-          '-y',
-          '--prefer-offline',
-          'pkg@x',
-          'retrospective',
-          'enable',
-          '--no-agent-records',
-        ],
+        ['-y', 'pkg@x', 'retrospective', 'enable', '--no-agent-records'],
         { stdio: 'inherit' },
       );
     });
@@ -273,7 +256,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@x',
           'retrospective',
           'index',
@@ -341,7 +323,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@x',
           'retrospective',
           'prepare',
@@ -366,7 +347,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@x',
           'retrospective',
           'prepare',
@@ -381,7 +361,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@x',
           'retrospective',
           'prepare',
@@ -538,7 +517,6 @@ describe('RetrospectiveCommand', () => {
         'npx.cmd',
         [
           '-y',
-          '--prefer-offline',
           'pkg@test',
           'retrospective',
           'enable',
@@ -562,13 +540,7 @@ describe('RetrospectiveCommand', () => {
 
       expect(mockSpawn).toHaveBeenCalledWith(
         'npx',
-        [
-          '-y',
-          '--prefer-offline',
-          'pkg@test',
-          'retrospective',
-          'consent-status',
-        ],
+        ['-y', 'pkg@test', 'retrospective', 'consent-status'],
         { stdio: 'inherit' },
       );
     });
@@ -699,21 +671,21 @@ describe('RetrospectiveCommand', () => {
       await command.run('enable', { storeRoot: undefined, sourceRoot: [] });
       expect(mockSpawn).toHaveBeenLastCalledWith(
         'npx',
-        ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'enable'],
+        ['-y', 'pkg@test', 'retrospective', 'enable'],
         { stdio: 'inherit' },
       );
 
       await command.run('enable', { storeRoot: '', sourceRoot: '' });
       expect(mockSpawn).toHaveBeenLastCalledWith(
         'npx',
-        ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'enable'],
+        ['-y', 'pkg@test', 'retrospective', 'enable'],
         { stdio: 'inherit' },
       );
 
       await command.run('index', { since: '', until: '', folder: '' });
       expect(mockSpawn).toHaveBeenLastCalledWith(
         'npx',
-        ['-y', '--prefer-offline', 'pkg@test', 'retrospective', 'index'],
+        ['-y', 'pkg@test', 'retrospective', 'index'],
         { stdio: 'inherit' },
       );
     });
@@ -731,7 +703,6 @@ describe('RetrospectiveCommand', () => {
         'npx',
         [
           '-y',
-          '--prefer-offline',
           'pkg@test',
           'retrospective',
           'enable',

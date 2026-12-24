@@ -325,6 +325,8 @@ describe("retrospective improvements derivation (Slice B2)", () => {
         costCentsMain: 50,
         costCentsMainReads: 25,
         costCentsMainCoordination: 12,
+        sideCalls: 0,
+        sideCallCostCents: 0,
       });
     });
 
@@ -1126,6 +1128,15 @@ describe("retrospective improvements derivation (Slice B2)", () => {
       );
       expect(
         sparse.some((i) => i.rule === "repeated-permission-requests"),
+      ).toBe(false);
+    });
+
+    it("does not fire when the source rows may be the same request", () => {
+      const overlapping = deriveImprovements(
+        frictionInput({ overlapUnresolved: true }),
+      );
+      expect(
+        overlapping.some((i) => i.rule === "repeated-permission-requests"),
       ).toBe(false);
     });
   });

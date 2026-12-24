@@ -38,7 +38,8 @@ See [implementation examples](references/implementation.md) for conventional com
 - State what changed, why, and how to test. Link issues (`Closes #123`).
 - Self-review for obvious errors before requesting peers.
 - Use [the portable PR template](references/pr-template.md) for requirement trace, evidence, blast radius, rollback, and not-verified details.
-- PRs must pass all CI checks (lint, test, build) before merging.
+- Required CI checks (lint, test, build) must pass before merging. Local evidence cannot waive a required check; a named local gate is a fallback only where the project records that it allows one when hosted checks are unavailable.
+- When a stacked PR's parent lands or its base branch changes, retarget it to the integration branch (e.g., `main` or `develop`) before marking ready or merging.
 
 ## 4. Protect Secrets and Metadata
 

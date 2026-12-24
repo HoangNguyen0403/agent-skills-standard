@@ -109,7 +109,7 @@ function makeSampleLedger(
   if (extra.answers !== undefined) {
     claims.push({
       template: "permission-answers",
-      values: { answers: extra.answers },
+      values: { answers: extra.answers, answersBasis: "successful-responses" },
       scope: {
         nodes: [{ hostId: "h", sessionId: "s" }],
         from: "2026-10-01T00:00:00Z",
@@ -240,6 +240,7 @@ describe("computeRates", () => {
           template: "permission-answers",
           values: {
             answers: 5,
+            answersBasis: "successful-responses",
           },
         },
         {
@@ -316,7 +317,7 @@ describe("computeRates", () => {
         },
         {
           template: "permission-answers",
-          values: { answers: 10 },
+          values: { answers: 10, answersBasis: "successful-responses" },
         },
         {
           template: "error-stop-exposure",
@@ -357,7 +358,7 @@ describe("computeRates", () => {
         },
         {
           template: "permission-answers",
-          values: { answers: 2 },
+          values: { answers: 2, answersBasis: "successful-responses" },
         },
       ],
       agents: [{ turns: 25 }, { turns: 15 }],
@@ -369,6 +370,35 @@ describe("computeRates", () => {
     expect(rates.compactionsPer100TurnsTenths).toBeNull();
     expect(rates.permissionAnswersPer100TurnsTenths).toBe(50);
   });
+  it("does not compare a legacy attempt count with successful-response counts", () => {
+    const legacy = computeRates({
+      session: "sess-legacy-permission",
+      claims: [
+        {
+          template: "permission-answers",
+          values: { answers: 2 },
+          scope: { to: "2026-10-03T12:00:00Z" },
+        },
+      ],
+      agents: [{ turns: 25 }, { turns: 15 }],
+    });
+    expect(legacy.turns).toBe(40);
+    expect(legacy.permissionAnswersPer100TurnsTenths).toBeNull();
+
+    const measured = computeRates({
+      session: "sess-measured-permission",
+      claims: [
+        {
+          template: "permission-answers",
+          values: { answers: 2, answersBasis: "successful-responses" },
+          scope: { to: "2026-10-03T12:00:00Z" },
+        },
+      ],
+      agents: [{ turns: 25 }, { turns: 15 }],
+    });
+    expect(measured.permissionAnswersPer100TurnsTenths).toBe(50);
+  });
+
   it("keeps missing legacy values unknown and preserves explicit zeros", () => {
     const missing = computeRates({
       session: "sess-legacy-missing",
@@ -396,7 +426,10 @@ describe("computeRates", () => {
             compactionsMain: 0,
           },
         },
-        { template: "permission-answers", values: { answers: 0 } },
+        {
+          template: "permission-answers",
+          values: { answers: 0, answersBasis: "successful-responses" },
+        },
         {
           template: "routing-order",
           values: { editEpisodes: 4, unguarded: 0 },
