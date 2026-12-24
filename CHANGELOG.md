@@ -41,6 +41,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [common-v2.10.3] - 2026-12-24
+
+**Category**: Skill & Workflow Packs
+
+### Changed
+- Once you approve a plan, agents run it to its finish line without asking at every step. Unless the plan says otherwise, that is a pull request ready for review. They still stop with one question before a merge, release, deploy, spending, credentials, a delete outside the project or work outside the plan, and where you told them to stop.
+- Release regression reports now put failed behavior, missing checks, links to the exact proof and the actions to take first, and can be printed. They can also pin local changes, so the results stay tied to the code that was tested.
+
+## [Repository Tooling] - 2026-12-24
+
+**Category**: Tooling
+
+### Added
+- Pull requests add one note file under `changes/` instead of editing `CHANGELOG.md`, so two pull requests no longer conflict there. Release scripts gather the notes and delete them.
+- `pnpm conflicts:generated` rebuilds conflicting generated files during a rebase. It changes nothing while a hand-written file or a category version is still in conflict.
+
+### Fixed
+- `pnpm generate-indices` works again after you change a skill. It had refused the copies in `.agents/skills` since OMP was added to this repository, because OMP and Antigravity share that folder.
+
 ## [cli-v2.12.0] - 2026-12-24
 
 **Category**: CLI Tool
