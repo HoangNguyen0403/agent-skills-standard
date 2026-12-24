@@ -50,3 +50,4 @@ One business action should have one clear consistency strategy.
 
 - [Framework Map](../references/framework-map.md)
 - [Isolation Levels](references/isolation-levels.md)
+- [System Design Principles](../../system-design/system-design-principles/SKILL.md) — concurrent writers and distributed consistency trade-offs

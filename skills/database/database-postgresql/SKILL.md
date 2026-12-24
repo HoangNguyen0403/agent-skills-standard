@@ -6,7 +6,7 @@ metadata:
     files:
       - "**/*.entity.ts"
       - "prisma/schema.prisma"
-      - "**/migrations/*.sql"
+      - "**/migrations/**/*.sql"
     keywords:
       - TypeOrmModule
       - PrismaService
@@ -51,4 +51,8 @@ metadata:
 
 - [Framework Map](../references/framework-map.md)
 - [Implementation Examples](references/implementation.md)
+- [Best Practices (pooling, locking)](references/best-practices.md)
+- [Anti-Patterns](references/anti-patterns.md)
 - [SQL Gotchas (UPDATE FROM)](references/sql-gotchas.md)
+- [Data Architecture](../../system-design/system-design-data-architecture/SKILL.md) — scaling order and replica/sharding decisions
+- [Database Schema Design](../database-schema-design/SKILL.md) — entity lifecycle and deletion modeling

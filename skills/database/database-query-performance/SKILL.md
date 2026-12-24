@@ -50,3 +50,4 @@ Slow query work starts with the query shape and evidence, not with random index 
 - [Framework Map](../references/framework-map.md)
 - [Index Strategies](references/index-strategies.md)
 - [N+1 Amplification Diagnosis & Remedies](references/nplus1-diagnosis.md)
+- [Database Migrations](../database-migrations/SKILL.md) — zero-downtime index rollout and migration safety

@@ -1,0 +1,641 @@
+{
+  "activity": {
+    "stopReasons": {
+      "error": {
+        "count": 1,
+      },
+      "stop": {
+        "count": 1,
+      },
+      "toolUse": {
+        "count": 16,
+      },
+    },
+    "userRows": {
+      "automatic": 5,
+      "byAttribution": {
+        "other": {
+          "count": 8,
+        },
+      },
+      "human": 3,
+      "humanSteering": 1,
+      "permissionNotifications": 3,
+      "steering": 1,
+      "total": 8,
+    },
+    "userRowsPer100TurnsTenths": 471,
+  },
+  "agents": {
+    "main": {
+      "activeSeconds": 46,
+      "agsLookups": 1,
+      "bashCalls": 4,
+      "cacheReadPerTurn": 1000,
+      "compactions": 1,
+      "contextReductions": 1,
+      "costCents": 425,
+      "editCalls": 3,
+      "errorStops": 1,
+      "permissionAnswers": 2,
+      "readCalls": 3,
+      "toolCalls": 15,
+      "toolErrors": 6,
+      "turns": 17,
+    },
+    "worker-1": {
+      "activeSeconds": 2,
+      "bashCalls": 1,
+      "cacheReadPerTurn": 1000,
+      "costCents": 25,
+      "toolCalls": 1,
+      "turns": 1,
+    },
+  },
+  "candidates": {
+    "failure-run": {
+      "observations": 1,
+      "situation": {
+        "values": {
+          "longest": 3,
+          "runs": 1,
+        },
+      },
+    },
+    "guardrail-answers": {
+      "observations": 1,
+      "situation": {
+        "values": {
+          "allow": 1,
+          "answers": 2,
+          "deny": 1,
+          "per100Tenths": 111,
+        },
+      },
+    },
+  },
+  "cells": {
+    "2026-12-01|model-a": {
+      "costCents": 425,
+      "errorStops": 1,
+      "turns": 17,
+    },
+    "2026-12-01|model-b": {
+      "costCents": 25,
+      "turns": 1,
+    },
+  },
+  "claims": {
+    "ags-lookups": {
+      "denominator": {
+        "count": 1,
+      },
+      "values": {
+        "calls": 1,
+        "filesCalls": 1,
+        "mainCalls": 1,
+      },
+    },
+    "cost-drivers": {
+      "denominator": {
+        "count": 18,
+      },
+      "values": {
+        "cacheReadPerTurnMain": 1000,
+        "cacheReadPerTurnOthers": 1000,
+        "compactionsMain": 1,
+        "contextReductionsMain": 1,
+        "costCentsMain": 425,
+        "costCentsMainCoordination": 113,
+        "costCentsMainReads": 85,
+        "costCentsOthers": 25,
+        "mainBashCalls": 4,
+        "mainCoordinationCalls": 4,
+        "mainEditCalls": 3,
+        "mainPermissionCalls": 3,
+        "mainReadCalls": 3,
+        "mainToolCalls": 15,
+        "maxCacheReadMain": 1000,
+        "postCompactionCacheReadPerTurnMain": 1000,
+        "turnsMain": 17,
+        "turnsOthers": 1,
+      },
+    },
+    "coverage": {
+      "values": {
+        "agentsCreated": 1,
+        "agentsRead": 1,
+        "fullyRead": 2,
+        "inventoryKnown": 1,
+        "sessions": 2,
+        "sessionsLinked": 1,
+      },
+    },
+    "delegation-accounting": {
+      "values": {
+        "agentsRead": 1,
+        "taskRead": 1,
+      },
+    },
+    "error-stop-exposure": {
+      "denominator": {
+        "count": 18,
+      },
+      "values": {
+        "busiestCellErrorStops": 1,
+        "busiestCellTurns": 17,
+        "cellCount": 2,
+        "errorStops": 1,
+        "topCellErrorStops": 1,
+        "topCellTurns": 17,
+        "turns": 18,
+      },
+    },
+    "failure-runs": {
+      "values": {
+        "distinctTools": 1,
+        "longest": 3,
+        "minLength": 3,
+        "runs": 1,
+      },
+    },
+    "host-skill-reads": {
+      "denominator": {
+        "count": 2,
+      },
+      "values": {
+        "measuredSessions": 2,
+        "readCalls": 2,
+        "sessionsWithAnySkillAccess": 1,
+        "sessionsWithHostRead": 1,
+        "uniqueSkills": 1,
+      },
+    },
+    "permission-answers": {
+      "denominator": {
+        "count": 18,
+      },
+      "values": {
+        "allow": 1,
+        "answers": 2,
+        "deny": 1,
+        "failed": 1,
+        "maxPerTarget": 2,
+        "targets": 1,
+        "turns": 18,
+      },
+    },
+    "permission-requests": {
+      "denominator": {
+        "count": 5,
+      },
+      "values": {
+        "agentsAsked": 2,
+        "allowed": 2,
+        "answered": 4,
+        "asked": 5,
+        "bashAsked": 3,
+        "commandsShown": 1,
+        "denied": 2,
+        "distinctCommands": 1,
+        "distinctPrograms": 1,
+        "unanswered": 1,
+      },
+    },
+    "routing-order": {
+      "denominator": {
+        "count": 18,
+      },
+      "values": {
+        "agentsTotal": 2,
+        "agentsWithLookup": 1,
+        "byFilesTotal": 1,
+        "editEpisodesMain": 3,
+        "hostSkillReadCalls": 2,
+        "lookupsMain": 1,
+        "unguardedEditsMain": 2,
+      },
+    },
+    "skill-trigger-timing": {
+      "denominator": {
+        "count": 2,
+      },
+      "values": {
+        "mainCallsBeforeFirstSkillLoad": 3,
+        "mainSkillLoadCalls": 1,
+        "measuredSessions": 2,
+        "sessions": 2,
+        "sessionsWithSkillLoad": 1,
+        "sessionsWithoutSkillLoad": 1,
+      },
+    },
+    "tool-errors": {
+      "denominator": {
+        "count": 16,
+      },
+      "values": {
+        "failedToolCalls": 6,
+        "toolCalls": 16,
+      },
+    },
+    "turn-activity": {
+      "values": {
+        "permissionNotifications": 3,
+        "steering": 1,
+        "stopReasonKinds": 3,
+        "userRows": 8,
+        "userRowsPer100TurnsTenths": 471,
+      },
+    },
+  },
+  "counts": {
+    "agentsCreated": 1,
+    "claims": 14,
+    "errorStops": 1,
+    "failedToolCalls": 6,
+    "sessionsLinked": 1,
+  },
+  "coverage": "complete",
+  "days": {
+    "2026-12-01": {
+      "costCents": 450,
+      "errorStops": 1,
+      "turns": 18,
+    },
+  },
+  "evidence": {
+    "agg:agent:main:costCents": {
+      "value": 425,
+    },
+    "agg:agent:main:errorStops": {
+      "value": 1,
+    },
+    "agg:agent:main:permissionAnswers": {
+      "value": 2,
+    },
+    "agg:agent:main:turns": {
+      "value": 17,
+    },
+    "agg:agent:worker-1:costCents": {
+      "value": 25,
+    },
+    "agg:agent:worker-1:turns": {
+      "value": 1,
+    },
+    "agg:cell:2026-12-01|model-a:costCents": {
+      "value": 425,
+    },
+    "agg:cell:2026-12-01|model-a:errorStops": {
+      "value": 1,
+    },
+    "agg:cell:2026-12-01|model-a:turns": {
+      "value": 17,
+    },
+    "agg:cell:2026-12-01|model-b:costCents": {
+      "value": 25,
+    },
+    "agg:cell:2026-12-01|model-b:turns": {
+      "value": 1,
+    },
+    "agg:day:2026-12-01:costCents": {
+      "value": 450,
+    },
+    "agg:day:2026-12-01:errorStops": {
+      "value": 1,
+    },
+    "agg:day:2026-12-01:turns": {
+      "value": 18,
+    },
+    "agg:hostSkills:readCalls": {
+      "value": 2,
+    },
+    "agg:hostSkills:sessionsWithAnySkillAccess": {
+      "value": 1,
+    },
+    "agg:lookups:load_skills_for_files:calls": {
+      "value": 1,
+    },
+    "agg:model:model-a:cacheReadTokens": {
+      "value": 17000,
+    },
+    "agg:model:model-a:costCents": {
+      "value": 425,
+    },
+    "agg:model:model-a:errorStops": {
+      "value": 1,
+    },
+    "agg:model:model-a:inputTokens": {
+      "value": 1700,
+    },
+    "agg:model:model-a:outputTokens": {
+      "value": 170,
+    },
+    "agg:model:model-a:turns": {
+      "value": 17,
+    },
+    "agg:model:model-b:cacheReadTokens": {
+      "value": 1000,
+    },
+    "agg:model:model-b:costCents": {
+      "value": 25,
+    },
+    "agg:model:model-b:inputTokens": {
+      "value": 100,
+    },
+    "agg:model:model-b:outputTokens": {
+      "value": 10,
+    },
+    "agg:model:model-b:turns": {
+      "value": 1,
+    },
+    "agg:permreq:command:0:allow": {
+      "value": 1,
+    },
+    "agg:permreq:command:0:asked": {
+      "value": 3,
+    },
+    "agg:permreq:command:0:deny": {
+      "value": 1,
+    },
+    "agg:permreq:command:0:unmatchedObservations": {
+      "value": 1,
+    },
+    "agg:permreq:program:git:allow": {
+      "value": 1,
+    },
+    "agg:permreq:program:git:asked": {
+      "value": 3,
+    },
+    "agg:permreq:program:git:deny": {
+      "value": 1,
+    },
+    "agg:permreq:program:git:unanswered": {
+      "value": 1,
+    },
+    "agg:permreq:tool:bash:allow": {
+      "value": 2,
+    },
+    "agg:permreq:tool:bash:asked": {
+      "value": 5,
+    },
+    "agg:permreq:tool:bash:deny": {
+      "value": 2,
+    },
+    "agg:permreq:tool:bash:unanswered": {
+      "value": 1,
+    },
+    "agg:skills:measuredSessions": {
+      "value": 2,
+    },
+    "agg:skills:sessionsWithSkillLoad": {
+      "value": 1,
+    },
+    "agg:tool:bash:calls": {
+      "value": 5,
+    },
+    "agg:tool:bash:errors": {
+      "value": 3,
+    },
+    "agg:tool:create_agent:calls": {
+      "value": 1,
+    },
+    "agg:tool:create_agent:errors": {
+      "value": 1,
+    },
+    "agg:tool:edit:calls": {
+      "value": 3,
+    },
+    "agg:tool:edit:errors": {
+      "value": 1,
+    },
+    "agg:tool:respond_to_permission:calls": {
+      "value": 3,
+    },
+    "agg:tool:respond_to_permission:errors": {
+      "value": 1,
+    },
+    "agg:tree:assistantTurns": {
+      "value": 18,
+    },
+    "agg:tree:errorStops": {
+      "value": 1,
+    },
+    "agg:tree:failureRuns": {
+      "value": 1,
+    },
+    "agg:tree:stopReasons": {
+      "value": 3,
+    },
+    "agg:tree:toolCalls": {
+      "value": 16,
+    },
+    "agg:tree:toolErrors": {
+      "value": 6,
+    },
+    "agg:tree:userRows": {
+      "value": 8,
+    },
+  },
+  "evidenceCoverage": {
+    "collection": {
+      "expected": 2,
+      "readable": 2,
+    },
+    "descendants": {
+      "read": 1,
+    },
+  },
+  "failureRuns": {
+    "longest": {
+      "length": 3,
+    },
+    "minLength": 3,
+    "runs": 1,
+    "tools": {
+      "bash": {
+        "longest": 3,
+        "runs": 1,
+      },
+    },
+  },
+  "hostSkills": {
+    "top": {
+      "common-tdd": {
+        "reads": 2,
+      },
+    },
+    "total": 2,
+    "unique": 1,
+  },
+  "improvements": {
+    "failure-run": {
+      "values": {
+        "longest": 3,
+        "runs": 1,
+      },
+    },
+    "guardrail-answers": {
+      "values": {
+        "allow": 1,
+        "answers": 2,
+        "deny": 1,
+        "per100Tenths": 111,
+      },
+    },
+  },
+  "inventory": {
+    "actors": {
+      "main": {
+        "turns": 17,
+      },
+      "unnamed": [
+        {
+          "turns": 1,
+        },
+      ],
+    },
+    "expected": 2,
+    "linked": 2,
+    "read": 2,
+  },
+  "kinds": {
+    "main": "editing",
+    "worker-1": "commands-only",
+  },
+  "lookups": {
+    "tools": {
+      "load_skills_for_files": {
+        "calls": 1,
+        "mainCalls": 1,
+      },
+    },
+  },
+  "models": {
+    "model-a": {
+      "cacheReadTokens": 17000,
+      "costCents": 425,
+      "errorStops": 1,
+      "inputTokens": 1700,
+      "outputTokens": 170,
+      "turns": 17,
+    },
+    "model-b": {
+      "cacheReadTokens": 1000,
+      "costCents": 25,
+      "inputTokens": 100,
+      "outputTokens": 10,
+      "turns": 1,
+    },
+  },
+  "permissionFriction": {
+    "answered": 4,
+    "byAgent": {
+      "unnamed": [
+        {
+          "answered": 2,
+          "repeatedRequests": 1,
+          "requests": 2,
+        },
+        {
+          "answered": 2,
+          "repeatedRequests": 2,
+          "requests": 3,
+          "unanswered": 1,
+        },
+      ],
+    },
+    "byTool": {
+      "bash": {
+        "repeatedRequests": 3,
+        "requests": 5,
+      },
+    },
+    "repeatedRequests": 3,
+    "requests": 5,
+    "unanswered": 1,
+  },
+  "permissionRequests": {
+    "agentsAsked": 2,
+    "answered": 4,
+    "approvers": {
+      "extension": 1,
+      "local": 1,
+    },
+    "asked": 5,
+    "commands": {
+      "git status": {
+        "allow": 1,
+        "asked": 3,
+        "deny": 1,
+        "unmatchedObservations": 1,
+      },
+    },
+    "commandsOmitted": 2,
+    "distinctCommands": 1,
+    "distinctPrograms": 1,
+    "programs": {
+      "git": {
+        "allow": 1,
+        "asked": 3,
+        "deny": 1,
+        "unanswered": 1,
+      },
+    },
+    "sources": {
+      "notifications": 3,
+      "toolApprovals": 2,
+    },
+    "tools": {
+      "bash": {
+        "allow": 2,
+        "asked": 5,
+        "deny": 2,
+        "unanswered": 1,
+      },
+    },
+    "unanswered": 1,
+  },
+  "providerFailures": {
+    "openai-codex": {
+      "errorStops": 1,
+      "turns": 1,
+    },
+  },
+  "signals": {
+    "prompts": {
+      "corrections": 1,
+      "goAheadPrompts": 1,
+      "typedPrompts": 3,
+    },
+  },
+  "time": {
+    "main": {
+      "idleGapMinSeconds": 600,
+    },
+    "wallSeconds": 46,
+  },
+  "toolRows": {
+    "bash": {
+      "calls": 5,
+      "errors": 3,
+    },
+    "create_agent": {
+      "calls": 1,
+      "errors": 1,
+    },
+    "edit": {
+      "calls": 3,
+      "errors": 1,
+    },
+    "respond_to_permission": {
+      "calls": 3,
+      "errors": 1,
+    },
+  },
+  "treeCoverage": {
+    "agentsRead": 1,
+    "task": {
+      "read": 1,
+    },
+  },
+}

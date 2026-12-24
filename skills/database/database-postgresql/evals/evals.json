@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "I need to add a column to a production PostgreSQL table without downtime. How?",
-      "expected_output": "Describes Expand-Contract pattern: Add column (nullable) → Backfill → Add constraints → Drop old. Never use synchronize:true in production.",
+      "expected_output": "Describes Expand-Contract migration pattern: Add column (nullable) → Backfill → Add constraints → Drop old. Never use synchronize:true in production.",
       "assertions": [
         {
           "id": "a1",
@@ -59,6 +59,50 @@
             "enable row level security",
             "ALTER TABLE"
           ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Write PostgreSQL SQL to acquire an exclusive job lock in a worker that runs behind PgBouncer in transaction pooling mode, and explain how long the lock is held and why your choice is safe behind the pooler.",
+      "expected_output": "Take pg_advisory_xact_lock as the first statement inside the same transaction that does the protected work, and commit only when that work is done: the lock is released by that transaction's COMMIT/ROLLBACK and is not a lease for a later transaction. Avoid session-level pg_advisory_lock, whose connection is reassigned by transaction pooling.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["pg_advisory_xact_lock", "advisory_xact_lock", "transaction-scoped advisory lock"],
+          "description": "Lexical diagnostic for the lock primitive; semantic review must verify the transaction-scoped pg_advisory_xact_lock is used, rejecting session-level pg_advisory_lock behind transaction pooling."
+        },
+        {
+          "type": "contains_any",
+          "value": ["same transaction", "inside that transaction", "inside the transaction", "within the transaction", "one transaction", "single transaction", "protected work"],
+          "description": "Lexical diagnostic for where the protected work runs; semantic review must verify the work runs in the same transaction as the lock, rejecting a lock taken in autocommit with the work in a later transaction."
+        },
+        {
+          "type": "contains_any",
+          "value": ["released by", "released at", "released when", "released on", "COMMIT/ROLLBACK", "at commit", "not a lease", "no lease", "transaction ends", "end of the transaction"],
+          "description": "Lexical diagnostic for lock lifetime; semantic review must verify the lock is released by that transaction's COMMIT/ROLLBACK and is not a lease for later work, rejecting an answer that relies on it to guard work after commit."
+        },
+        {
+          "type": "contains_any",
+          "value": ["pg_advisory_lock", "session-level", "session level", "reassigned", "transaction pooling"],
+          "description": "Lexical diagnostic for the pooling hazard; semantic review must verify session-level pg_advisory_lock is ruled out because transaction pooling reassigns the connection, rejecting an answer that keeps a session lock."
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Write PostgreSQL DDL for a users table with soft deletes (deleted_at) so that only one active user can hold a given email, while allowing a user to sign up again with the same email after deletion. Explain why your DDL lets a deleted user's email be reused and still rejects a duplicate active row.",
+      "expected_output": "Create a partial unique index on (email) WHERE deleted_at IS NULL instead of a plain UNIQUE (email, deleted_at) constraint (since NULL values are distinct by default in PostgreSQL), so active emails are unique and deleted rows do not block re-signup.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["WHERE deleted_at IS NULL", "WHERE (deleted_at IS NULL)", "deleted_at IS NULL", "partial index", "partial unique index"],
+          "description": "Lexical diagnostic for the active-row predicate; semantic review must verify the constraint applies only where deleted_at IS NULL, rejecting a plain UNIQUE (email, deleted_at), which allows duplicate active rows because NULLs are distinct."
+        },
+        {
+          "type": "contains_any",
+          "value": ["UNIQUE INDEX", "unique index", "unique constraint", "CREATE UNIQUE", "UNIQUE ("],
+          "description": "Lexical diagnostic for the uniqueness rule; semantic review must verify the index enforces uniqueness on email among active rows, rejecting a partial non-unique index that permits duplicate active emails."
         }
       ]
     }

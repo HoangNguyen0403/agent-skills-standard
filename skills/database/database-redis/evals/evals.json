@@ -63,6 +63,33 @@
           "value": "allkeys-lru"
         }
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Write the TypeScript method that updates a product row in PostgreSQL and gets the cache-aside copy read by the product page invalidated on a best-effort basis. There is no hard staleness bound here: the team accepts that readers may see old data. Say what happens when the invalidation step fails.",
+      "expected_output": "Commit the PostgreSQL write first, and delete or unlink product:{id} only after that transaction commits, on a best-effort basis with no staleness bound: a concurrent late refill can still restore an old value after the delete. Set an explicit TTL on every fill, but note that the TTL only limits entry age, not the age of the data a late refill writes. If the delete fails, log it and retry; readers may still serve stale data with no guarantee.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["only after", "after the transaction commits", "after that transaction commits", "after the write commits", "after commit", "once committed", "commit then", "post-commit"],
+          "description": "Lexical diagnostic for the invalidation point; semantic review must verify the cached entry is removed only after the database write commits, rejecting a method that deletes the key before the commit."
+        },
+        {
+          "type": "contains_any",
+          "value": ["TTL", "time to live", "expiry", "expires"],
+          "description": "Lexical diagnostic for the staleness bound; semantic review must verify every fill sets an explicit TTL and does not claim the TTL bounds the age of data a late refill writes, rejecting an answer that treats the TTL as a freshness guarantee."
+        },
+        {
+          "type": "contains_any",
+          "value": ["retry", "log", "alert", "metric", "dead-letter", "outbox"],
+          "description": "Lexical diagnostic for the failed-invalidation path; semantic review must verify the method logs or retries a failed invalidation, rejecting a method that swallows the failure and claims consistency."
+        },
+        {
+          "type": "contains_any",
+          "value": ["stale", "best-effort", "best effort", "no staleness bound", "late refill", "no guarantee"],
+          "description": "Lexical diagnostic for best-effort invalidation; semantic review must verify the answer promises no staleness bound and admits a concurrent late refill can restore an old value, rejecting a claim that invalidation or the TTL guarantees freshness."
+        }
+      ]
     }
   ],
   "should_not_trigger": [

@@ -65,6 +65,10 @@
 - **Explicit Locking**:
   - `SELECT ... FOR UPDATE`: Locks rows for update. Use with care.
   - `FOR UPDATE SKIP LOCKED`: Great for implementing work queues.
+  - **Advisory Locks** (canonical rule; [anti-patterns.md](anti-patterns.md) defers here):
+    - Run the protected work in the **same transaction** as the lock: `pg_advisory_xact_lock(key)` is released by that transaction's COMMIT/ROLLBACK, so it is not a lease for work that starts after commit.
+    - Behind transaction pooling (PgBouncer transaction mode, Supabase pooler) the server connection is reassigned after each transaction, so session-level `pg_advisory_lock` can leak or release on another connection. Use the transaction-scoped form.
+    - `pg_try_advisory_xact_lock(key)` returns `false` instead of queueing when the caller should skip the work.
 
 ## 6. Monitoring & Diagnostics
 

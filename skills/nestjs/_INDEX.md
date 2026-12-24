@@ -11,7 +11,7 @@
 | nestjs-caching | `**/*.service.ts`, `**/*.interceptor.ts` | CacheInterceptor, CacheTTL, Redis, stale-while-revalidate |
 | nestjs-configuration | `app.module.ts`, `**/config.ts` | ConfigModule, Joi, env |
 | **nestjs-controllers-services** | `**/*.controller.ts`, `**/*.service.ts` | Controller, Injectable, ExecutionContext, createParamDecorator |
-| **nestjs-database** | `**/*.entity.ts`, `prisma/schema.prisma` | TypeOrmModule, PrismaService, MongooseModule, Repository |
+| **nestjs-database** | `**/*.entity.ts`, `prisma/schema.prisma`, `**/migrations/*.ts` | TypeOrmModule, PrismaService, MongooseModule, Repository |
 | nestjs-deployment | `k8s/**`, `helm/**` | Dockerfile, max-old-space-size, shutdown hooks |
 | nestjs-documentation | `main.ts`, `**/*.dto.ts` | DocumentBuilder, SwaggerModule, ApiProperty, ApiResponse |
 | nestjs-error-handling | `**/*.filter.ts`, `main.ts` | ExceptionFilter, Catch, HttpException |
