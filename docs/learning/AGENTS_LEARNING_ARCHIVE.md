@@ -1,7 +1,7 @@
 # Agent Learning Log Archive
 
 Append-only history of every learning entry, including entries promoted into skills or expired from the active log.
-Entries are verbatim; lifecycle state lives in the disposition table only.
+Entries are verbatim; lifecycle state lives in the disposition table and enforcement evidence in the table below it. Never edit an entry to change its state.
 Never rewrite or delete an archived entry. New history is appended below the last entry.
 
 Lifecycle: `skills/common/common-learning-log` (active log capped at 20 entries).
@@ -36,6 +36,21 @@ Lifecycle: `skills/common/common-learning-log` (active log capped at 20 entries)
 | #24 | ACTIVE | active log |
 | #25 | PROMOTED | `common-git-collaboration`: local evidence cannot waive a required CI check |
 | #26 | ACTIVE | active log |
+| #27 | ACTIVE | active log |
+| #28 | ACTIVE | active log |
+| #29 | ACTIVE | active log |
+| #30 | ACTIVE | active log |
+| #31 | ACTIVE | active log |
+| #32 | ACTIVE | active log |
+| #33 | ACTIVE | active log |
+| #34 | ACTIVE | active log |
+| #35 | ACTIVE | active log |
+| #36 | ACTIVE | active log |
+
+## Enforcement evidence
+
+| Iteration | Check | Rejection evidence | Review |
+| --- | --- | --- | --- |
 
 ---
 

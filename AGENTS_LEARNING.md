@@ -8,8 +8,9 @@ Lifecycle (`skills/common/common-learning-log`):
 - **ACTIVE** — current, still guiding behavior; stays here.
 - **PROMOTED** — rule now lives in a named skill or workflow; append to the archive with the skill path.
 - **EXPIRED** — no recurrence in N sessions or 90 days; append to the archive, drop here.
+- **ENFORCED** — a named repository check now rejects the mistake; append to the archive with a row in its "Enforcement evidence" table.
 
-Add new entries at the bottom; when the log exceeds 20 entries, promote or expire before appending.
+Add new entries at the bottom; when the log exceeds 20 entries, promote, close by check, or expire before appending.
 Do not delete history: move it to the archive.
 
 ---
