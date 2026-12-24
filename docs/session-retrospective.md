@@ -137,7 +137,8 @@ command results are JSON on stdout; errors print a stable code on stderr.
 Only eligible sessions that start after text was last turned on can contribute text. A record can keep each question, its
 options, which options were preselected or recommended, which options were chosen, an answer in the
 person's own words, and the short field name. It does not keep chat messages or explanations around a
-question. Question text is stored in owner-only `ledger.json` and `report.html`; see the
+question. Question text is stored in owner-only `ledger.json` and `report.html`, and copied to
+`index.html` when the cross-session page is built; see the
 [privacy guide](./session-retrospective-privacy.md) for who can read it there.
 
 | Why text is missing | What the page says | What to do |
@@ -183,7 +184,9 @@ Limits: 20 questions per form, 12 options per question, 2,000 characters per que
 left out or marked as shortened. Counts can cover more forms than the listed form limit of 1,000.
 
 After `text-off` reports success, no new copies of question or answer text are made under that setting.
-Existing records keep their text until a person deletes them.
+Existing records keep their text until a person deletes them. The cross-session page holds a copy too:
+after you delete a record, build the page again or delete `index.html` in the store folder, or the text
+stays on the page.
 
 If settings stay locked after a crash, the lock file named by the error may remain. Stop all AGS
 processes, delete that named lock file, then run `text-off` or `disable` if that is what you wanted,
@@ -719,14 +722,18 @@ Filtering is applied when the page is built (the generated HTML contains no clie
 - **Reads only stored ledgers:** reads only existing `v2` ledgers in the consented store root (the
   same read-only enumeration used by the trend comparison). It never opens session files, runs no
   git commands, and stores no command text.
-- **No new consent text required:** reads stay strictly within the already-consented store root;
-  index generation reads neither session files nor the new presence-only disclosure.
+- **Consent:** reads stay strictly within the already-consented store root. Text appears only from
+  stored records of projects where text is on when the page is built; consent version 7 covers it.
+  Index generation reads no session files.
 - **Atomic publication:** output is written to `<storeRoot>/index.html` with owner-only permissions
   (mode 0600) via atomic write. It is replaced on every call (no incremental state). The store does
-  not list it and does not count it as a generation; its size (a few KB) does count toward the
-  store byte cap, because the cap measures the whole store root.
+  not list it and does not count it as a generation; its size does count toward the store byte cap,
+  because the cap measures the whole store root. With question text it can be large, but the newest
+  forms are limited before the groups are made, so the page has a fixed bound.
 - **One row per session:** shows the generation with the latest end time; if two are equal, the one
-  saved last. A session with multiple reports displays a `+N earlier` note.
+  saved last. A session is recognised by its full identity, not by the short ID on the page: two
+  sessions that started within the same minute can show the same short ID. A session with multiple
+  reports displays a `+N earlier` note.
 - **Unreadable reports:** ledgers that cannot be read or lack a usable end date (older formats,
   damaged, oversized > 2 MiB, missing date) are counted as `unreadable` and noted on the page;
   they are never shown as sessions.
@@ -752,7 +759,14 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
    - *Agents ending in errors* -> provider route monitoring
    - *Delegation not observable* -> session linkage
    - *Tracker numbers not measured* -> tracker binding
-3. **Pure-CSS ACT filter & Native `<details>` monthly sections:**
+3. **Questions across sessions:** groups of similar questions per project, from two or more sessions
+   of that project. The newest question is the title; open a group to see every question with its
+   answer and a link to its form on the record page. A helper session counts as a session of its own,
+   and a session that is in two records counts once, from the record that shows text of more of its
+   forms. Only the newest forms are compared, up to 2,000 questions and 1 MiB of text. The page
+   carries the same warning and the same limits as for one record. See *Questions across sessions*
+   below.
+4. **Pure-CSS ACT filter & Native `<details>` monthly sections:**
    - *Show ACT sessions only toggle:* a zero-JS checkbox filter (`#act-only`) immediately before the
      monthly sections hides non-ACT rows (`tr.no-act`) via `#act-only:checked ~ details.sec tr.no-act`
      without any script.
@@ -769,10 +783,34 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
      also when there are no rows. Numeric cells display color-coded `ACT`, `WATCH`, and
      `Denied` badges (`0` muted), and `Report` shows an `Open report` button linking via safe relative
      path to `report.html` (or a muted `missing` badge when absent).
-4. **Hints & Range controls:** if no reports match, displays `No reports in this range.` along with
+5. **Hints & Range controls:** if no reports match, displays `No reports in this range.` along with
    total store sessions and the newest report date. Shows count of unreadable or omitted reports,
    and the exact CLI command (`ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME`)
    to narrow or widen the window.
+
+#### Questions across sessions
+
+The part is there only when text is on for at least one project. It shows similar questions per
+project, only those from two or more sessions, ordered like the record page. Only the newest forms are
+compared, up to 2,000 questions and 1 MiB of text; the rest are counted as not compared. Each group
+is folded and shows its newest wording, the number of questions, sessions and similar answers, and the
+newest date. Open it to see every question with its time, session and form, and a link to that form.
+
+One line says what the page used and what it left out: sessions that give text, sessions without
+question forms, each reason for a record that gives no text, and question forms in the used sessions
+that have no text.
+
+When a session is left out, the reasons are the same as on the record page; the table under *Question
+text (off by default)* says what helps for each. After that, build the page again. One reason is new
+here: "Text is off for the project". The record holds text, but text is off for its project now;
+`text-on` and a new page show it. A session can be left out and still appear: when the record of
+another session (a manifest) holds its text, the page shows that text.
+
+"Not measured" is on the page, but not in the table: the record was made without a session file.
+Prepare the session with its file (`ags retrospective prepare --session <file>`) to measure it.
+
+After `ags retrospective text-off`, build the page again: only then is the text gone from it. Turning
+text on again shows the stored text again.
 
 #### Verification on real data
 
@@ -808,7 +846,13 @@ Chrome screenshots cropped against macOS minimum window width).
 consent record existed to delete. It needs no terminal, but a human runs it; no agent tool can.
 
 Nothing is deleted automatically. Earlier reports remain in the store unless you delete them;
-deleting the store directory removes stored reports.
+deleting the store directory removes stored reports. A deleted record also stays on the cross-session
+page, which is a copy: build the page again, or delete `index.html` in the store folder (see
+*Question text (off by default)*).
+
+After `disable` the page cannot be built again, so build it once after `text-off --all` and before
+`disable`, or delete `index.html` in the store folder. The same holds for an old folder after `enable`
+with a new store folder: the page there is not built again, so delete it.
 
 Reports published before a disable are not deleted. A server restart resets the in-memory tracker.
 For native session sources, an unchanged evidence checkpoint is not published as a duplicate;

@@ -1,6 +1,6 @@
 # Feature Plan: Session record, slice 1 (decisions and repeated questions)
 
-**Status**: Approved, with the changes from the design; steps 1 to 4, correction C-7 and the additions C-11 and C-12 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-24
+**Status**: Approved, with the changes from the design; steps 1 to 5, the corrections C-7 and C-13 and the additions C-11 and C-12 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-24
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Profile: hybrid | Lane: both
 
@@ -250,7 +250,7 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 | 4 | The text choice | Groups use only text the rule allows | Turn text off; gated. Groups are not stored; a record page that was already made keeps them |
 | 5 | The text choice, checked when the page is built | The page is built from stored records only | Turn text off and rebuild; gated. Nothing stays on the page |
 
-**Verification, planned and not yet run:**
+**Verification.** Points 1 to 5 were run for all steps; the results are in the design. Point 6 is open.
 
 1. Per step: `rtk pnpm --filter agent-skills-standard-mcp exec vitest run test/retrospective-<area>.spec.ts`, then the TypeScript check and the linter, with no new errors. The source folder had 155 old lint errors before step 1.
 2. Per step, one end-to-end check with a made-up session, from the entry point in the table to the opened page.
@@ -270,7 +270,8 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 - Fourth approval: approved(requesting maintainer, 2026-12-22); scope: C-6 to C-10 in the design and their changes to this plan; code for C-7 and then for step 2; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `8613a7fff36e43499e781a8eae804074c7f95fc2b76afdc78d76c64ef7cb0b4f`
 - Fifth approval: approved(requesting maintainer, 2026-12-23); scope: the additions C-11 and C-12 in the design (here AC-047 and AC-048), and code for step 3; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `c70d4a8c551aa210d929236a3481cf1219eff31254d25cf4b558f88dd9000816`
 - Sixth approval: approved(requesting maintainer, 2026-12-23); scope: code for step 4; one local commit on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `a4f8c02adc4454bba15a162aa91f2294a4db16022d41c2ac1eb66dedfb85a6f7`
-- `feature_status`: `partially_implemented` (steps 1 to 4 of 5 with C-7, C-11 and C-12, not merged).
+- Seventh approval: approved(requesting maintainer, 2026-12-24); scope: code for step 5; one local commit on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `868190dea035ccc6501926dfe158258ff069466759cd09e4e857664ddbfc3bcf`
+- `feature_status`: `implemented` (steps 1 to 5 with C-7, C-11, C-12 and C-13, not merged; the maintainer's own checks AC-031, AC-032 and AC-041 are open).
 - Independent plan review, round 1 (2026-12-22): changes requested, with 2 blockers, 4 major findings and 1 minor. All seven led to changes in this version.
 - Independent plan review, round 2 (2026-12-22): two of the seven closed. Per-session confirmation, repeated results, turning text on again, the cross-session page exception, one evidence row and the scope of older sessions are changed in this version.
 - Independent plan review, round 3 (2026-12-22): changes requested on two points; the other five were closed. Both are fixed in this version: when AC-042 applies, and AC-021 split so that steps 2 and 5 can each finish their own check (AC-043).
@@ -285,4 +286,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Steps 1 to 4 with C-7, C-11 and C-12 are on a branch and not merged. The maintainer's own checks of step 4 (AC-031, AC-032) are open. Step 5 is next. Its code needs an approval first.
+Steps 1 to 5 with C-7, C-11, C-12 and C-13 are on a branch and not merged. The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are open, and so is the decision about one sentence in the consent wording (see the design). A push, a pull request and a release each need their own approval.

@@ -229,7 +229,8 @@ interactive terminal.
   orchestrator or an unassigned agent — a worker holding an assignment packet must not call it;
   `get_retrospective_status` reports consent state only; `prepare_retrospective_index` accepts
   optional `since`, `until`, and `folder` (max 120 chars) and writes `<storeRoot>/index.html` across
-  stored sessions (it is a housekeeping tool and does not advance the substantive nudge counter).
+  stored sessions; the page holds question text only of projects where it is on (it is a housekeeping
+  tool and does not advance the substantive nudge counter).
 - There is no separate `ags-retrospective` binary. The human-facing command is `ags retrospective <action>`
   (in the `agent-skills-standard` CLI), which runs the pinned `agent-skills-standard-mcp` package
   (`agent-skills-standard-mcp retrospective <action>` is the same thing and works directly without `ags`).

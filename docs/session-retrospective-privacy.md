@@ -199,6 +199,11 @@ When question text is on, the stored record and its HTML page can contain it. Th
 - A backup or sync of the folder includes the text.
 - After a crash, unfinished copies can stay in the report folder.
 - Stored records keep their text after `text-off`; a person must delete them.
+- The cross-session page holds a copy of that text; deleting a record does not remove it. Build the
+  page again or delete `index.html` in the store folder.
+- After `disable` the page cannot be built again: build it once after `text-off --all` and before
+  `disable`, or delete `index.html`. An old folder after `enable` with a new store folder keeps its
+  page too; delete it.
 
 The no-new-copies promise applies to `text-off` and `disable`, not to settings-folder changes made by hand.
 
@@ -266,15 +271,19 @@ When a person turns it on for a project, the one-record page can show the questi
 option was preselected or recommended, which options were chosen, an answer in the person's own words, and
 the short field name. From this text the page also works out attempts and groups of similar questions each
 time it is made; nothing more is read, stored or sent for that. Question text is stored only in
-`ledger.json` and `report.html`, both owner-only. It is never stored in `summary.md`, returned by a tool,
-or written to a log. Per form, the record also keeps status, call time, open time, session number, and
-whether the host's timer sent the answer; the last one is
-one boolean read from the first result's `details`, so it is kept also when question text is off. The timer
-mark holds no text and is never taken from the result's text. `sessionsNotMeasured` counts sessions whose
-host could not be measured. Counts can be incomplete when reading stopped early or skipped lines.
+`ledger.json` and `report.html`, both owner-only, and copied to `index.html` when the cross-session page
+is built. It is never stored in `summary.md`, returned by a tool, or written to a log. Per form, the
+record also keeps status, call time, open time, session number, and whether the host's timer sent the
+answer; the last one is one boolean read from the first result's `details`, so it is kept also when
+question text is off. The timer mark holds no text and is never taken from the result's text.
+`sessionsNotMeasured` counts sessions whose host could not be measured. Counts can be incomplete when
+reading stopped early or skipped lines.
 
-The cross-session page shows only counts in this version. The consent text also covers showing questions
-that came back in two or more sessions; that part does not exist yet.
+The cross-session page can show questions that came back in two or more sessions of one project: the
+wording of the newest question as a group title, and each question with its answer, its session and a
+link to its form. It is built from stored records only, and only for projects where text is on at that
+moment; consent version 7 covers this. The text appears only in `<storeRoot>/index.html`, which is
+owner-only. The tool and the command still return only counts and the path.
 
 **Missing measurement is never zero.** Unsupported sources, absent timestamps, tracker-only runs,
 older ledgers without a field, and truncated inputs remain explicitly not measured or partial.
@@ -332,9 +341,10 @@ An agent that calls `prepare_retrospective` receives a small fixed-text result �
 the artifact id and the three file paths (`summary.md`, `ledger.json`, `report.html`) — and
 nothing else: no transcript text, no claim sentences, no report body. The three paths are a
 deliberate, bounded piece of egress; the file contents behind them are not. `get_retrospective_status`
-returns the consent state only, and `prepare_retrospective_index` returns fixed text with the path
-to `<storeRoot>/index.html` (never returning report content or echoing the folder value). No MCP tool
-reads a report back.
+returns the consent state only, and `prepare_retrospective_index` returns counts and the path to
+`<storeRoot>/index.html` (never returning report content or echoing the folder value). The page may
+hold question text of projects where text is on, but no tool reads it back. No MCP tool reads a
+report back.
 
 Report content is never returned by a tool response. Reaching it takes a deliberate local action:
 opening one of the three returned paths — which a human does, and which an agent with file-read
@@ -441,8 +451,11 @@ is written directly into the store root:
   sentence, `ACT` / `WATCH` / `Denied` badges, `ACT` vs `WATCH only` priority badges in `Recurring
   problems`, a pure-CSS `Show ACT sessions only` filter toggle, and `Open report` relative links to
   each session's `report.html` inside the store root (inside `.table-wrap` overflow-safe tables with
-  non-wrapping date/money/count/action cells). It contains **no command text**. Checked structurally
-  via unit tests and inspected in headless Chrome at 1280px desktop width on synthetic fixtures.
+  non-wrapping date/money/count/action cells). It contains **no command text**. When text is on for a
+  project, it also holds the question text that came back in two or more sessions of that project,
+  copied from the stored records; text is never shown for a project where it is off. Checked
+  structurally via unit tests and inspected in headless Chrome at 1280px desktop width on synthetic
+  fixtures.
 
 The current store layout accepts ledger schema versions 1 and 2. Schema-1 ledgers remain readable;
 fields they lack are shown as not measured, never zero, and stored files are never rewritten.
@@ -455,9 +468,10 @@ Unsupported historical store layouts (including earlier two-file v2 generations)
 - **Cancellation** keeps only what was already published — a clearly marked partial generation.
   A run that is refused or fails before publication publishes nothing at all, so there is no
   artefact to inspect. Deleting a session removes its published generations — v1 and v2 alike —
-  and **all index-history generations**, so no older snapshot keeps listing it. A small opaque fence
-  record (session token, timestamps, no paths, labels or excerpts) is retained by design as
-  deletion residue.
+  and **all index-history generations**, so no older snapshot keeps listing it. It does not remove
+  the session's question text from `index.html`, which is a copy: build the page again or delete
+  `index.html` in the store folder. A small opaque fence record (session token, timestamps, no paths,
+  labels or excerpts) is retained by design as deletion residue.
 - **Deletion scope is limited to the managed store.** Filesystem-level backups, host snapshots,
   sync-provider version history and copies you made elsewhere are outside it. The tool cannot
   perform secure erasure: deletion removes files, it does not guarantee that bytes are

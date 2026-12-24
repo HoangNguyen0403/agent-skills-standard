@@ -4,6 +4,8 @@ import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
 import { readConsent, withConsentLock } from "./consent";
 import { listPublished, resolveArtifact, type PublishedEntry } from "./store";
+import { collectIndexQuestions, type IndexedRecord } from "./question-index";
+import { renderIndexQuestions } from "./views/question-index-html";
 import { computeRates } from "./trend";
 import {
   CANDIDATE_RULE_LABELS,
@@ -679,6 +681,8 @@ function matchesFolder(
 
 type ScannedReport = {
   sessionId: string | null;
+  /** The full session ID: the short one is the same for sessions that start within about a minute. */
+  mainSession: string;
   to: string;
   from: string;
   day: string;
@@ -686,11 +690,16 @@ type ScannedReport = {
   htmlPath: string;
 };
 
-export async function collectIndex(
+/**
+ * Every session of the range, also those above the row cap: the result for the
+ * page, and the stored parts that the question part needs. The text never reaches
+ * the result.
+ */
+export async function scanIndex(
   root: string,
   query: IndexQuery,
   options: { maxRows?: number } = {},
-): Promise<IndexResult> {
+): Promise<{ result: IndexResult; records: IndexedRecord[] }> {
   const emptyResult: IndexResult = {
     query,
     rows: [],
@@ -822,6 +831,7 @@ export async function collectIndex(
 
         readableReports.push({
           sessionId,
+          mainSession: resolved.mainSession,
           to,
           from,
           day,
@@ -839,7 +849,7 @@ export async function collectIndex(
 
     for (const report of readableReports) {
       if (report.sessionId !== null) {
-        distinctSessions.add(report.sessionId);
+        distinctSessions.add(report.mainSession);
       } else {
         nullSessionCount++;
       }
@@ -866,9 +876,9 @@ export async function collectIndex(
           generations: 1,
         });
       } else {
-        const existing = sessionGroups.get(report.sessionId);
+        const existing = sessionGroups.get(report.mainSession);
         if (!existing) {
-          sessionGroups.set(report.sessionId, {
+          sessionGroups.set(report.mainSession, {
             bestReport: report,
             generations: 1,
           });
@@ -885,6 +895,7 @@ export async function collectIndex(
     const allCandidates = [...sessionGroups.values(), ...nullSessionCandidates];
 
     const matchedRows: IndexRow[] = [];
+    const records: IndexedRecord[] = [];
     const matchedLedgers: ParsedLedger[] = [];
     const matchedComparable: boolean[] = [];
 
@@ -1121,6 +1132,12 @@ export async function collectIndex(
       };
 
       matchedRows.push(row);
+      records.push({
+        session: row.sessionShort,
+        to: row.to,
+        href: row.reportHref,
+        forms: data.questionForms,
+      });
       matchedLedgers.push(data);
       matchedComparable.push(comparablePopulation);
     }
@@ -1265,23 +1282,41 @@ export async function collectIndex(
     const omitted = matched - rows.length;
 
     return {
-      query,
-      rows,
-      matched,
-      omitted,
-      storeSessions,
-      newestDay,
-      unreadable,
-      totals,
-      recurringExcludedSessions,
-      recurring,
+      result: {
+        query,
+        rows,
+        matched,
+        omitted,
+        storeSessions,
+        newestDay,
+        unreadable,
+        totals,
+        recurringExcludedSessions,
+        recurring,
+      },
+      records,
     };
   } catch {
-    return emptyResult;
+    return { result: emptyResult, records: [] };
   }
 }
 
-export function renderIndexHtml(result: IndexResult): string {
+/** The page's result alone; the stored parts stay inside the page. */
+export async function collectIndex(
+  root: string,
+  query: IndexQuery,
+  options: { maxRows?: number } = {},
+): Promise<IndexResult> {
+  return (await scanIndex(root, query, options)).result;
+}
+
+/** The part that questions get on the page: what the page's question view made of them. */
+export type IndexQuestionsPart = { html: string; hasText: boolean };
+
+export function renderIndexHtml(
+  result: IndexResult,
+  questions?: IndexQuestionsPart,
+): string {
   const parts: string[] = [];
 
   const headerHtml = `<h1>Agent retrospectives</h1>
@@ -1355,6 +1390,8 @@ export function renderIndexHtml(result: IndexResult): string {
     parts.push(renderRecurringTable(result.recurring, result.totals.sessions));
   }
 
+  if (questions !== undefined) parts.push(questions.html);
+
   if (result.rows.length === 0) {
     const storeInfo =
       result.storeSessions > 0
@@ -1373,7 +1410,10 @@ export function renderIndexHtml(result: IndexResult): string {
     notesHtml += `<p class="hint">${plural(result.unreadable, "stored report")} could not be read (older format or damaged).</p>\n`;
   }
   notesHtml += `<p class="hint">${escapeHtml(QUESTION_FORMS_LIMITS)}</p>\n`;
-  notesHtml += `<p class="hint">This page shows no question or answer text.</p>\n`;
+  notesHtml +=
+    questions?.hasText === true
+      ? `<p class="hint">The questions and answers above are copied from stored records. Known secrets are removed on a best-effort basis; unusual secrets can remain. After text-off, or after you delete a record, they stay on this page until it is built again.</p>\n`
+      : `<p class="hint">This page shows no question or answer text.</p>\n`;
   notesHtml += `<p class="hint">Narrow or widen with: ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME</p>`;
   parts.push(notesHtml);
 
@@ -1623,10 +1663,25 @@ export async function prepareIndexPage(
     if (consent.state !== "enabled") {
       return { state: "disabled" as const, reason: consent.reason };
     }
-    const result = await collectIndex(consent.record.storeRoot, query);
+    const { result, records } = await scanIndex(
+      consent.record.storeRoot,
+      query,
+    );
+    const questions = collectIndexQuestions(
+      records,
+      consent.record.textChoices ?? [],
+    );
+    // The part is only there when text is on somewhere and a session is in range.
+    const part =
+      questions === null || records.length === 0
+        ? undefined
+        : {
+            html: renderIndexQuestions(questions, records),
+            hasText: questions.projects.length > 0,
+          };
     const indexPath = await writeIndex(
       consent.record.storeRoot,
-      renderIndexHtml(result),
+      renderIndexHtml(result, part),
     );
     return { state: "written" as const, result, path: indexPath };
   }, consentPath);

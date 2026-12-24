@@ -184,8 +184,9 @@ async function publishTestLedger(
   sessionId: string,
   checkpointId: string,
   ledgerContent: string,
+  hostId = "test-host",
 ) {
-  const main: NodeKey = { hostId: "test-host", sessionId };
+  const main: NodeKey = { hostId, sessionId };
   const claim = await claimRun(root, main, checkpointId, { layout: "v2" });
   const summaryId = `${claim.runId}.summary`;
   const ledgerId = `${claim.runId}.ledger`;
@@ -727,7 +728,7 @@ describe("loadPreviousReports", () => {
     expect(reports[0].session).toBe("sess-match");
   });
 
-  it("excludes reports matching currentSession", async () => {
+  it("excludes the current session by its full ID", async () => {
     const root = await newRoot();
     const currentLedger = makeSampleLedger(
       "sess-current",
@@ -761,6 +762,85 @@ describe("loadPreviousReports", () => {
     );
     expect(reports).toHaveLength(1);
     expect(reports[0].session).toBe("sess-older");
+  });
+
+  it("keeps two sessions whose short ids are equal", async () => {
+    const root = await newRoot();
+    // A record holds only the first eight characters of the id, so both say
+    // "2026-10-"; only the full id tells the two sessions apart.
+    const shared = "2026-10-";
+    await publishTestLedger(
+      root,
+      "2026-10-01T10:00:00.000Z-first",
+      "cp-1",
+      JSON.stringify(
+        makeSampleLedger(shared, TARGET_FOLDER, "2026-10-01T10:00:00Z"),
+      ),
+    );
+    await publishTestLedger(
+      root,
+      "2026-10-01T10:00:00.000Z-second",
+      "cp-1",
+      JSON.stringify(
+        makeSampleLedger(shared, TARGET_FOLDER, "2026-10-01T11:00:00Z"),
+      ),
+    );
+    const reports = await loadPreviousReports(
+      root,
+      TARGET_FOLDER,
+      "current-session",
+      10,
+    );
+    expect(reports).toHaveLength(2);
+    expect(reports.map((rate) => rate.to)).toEqual([
+      "2026-10-01T11:00:00Z",
+      "2026-10-01T10:00:00Z",
+    ]);
+  });
+
+  it("counts two hosts of one session as one earlier session", async () => {
+    const root = await newRoot();
+    const ledger = makeSampleLedger(
+      "two-hosts",
+      TARGET_FOLDER,
+      "2026-10-02T10:00:00Z",
+    );
+    await publishTestLedger(
+      root,
+      "two-hosts",
+      "cp-1",
+      JSON.stringify(ledger),
+      "local",
+    );
+    await publishTestLedger(
+      root,
+      "two-hosts",
+      "cp-2",
+      JSON.stringify(ledger),
+      "my-laptop",
+    );
+    const others = await loadPreviousReports(root, TARGET_FOLDER, null, 10);
+    expect(others).toHaveLength(1);
+    const none = await loadPreviousReports(
+      root,
+      TARGET_FOLDER,
+      "two-hosts",
+      10,
+    );
+    expect(none).toEqual([]);
+  });
+
+  it("keeps one rate for two records of one session", async () => {
+    const root = await newRoot();
+    const ledger = makeSampleLedger(
+      "sess-twice",
+      TARGET_FOLDER,
+      "2026-10-02T10:00:00Z",
+    );
+    await publishTestLedger(root, "sess-twice", "cp-1", JSON.stringify(ledger));
+    await publishTestLedger(root, "sess-twice", "cp-2", JSON.stringify(ledger));
+    const reports = await loadPreviousReports(root, TARGET_FOLDER, null, 10);
+    expect(reports).toHaveLength(1);
   });
 
   it("orders reports by coverage to descending", async () => {

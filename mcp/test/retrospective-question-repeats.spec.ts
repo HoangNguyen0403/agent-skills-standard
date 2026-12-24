@@ -490,6 +490,46 @@ describe("findQuestionRepeats: groups", () => {
     ]);
   });
 
+  it("leaves out a question whose average with the group is too low", () => {
+    const forms = formsOf([
+      { question: "worker release record folder?" },
+      { question: "worker folder?" },
+      { question: "release worker?" },
+    ]);
+    const result = findQuestionRepeats(forms);
+    // The third shares two words with the first and one with the second, so its
+    // average with the group is too low.
+    expect(groupTexts(result, forms)).toEqual([
+      ["worker release record folder?", "worker folder?"],
+    ]);
+  });
+
+  it("counts the same text once, with a similarity of 1", () => {
+    const forms = formsOf([
+      { question: "review database parser release?" },
+      { question: "release parser service?" },
+      { question: "service branch parser?" },
+      { question: "review release branch database?" },
+      { question: "review database parser release?" },
+    ]);
+    const result = findQuestionRepeats(forms);
+    // The last question is the same text as the first, but its average with the
+    // first group is lower than 1, so it joins the fourth.
+    expect(
+      result.groups.map((group) =>
+        group.questions.map((asked) => asked.last.form),
+      ),
+    ).toEqual([
+      [0, 1, 2],
+      [3, 4],
+    ]);
+  });
+
+  it("keeps two texts without words apart", () => {
+    const forms = formsOf([{ question: "!!!" }, { question: "…" }]);
+    expect(findQuestionRepeats(forms).groups).toEqual([]);
+  });
+
   it("joins the group with the highest average similarity", () => {
     const forms = formsOf([
       { question: "alpha beta" },
@@ -896,6 +936,7 @@ describe("findQuestionRepeats: answers", () => {
     ["👍", "👍", 2],
     ["Use recommended", "Recommend the store", 1],
     ["Plan A", "Plan B", 1],
+    ["Very very good", "Very good one", 1],
     ["Phase I", "Phase II", 1],
     ["Deploy to US", "Deploy to EU", 1],
     ["Keep my changes", "Keep your changes", 1],
@@ -938,6 +979,51 @@ describe("findQuestionRepeats: answers", () => {
     const result = findQuestionRepeats(forms);
     expect(result.groups[0].answers).toBe(2);
     expect(result.groups[0].similarAnswers).toBe(count);
+  });
+
+  it("takes a typed text as one text more than twelve options", () => {
+    const options = Array.from({ length: 12 }, (_, at) => `Option ${at + 1}`);
+    const answer = (typed: string | null) => ({
+      question: "Which way?",
+      labels: options,
+      chosen: options,
+      typed,
+    });
+    for (const [first, second] of [
+      [answer(null), answer("other text")],
+      [answer("other text"), answer(null)],
+    ] as const) {
+      const forms = formsOf([
+        { ...first, session: "a" },
+        { ...second, session: "b" },
+      ]);
+      const result = findQuestionRepeats(forms);
+      expect(result.groups[0].answers).toBe(2);
+      expect(result.groups[0].similarAnswers).toBe(1);
+    }
+  });
+
+  it("compares twelve chosen options and a typed text in both orders", () => {
+    const options = Array.from({ length: 12 }, (_, at) => `Option ${at + 1}`);
+    const answer = (typed: string) => ({
+      question: "Which way?",
+      labels: options,
+      chosen: options,
+      typed,
+    });
+    for (const [first, second, count] of [
+      [answer("extra"), answer("extra"), 2],
+      [answer("extra"), answer("other text"), 1],
+      [answer("other text"), answer("extra"), 1],
+    ] as const) {
+      const forms = formsOf([
+        { ...first, session: "a" },
+        { ...second, session: "b" },
+      ]);
+      const result = findQuestionRepeats(forms);
+      expect(result.groups[0].answers).toBe(2);
+      expect(result.groups[0].similarAnswers).toBe(count);
+    }
   });
 
   it("reads only the chosen options of an answer", () => {

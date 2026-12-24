@@ -10,6 +10,7 @@ import type { FormQuestion } from "../question-text";
 import {
   buildRepeatView,
   markOf,
+  questionFormSessionLabel,
   renderAttemptHint,
   renderFoldSummary,
   type RepeatMark,
@@ -1272,10 +1273,6 @@ const QUESTION_FORM_STATUS_LABELS: Readonly<
   cancelled: "cancelled",
   unreadable: "not readable",
 });
-
-function questionFormSessionLabel(node: number): string {
-  return node === 0 ? "main" : `worker-${node}`;
-}
 
 /** One label for the table and the form heading; the timer is not a person. */
 function questionFormStatusText(item: {

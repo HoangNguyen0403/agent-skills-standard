@@ -1818,7 +1818,7 @@ describe("records of earlier sessions", () => {
     expect(stored).toContain(normal.marker);
   });
 
-  it("writes no store list when the joined record is already the one shown", async () => {
+  it("writes no store list when the joined record is the last one", async () => {
     const h = await createHarness();
     await h.textOn(h.alpha);
     const a = await h.writeSession(h.alpha, "join-a");
@@ -1828,8 +1828,9 @@ describe("records of earlier sessions", () => {
     expect(entriesOf(firstA)[0]?.state).toBe("prepared");
     expect(entriesOf(other)[0]?.state).toBe("prepared");
 
+    // A join moves the joined record to the end unless it is there already.
     const before = await filesUnder(path.join(h.store, "index"));
-    const again = await h.cli(sessionsArgs(a), { answers: ["1"] });
+    const again = await h.cli(sessionsArgs(b), { answers: ["1"] });
     expect(entriesOf(again)[0]?.state).toBe("already-prepared");
     expect(await filesUnder(path.join(h.store, "index"))).toEqual(before);
   });
@@ -2053,6 +2054,45 @@ describe("records of earlier sessions", () => {
     // The other session keeps its place; the joined older record goes last.
     expect(position(b)).toBeLessThan(position(later));
     expect(position(later)).toBeLessThan(position(a));
+  });
+
+  it("moves a joined record to the end even when the later one came from another host", async () => {
+    const h = await createHarness();
+    await h.textOn(h.alpha);
+    const session = await h.writeSession(h.alpha, "elsewhere");
+    // The own record of this session keeps no text.
+    const own = await h.cli(sessionsArgs(session), { answers: ["none"] });
+    expect(entriesOf(own)[0]?.state).toBe("prepared");
+    // The same session, prepared here with a manifest that names another host,
+    // confirms its project and keeps the text. Same session file, same end.
+    const manifest = path.join(h.sessions, "elsewhere.json");
+    await fs.writeFile(
+      manifest,
+      JSON.stringify(
+        manifestOf([{ hostId: "my-laptop", session, parent: null }]),
+      ),
+      { mode: 0o600 },
+    );
+    const names = await h.cli(["prepare", "--manifest", manifest], {
+      answers: ["1"],
+    });
+    expect(names.code).toBe(0);
+    const confirmed = await h.forms(entriesOf(names)[0]!);
+    expect(confirmed.items[0]?.text).toBe("included");
+    // Another session asks the same question, so the page shows a group.
+    const other = await h.writeSession(h.alpha, "elsewhere-too");
+    await h.cli(sessionsArgs(other), { answers: ["1"] });
+    // The own record again: it joins, and the last preparation is the own one.
+    const again = await h.cli(sessionsArgs(session), { answers: ["none"] });
+    expect(entriesOf(again)[0]?.state).toBe("already-prepared");
+    // The page uses the record saved last, which holds no text.
+    const index = await h.cli(["index"]);
+    expect(index.code).toBe(0);
+    const html = await fs.readFile(JSON.parse(index.stdout).path, "utf8");
+    // That record names no project, so its session gives no text and asks
+    // nothing in common with the other one.
+    expect(html).toContain("Left out: 1 (project unknown)");
+    expect(html).toContain("No question came back in two or more sessions.");
   });
 
   it("counts the chosen sessions of each project", async () => {

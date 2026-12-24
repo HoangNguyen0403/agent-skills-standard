@@ -38,6 +38,11 @@ export type RepeatView = {
   readonly similarQuestions: string;
 };
 
+/** "main" for node 0, "worker-1" for node 1, as both pages show it. */
+export function questionFormSessionLabel(node: number): string {
+  return node === 0 ? "main" : `worker-${node}`;
+}
+
 /** The mark of one question, or undefined when it was asked only once. */
 export function markOf(
   view: RepeatView,
@@ -112,28 +117,39 @@ function renderCount(questions: number, repeated: number): string {
   }</p>`;
 }
 
+/** " 20 older questions were not compared.", or "" when none were left out. */
+function notComparedText(count: number, noun = "question"): string {
+  return count === 0
+    ? ""
+    : ` ${plural(count, `older ${noun}`)} ${
+        count === 1 ? "was" : "were"
+      } not compared.`;
+}
+
+/** The warning above groups, with the forms or questions that were not compared. */
+export function similarWarning(notCompared: number, noun = "question"): string {
+  return `Fixed rules compare the words of questions and answers. A group can miss a question or hold a wrong one, and answers that share words can still mean different things.${notComparedText(
+    notCompared,
+    noun,
+  )}`;
+}
+
 function renderSimilarQuestions(
   repeats: QuestionRepeats,
   forms: readonly RepeatedForm[],
 ): string {
-  const older =
-    repeats.notCompared === 0
-      ? ""
-      : ` ${plural(repeats.notCompared, "older question")} ${
-          repeats.notCompared === 1 ? "was" : "were"
-        } not compared.`;
   if (repeats.groups.length === 0)
     return repeats.notCompared === 0
       ? ""
       : `<h4>Similar questions</h4>
 <p>No group among the newest ${MAX_COMPARED_QUESTIONS.toLocaleString(
           "en-US",
-        )} questions.${older}</p>`;
+        )} questions.${notComparedText(repeats.notCompared)}</p>`;
   const groups = repeats.groups
     .map((group, index) => renderGroup(group, index, forms))
     .join("\n");
   return `<h4>Similar questions</h4>
-<p>Fixed rules compare the words of questions and answers. A group can miss a question or hold a wrong one, and answers that share words can still mean different things.${older}</p>
+<p>${similarWarning(repeats.notCompared)}</p>
 ${groups}`;
 }
 
@@ -156,7 +172,8 @@ function renderGroup(
 <ul>${items}</ul></section>`;
 }
 
-function similarAnswerText(group: QuestionGroup): string {
+/** "3 of 4 answers similar", "all 4 …", "no two …", or "not measured". */
+export function similarAnswerText(group: QuestionGroup): string {
   if (group.similarAnswers === null) return "similar answers: not measured";
   if (group.similarAnswers === group.answers)
     return `all ${group.answers} answers similar`;
@@ -171,15 +188,31 @@ function renderGroupItem(
   const place: QuestionPlace = asked.last;
   const form = forms[place.form];
   const question = form.questions[place.question];
+  return `<li><a href="#sec-form-${form.number}">Form ${
+    form.number
+  }</a> · ${escapeHtml(form.item.at ?? "time not measured")} · ${askedText(
+    asked,
+    form.item,
+    question,
+  )}</li>`;
+}
+
+/**
+ * The question text, its attempts from two on, and its answer, as the group
+ * list on both pages shows them after the link and the time.
+ */
+export function askedText(
+  asked: AskedQuestion,
+  item: QuestionFormItem,
+  question: FormQuestion,
+): string {
   const attempts =
     asked.attempts.length > 1
       ? ` · ${plural(asked.attempts.length, "attempt")}`
       : "";
-  return `<li><a href="#sec-form-${form.number}">Form ${
-    form.number
-  }</a> · ${escapeHtml(form.item.at ?? "time not measured")} · <span class="q-text">${escapeHtml(
+  return `<span class="q-text">${escapeHtml(
     question.question,
-  )}</span>${attempts} · ${questionAnswer(form.item, question)}</li>`;
+  )}</span>${attempts} · ${questionAnswer(item, question)}`;
 }
 
 /** The answer of one question as the group list shows it. */

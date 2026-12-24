@@ -309,6 +309,8 @@ export type ResolvedArtifact = {
   kind: ArtifactKind;
   status: ArtifactStatus;
   sessionToken: string;
+  /** The full session ID; the short one is the same for sessions that start within about a minute. */
+  mainSession: string;
   generationId: string;
   absolutePath: string;
   bytes: number;
@@ -1108,7 +1110,7 @@ export async function acquirePreparation(
         isCurrentGeneration(entry, fence),
     );
     if (previous) {
-      await promoteJoinedRun(layout, token, previous.runId);
+      await promoteJoinedRun(layout, previous.runId);
       return { role: "join", runId: previous.runId };
     }
 
@@ -1175,28 +1177,19 @@ export async function acquirePreparation(
 
 /**
  * The pages show the record saved last. A join hands back an older record, so
- * when a later record of the same session stands above it in the list, this
- * moves the joined run's entries to the end: same entries, same order among
- * themselves, one new list generation. Nothing is written when the joined run
- * is already the last of its session.
+ * its entries move to the end of the list: the same entries in the same order,
+ * in one new list generation. What stands after them does not matter, because
+ * another record of the same session can have another store key (another host
+ * name). Nothing is written when they are the last ones already.
  */
 async function promoteJoinedRun(
   layout: StoreLayout,
-  token: string,
   runId: string,
 ): Promise<void> {
   const index = await readIndex(layout);
-  if (!index) return;
+  if (!index || index.entries[index.entries.length - 1]?.runId === runId)
+    return;
   const own = index.entries.filter((entry) => entry.runId === runId);
-  let lastOwn = -1;
-  index.entries.forEach((entry, position) => {
-    if (entry.runId === runId) lastOwn = position;
-  });
-  if (lastOwn < 0) return;
-  const later = index.entries
-    .slice(lastOwn + 1)
-    .some((entry) => entry.sessionToken === token);
-  if (!later) return;
   const entries = [
     ...index.entries.filter((entry) => entry.runId !== runId),
     ...own,
@@ -1825,6 +1818,7 @@ export async function resolveArtifact(
     kind: entry.kind,
     status: entry.status,
     sessionToken: entry.sessionToken,
+    mainSession: meta.main.sessionId,
     generationId: entry.generationId,
     absolutePath,
     bytes: entry.bytes,

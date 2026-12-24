@@ -390,7 +390,9 @@ export async function loadPreviousReports(
       cursor = page.nextCursor;
     }
 
-    const candidates: SessionRates[] = [];
+    // The full session ID tells one session from another: the short id of two
+    // sessions that started within about a minute is the same.
+    const candidates: Array<{ session: string; rate: SessionRates }> = [];
     for (const entry of ledgerEntries) {
       try {
         if (entry.bytes > MAX_LEDGER_FILE_BYTES) {
@@ -421,7 +423,7 @@ export async function loadPreviousReports(
         ) {
           continue;
         }
-        if (data.session === currentSession) {
+        if (resolved.mainSession === currentSession) {
           continue;
         }
         let reportHref: string | null = null;
@@ -443,28 +445,31 @@ export async function loadPreviousReports(
           }
         }
 
-        candidates.push({ ...computeRates(data), reportHref });
+        candidates.push({
+          session: resolved.mainSession,
+          rate: { ...computeRates(data), reportHref },
+        });
       } catch {
         continue;
       }
     }
 
     candidates.sort((a, b) => {
-      if (b.to < a.to) return -1;
-      if (b.to > a.to) return 1;
+      if (b.rate.to < a.rate.to) return -1;
+      if (b.rate.to > a.rate.to) return 1;
       return 0;
     });
 
     // One rate per session, newest end time first. Records with the same end
     // time keep the store's order, so the later record is the one the index
     // page shows: it replaces the earlier one instead of being dropped.
-    const bySession = new Map<string | null, SessionRates>();
-    for (const rate of candidates) {
-      const kept = bySession.get(rate.session);
+    const bySession = new Map<string, SessionRates>();
+    for (const { session, rate } of candidates) {
+      const kept = bySession.get(session);
       if (kept !== undefined && kept.to !== rate.to) {
         continue;
       }
-      bySession.set(rate.session, rate);
+      bySession.set(session, rate);
     }
 
     return [...bySession.values()].slice(0, limit);

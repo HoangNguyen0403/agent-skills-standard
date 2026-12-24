@@ -264,6 +264,85 @@ describe("question text in a complete retrospective run", () => {
     await expect(fs.access(helper.file)).resolves.toBeUndefined();
   });
 
+  it("keeps a grown session out of its own earlier reports", async () => {
+    const fixture = await project();
+    const session = await fixture.writeSession({
+      startedMs: Date.now() - 600_000,
+      forms: [
+        { question: "Deploy the database today?", options: ["yes", "no"] },
+      ],
+    });
+    const first = await prepare(fixture, session);
+    expect(first.result.state).toBe("prepared");
+    // The session grows: one more message, and a second record of the same session.
+    const grown = await fs.readFile(session.file, "utf8");
+    const at = new Date().toISOString();
+    await fs.writeFile(
+      session.file,
+      grown +
+        [
+          {
+            type: "message",
+            id: `grown-call-${session.id}`,
+            timestamp: at,
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: `grown-tool-${session.id}`,
+                  name: "bash",
+                  arguments: { command: "true" },
+                },
+              ],
+            },
+          },
+          {
+            type: "message",
+            id: `grown-result-${session.id}`,
+            timestamp: at,
+            message: {
+              role: "toolResult",
+              toolCallId: `grown-tool-${session.id}`,
+              toolName: "bash",
+              isError: false,
+              content: [{ type: "text", text: "" }],
+            },
+          },
+        ]
+          .map((row) => JSON.stringify(row) + "\n")
+          .join(""),
+    );
+    const second = await prepare(fixture, session);
+    expect(second.result.state).toBe("prepared");
+    expect(second.result.viewPaths.reportHtml).not.toBe(
+      first.result.viewPaths.reportHtml,
+    );
+    // Its own earlier record is the session itself, so it names no earlier report.
+    const report = await fs.readFile(
+      second.result.viewPaths.reportHtml,
+      "utf8",
+    );
+    expect(report).not.toContain(
+      "Compared with earlier reports for this folder",
+    );
+
+    // A different session does name it: the section is there when it belongs.
+    const other = await fixture.writeSession({
+      forms: [
+        { question: "Rotate the vault keys now?", options: ["yes", "no"] },
+      ],
+    });
+    const third = await prepare(fixture, other);
+    const thirdReport = await fs.readFile(
+      third.result.viewPaths.reportHtml,
+      "utf8",
+    );
+    expect(thirdReport).toContain(
+      "Compared with earlier reports for this folder",
+    );
+  });
+
   it("does not charge an ineligible clone against the same-clone helper budget", async () => {
     const fixture = await project();
     const otherClone = path.join(fixture.home, "other-clone");

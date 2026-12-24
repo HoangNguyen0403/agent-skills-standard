@@ -5,15 +5,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NodeKey } from "../src/retrospective/contracts";
 import {
   collectIndex,
-  INDEX_DEFAULT_DAYS,
+  prepareIndexPage,
+  scanIndex,
   INDEX_MAX_ROWS,
-  INDEX_MAX_WINDOW_DAYS,
   parseIndexQuery,
   renderIndexHtml,
   writeIndex,
   type IndexQuery,
   type IndexResult,
 } from "../src/retrospective/index-report";
+import {
+  CONSENT_TEXT_VERSION,
+  readConsent,
+  writeConsent,
+} from "../src/retrospective/consent";
 import {
   assertStoreCapacity,
   claimRun,
@@ -309,8 +314,9 @@ async function publishTestLedger(
   ledgerContent: string,
   htmlContent: string = "<!doctype html><html><body>Report</body></html>",
   publishedAt?: string,
+  hostId = "test-host",
 ) {
-  const main: NodeKey = { hostId: "test-host", sessionId };
+  const main: NodeKey = { hostId, sessionId };
   const claim = await claimRun(root, main, checkpointId, { layout: "v2" });
   const summaryId = `${claim.runId}.summary`;
   const ledgerId = `${claim.runId}.ledger`;
@@ -565,6 +571,45 @@ describe("parseIndexQuery", () => {
   });
 });
 
+describe("scanIndex", () => {
+  it("keeps every session of the range for the questions above the row cap", async () => {
+    const root = await newRoot();
+    for (const [index, session] of [
+      "first-session",
+      "second-session",
+    ].entries()) {
+      await publishTestLedger(
+        root,
+        session,
+        "cp-1",
+        JSON.stringify(
+          makeMinimalLedger({
+            session,
+            label: `Session ${index}`,
+            to: `2026-10-0${index + 2}T12:00:00.000Z`,
+          }),
+        ),
+      );
+    }
+    const { result, records } = await scanIndex(
+      root,
+      { since: "2026-10-01", until: "2026-10-10", folder: null },
+      { maxRows: 1 },
+    );
+    expect(result.rows).toHaveLength(1);
+    expect(result.matched).toBe(2);
+    expect(records).toHaveLength(2);
+    // Both sessions are kept for the questions, though only one is a row.
+    expect(records.map((record) => record.session)).toEqual([
+      "first-se",
+      "second-s",
+    ]);
+    expect(records.map((record) => record.session)).toContain(
+      result.rows[0]?.sessionShort,
+    );
+  });
+});
+
 describe("collectIndex", () => {
   it("uses the record saved last when two records of a session have the same end time", async () => {
     const root = await newRoot();
@@ -606,6 +651,38 @@ describe("collectIndex", () => {
     });
     expect(result.rows).toHaveLength(6);
     expect(result.rows.every((row) => row.title === "saved last")).toBe(true);
+  });
+
+  it("counts one session prepared on two hosts once", async () => {
+    const root = await newRoot();
+    const session = "two-hosts-session";
+    for (const hostId of ["local", "my-laptop"]) {
+      await publishTestLedger(
+        root,
+        session,
+        `cp-${hostId}`,
+        JSON.stringify(
+          makeMinimalLedger({
+            session,
+            label: `Prepared on ${hostId}`,
+            to: "2026-10-05T12:00:00.000Z",
+          }),
+        ),
+        undefined,
+        undefined,
+        hostId,
+      );
+    }
+    const result = await collectIndex(root, {
+      since: "2026-10-01",
+      until: "2026-10-10",
+      folder: null,
+    });
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]?.generations).toBe(2);
+    expect(result.rows[0]?.title).toBe("Prepared on my-laptop");
+    expect(result.totals.sessions).toBe(1);
+    expect(result.matched).toBe(1);
   });
 
   it("uses the record with the latest end time, even if an older one is saved later", async () => {
@@ -785,6 +862,49 @@ describe("collectIndex", () => {
     expect(row.costCents).toBe(450);
     expect(row.generations).toBe(2);
   });
+
+  it("keeps two sessions whose stored short ids are equal", async () => {
+    const root = await newRoot();
+    // A record holds only the first eight characters of the session id, so two
+    // sessions that started in the same minute say the same; the full ID in the
+    // store tells them apart.
+    const shared = "2026-10-";
+    await publishTestLedger(
+      root,
+      "2026-10-01T10:00:00.000Z-first",
+      "cp-1",
+      JSON.stringify(
+        makeMinimalLedger({
+          session: shared,
+          label: "First",
+          to: "2026-10-02T10:00:00.000Z",
+        }),
+      ),
+    );
+    await publishTestLedger(
+      root,
+      "2026-10-01T10:00:00.000Z-second",
+      "cp-2",
+      JSON.stringify(
+        makeMinimalLedger({
+          session: shared,
+          label: "Second",
+          to: "2026-10-03T10:00:00.000Z",
+        }),
+      ),
+    );
+
+    const result = await collectIndex(root, {
+      since: "2026-09-01",
+      until: "2026-10-31",
+      folder: null,
+    });
+    expect(result.rows).toHaveLength(2);
+    expect(result.matched).toBe(2);
+    expect(result.storeSessions).toBe(2);
+    expect(result.rows.map((row) => row.title)).toEqual(["Second", "First"]);
+    expect(result.rows.map((row) => row.generations)).toEqual([1, 1]);
+  });
   it("keeps missing and blank legacy values unknown while preserving observed zero buckets", async () => {
     const root = await newRoot();
     const legacy = JSON.parse(
@@ -835,7 +955,12 @@ describe("collectIndex", () => {
       "cp-unknown",
       JSON.stringify(legacy),
     );
-    await publishTestLedger(root, "legacy-zero", "cp-zero", JSON.stringify(zero));
+    await publishTestLedger(
+      root,
+      "legacy-zero",
+      "cp-zero",
+      JSON.stringify(zero),
+    );
 
     const result = await collectIndex(root, {
       since: "2026-09-01",
@@ -2163,6 +2288,18 @@ describe("renderIndexHtml", () => {
     expect(html).toContain('<tr class="has-act">');
     expect(html).toContain('<tr class="watch-only">');
 
+    // The question part stands after the recurring table and before the months.
+    const withPart = renderIndexHtml(prioritizedResult, {
+      html: "<p>PART-MARKER</p>",
+      hasText: true,
+    });
+    expect(withPart.indexOf("Recurring problems")).toBeLessThan(
+      withPart.indexOf("PART-MARKER"),
+    );
+    expect(withPart.indexOf("PART-MARKER")).toBeLessThan(
+      withPart.indexOf("<h3>2026-10</h3>"),
+    );
+
     // Pure-CSS zero-JS filter toggle directly preceding monthly details.sec siblings
     expect(html).toContain(
       '<input type="checkbox" id="act-only" class="act-filter">',
@@ -2482,18 +2619,22 @@ describe("question forms on the cross-session page", () => {
     });
     const html = renderIndexHtml(index);
     expect(html).toContain('<th class="forms">Question forms</th>');
-    expect(html).toContain('<td class="forms">23 answered, 16 cancelled, 2 not readable</td>');
+    expect(html).toContain(
+      '<td class="forms">23 answered, 16 cancelled, 2 not readable</td>',
+    );
     expect(html.indexOf(">Cost</th>")).toBeLessThan(
       html.indexOf(">Question forms</th>"),
     );
-    expect(html).toContain("th.forms,td.forms{text-align:left;white-space:normal");
+    expect(html).toContain(
+      "th.forms,td.forms{text-align:left;white-space:normal",
+    );
     expect(html).toContain("min-width:120px;max-width:170px");
-    expect(html.lastIndexOf(">Question forms leave out sessions nobody prepared")).toBeGreaterThan(
-      html.lastIndexOf("</table>"),
-    );
-    expect(html.lastIndexOf(">Question forms leave out sessions nobody prepared")).toBeLessThan(
-      html.indexOf("Narrow or widen with"),
-    );
+    expect(
+      html.lastIndexOf(">Question forms leave out sessions nobody prepared"),
+    ).toBeGreaterThan(html.lastIndexOf("</table>"));
+    expect(
+      html.lastIndexOf(">Question forms leave out sessions nobody prepared"),
+    ).toBeLessThan(html.indexOf("Narrow or widen with"));
   });
 
   it("marks a count that may be incomplete when the stored evidence is partial", async () => {
@@ -2554,7 +2695,9 @@ describe("question forms on the cross-session page", () => {
     );
     const older = await collectIndex(olderRoot, QUERY);
     expect(older.rows[0]?.questionForms).toBeNull();
-    expect(renderIndexHtml(older)).toContain('<td class="forms">not recorded</td>');
+    expect(renderIndexHtml(older)).toContain(
+      '<td class="forms">not recorded</td>',
+    );
   });
 
   it("treats a stored part without counts as an unreadable record", async () => {
@@ -2598,6 +2741,479 @@ describe("question forms on the cross-session page", () => {
     expect(empty.rows).toHaveLength(0);
     expect(renderIndexHtml(empty)).toContain(
       "Question forms leave out sessions nobody prepared",
+    );
+  });
+});
+
+describe("questions that came back on the cross-session page", () => {
+  const QUERY: IndexQuery = {
+    since: "2026-09-01",
+    until: "2026-10-31",
+    folder: null,
+  };
+  const PROJECT = "a".repeat(64);
+  const OTHER = "b".repeat(64);
+  const AT = "2026-10-05T10:00:00.000Z";
+
+  /** One made-up question with one chosen option. */
+  function formQuestion(key: string, question: string) {
+    return {
+      key,
+      question,
+      options: [
+        { label: "Yes", preselected: null, recommended: false, chosen: true },
+      ],
+      typed: null,
+      shortened: false,
+    };
+  }
+
+  /** One listed form that holds text. */
+  function withText(at: string, text: string) {
+    return {
+      at,
+      node: 0,
+      status: "answered",
+      openSeconds: null,
+      text: "included",
+      questions: [formQuestion("deploy", text)],
+    };
+  }
+
+  /** One listed form that holds no text, with its mark. */
+  function mark(text: string) {
+    return { at: AT, node: 0, status: "answered", openSeconds: null, text };
+  }
+
+  /** One stored part with the given items. */
+  function part(
+    items: unknown[],
+    project: { id: string; name: string } | null = { id: PROJECT, name: "ags" },
+  ) {
+    return {
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: {
+        total: items.length,
+        answered: items.length,
+        cancelled: 0,
+        unreadable: 0,
+      },
+      items,
+      itemsOmitted: 0,
+      project,
+    };
+  }
+
+  /** Publishes one record with the given stored part. */
+  async function publish(
+    root: string,
+    session: string,
+    checkpoint: string,
+    to: string,
+    questionForms: unknown,
+    host = "test-host",
+  ) {
+    await publishTestLedger(
+      root,
+      session,
+      checkpoint,
+      JSON.stringify({
+        ...makeMinimalLedger({ session, to }),
+        ...(questionForms === undefined ? {} : { questionForms }),
+      }),
+      undefined,
+      undefined,
+      host,
+    );
+  }
+
+  /** A store with the given text choices, and the consent file that names it. */
+  async function setup(
+    choices: ReadonlyArray<readonly [string, string, "on" | "off"]>,
+  ) {
+    const root = await newRoot();
+    const consentPath = path.join(
+      await newRoot(),
+      "retrospective-consent.json",
+    );
+    await writeConsent(
+      {
+        schemaVersion: 1,
+        consentTextVersion: CONSENT_TEXT_VERSION,
+        grantedAt: "2026-10-01T00:00:00Z",
+        storeRoot: root,
+        allowedSourceRoots: [root],
+        storageRiskAcknowledged: true,
+        grantId: "1".repeat(32),
+        textChoices: choices.map(([projectId, name, text], at) => ({
+          projectId,
+          name,
+          text,
+          choiceId: (at + 1).toString(16).padStart(32, "0"),
+          onSince: text === "on" ? "2026-10-01T00:00:00Z" : null,
+          changedAt: "2026-10-01T00:00:00Z",
+        })),
+      },
+      consentPath,
+    );
+    return { root, consentPath };
+  }
+
+  /** Turns question text on for the project, writing the choices again. */
+  async function writeTextOn(consentPath: string): Promise<void> {
+    const consent = await readConsent(consentPath);
+    if (consent.state !== "enabled") {
+      throw new Error("expected enabled consent");
+    }
+    await writeConsent(
+      {
+        ...consent.record,
+        textChoices: [
+          {
+            projectId: PROJECT,
+            name: "ags",
+            text: "on",
+            choiceId: "2".padStart(32, "0"),
+            onSince: "2026-10-02T00:00:00Z",
+            changedAt: "2026-10-02T00:00:00Z",
+          },
+        ],
+      },
+      consentPath,
+    );
+  }
+
+  /** The page as it was written, or a failure when it was not. */
+  async function writtenPage(consentPath: string): Promise<string> {
+    const page = await prepareIndexPage(consentPath, QUERY);
+    if (page.state !== "written") throw new Error(page.reason);
+    return fs.readFile(page.path, "utf8");
+  }
+
+  it("puts a question of two sessions into one group", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Questions that came back");
+    expect(html).toContain("Deploy the database today?");
+    expect(html).toContain("2 questions · 2 sessions");
+  });
+
+  it("keeps the same question of two projects apart", async () => {
+    const { root, consentPath } = await setup([
+      [PROJECT, "ags", "on"],
+      [OTHER, "other", "on"],
+    ]);
+    for (const [session, project, at] of [
+      ["one-a", PROJECT, AT],
+      ["two-a", PROJECT, "2026-10-06T10:00:00.000Z"],
+      ["one-b", OTHER, AT],
+      ["two-b", OTHER, "2026-10-06T10:00:00.000Z"],
+    ] as const) {
+      await publish(
+        root,
+        session,
+        "cp-1",
+        "2026-10-07T12:00:00.000Z",
+        part(
+          [withText(at, "Deploy the database today?")],
+          project === PROJECT
+            ? { id: PROJECT, name: "ags" }
+            : { id: OTHER, name: "other" },
+        ),
+      );
+    }
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Project: ags");
+    expect(html).toContain("Project: other");
+    expect(html.match(/2 questions · 2 sessions/g)).toHaveLength(2);
+  });
+
+  it("counts several records of one session once, from the later record", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    // Equal evidence: the later record in the store's list is the one used.
+    await publish(
+      root,
+      "same-session",
+      "cp-1",
+      AT,
+      part([withText(AT, "Rotate the vault keys")]),
+    );
+    await publish(
+      root,
+      "same-session",
+      "cp-2",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "other-session",
+      "cp-1",
+      AT,
+      // Another first time, so this is a session file of its own.
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).not.toContain("Rotate the vault keys");
+    expect(html).toContain("2 questions · 2 sessions");
+  });
+
+  it("follows the text choice and leaves the stored records as they were", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "off"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const stored = await snapshotTree(root);
+    const off = await writtenPage(consentPath);
+    expect(off).toBe(renderIndexHtml(await collectIndex(root, QUERY)));
+    expect(off).not.toContain("Questions that came back");
+    expect(off).toContain("This page shows no question or answer text.");
+
+    await writeTextOn(consentPath);
+    const on = await writtenPage(consentPath);
+    expect(on).toContain("Deploy the database today?");
+    expect(on).toContain(
+      "The questions and answers above are copied from stored records.",
+    );
+    expect(on).toContain(
+      "After text-off, or after you delete a record, they stay on this page until it is built again.",
+    );
+    const after = await snapshotTree(root);
+    after.delete("index.html");
+    const withoutIndex = new Map(stored);
+    withoutIndex.delete("index.html");
+    expect(after).toEqual(withoutIndex);
+  });
+
+  it("gives every left-out reason once", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    const rows: Array<[string, unknown]> = [
+      ["no-part", undefined],
+      [
+        "not-measured",
+        {
+          state: "not-measured",
+          sessionsNotMeasured: 1,
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+          items: [],
+          itemsOmitted: 0,
+        },
+      ],
+      ["text-off", part([mark("text-off")], null)],
+      ["started-earlier", part([mark("started-earlier")], null)],
+      [
+        "project-unknown",
+        part([withText(AT, "Deploy the database today?")], null),
+      ],
+      ["another-project", part([mark("another-project")], null)],
+      ["folder-changed", part([mark("folder-changed")], null)],
+      ["moved", part([mark("moved")], null)],
+      ["unreadable", part([mark("unreadable")], null)],
+      ["limit", part([mark("limit")], null)],
+      [
+        "text-is-off",
+        part([withText(AT, "Deploy the database today?")], {
+          id: OTHER,
+          name: "other",
+        }),
+      ],
+    ];
+    for (const [session, questionForms] of rows) {
+      await publish(root, session, "cp-1", AT, questionForms);
+    }
+    const html = await writtenPage(consentPath);
+    for (const label of [
+      "text is off for the project",
+      "text was off when the record was made",
+      "started before text was turned on",
+      "project unknown",
+      "another project",
+      "folder changed",
+      "session was moved",
+      "text not readable",
+      "over a size limit",
+      "not measured",
+      "not recorded",
+    ]) {
+      expect(html).toContain(`1 (${label})`);
+    }
+  });
+
+  it("writes the page when one record is damaged", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    // A damaged part: its items are no list, so it names no reason by itself.
+    await publish(root, "damaged", "cp-1", AT, {
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: 7,
+      itemsOmitted: 0,
+      project: { id: PROJECT, name: "ags" },
+    });
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).toContain("Deploy the database today?");
+    expect(html).toContain("1 (text not readable)");
+  });
+
+  it("does not fall back to the text of an older record on another host", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    // One session, two hosts: the store key differs, the session does not.
+    await publish(
+      root,
+      "same-session",
+      "cp-1",
+      "2026-10-04T12:00:00.000Z",
+      part([
+        withText("2026-10-04T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+      "local",
+    );
+    await publish(
+      root,
+      "same-session",
+      "cp-2",
+      "2026-10-06T12:00:00.000Z",
+      part([mark("text-off")]),
+      "my-laptop",
+    );
+    await publish(
+      root,
+      "other-session",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    const html = await writtenPage(consentPath);
+    expect(html).not.toContain("Deploy the database today?");
+    expect(html).toContain("No question came back in two or more sessions.");
+    expect(html).toContain("1 (text was off when the record was made)");
+  });
+
+  it("returns no question text and writes an owner-only page", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const page = await prepareIndexPage(consentPath, QUERY);
+    expect(page.state).toBe("written");
+    if (page.state !== "written") return;
+    expect(JSON.stringify(page.result)).not.toContain(
+      "Deploy the database today?",
+    );
+    const stats = await fs.stat(page.path);
+    expect(stats.mode & 0o777).toBe(0o600);
+    expect(await fs.readFile(page.path, "utf8")).toContain(
+      "Deploy the database today?",
+    );
+  });
+
+  it("writes the page it wrote before when text is on for no project", async () => {
+    const { root, consentPath } = await setup([]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    await publish(
+      root,
+      "session-two",
+      "cp-1",
+      "2026-10-06T12:00:00.000Z",
+      part([
+        withText("2026-10-06T10:00:00.000Z", "Deploy the database today?"),
+      ]),
+    );
+    const page = await prepareIndexPage(consentPath, QUERY);
+    expect(page.state).toBe("written");
+    if (page.state !== "written") return;
+    expect(await fs.readFile(page.path, "utf8")).toBe(
+      renderIndexHtml(await collectIndex(root, QUERY)),
+    );
+  });
+
+  it("writes the page it wrote before when no session is in the range", async () => {
+    const { root, consentPath } = await setup([[PROJECT, "ags", "on"]]);
+    await publish(
+      root,
+      "session-one",
+      "cp-1",
+      AT,
+      part([withText(AT, "Deploy the database today?")]),
+    );
+    const elsewhere: IndexQuery = {
+      since: "2020-01-01",
+      until: "2020-01-31",
+      folder: null,
+    };
+    const page = await prepareIndexPage(consentPath, elsewhere);
+    expect(page.state).toBe("written");
+    if (page.state !== "written") return;
+    expect(await fs.readFile(page.path, "utf8")).toBe(
+      renderIndexHtml(await collectIndex(root, elsewhere)),
     );
   });
 });

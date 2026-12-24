@@ -448,7 +448,8 @@ const storedQuestionFormItemSchema = z
     }
   });
 
-const storedQuestionFormsSchema = z
+/** The stored part that holds question forms; readers check it on its own. */
+export const storedQuestionFormsSchema = z
   .strictObject({
     state: z.enum(["measured", "not-measured"]),
     sessionsNotMeasured: count,

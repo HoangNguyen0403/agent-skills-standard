@@ -65,9 +65,15 @@ type Place = { asked: WordFacts; words: WordSet; wording: boolean };
  * words may stand between them.
  */
 function inside(short: readonly string[], words: readonly string[]): boolean {
-  let next = 0;
-  for (const word of words) if (word === short[next]) next += 1;
-  return next === short.length;
+  let at = 0;
+  for (let next = 0; next < short.length; next += 1) {
+    // Behind this word there must be room for the rest of the short name.
+    const last = words.length - (short.length - next);
+    while (at <= last && words[at] !== short[next]) at += 1;
+    if (at > last) return false;
+    at += 1;
+  }
+  return true;
 }
 
 /** False when the form has no legend and no label: then the reader copied the field name into the question. */
@@ -92,7 +98,7 @@ function overlapOf(a: Place, b: Place): number {
   return small.size === 0 ? 0 : shared / small.size;
 }
 
-function added(index: Map<string, number[]>, key: string, value: number): void {
+function added<K>(index: Map<K, number[]>, key: K, value: number): void {
   const list = index.get(key);
   if (list === undefined) index.set(key, [value]);
   else list.push(value);
@@ -122,18 +128,22 @@ function textSimilar(a: WordFacts, b: WordFacts): boolean {
   );
 }
 
-/** Every text of one answer has a similar text in the other. */
-function covers(from: Answer, to: Answer): boolean {
-  for (const one of from) {
+/** Each text of one answer has a similar text in the other, and the other way round. */
+function answerSimilar(a: Answer, b: Answer): boolean {
+  // The texts of `b` with a similar one in `a`, one bit each: at most 12 options and one typed text.
+  let paired = 0;
+  for (const one of a) {
     let found = false;
-    for (const other of to)
-      if (textSimilar(one, other)) {
-        found = true;
-        break;
-      }
+    for (let at = 0; at < b.length; at += 1) {
+      // Both have a similar text already, so this pair says nothing new.
+      if (found && (paired & (1 << at)) !== 0) continue;
+      if (!textSimilar(one, b[at])) continue;
+      found = true;
+      paired |= 1 << at;
+    }
     if (!found) return false;
   }
-  return true;
+  return paired === (1 << b.length) - 1;
 }
 
 /** The highest number of one readable answer and the answers similar to it. */
@@ -143,8 +153,7 @@ function similarAnswers(answers: readonly Answer[]): number | null {
   const counts = new Uint32Array(answers.length).fill(1);
   for (let i = 0; i < answers.length; i += 1) {
     for (let j = i + 1; j < answers.length; j += 1) {
-      if (!covers(answers[i], answers[j])) continue;
-      if (!covers(answers[j], answers[i])) continue;
+      if (!answerSimilar(answers[i], answers[j])) continue;
       counts[i] += 1;
       counts[j] += 1;
     }
@@ -273,98 +282,78 @@ function linkAttempts(work: Work): number[][] {
   return chains.sort((a, b) => last(a) - last(b));
 }
 
-/** One compared question: its text, its words with the weight of each, and the weight of all. */
+/** One compared question: which text it has, its words with the weight of each, and the weight of all. */
 type Weighted = {
-  facts: WordFacts;
-  words: Set<string>;
-  pairs: { word: string; weight: number }[];
+  text: number; // the same number for the same text; -1 without wording
+  words: { word: string; weight: number }[];
   weight: number;
-  wording: boolean;
 };
 
 /** The words of each question with the weight of each: a rare word weighs more. */
 function weighQuestions(work: Work, chains: readonly number[][]): Weighted[] {
+  const texts = new Map<string, number>();
+  const spread = new Map<string, number>();
   const data = chains.map((chain) => {
     const question = work.questionAt(chain[chain.length - 1]);
-    const facts = work.read(question.question);
-    const wording = hasWording(question);
     const words = new Set<string>();
-    if (wording) {
-      for (const word of facts.topics) words.add(word);
-      // A `field-3` key stands for a name AGS could not keep, so it gives no words.
-      if (!FIELD_KEY.test(question.key)) {
-        for (const word of work.read(question.key).topics) words.add(word);
-      }
+    if (!hasWording(question)) return { text: -1, words };
+    const facts = work.read(question.question);
+    for (const word of facts.topics) words.add(word);
+    // A `field-3` key stands for a name AGS could not keep, so it gives no words.
+    if (!FIELD_KEY.test(question.key)) {
+      for (const word of work.read(question.key).topics) words.add(word);
     }
+    for (const word of words) spread.set(word, (spread.get(word) ?? 0) + 1);
+    // The same words in order are the same text; without words, the text itself counts.
+    const text = facts.words.length > 0 ? `w${facts.key}` : `t${facts.trimmed}`;
+    return { text: memo(texts, text, () => texts.size), words };
+  });
+  return data.map(({ text, words }) => {
+    const weighed = Array.from(words, (word) => ({
+      word,
+      weight: Math.log((data.length + 1) / (spread.get(word) ?? 1)),
+    }));
     return {
-      facts,
-      words,
-      weight: 0,
-      pairs: [] as { word: string; weight: number }[],
-      wording,
+      text,
+      words: weighed,
+      weight: weighed.reduce((sum, one) => sum + one.weight, 0),
     };
   });
-  const spread = new Map<string, number>();
-  for (const one of data)
-    for (const word of one.words) spread.set(word, (spread.get(word) ?? 0) + 1);
-  const weights = new Map<string, number>();
-  for (const one of data) {
-    for (const word of one.words) {
-      let weight = weights.get(word);
-      if (weight === undefined) {
-        weight = Math.log((data.length + 1) / (spread.get(word) ?? 1));
-        weights.set(word, weight);
-      }
-      one.pairs.push({ word, weight });
-      one.weight += weight;
-    }
-  }
-  return data;
-}
-
-/** How much two questions read alike: 1 for the same text, else the weighted overlap. */
-function likeness(a: Weighted, b: Weighted): number {
-  // A question without wording never reaches here: it has no words and is in no index.
-  if (sameText(a.facts, b.facts)) return 1;
-  const small = a.pairs.length <= b.pairs.length ? a : b;
-  const large = small === a ? b : a;
-  let shared = 0;
-  let weight = 0;
-  for (const pair of small.pairs) {
-    if (!large.words.has(pair.word)) continue;
-    shared += 1;
-    weight += pair.weight;
-  }
-  if (shared < MIN_SHARED_WORDS) return 0;
-  const union = a.weight + b.weight - weight;
-  return union > 0 ? weight / union : 0;
 }
 
 /** One group per set of questions that read alike: each joins its most similar group. */
 function makeGroups(data: readonly Weighted[]): number[][] {
-  // Word, text and word-order indexes, so questions that share nothing cost nothing.
-  const wordIndex = new Map<string, number[]>();
-  const textIndex = new Map<string, number[]>();
-  const orderIndex = new Map<string, number[]>();
+  // The earlier questions with each word and each text, so questions that share nothing cost nothing.
+  const withWord = new Map<string, number[]>();
+  const withText = new Map<number, number[]>();
   const members: number[][] = [];
-  const groupOf = new Int32Array(data.length).fill(-1);
+  const groupOf = new Int32Array(data.length);
+  // How many words each earlier question shares with the present one, and their weight.
+  const shared = new Uint32Array(data.length);
+  const weight = new Float64Array(data.length);
   data.forEach((one, i) => {
-    const near = new Set<number>();
-    for (const word of one.words) {
-      for (const hit of wordIndex.get(word) ?? []) near.add(hit);
-    }
-    if (one.wording) {
-      for (const hit of textIndex.get(one.facts.trimmed) ?? []) near.add(hit);
-      for (const hit of orderIndex.get(one.facts.key) ?? []) near.add(hit);
-    }
-    const sums = new Map<number, number>();
-    for (const hit of near) {
-      const value = likeness(data[hit], one);
-      if (value > 0) {
-        const group = groupOf[hit];
-        sums.set(group, (sums.get(group) ?? 0) + value);
+    const near: number[] = [];
+    for (const entry of one.words) {
+      for (const hit of withWord.get(entry.word) ?? []) {
+        if (shared[hit] === 0) near.push(hit);
+        shared[hit] += 1;
+        weight[hit] += entry.weight;
       }
     }
+    const sums = new Map<number, number>();
+    const add = (hit: number, likeness: number) => {
+      const group = groupOf[hit];
+      sums.set(group, (sums.get(group) ?? 0) + likeness);
+    };
+    for (const hit of near) {
+      const { text, weight: other } = data[hit];
+      if (text !== one.text && shared[hit] >= MIN_SHARED_WORDS) {
+        add(hit, weight[hit] / (other + one.weight - weight[hit]));
+      }
+      shared[hit] = 0;
+      weight[hit] = 0;
+    }
+    for (const hit of withText.get(one.text) ?? []) add(hit, 1);
     let chosen = -1;
     let average = 0;
     members.forEach((group, index) => {
@@ -374,18 +363,11 @@ function makeGroups(data: readonly Weighted[]): number[][] {
         chosen = index;
       }
     });
-    if (chosen >= 0 && average >= GROUP_SIMILARITY) {
-      members[chosen].push(i);
-      groupOf[i] = chosen;
-    } else {
-      members.push([i]);
-      groupOf[i] = members.length - 1;
-    }
-    for (const word of one.words) added(wordIndex, word, i);
-    if (one.wording) {
-      added(textIndex, one.facts.trimmed, i);
-      if (one.facts.words.length > 0) added(orderIndex, one.facts.key, i);
-    }
+    if (average < GROUP_SIMILARITY) chosen = members.push([]) - 1;
+    members[chosen].push(i);
+    groupOf[i] = chosen;
+    for (const { word } of one.words) added(withWord, word, i);
+    if (one.text >= 0) added(withText, one.text, i);
   });
   return members;
 }
@@ -440,7 +422,7 @@ function orderGroups(drafts: readonly GroupDraft[]): GroupDraft[] {
 
 /**
  * One question per attempt chain, and one group per set of questions that read
- * alike. `forms` are the forms of one record, in time order.
+ * alike. `forms` are the forms of one record or of one project, in time order.
  */
 export function findQuestionRepeats(
   forms: readonly AskedForm[],

@@ -451,6 +451,76 @@ describe("retrospective consent lock and stored question text", () => {
     }
   });
 
+  it("uses the choice after the locked section, not the one from before", async () => {
+    const project = await makeProject();
+    const marker = "LOCKED-TEXT-OFF-QUESTION";
+    const session = (startedMs: number) =>
+      project.writeSession({
+        startedMs,
+        forms: [{ question: marker, options: ["one", "two"], chosen: 0 }],
+      });
+    // Two sessions with the same question: the page shows it while text is on.
+    const first = await session(Date.now() + 60_000);
+    const second = await session(Date.now() + 120_000);
+    await project.prepare(first);
+    await project.prepare(second);
+    const entered = deferred();
+    const turnedOff = deferred();
+    const release = deferred();
+    let lockPromise: Promise<void> | undefined;
+    try {
+      const query = { since: today(), until: today(), folder: null };
+      await fs.mkdir(project.storeRoot, { recursive: true, mode: 0o700 });
+      lockPromise = withConsentLock(async () => {
+        entered.resolve();
+        // The section turns question text off for the project before it ends.
+        await turnedOff.promise;
+        const consent = await readConsent(project.consentPath);
+        if (consent.state !== "enabled")
+          throw new Error("expected enabled consent");
+        await writeConsent(
+          {
+            ...consent.record,
+            textChoices: consent.record.textChoices
+              ?.filter((choice) => choice.text === "on")
+              .map((choice) => ({
+                ...choice,
+                text: "off" as const,
+                onSince: null,
+                changedAt: new Date().toISOString(),
+              })),
+          },
+          project.consentPath,
+        );
+        await release.promise;
+      }, project.consentPath);
+      await entered.promise;
+      // The page starts while the lock is held and text is still on.
+      const indexPromise = prepareIndexPage(project.consentPath, query);
+      let indexFinished = false;
+      void indexPromise.then(() => {
+        indexFinished = true;
+      });
+      await giveEventLoopTurns();
+      expect(indexFinished).toBe(false);
+      turnedOff.resolve();
+      await giveEventLoopTurns();
+      release.resolve();
+      const index = await indexPromise;
+      await lockPromise;
+      expect(index.state).toBe("written");
+      if (index.state !== "written") return;
+      const html = await fs.readFile(index.path, "utf8");
+      // The page uses the choice it saw inside the lock, which is off.
+      expect(html).not.toContain(marker);
+      expect(html).toContain("This page shows no question or answer text.");
+    } finally {
+      turnedOff.resolve();
+      release.resolve();
+      if (lockPromise) await lockPromise.catch(() => undefined);
+    }
+  });
+
   it("serializes two concurrent preparations of the same session into one record", async () => {
     const project = await makeProject();
     const marker = "CONCURRENT-SAME-SESSION-MARKER";

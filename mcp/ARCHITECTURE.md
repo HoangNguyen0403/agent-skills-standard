@@ -230,7 +230,9 @@ fails with `LEDGER_TOO_LARGE` instead of publishing a file AGS cannot read back.
 
 `question-words.ts` reads the words of one text. `question-repeats.ts` uses it to link repeated
 attempts and to group similar questions from the kept text of one record. Both are pure: no files, no
-store, no clock. The record page calls them, and the result is never stored.
+store, no clock. The record page calls them, and the result is never stored. `question-index.ts`
+chooses the stored questions for the cross-session page and groups them for each project; it is pure
+too. The text goes from there only into the page, never into `IndexResult`.
 
 The diagnostic-signals and native secure-ingress changes are unreleased source candidates, separate from the released manual retrospective tools. Native package assets are explicit per-target files for Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no install/startup compilation or runtime download is configured. Target configuration is not a claim of artifact availability, release, or execution.
 

@@ -41,7 +41,6 @@ import {
 } from "./manifest-ingress";
 import {
   buildLedger,
-  deriveSessionLabel,
   sanitizeLabel,
   verifyLedger,
   type Ledger,
@@ -1957,7 +1956,7 @@ export async function runRetrospective(
       previous = await loadPreviousReports(
         originalConsent.storeRoot,
         tree.folder ?? null,
-        deriveSessionLabel(mainKey.sessionId),
+        mainKey.sessionId,
         5,
       );
     } catch {
