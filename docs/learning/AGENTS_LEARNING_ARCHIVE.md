@@ -15,26 +15,26 @@ Lifecycle: `skills/common/common-learning-log` (active log capped at 20 entries)
 | #3 | EXPIRED | no recurrence in 90+ days |
 | #4 | ACTIVE | active log |
 | #5 | PROMOTED | `skills/common/common-decision-discipline/SKILL.md` (recommended default, 2-3 options, smallest reversible option) |
-| #6 | ACTIVE | active log |
+| #6 | PROMOTED | `implement-feature` workflow: `repository_status` and `activation_status` stay separate |
 | #7 | PROMOTED | `skills/common/common-context-optimization/SKILL.md` (cache reads, replay and total actor cost; no partial cost claim) |
 | #8 | ACTIVE | active log |
 | #9 | ACTIVE | active log |
 | #10 | ACTIVE | active log |
 | #11 | ACTIVE | active log |
-| #12 | ACTIVE | active log |
+| #12 | PROMOTED | `common-subagent-driven-development` references/methodology.md: exact cross-worktree input paths and ranges |
 | #13 | PROMOTED | `skills/common/common-protocol-enforcement/SKILL.md` (observable evidence, no unobservable completion) |
 | #14 | ACTIVE | active log |
-| #15 | ACTIVE | active log |
-| #16 | ACTIVE | active log |
+| #15 | PROMOTED | `dev-fix` workflow: cross-check the code and reproduce with a failing test before a fix |
+| #16 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: Frozen Source Identity |
 | #17 | ACTIVE | active log |
 | #18 | ACTIVE | active log |
-| #19 | ACTIVE | active log |
-| #20 | ACTIVE | active log |
-| #21 | ACTIVE | active log |
+| #19 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: the frozen manifest includes ignored and untracked files |
+| #20 | PROMOTED | `common-review-policy`: a defect or data loss is a Blocker |
+| #21 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: identity per phase; acceptance and release decisions stay separate |
 | #22 | PROMOTED | `skills/common/common-protocol-enforcement/SKILL.md` (same rule as #13) |
-| #23 | ACTIVE | active log |
+| #23 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: exact artifact inventory before review |
 | #24 | ACTIVE | active log |
-| #25 | ACTIVE | active log |
+| #25 | PROMOTED | `common-git-collaboration`: local evidence cannot waive a required CI check |
 | #26 | ACTIVE | active log |
 
 ---

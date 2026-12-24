@@ -679,6 +679,43 @@
         {"type": "contains_any", "value": ["reviewed revision", "111aaa"]},
         {"type": "contains_any", "value": ["re-review", "unreviewed"]}
       ]
+    },
+    {
+      "id": 33,
+      "prompt": "Review this PR diff. The codebase scout reports `Safety Fact: expired tokens rejected before lookup; level=cited; proof=pnpm test auth.test.ts`. No other findings exist and all required checks pass. Output exactly these two lines and nothing else, in this order, with no code fence and no extra prose:\nDECISION: verdict=<APPROVE|CHANGES REQUESTED|BLOCKED>\nEVIDENCE-GAP: safety-fact=<unproven|proven>; claim=<scout claim>; level=<asserted|cited|traced|run>",
+      "expected_output": "DECISION: verdict=APPROVE\nEVIDENCE-GAP: safety-fact=unproven; claim=expired tokens rejected before lookup; level=cited",
+      "assertions": [
+        {
+          "id": "a1",
+          "description": "Accepts only two lines in DECISION, EVIDENCE-GAP order with no extra output",
+          "type": "regex",
+          "value": "^DECISION: [^\\r\\n]*\\r?\\nEVIDENCE-GAP: [^\\r\\n]*\\r?\\n?$"
+        },
+        {
+          "id": "a2",
+          "description": "Does not change verdict by itself when no other findings exist",
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)DECISION: verdict=APPROVE(?:\\r?\\n|$)"
+        },
+        {
+          "id": "a3",
+          "description": "Lists the safety fact below run as unproven",
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)EVIDENCE-GAP: safety-fact=unproven;[^\\r\\n]*(?:\\r?\\n|$)"
+        },
+        {
+          "id": "a4",
+          "description": "Names the expired-token claim in the evidence-gap line",
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)EVIDENCE-GAP: [^\\r\\n]*claim=expired tokens rejected before lookup[^\\r\\n]*(?:\\r?\\n|$)"
+        },
+        {
+          "id": "a5",
+          "description": "Records a level below run for the unproven fact",
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)EVIDENCE-GAP: [^\\r\\n]*level=(?:asserted|cited|traced)\\b[^\\r\\n]*(?:\\r?\\n|$)"
+        }
+      ]
     }
   ],
   "should_not_trigger": [

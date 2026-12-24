@@ -75,6 +75,8 @@ When a scan on the `main` branch successfully passes (triggered by push, schedul
 skillspector-verified-v20260622
 ```
 
+If another commit on `main` passes on the same day, its tag ends in `-2`, the next one in `-3`, and so on.
+
 This tag is created only by the automated pipeline — never manually. The tag is annotated but not GPG-signed. You can verify authenticity by checking that the tagger is `github-actions[bot]` and verifying the associated [GitHub Actions run](https://github.com/HoangNguyen0403/agent-skills-standard/actions/workflows/skillspector-scan.yml).
 
 ---

@@ -301,4 +301,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Steps 1 to 5 with C-7, C-11, C-12 and C-13 are on the branch `feat/session-record`, with a pull request into `develop`. The changes of `develop` up to mcp 0.13.1 are taken over, with C-14 to C-19 (see the design). The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are open. The merge and a release each need their own approval.
+Steps 1 to 5 with C-7, C-11, C-12 and C-13 are on the branch `feat/session-record`, with the pull request #452 into `develop`. The changes of `develop` up to mcp 0.13.1 are taken over, with C-14 to C-19 (see the design). The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are open. The merge and a release each need their own approval.
