@@ -14,22 +14,6 @@ Do not delete history: move it to the archive.
 
 ---
 
-## Agent Learning Log: Iteration #4
-
-**Date**: 2026-10-01 | **Task**: Correct skill release version bumps.
-**Signal**: User correction
-
-### ❌ Mistake Made
-I used minor version bumps for small additive workflow and skill guidance changes without matching the requested release scale.
-
-### 🚫 Pattern to Avoid
-- **No scope inflation in semantic versioning**: A small, backward-compatible guidance change does not automatically justify a minor bump.
-
-### ✅ Better Approach
-Classify the user-visible change by its actual impact and follow repository release conventions; use patch bumps for small compatible corrections, and align category/workflow metadata with the changelog.
-
----
-
 ## Agent Learning Log: Iteration #8
 
 **Date**: 2026-10-08 | **Task**: Correct W3 guidance after independent acceptance review
@@ -270,33 +254,6 @@ None established. The issues involved runtime V8 heap semantics, protocol bounda
 
 ---
 
-## Agent Learning Log: Iteration #27
-
-**Date**: 2026-11-26 | **Task**: Verify normalized guidance routing through the changed MCP server entrypoint.
-**Signal**: Session retrospective
-**Skills**: common/common-tdd, common/common-session-retrospective, common/common-learning-log
-**Scope**: project
-**Candidate**: ags-changed-entrypoint-consumer-proof | **Status**: proposed
-**Improvement**: IMP-changed-entrypoint-consumer-proof-1 | **Prevention**: regression-test
-**Verification**: existing `mcp/test/http-transport.spec.ts`; parent observed server parse failure before any tests; corrected consumer verification pending
-**Provenance**: pilot base `c679e0032fbebf4eed90db0f2fc4f52541a3f23d`; `benchmarks/evals/outcome-driven-agent-guidance/t2-normalized-review-package.md`, `parent-verification.md`; initial `mcp/src/server.ts` SHA-256 `3493c3fdf675095fa08e9899c8d263d58a4eb0f6922c3ca556a424fe00287b9f`
-**Evaluation**: no held-out caller/model trial; registry passes do not qualify caller association
-**Review**: independent source reviewer confirmed the syntax blocker; prevention proposal has no maintainer adoption approval
-**Rollback**: pre-normalization bytes retained in the pilot `normalized-baseline/manifest.json`; no policy or registry-guidance promotion
-
-### Mistake Made
-The worker froze a five-file routing candidate after 92 SkillIndex tests passed, but that suite never loaded the changed MCP server description. Unescaped example backticks terminated its enclosing TypeScript template literal; the existing server consumer test failed during import.
-
-### Pattern to Avoid
-- **No leaf-suite pass as entrypoint proof**: Routing metadata tests cannot establish that a separately edited tool-registration module loads.
-
-### Better Approach
-Use the existing import/consumer test covering the changed server entrypoint alongside the routing suite; preserve the failing consumer receipt and require its post-correction pass before source acceptance. This correction uses an existing deterministic check, not another prompting rule or a new test that merely echoes source text. No trigger miss is established; the failure was verification selection. Correction dispatch preceded this log entry; the parent retry remains pending.
-
-**Verification update**: After the source correction, the parent ran the existing HTTP lifecycle test together with SkillIndex: 2 files and 93 tests passed (516ms). `benchmarks/evals/outcome-driven-agent-guidance/parent-verification.md` preserves both the initial parse failure and corrected run. Candidate/improvement adoption remains `proposed`; using this existing check is not approval to promote new instruction text.
-
----
-
 ## Agent Learning Log: Iteration #28
 
 **Date**: 2026-12-24 | **Task**: Fix counting defects in the retrospective report before publishing.
@@ -523,3 +480,55 @@ The agent's specification for the lock used a second file to decide who may remo
 
 ### Better Approach
 For a lock or another protocol between processes, first write a small model that tries every order of steps, crashes included. Build only what passes, and keep each order that the model finds as a regression test.
+
+---
+
+## Agent Learning Log: Iteration #37
+
+**Date**: 2026-12-24 | **Task**: Guard the report counts with a test.
+**Signal**: Session retrospective
+**Skills**: common/common-tdd, common/common-project-verification
+**Scope**: registry
+**Candidate**: ags-a-check-counts-once-it-has-failed | **Status**: proposed
+**Improvement**: IMP-prove-the-check-1 | **Prevention**: evaluation
+**Verification**: pending: held-out case in `common/common-project-verification` where a helper script reports success whatever happens
+**Provenance**: PR #449, four review rounds.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+1. Checks that couldn't fail: a practice repository let the old, broken script pass, because its setting protected only branches and not tags. A helper script printed a failed case but still ended with success. The pull request said that the test passes for older versions, although that came from a comparison and not from a test run.
+2. Untested instructions: the message of the new test said to raise the revision and run the test once. Following it would have led to a failing check in CI. The reviewer found this by reading.
+
+### Pattern to Avoid
+- **No evidence from a check that has never failed**: it may pass whatever happens.
+- **No instructions that nobody has followed**: the first reader finds the mistake.
+
+### Better Approach
+Run every check against the broken state first, and only then against the fix. Take a verdict from the exit status of the tool itself. Follow your own instructions once from start to finish, also under the conditions of CI.
+
+---
+
+## Agent Learning Log: Iteration #38
+
+**Date**: 2026-12-24 | **Task**: Add a test to `develop` while other pull requests are open.
+**Signal**: Session retrospective
+**Skills**: common/common-git-collaboration
+**Scope**: project
+**Candidate**: ags-green-checks-can-be-outdated | **Status**: proposed
+**Improvement**: IMP-outdated-checks-1 | **Prevention**: runtime-control
+**Verification**: pending: owner decision on requiring up-to-date checks in the branch rules
+**Provenance**: PRs #449 and #452.
+**Evaluation**: not-run
+**Review**: pending
+**Rollback**: not-applicable; proposal only
+
+### Mistake Made
+#449 added a test to `develop`. #452 was open, changed what that test checks, and showed only green checks, because they had run before #449 was merged. Merging it then would have turned `develop` red. The agent tried the two together only after #449 was merged.
+
+### Pattern to Avoid
+- **No trust in green checks from before another merge**: they say nothing about the new `develop`.
+
+### Better Approach
+Before a new test or rule is merged, try it together with every open pull request, for example with `git merge-tree`, and tell their owners what to change. Before merging an older pull request, bring `develop` into it and let the checks run again.
