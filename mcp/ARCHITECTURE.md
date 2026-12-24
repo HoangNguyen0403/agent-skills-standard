@@ -228,6 +228,10 @@ the call and its first result. At most 1,000 forms are listed per record; the re
 A record over the 1 MiB stored limit loses question text first, then its listed forms, and finally
 fails with `LEDGER_TOO_LARGE` instead of publishing a file AGS cannot read back.
 
+`question-words.ts` reads the words of one text. `question-repeats.ts` uses it to link repeated
+attempts and to group similar questions from the kept text of one record. Both are pure: no files, no
+store, no clock. The record page calls them, and the result is never stored.
+
 The diagnostic-signals and native secure-ingress changes are unreleased source candidates, separate from the released manual retrospective tools. Native package assets are explicit per-target files for Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no install/startup compilation or runtime download is configured. Target configuration is not a claim of artifact availability, release, or execution.
 
 The native asset verifier checks target binary format/architecture and the four target manifests, schema/API/N-API values, source and binary hashes, provenance fields, and declared compatibility metadata. A local reusable workflow builds the four targets in secretless, read-only jobs, keys each artifact to `github.sha` and `github.run_attempt`, assembles and verifies them in that run, then exposes one aggregate artifact. MCP tag publication downloads only that exact same-run aggregate before verification; existing publication authorization is unchanged. The frozen loader contract is lazy and leaves unrelated MCP tools usable when native ingress is unavailable. These are source/configuration boundaries, not a CI result or release claim.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LedgerImprovement } from "../src/retrospective/improvements";
 import type { Claim, Ledger, LedgerAgent } from "../src/retrospective/ledger";
+import type { QuestionFormItem } from "../src/retrospective/question-forms";
 import type { ReportContext, SessionRates } from "../src/retrospective/trend";
 import {
   escapeHtml,
@@ -4356,7 +4357,7 @@ describe("question forms section", () => {
       }),
     );
     const section = questionsSection(html);
-    const formStart = section.indexOf('<section class="qa">');
+    const formStart = section.indexOf('<section class="qa"');
     const formEnd = section.indexOf("</section>", formStart);
     const form = section.slice(formStart, formEnd);
     expect(form).toContain(
@@ -4455,7 +4456,7 @@ describe("question forms section", () => {
     const timerLine =
       "This form was not finished in time, so the host's timer sent it with these values.";
     expect(section).toContain(timerLine);
-    const formStart = section.indexOf('<section class="qa">');
+    const formStart = section.indexOf('<section class="qa"');
     const timerAt = section.indexOf(timerLine);
     const questionAt = section.indexOf("<strong>Made-up question</strong>");
     expect(formStart).toBeLessThan(timerAt);
@@ -4524,7 +4525,7 @@ describe("question forms section", () => {
         }),
       ),
     );
-    expect(section).toContain('<section class="qa">');
+    expect(section).toContain('<section class="qa"');
     expect(section).toContain("<td>answered</td>");
     expect(section).not.toContain("answered by the timer");
     expect(section).not.toContain("was not finished in time");
@@ -4657,5 +4658,588 @@ describe("open time rendering", () => {
     expect(formatOpenSeconds(3_600)).toBe("1 h 0 min");
     expect(formatOpenSeconds(7_199)).toBe("1 h 59 min");
     expect(formatOpenSeconds(7_200)).toBe("2 h 0 min");
+  });
+});
+
+describe("question repeats on the record page", () => {
+  type OptionSpec = {
+    label: string;
+    chosen?: boolean;
+    preselected?: boolean | null;
+    recommended?: boolean;
+  };
+  type QuestionSpec = {
+    key: string;
+    question: string;
+    options?: OptionSpec[];
+    typed?: string | null;
+    shortened?: boolean;
+  };
+  type FormSpec = {
+    at?: string | null;
+    status?: "answered" | "cancelled" | "unreadable";
+    openSeconds?: number | null;
+    node?: number;
+    sentByTimer?: boolean;
+    text?: "text-off";
+    questions?: QuestionSpec[];
+  };
+
+  function repeatItems(specs: FormSpec[]): QuestionFormItem[] {
+    return specs.map((spec, index) => {
+      const base = {
+        at:
+          spec.at === undefined
+            ? `2026-10-01T10:00:${String(index).padStart(2, "0")}.000Z`
+            : spec.at,
+        status: spec.status ?? "answered",
+        openSeconds: spec.openSeconds ?? null,
+        node: spec.node ?? 0,
+        ...(spec.sentByTimer === undefined
+          ? {}
+          : { sentByTimer: spec.sentByTimer }),
+      };
+      if (spec.text === "text-off" || spec.questions === undefined)
+        return { ...base, text: "text-off" };
+      return {
+        ...base,
+        text: "included" as const,
+        questions: spec.questions.map((question) => ({
+          key: question.key,
+          question: question.question,
+          options: (question.options ?? [{ label: "Yes", chosen: true }]).map(
+            (option) => ({
+              label: option.label,
+              preselected:
+                option.preselected === undefined ? false : option.preselected,
+              recommended: option.recommended ?? false,
+              chosen: option.chosen ?? false,
+            }),
+          ),
+          typed: question.typed === undefined ? null : question.typed,
+          shortened: question.shortened ?? false,
+        })),
+      };
+    });
+  }
+
+  function repeatPage(specs: FormSpec[]): { html: string; section: string } {
+    const items = repeatItems(specs);
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: {
+            total: items.length,
+            answered: items.filter((item) => item.status === "answered").length,
+            cancelled: items.filter((item) => item.status === "cancelled")
+              .length,
+            unreadable: items.filter((item) => item.status === "unreadable")
+              .length,
+          },
+          items,
+          itemsOmitted: 0,
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const start = html.indexOf("<h3>Question forms</h3>");
+    const end = html.indexOf("<h3>Decision records</h3>", start);
+    return { html, section: html.slice(start, end < 0 ? undefined : end) };
+  }
+
+  function manyForms(total: number, alike = true): FormSpec[] {
+    const specs: FormSpec[] = [];
+    for (let start = 0; start < total; start += 20) {
+      const questions: QuestionSpec[] = [];
+      for (let offset = 0; offset < 20 && start + offset < total; offset += 1) {
+        const position = start + offset;
+        questions.push({
+          key: "field-1",
+          question:
+            alike && position >= total - 2
+              ? "Deploy the database"
+              : `topic-${position}`,
+        });
+      }
+      specs.push({ questions });
+    }
+    return specs;
+  }
+
+  it("AC-027 shows six attempts once and folds the five earlier forms", () => {
+    const repeated = { key: "choice", question: "Deploy the database" };
+    const specs: FormSpec[] = [];
+    for (let index = 0; index < 5; index += 1)
+      specs.push({ status: "cancelled", questions: [repeated] });
+    specs.push({ questions: [repeated] });
+    const { html, section } = repeatPage(specs);
+    expect(section).toContain("6 question forms");
+    const body = section.slice(
+      section.indexOf("<tbody>"),
+      section.indexOf("</tbody>"),
+    );
+    expect((body.match(/<tr>/g) ?? []).length).toBe(6);
+    expect((section.match(/6 attempts/g) ?? []).length).toBe(1);
+    expect(section).toContain(
+      '6 attempts. Cancelled before in <a href="#sec-form-1">form 1</a>, <a href="#sec-form-2">form 2</a>, <a href="#sec-form-3">form 3</a>, <a href="#sec-form-4">form 4</a>, <a href="#sec-form-5">form 5</a>.',
+    );
+    expect((section.match(/asked again, last in/g) ?? []).length).toBe(5);
+    for (const match of section.matchAll(
+      /asked again, last in <a href="#sec-form-(\d+)">/g,
+    ))
+      expect(match[1]).toBe("6");
+    for (let number = 1; number <= 6; number += 1)
+      expect(html).toContain(`id="sec-form-${number}"`);
+    for (const match of section.matchAll(/href="#sec-form-(\d+)"/g))
+      expect(html).toContain(`id="sec-form-${match[1]}"`);
+  });
+
+  it("AC-029 shows every question that came back once, with two attempts", () => {
+    const specs: FormSpec[] = [];
+    for (const [key, question] of [
+      ["a", "alpha"],
+      ["b", "beta"],
+      ["c", "gamma"],
+    ] as const) {
+      specs.push({ status: "cancelled", questions: [{ key, question }] });
+      specs.push({ questions: [{ key, question }] });
+    }
+    const { section } = repeatPage(specs);
+    expect((section.match(/2 attempts/g) ?? []).length).toBe(3);
+    expect((section.match(/asked again, last in/g) ?? []).length).toBe(3);
+    expect(section).toContain(
+      "3 questions in the forms with text. 3 of them were cancelled and asked again; each counts once.",
+    );
+    expect(section).not.toContain("Similar questions");
+  });
+
+  it("shows nothing about attempts when no question came back", () => {
+    const { section } = repeatPage([
+      { questions: [{ key: "a", question: "alpha" }] },
+      { questions: [{ key: "b", question: "beta" }] },
+      { questions: [{ key: "c", question: "gamma" }] },
+    ]);
+    expect(section).not.toContain("attempts");
+    expect(section).not.toContain("asked again");
+    expect(section).not.toContain("Similar questions");
+    expect(section).toContain("3 questions in the forms with text.");
+  });
+
+  it("counts questions and the ones that came back with 0, 1 and several", () => {
+    const empty = repeatPage([{ questions: [] }]).section;
+    expect(empty).toContain("0 questions in the forms with text.");
+    expect(empty).not.toContain("cancelled and asked again");
+
+    const one = repeatPage([
+      { status: "cancelled", questions: [{ key: "a", question: "alpha" }] },
+      { questions: [{ key: "a", question: "alpha" }] },
+    ]).section;
+    expect(one).toContain(
+      "1 question in the forms with text. 1 of them was cancelled and asked again; it counts once.",
+    );
+
+    const several = repeatPage([
+      { status: "cancelled", questions: [{ key: "a", question: "alpha" }] },
+      { questions: [{ key: "a", question: "alpha" }] },
+      { status: "cancelled", questions: [{ key: "b", question: "beta" }] },
+      { questions: [{ key: "b", question: "beta" }] },
+      { status: "cancelled", questions: [{ key: "c", question: "gamma" }] },
+      { questions: [{ key: "c", question: "gamma" }] },
+    ]).section;
+    expect(several).toContain(
+      "3 questions in the forms with text. 3 of them were cancelled and asked again; each counts once.",
+    );
+  });
+
+  it("keeps table numbers when forms without text stand between", () => {
+    const { html, section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [{ key: "choice", question: "Deploy the database" }],
+      },
+      { text: "text-off" },
+      { questions: [{ key: "choice", question: "Deploy the database" }] },
+    ]);
+    expect(html).toContain('id="sec-form-1"');
+    expect(html).toContain('id="sec-form-3"');
+    expect(html).not.toContain('id="sec-form-2"');
+    expect(section).toContain('href="#sec-form-1"');
+    expect(section).toContain("2 attempts. Cancelled before in");
+  });
+
+  it("lists a group with every kind of answer", () => {
+    const question = "Deploy the database";
+    const { section } = repeatPage([
+      {
+        questions: [
+          { key: "k1", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      { questions: [{ key: "k2", question, options: [], typed: "alpha" }] },
+      {
+        questions: [
+          {
+            key: "k3",
+            question,
+            options: [{ label: "Alpha", chosen: true }],
+            typed: "alpha",
+          },
+        ],
+      },
+      { questions: [{ key: "k4", question, options: [{ label: "Alpha" }] }] },
+      {
+        status: "cancelled",
+        questions: [
+          { key: "k5", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      { status: "unreadable", questions: [{ key: "k6", question }] },
+      {
+        sentByTimer: true,
+        questions: [
+          { key: "k7", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+    ]);
+    expect(section).toContain("<h4>Similar questions</h4>");
+    expect(section).toContain(
+      "Fixed rules compare the words of questions and answers. A group can miss a question or hold a wrong one, and answers that share words can still mean different things.",
+    );
+    expect(section).toContain(
+      "Group 1 · 7 questions · 1 session · all 3 answers similar",
+    );
+    expect(section).toContain("newest 2026-10-01T10:00:06.000Z");
+    expect(section).toContain("Answer: <strong>Alpha</strong>");
+    expect(section).toContain('Own answer: <span class="q-text">alpha</span>');
+    expect(section).toContain(
+      'Answer: <strong>Alpha</strong>; Own answer: <span class="q-text">alpha</span>',
+    );
+    expect(section).toContain("· No answer");
+    expect(section).toContain("· Cancelled");
+    expect(section).toContain("· Not readable");
+    expect(section).toContain(
+      "Sent by the host's timer, not counted: <strong>Alpha</strong>",
+    );
+  });
+
+  it("says how many answers were similar", () => {
+    const question = "Deploy the database";
+    const notMeasured = repeatPage([
+      { questions: [{ key: "a", question, options: [{ label: "Alpha" }] }] },
+      { questions: [{ key: "b", question, options: [{ label: "Beta" }] }] },
+    ]).section;
+    expect(notMeasured).toContain("similar answers: not measured");
+
+    const all = repeatPage([
+      {
+        questions: [
+          { key: "a", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "b", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+    ]).section;
+    expect(all).toContain("all 2 answers similar");
+
+    const none = repeatPage([
+      {
+        questions: [
+          { key: "a", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "b", question, options: [{ label: "Zeta", chosen: true }] },
+        ],
+      },
+    ]).section;
+    expect(none).toContain("no two answers similar");
+
+    const some = repeatPage([
+      {
+        questions: [
+          { key: "a", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "b", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "c", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "d", question, options: [{ label: "Zeta", chosen: true }] },
+        ],
+      },
+    ]).section;
+    expect(some).toContain("3 of 4 answers similar");
+  });
+
+  it("counts a helper session in a group", () => {
+    const { section } = repeatPage([
+      {
+        node: 0,
+        questions: [
+          {
+            key: "a",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+      {
+        node: 1,
+        questions: [
+          {
+            key: "b",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).toContain("Group 1 · 2 questions · 2 sessions ·");
+  });
+
+  it("escapes hostile text in a fold and in the group list", () => {
+    const hostile = 'Deploy <script>alert("q")</script> database';
+    const { section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [{ key: "field-3", question: hostile }],
+      },
+      {
+        questions: [
+          {
+            key: "field-3",
+            question: hostile,
+            options: [{ label: "<img onerror=bad>Alpha", chosen: true }],
+            typed: '<script>typed</script> & "',
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            key: "field-4",
+            question: "Deploy database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).not.toContain("<script>");
+    expect(section).not.toContain("<img onerror=bad>");
+    const summaryStart = section.indexOf("<details><summary>");
+    const summary = section.slice(
+      summaryStart,
+      section.indexOf("</summary>", summaryStart),
+    );
+    expect(summary).toContain(
+      "Deploy &lt;script&gt;alert(&quot;q&quot;)&lt;/script&gt; database",
+    );
+    expect(summary).toContain("asked again, last in");
+    expect(section).toContain("&lt;img onerror=bad&gt;Alpha");
+    expect(section).toContain(
+      "&lt;script&gt;typed&lt;/script&gt; &amp; &quot;",
+    );
+    expect(section).toContain("· 2 attempts");
+    expect(section).toContain("<h4>Similar questions</h4>");
+  });
+
+  it("shows no attempt when only an unreadable form read the same question", () => {
+    const { section } = repeatPage([
+      {
+        status: "unreadable",
+        questions: [{ key: "choice", question: "Deploy the database" }],
+      },
+      { questions: [{ key: "choice", question: "Deploy the database" }] },
+    ]);
+    expect(section).toContain("2 questions in the forms with text.");
+    expect(section).not.toContain("attempts");
+    expect(section).not.toContain("asked again");
+  });
+
+  it("counts questions above the comparison limit as not compared", () => {
+    const over = repeatPage(manyForms(2_020)).section;
+    expect(over).toContain("20 older questions were not compared.");
+    expect(over).toContain("<h4>Similar questions</h4>");
+
+    const one = repeatPage(manyForms(2_001)).section;
+    expect(one).toContain("1 older question was not compared.");
+
+    const exactly = repeatPage(manyForms(2_000)).section;
+    expect(exactly).not.toContain("not compared");
+  });
+
+  it("says how many older questions were not compared when no group is left", () => {
+    const over = repeatPage(manyForms(2_020, false)).section;
+    expect(over).toContain("<h4>Similar questions</h4>");
+    expect(over).toContain(
+      "No group among the newest 2,000 questions. 20 older questions were not compared.",
+    );
+
+    const one = repeatPage(manyForms(2_001, false)).section;
+    expect(one).toContain(
+      "No group among the newest 2,000 questions. 1 older question was not compared.",
+    );
+
+    const exactly = repeatPage(manyForms(2_000, false)).section;
+    expect(exactly).not.toContain("Similar questions");
+  });
+
+  it("uses table numbers in the group links when forms without text stand between", () => {
+    const { html, section } = repeatPage([
+      { text: "text-off" },
+      {
+        questions: [
+          {
+            key: "field-1",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+      { text: "text-off" },
+      {
+        questions: [
+          {
+            key: "field-2",
+            question: "Deploy database",
+            options: [{ label: "Zeta", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).toContain('<li><a href="#sec-form-2">Form 2</a>');
+    expect(section).toContain('<li><a href="#sec-form-4">Form 4</a>');
+    expect(html).toContain('id="sec-form-2"');
+    expect(html).toContain('id="sec-form-4"');
+    expect(html).not.toContain('id="sec-form-1"');
+    expect(html).not.toContain('id="sec-form-3"');
+  });
+
+  it("shows the attempt count only for the question that came back", () => {
+    const back = { key: "field-1", question: "Deploy the database" };
+    const { section } = repeatPage([
+      { status: "cancelled", questions: [back] },
+      { questions: [back] },
+      {
+        questions: [
+          {
+            key: "field-2",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect((section.match(/· 2 attempts/g) ?? []).length).toBe(1);
+    const repeated = section.slice(
+      section.indexOf('<li><a href="#sec-form-2">'),
+    );
+    expect(repeated.slice(0, repeated.indexOf("</li>"))).toContain(
+      "· 2 attempts",
+    );
+    const single = section.slice(section.indexOf('<li><a href="#sec-form-3">'));
+    expect(single.slice(0, single.indexOf("</li>"))).not.toContain("attempts");
+  });
+
+  it("keeps the options and notes of a folded question", () => {
+    const { section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [
+          {
+            key: "field-1",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+            typed: "keep this",
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            key: "field-1",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    const start = section.indexOf("<details>");
+    const details = section.slice(start, section.indexOf("</details>", start));
+    expect(details).toContain("<summary>");
+    expect(details).toContain("<strong>Alpha</strong>");
+    expect(details).toContain(
+      'Own answer: <span class="q-text">keep this</span>',
+    );
+    expect(details).not.toContain("<strong>Deploy the database</strong>");
+  });
+
+  it("folds only the question of a form that came back", () => {
+    const back = { key: "field-2", question: "Deploy the database" };
+    const { section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [{ key: "field-1", question: "Alpha question" }, back],
+      },
+      {
+        questions: [{ key: "field-1", question: "Zeta question" }, back],
+      },
+    ]);
+    expect((section.match(/2 attempts/g) ?? []).length).toBe(1);
+    expect((section.match(/asked again, last in/g) ?? []).length).toBe(1);
+    const form1 = section.slice(
+      section.indexOf('id="sec-form-1"'),
+      section.indexOf('id="sec-form-2"'),
+    );
+    const open = form1.slice(0, form1.indexOf("<details>"));
+    expect(open).toContain("<strong>Alpha question</strong>");
+    expect(open).not.toContain("attempts");
+    const summary = form1.slice(
+      form1.indexOf("<summary>"),
+      form1.indexOf("</summary>"),
+    );
+    expect(summary).toContain("Deploy the database");
+    expect(summary).not.toContain("Alpha question");
+
+    const form2 = section.slice(section.indexOf('id="sec-form-2"'));
+    const openBlock = form2.slice(
+      form2.indexOf("<strong>Zeta question</strong>"),
+      form2.indexOf("</div>", form2.indexOf("<strong>Zeta question</strong>")),
+    );
+    expect(openBlock).not.toContain("attempts");
+    const hintBlock = form2.slice(
+      form2.indexOf("<strong>Deploy the database</strong>"),
+      form2.indexOf(
+        "</div>",
+        form2.indexOf("<strong>Deploy the database</strong>"),
+      ),
+    );
+    expect(hintBlock).toContain("2 attempts");
+  });
+
+  it("shows none of the new parts when text is off", () => {
+    const { html, section } = repeatPage([
+      { text: "text-off" },
+      { text: "text-off" },
+    ]);
+    expect(section).not.toContain("questions in the forms with text");
+    expect(section).not.toContain("Similar questions");
+    expect(section).not.toContain("attempts");
+    expect(html).not.toContain('href="#sec-form-');
+    expect(html).not.toContain('id="sec-form-');
   });
 });

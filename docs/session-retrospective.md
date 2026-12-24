@@ -157,6 +157,27 @@ listed answers the timer sent. A typed value in such a form reads "Text in the f
 The line "may have been sent automatically" appears only when the host does not say who sent the answer;
 for an older layout it says "Preselected: not recorded". Truncated fields say "Shortened".
 
+**Questions that came back.** A question that was cancelled and asked again in the same session counts
+once. The page shows it in its last form, with the number of attempts and links to the earlier forms.
+AGS links two forms when the field name is the same and enough words of the question and its options
+are the same. Some forms have no label or legend for a field, for example when the question stands in a
+paragraph above it. The record then holds only the field name. AGS compares only the options of such a
+question, and it is in no group. So two different questions with the same field name and the same
+options can count as one, and a question that offers only "Yes" and "No" is not recognised when it
+comes back.
+
+**Similar questions.** Questions with similar words stand together in a group. The page says how many
+of the answers were similar, and lists each question with its answer and a link to its form. An answer
+that the timer sent, an answer with a removed secret and a question without an answer are listed, but
+not counted. Fixed rules make the groups on this machine, without a model. A group can miss a question
+or hold a wrong one. Of an answer, mostly the beginning counts, up to the first comma, colon, bracket,
+dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar. Similar answers can even
+be opposites: "Merge" and "Stop the merge" share a word. The rules know English words: in other
+languages they find less, and they do not notice a "no".
+
+Attempts and groups are worked out when the page is made, only from the text that the record keeps.
+They are not stored in `ledger.json`.
+
 Limits: 20 questions per form, 12 options per question, 2,000 characters per question or answer,
 300 characters per option, and 256 KiB of question text per record. Longer or unreadable text is
 left out or marked as shortened. Counts can cover more forms than the listed form limit of 1,000.

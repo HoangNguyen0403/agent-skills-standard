@@ -6,6 +6,15 @@ import {
   type QuestionFormItem,
   type QuestionFormStatus,
 } from "../question-forms";
+import type { FormQuestion } from "../question-text";
+import {
+  buildRepeatView,
+  markOf,
+  renderAttemptHint,
+  renderFoldSummary,
+  type RepeatMark,
+  type RepeatView,
+} from "./question-repeats-html";
 import type { CoverageInventory } from "../contracts";
 import type { PermissionFriction } from "../permission-friction";
 import {
@@ -1279,9 +1288,10 @@ function questionFormStatusText(item: {
 }
 
 function renderQuestionAnswer(
-  question: NonNullable<QuestionFormItem["questions"]>[number],
+  question: FormQuestion,
   status: QuestionFormStatus,
   sentByTimer: boolean | undefined,
+  mark: RepeatMark | undefined,
 ): string {
   const options = question.options
     .map((option) => {
@@ -1330,14 +1340,23 @@ function renderQuestionAnswer(
     notes.push('<p class="hint">Shortened.</p>');
   }
   const optionList = options.length === 0 ? "" : `<ul>${options}</ul>`;
+  const body = `${optionList}${notes.join("")}`;
+  if (mark !== undefined && "last" in mark)
+    return `<div class="qa-question"><details><summary>${renderFoldSummary(
+      question.question,
+      mark.last,
+    )}</summary>${body}</details></div>`;
+  const hinted =
+    mark !== undefined && "attempts" in mark ? renderAttemptHint(mark) : "";
   return `<div class="qa-question"><p class="q-text"><strong>${escapeHtml(
     question.question,
-  )}</strong></p>${optionList}${notes.join("")}</div>`;
+  )}</strong></p>${hinted}${body}</div>`;
 }
 
 function renderQuestionFormDetail(
   item: QuestionFormItem,
   index: number,
+  repeats: RepeatView | null,
 ): string {
   const openTime =
     item.openSeconds === null
@@ -1345,15 +1364,24 @@ function renderQuestionFormDetail(
       : `open ${formatOpenSeconds(item.openSeconds)}`;
   const details =
     item.questions
-      ?.map((question) =>
-        renderQuestionAnswer(question, item.status, item.sentByTimer),
+      ?.map((question, questionIndex) =>
+        renderQuestionAnswer(
+          question,
+          item.status,
+          item.sentByTimer,
+          repeats === null
+            ? undefined
+            : markOf(repeats, index + 1, questionIndex),
+        ),
       )
       .join("") ?? "";
   const timer =
     item.sentByTimer === true
       ? "<p>This form was not finished in time, so the host's timer sent it with these values.</p>"
       : "";
-  return `<section class="qa"><h5>Form ${index + 1} · ${escapeHtml(
+  return `<section class="qa" id="sec-form-${index + 1}"><h5>Form ${
+    index + 1
+  } · ${escapeHtml(
     questionFormSessionLabel(item.node),
   )} · ${escapeHtml(questionFormStatusText(item))} · ${escapeHtml(
     openTime,
@@ -1406,11 +1434,21 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
     })
     .join("");
 
-  const included = part.items
-    .map((item, index) => ({ item, index }))
-    .filter(
-      ({ item }) => item.text === "included" && item.questions !== undefined,
-    );
+  const included = part.items.flatMap((item, index) =>
+    item.text === "included" && item.questions !== undefined
+      ? [{ item, index, questions: item.questions }]
+      : [],
+  );
+  const repeats =
+    included.length === 0
+      ? null
+      : buildRepeatView(
+          included.map(({ item, index, questions }) => ({
+            item,
+            number: index + 1,
+            questions,
+          })),
+        );
   const questionText =
     included.length === 0
       ? ""
@@ -1418,8 +1456,10 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
           part.project === undefined || part.project === null
             ? ""
             : `<p>Project: ${escapeHtml(part.project.name)}</p>`
-        }${included
-          .map(({ item, index }) => renderQuestionFormDetail(item, index))
+        }${repeats?.countSentence ?? ""}${included
+          .map(({ item, index }) =>
+            renderQuestionFormDetail(item, index, repeats),
+          )
           .join("")}`;
   const reasonSentences = FORM_TEXTS.filter(
     (reason) =>
@@ -1454,7 +1494,7 @@ function renderQuestionForms(ledger: Ledger): RenderedSection {
         }${timerSent} of the answers.</p>`;
   const body = `<p>${escapeHtml(formatQuestionFormsLine(part.counts))}.</p>
 ${timerSentence}<p>Answered means at least one result and none with an error. Cancelled means every result had an error. Not readable means no result, or results that disagree.</p>
-${omitted}${incomplete}${questionText}${table}${reasonSentences}
+${omitted}${incomplete}${repeats?.similarQuestions ?? ""}${questionText}${table}${reasonSentences}
 <p>${escapeHtml(QUESTION_FORMS_LIMITS)}</p>
 <p>${escapeHtml(included.length > 0 ? "The text above is copied from the session file. Known secrets are removed on a best-effort basis; unusual secrets can remain." : "This record keeps no question or answer text.")}</p>`;
   return {

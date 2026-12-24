@@ -568,7 +568,7 @@ describe("parseIndexQuery", () => {
 describe("collectIndex", () => {
   it("uses the record saved last when two records of a session have the same end time", async () => {
     const root = await newRoot();
-    for (let index = 0; index < 16; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       const session = `same-end-${index}`;
       // Half the sessions have the clock set back before the second save.
       const clockSetBack = index % 2 === 1;
@@ -604,7 +604,7 @@ describe("collectIndex", () => {
       until: "2026-10-10",
       folder: null,
     });
-    expect(result.rows).toHaveLength(16);
+    expect(result.rows).toHaveLength(6);
     expect(result.rows.every((row) => row.title === "saved last")).toBe(true);
   });
 

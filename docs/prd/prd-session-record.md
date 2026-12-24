@@ -1,6 +1,6 @@
 # Feature Plan: Session record, slice 1 (decisions and repeated questions)
 
-**Status**: Approved, with the changes from the design; steps 1 to 3, correction C-7 and the additions C-11 and C-12 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-23
+**Status**: Approved, with the changes from the design; steps 1 to 4, correction C-7 and the additions C-11 and C-12 built and checked, not merged | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-24
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Profile: hybrid | Lane: both
 
@@ -237,7 +237,7 @@ Each step runs from a real entry point to something a person can see. The steps 
 | 1. Count the forms | Call `prepare_retrospective` and open the report: "39 question forms: 23 answered, 16 cancelled", with times | REQ-001, REQ-007; AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007; the rule of AC-036 for equal evidence; AC-045 (correction C-7) | `aggregate.ts`, `ledger.ts`, `ledger-v2.ts`, `views/`, `index-report.ts` | Design approved, OD-3 | M, medium | S=1 N=1 C=2 high, `strong` |
 | 2. Questions and answers for one project | Turn text on with a new command, prepare, and read the questions. Turn it off, and the next record has none | REQ-002, REQ-003, REQ-008; AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022, AC-023, AC-044, AC-046; later AC-047 and AC-048 (additions C-11 and C-12) | `consent.ts`, `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts`, `prepare.ts`, a new form reader, `ledger.ts`, `views/`, privacy documents | Step 1, OD-1, OD-2 | L, medium | S=2 N=2 C=2 high, `strong` |
 | 3. Older sessions | Run `prepare --session` for sessions from last month, confirm their project once, and open their reports | REQ-006; AC-024, AC-025, AC-026 | `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts` | Step 2 | M, medium | S=1 N=1 C=2 high, `strong` |
-| 4. Repeats inside one session | Prepare a session and see one question with 6 attempts, and groups of similar questions | REQ-004; AC-027, AC-028, AC-029, AC-030, AC-031, AC-032 | A new grouping module, `ledger.ts`, `views/` | Step 3, because AC-031 needs an older session | M, medium | S=1 N=2 C=1 medium, `standard` |
+| 4. Repeats inside one session | Prepare a session and see one question with 6 attempts, and groups of similar questions | REQ-004; AC-027, AC-028, AC-029, AC-030, AC-031, AC-032 | A new grouping module, `views/` | Step 3, because AC-031 needs an older session | M, medium | S=1 N=2 C=1 medium, `standard` |
 | 5. Repeats across sessions | Run `ags retrospective index` and see the questions that keep getting a similar answer | REQ-005; AC-033, AC-034, AC-035, AC-036, AC-037, AC-038, AC-039, AC-040, AC-041, AC-042, AC-043; AC-023 again | `index-report.ts`, the grouping module, privacy documents | Step 4 | M, medium | S=1 N=2 C=2 high, `strong` |
 
 All files are under `mcp/src/retrospective/` unless another path is shown, except `retrospective-cli.ts`, which is in `mcp/src/`.
@@ -247,7 +247,7 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 | 1 | none: it adds counts from data already read (OD-3) | No question or answer text in any output | revert; revertible. Stored records keep the counts |
 | 2 | The per-project text choice, off by default, under the new consent | The text rule | Turn text off for every project, then revert if needed; gated. Stored text stays until deleted, and a revert turns reports off until people enable them again |
 | 3 | Confirmation in a terminal, plus the text choice | A project name alone never unlocks text | Turn text off; gated. Records already made stay |
-| 4 | The text choice | Groups use only text the rule allows | Turn text off; gated. Stored groups stay in their records |
+| 4 | The text choice | Groups use only text the rule allows | Turn text off; gated. Groups are not stored; a record page that was already made keeps them |
 | 5 | The text choice, checked when the page is built | The page is built from stored records only | Turn text off and rebuild; gated. Nothing stays on the page |
 
 **Verification, planned and not yet run:**
@@ -269,7 +269,8 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 - Third approval: approved(requesting maintainer, 2026-12-22); scope: two small changes found in the review of step 1 (C-4 and C-5 in the design). Revision of this file before those changes (SHA-256): `eb25e3207068f3448fc745ab1bb6af7ae2180e55f6b4781fba3f032f02cabb36`
 - Fourth approval: approved(requesting maintainer, 2026-12-22); scope: C-6 to C-10 in the design and their changes to this plan; code for C-7 and then for step 2; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `8613a7fff36e43499e781a8eae804074c7f95fc2b76afdc78d76c64ef7cb0b4f`
 - Fifth approval: approved(requesting maintainer, 2026-12-23); scope: the additions C-11 and C-12 in the design (here AC-047 and AC-048), and code for step 3; one local commit per finished part on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `c70d4a8c551aa210d929236a3481cf1219eff31254d25cf4b558f88dd9000816`
-- `feature_status`: `partially_implemented` (steps 1 to 3 of 5 with C-7, C-11 and C-12, not merged).
+- Sixth approval: approved(requesting maintainer, 2026-12-23); scope: code for step 4; one local commit on this branch; never push, pull request, merge, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `a4f8c02adc4454bba15a162aa91f2294a4db16022d41c2ac1eb66dedfb85a6f7`
+- `feature_status`: `partially_implemented` (steps 1 to 4 of 5 with C-7, C-11 and C-12, not merged).
 - Independent plan review, round 1 (2026-12-22): changes requested, with 2 blockers, 4 major findings and 1 minor. All seven led to changes in this version.
 - Independent plan review, round 2 (2026-12-22): two of the seven closed. Per-session confirmation, repeated results, turning text on again, the cross-session page exception, one evidence row and the scope of older sessions are changed in this version.
 - Independent plan review, round 3 (2026-12-22): changes requested on two points; the other five were closed. Both are fixed in this version: when AC-042 applies, and AC-021 split so that steps 2 and 5 can each finish their own check (AC-043).
@@ -284,4 +285,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Steps 1 to 3 with C-7, C-11 and C-12 are on a branch and not merged. Step 4 is next. Its code needs an approval first.
+Steps 1 to 4 with C-7, C-11 and C-12 are on a branch and not merged. The maintainer's own checks of step 4 (AC-031, AC-032) are open. Step 5 is next. Its code needs an approval first.

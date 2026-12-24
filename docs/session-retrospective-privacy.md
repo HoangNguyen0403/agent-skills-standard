@@ -264,9 +264,11 @@ Question forms are counted from the tool name, call ID, error flag and row time 
 has none). When question text is off, no question or answer is taken out of session rows or stored records.
 When a person turns it on for a project, the one-record page can show the question, options, whether each
 option was preselected or recommended, which options were chosen, an answer in the person's own words, and
-the short field name. Question text is stored only in `ledger.json` and `report.html`, both owner-only. It
-is never stored in `summary.md`, returned by a tool, or written to a log. Per form, the record also keeps
-status, call time, open time, session number, and whether the host's timer sent the answer; the last one is
+the short field name. From this text the page also works out attempts and groups of similar questions each
+time it is made; nothing more is read, stored or sent for that. Question text is stored only in
+`ledger.json` and `report.html`, both owner-only. It is never stored in `summary.md`, returned by a tool,
+or written to a log. Per form, the record also keeps status, call time, open time, session number, and
+whether the host's timer sent the answer; the last one is
 one boolean read from the first result's `details`, so it is kept also when question text is off. The timer
 mark holds no text and is never taken from the result's text. `sessionsNotMeasured` counts sessions whose
 host could not be measured. Counts can be incomplete when reading stopped early or skipped lines.

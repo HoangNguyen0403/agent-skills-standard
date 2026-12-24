@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1059,6 +1060,155 @@ describe("question text in a complete retrospective run", () => {
     expect(forms.items[0]?.sentByTimer).toBe(true);
     expectNoQuestionText(forms, marker);
     await expectNoRunLeak(fixture, result, marker);
+  });
+
+  it("AC-027 shows three attempts on the record page and stores no new ledger field", async () => {
+    const fixture = await project();
+    const retry = {
+      question: "retry-marker-question",
+      options: ["retry-marker-option"],
+    };
+    const session = await fixture.writeSession({
+      startedMs: Date.now() + 60_000,
+      forms: [
+        { ...retry, cancelled: true },
+        { ...retry, cancelled: true },
+        retry,
+      ],
+    });
+    const prepared = await prepare(fixture, session);
+    const html = await fs.readFile(
+      prepared.result.viewPaths.reportHtml,
+      "utf8",
+    );
+    expect(html).toContain("3 attempts");
+    expect(html).toContain("Cancelled before in");
+
+    const ledger = JSON.parse(
+      await fs.readFile(prepared.result.viewPaths.ledger, "utf8"),
+    ) as {
+      questionForms?: { items: Array<Record<string, unknown>> };
+    };
+    const forms = ledger.questionForms;
+    if (forms === undefined)
+      throw new Error("Prepared ledger has no questionForms");
+    expect(Object.keys(forms).sort()).toEqual([
+      "counts",
+      "items",
+      "itemsOmitted",
+      "project",
+      "sessionsNotMeasured",
+      "state",
+    ]);
+    expect(
+      [...new Set(forms.items.flatMap((item) => Object.keys(item)))].sort(),
+    ).toEqual(["at", "node", "openSeconds", "questions", "status", "text"]);
+    expect(
+      [
+        ...new Set(
+          forms.items.flatMap((item) =>
+            (
+              (item.questions as Array<Record<string, unknown>> | undefined) ??
+              []
+            ).flatMap((question) => Object.keys(question)),
+          ),
+        ),
+      ].sort(),
+    ).toEqual(["key", "options", "question", "shortened", "typed"]);
+  });
+
+  it("AC-028 and AC-030 keep forms without a legend as three separate questions", async () => {
+    const fixture = await project();
+    const id = randomUUID();
+    const startedMs = Date.now() + 60_000;
+    const rows: Record<string, unknown>[] = [
+      {
+        type: "session",
+        version: 3,
+        id,
+        timestamp: new Date(startedMs).toISOString(),
+        cwd: fixture.clone,
+      },
+    ];
+    const formHtml = (question: string, options: string[]): string =>
+      `<form><p>${question}</p><fieldset>${options
+        .map(
+          (option) =>
+            `<label><input type="radio" name="choice" value="${option}"> ${option}</label>`,
+        )
+        .join("")}</fieldset></form>`;
+    const forms = [
+      {
+        markup: formHtml("Which database?", ["Postgres", "SQLite"]),
+        answer: null,
+      },
+      {
+        markup: formHtml("Delete the old branch?", ["Yes", "No"]),
+        answer: "Yes",
+      },
+      {
+        markup: formHtml("Publish the package?", ["Yes", "No"]),
+        answer: "Yes",
+      },
+    ];
+    forms.forEach((form, index) => {
+      const callId = `ask-${id}-${index}`;
+      rows.push({
+        type: "message",
+        id: `msg-${callId}`,
+        timestamp: new Date(startedMs + index * 2_000 + 1_000).toISOString(),
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: callId,
+              name: "ask",
+              arguments: { html: form.markup },
+            },
+          ],
+        },
+      });
+      rows.push({
+        type: "message",
+        id: `res-${callId}`,
+        timestamp: new Date(startedMs + index * 2_000 + 1_100).toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: callId,
+          toolName: "ask",
+          isError: form.answer === null,
+          details: {},
+          content: [
+            {
+              type: "text",
+              text:
+                form.answer === null
+                  ? "User cancelled the question."
+                  : `User answers:\n${JSON.stringify({ choice: form.answer })}`,
+            },
+          ],
+        },
+      });
+    });
+    const file = path.join(fixture.sessionsRoot, `${id}.jsonl`);
+    await fs.writeFile(
+      file,
+      rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+      { mode: 0o600 },
+    );
+    const prepared = await prepare(fixture, { id, file });
+    const report = await fs.readFile(
+      prepared.result.viewPaths.reportHtml,
+      "utf8",
+    );
+    const start = report.indexOf("<h3>Question forms</h3>");
+    const end = report.indexOf("<h3>Decision records</h3>", start);
+    const section = report.slice(start, end < 0 ? undefined : end);
+    expect(section).toContain("3 questions in the forms with text.");
+    expect(section).not.toContain("attempts");
+    expect(section).not.toContain("asked again");
+    expect(section).not.toContain("Similar questions");
   });
 
   it("keeps text off when reports are on but the project has no text choice", async () => {
