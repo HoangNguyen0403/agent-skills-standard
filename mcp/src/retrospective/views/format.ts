@@ -245,6 +245,22 @@ export function formatTokensK(tokens: number): string {
   return `${Math.round(tokens / 1000)}k`;
 }
 
+/** Evidence labels shared by the summary and HTML agent tables. */
+export function formatAgentKind(agent: {
+  kind: "read-only" | "commands-only" | "editing";
+  editsMeasured?: boolean;
+}): string {
+  if (agent.kind === "editing") return "edit or write calls observed";
+  if (agent.kind === "commands-only") {
+    return agent.editsMeasured === false
+      ? "shell calls; edits unknown"
+      : "shell calls; no edit calls observed";
+  }
+  return agent.editsMeasured === false
+    ? "no edit counter; no shell calls"
+    : "no edit or shell calls observed";
+}
+
 export function formatRate(tenths: number): string {
   return (tenths / 10).toFixed(1);
 }

@@ -5430,6 +5430,94 @@ describe("retrospective ledger", () => {
         extension: 1,
         unknown: 0,
       });
+      // No event rows, so the fallback totals stay labelled raw observations.
+      expect(ledger.permissionRequests?.requestCountsBasis).toBe(
+        "raw-observations-may-duplicate",
+      );
+    });
+
+    it("deduplicates source and approver channels across nodes sharing one request", () => {
+      const requestStats = (
+        source: "notification" | "approval",
+      ): NodeUsage["permissionRequests"] => ({
+        asked: 1,
+        answered: 1,
+        answeredWithoutRequest: 0,
+        agentsAsked: 1,
+        tools: {
+          bash: { asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+        },
+        programs: {},
+        commands: {},
+        commandsOmitted: 0,
+        sources:
+          source === "notification"
+            ? { notifications: 1, toolApprovals: 0, joined: 0 }
+            : { notifications: 0, toolApprovals: 1, joined: 0 },
+        approvers: { local: 1, extension: 0, unknown: 0 },
+      });
+      const approvalNode = createNodeUsage(0, {
+        permissionRequests: requestStats("approval"),
+        permissionRequestEvents: [
+          {
+            requestKey: "shared-request",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: null,
+            kind: "ask",
+            requestedAtMs: 1_000,
+            answeredAtMs: 5_000,
+            verdict: "allow",
+            source: "approval",
+            hostBy: "local",
+          },
+        ],
+      });
+      const notificationNode = createNodeUsage(1, {
+        permissionRequests: requestStats("notification"),
+        permissionRequestEvents: [
+          {
+            requestKey: "shared-request",
+            actorKey: "id-1111111111111111",
+            observedRequest: true,
+            tool: "bash",
+            program: "git",
+            kind: "command",
+            requestedAtMs: 1_200,
+            answeredAtMs: 5_000,
+            verdict: "allow",
+            source: "notification",
+            hostBy: "local",
+          },
+        ],
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes: [approvalNode, notificationNode] }),
+      });
+
+      expect(ledger.permissionRequests?.asked).toBe(1);
+      expect(ledger.permissionRequests?.answered).toBe(1);
+      expect(ledger.permissionRequests?.requestCountsBasis).toBe(
+        "deduplicated-events",
+      );
+      expect(ledger.permissionRequests?.sources).toEqual({
+        notifications: 1,
+        toolApprovals: 1,
+        joined: 1,
+      });
+      expect(ledger.permissionRequests?.approvers).toEqual({
+        local: 1,
+        extension: 0,
+        unknown: 0,
+      });
+      // The notification observation supplies the richer program even when the
+      // approval observation is merged first.
+      expect(ledger.permissionRequests?.programs).toEqual([
+        { name: "git", asked: 1, allow: 1, deny: 0, other: 0, unanswered: 0 },
+      ]);
     });
 
     it("emits agg:permreq:command:<index>:<verdict> evidence entries and claim values", () => {

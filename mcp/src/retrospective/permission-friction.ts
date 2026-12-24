@@ -59,6 +59,8 @@ export type DeduplicatedPermissionEvent = {
   requestedAtMs: number | null;
   answeredAtMs: number | null;
   verdict: "allow" | "deny" | "other" | null;
+  source?: "notification" | "approval" | "both";
+  hostBy?: "local" | "extension" | "unknown";
 };
 
 type MergedPermissionEvent = DeduplicatedPermissionEvent;
@@ -73,15 +75,35 @@ function actorAlias(actorKey: string): string {
   return `actor-${digest}`;
 }
 
+function combineChannels(
+  left: MergedPermissionEvent["source"],
+  right: MergedPermissionEvent["source"],
+): MergedPermissionEvent["source"] {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  if (left === right) return left;
+  return "both";
+}
+
 function mergeEvent(
   target: MergedPermissionEvent,
   incoming: MergedPermissionEvent,
 ): void {
-  if (incoming.observedRequest && !target.observedRequest) {
-    target.observedRequest = true;
-    target.tool = incoming.tool;
-    target.program = incoming.program;
-    target.kind = incoming.kind;
+  if (incoming.observedRequest) {
+    const incomingNotification =
+      incoming.source === "notification" || incoming.source === "both";
+    const targetNotification =
+      target.source === "notification" || target.source === "both";
+    if (
+      !target.observedRequest ||
+      (incomingNotification && !targetNotification)
+    ) {
+      target.observedRequest = true;
+      target.tool = incoming.tool;
+      target.program = incoming.program;
+      target.kind = incoming.kind;
+    }
+    target.source = combineChannels(target.source, incoming.source);
   }
   if (
     incoming.requestedAtMs !== null &&
@@ -99,6 +121,7 @@ function mergeEvent(
     if (replace) {
       target.verdict = incoming.verdict;
       target.answeredAtMs = incoming.answeredAtMs;
+      target.hostBy = incoming.hostBy ?? target.hostBy;
     }
   }
 }

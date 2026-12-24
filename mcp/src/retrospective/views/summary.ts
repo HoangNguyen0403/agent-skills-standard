@@ -11,6 +11,7 @@ import type { PermissionFriction } from "../permission-friction";
 import {
   actionEvidenceSection,
   errorStopExposureCount,
+  formatAgentKind,
   formatEvidenceCoverageSummary,
   formatMoney,
   formatRate,
@@ -384,10 +385,10 @@ function getManagerImprovementDetails(
               0,
               (val.answers ?? 0) - (val.allow ?? 0) - (val.deny ?? 0),
             );
-      title = `Permission response attempts: ${val.answers ?? 0} (${val.allow ?? 0} requested allow, ${val.deny ?? 0} requested deny, ${other} other)`;
-      saw = `the report recorded ${val.answers ?? 0} respond_to_permission call attempts; answering actor and human provenance are not measured, and host application is not recorded; ${val.targetsAtLeast3 ?? 0} agents were the target of 3 or more recorded attempts; ${val.deny ?? 0} were requested denials.`;
+      title = `Recorded permission responses: ${val.answers ?? 0} (${val.allow ?? 0} requested allow, ${val.deny ?? 0} requested deny, ${other} other)`;
+      saw = `the report recorded ${val.answers ?? 0} successful respond_to_permission results; answering actor and human provenance are not measured, and host application is not recorded; ${val.targetsAtLeast3 ?? 0} agents were the target of 3 or more successful recorded responses; ${val.deny ?? 0} were requested denials.`;
       change = `review repeated requested-allow entries and inspect each requested-deny entry under the existing approval policy; counts alone do not establish safety or justify allowlisting`;
-      metric = "permission response attempts per 100 turns";
+      metric = "successful permission responses per 100 turns";
       valueStr = per100;
       break;
     }
@@ -631,9 +632,14 @@ function renderPermissionRequestsLine(
   let line = `Permission requests: ${plural(asked, "request")} from ${plural(
     agentsAsked,
     "agent",
-  )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId). Permission-response totals separately count tool-call attempts.`;
+  )}; ${answered} answered (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered; ${basis}. Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId). Permission-response totals separately count successful tool-call results; failed and result-missing calls are reported separately.`;
+  const rawBasis = pr.requestCountsBasis !== "deduplicated-events";
+  const sourceLabel = rawBasis
+    ? "Raw-observation request sources"
+    : "Request sources";
+  const approverLabel = rawBasis ? "Raw-observation approvers" : "Approvers";
   if (pr.sources) {
-    line += ` Request sources: ${plural(
+    line += ` ${sourceLabel}: ${plural(
       pr.sources.notifications,
       "notification row",
     )}, ${plural(
@@ -642,7 +648,7 @@ function renderPermissionRequestsLine(
     )}, ${pr.sources.joined} joined by shared id.`;
   }
   if (pr.approvers) {
-    line += ` Approvers: ${pr.approvers.local} local, ${pr.approvers.extension} extension, ${pr.approvers.unknown} unknown.`;
+    line += ` ${approverLabel}: ${pr.approvers.local} local, ${pr.approvers.extension} extension, ${pr.approvers.unknown} unknown.`;
   }
 
   if (unmatchedAnswers > 0) {
@@ -1078,12 +1084,12 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     );
   }
 
-  // Clause 3: Permission response attempts (permission-answers)
+  // Clause 3: Recorded permission responses (permission-answers)
   if (permClaim) {
     const answers = countOf(permClaim.values, "answers");
     const deny = countOf(permClaim.values, "deny");
     bottomLineParts.push(
-      `${plural(answers, "recorded permission response attempt")} (${deny} requested deny).`,
+      `${plural(answers, "successful permission response")} (${deny} requested deny).`,
     );
   }
 
@@ -1132,7 +1138,7 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
       `Guardrails: ${plural(
         attempts,
         "recorded permission response attempt",
-      )} (${per100} per 100 turns; ${allow} requested allow, ${deny} requested deny, ${other} other${failedSuffix}${missingSuffix}; host application is not recorded); ${plural(askCalls, "ask-tool call")}; ${plural(abortedStops, "aborted stop")}; ${targetsAtLeast3} agents were the target of 3 or more recorded response attempts.`,
+      )} (${per100} per 100 turns; ${allow} requested allow, ${deny} requested deny, ${other} other${failedSuffix}${missingSuffix}; host application is not recorded); ${plural(askCalls, "ask-tool call")}; ${plural(abortedStops, "aborted stop")}; ${targetsAtLeast3} agents were the target of 3 or more successful recorded responses.`,
     );
   } else if (treeIsUnmeasured(ledger)) {
     lines.push(
@@ -1332,8 +1338,13 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   }
   if (ledger.decisions !== null) {
     const d = ledger.decisions;
+    const unmeasuredEval = d.unmeasuredEvalDecisions ?? 0;
+    const evalNote =
+      unmeasuredEval > 0
+        ? ` ${plural(unmeasuredEval, "eval-embedded record_decision call")} exposed only an operation name; ${unmeasuredEval === 1 ? "its" : "their"} decision details are unmeasured.`
+        : "";
     lines.push(
-      `Decisions (agent-declared and unverified): ${d.total}; rule ${d.byBasis.rule}, pending-review default ${d.byBasis.defaultPendingReview}; high-impact defaults pending ${d.byImpact.high.defaultPendingReview}; ${d.rejected} rejected, ${d.unconfirmed} unconfirmed. Labels are in the detailed report only.`,
+      `Decisions (agent-declared and unverified): ${d.total}; rule ${d.byBasis.rule}, pending-review default ${d.byBasis.defaultPendingReview}; high-impact defaults pending ${d.byImpact.high.defaultPendingReview}; ${d.rejected} rejected, ${d.unconfirmed} unconfirmed. Labels are in the detailed report only.${evalNote}`,
     );
   } else {
     lines.push("Decisions: not measured.");
@@ -1431,15 +1442,13 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     const observed = countOf(coverageClaim.values, "agentsRead");
     const created = countOf(coverageClaim.values, "agentsCreated");
     const workers = (ledger.agents ?? []).filter((a) => a.label !== "main");
-    const n = workers.filter((a) => a.kind === "read-only").length;
-    const c = workers.filter((a) => a.kind === "commands-only").length;
-    const m = workers.filter((a) => a.kind === "editing").length;
     const sessionCoverage = formatSessionReadCoverage(coverageClaim.values);
-    const kindParts = [
-      `${n} read-only`,
-      ...(c > 0 ? [`${c} shell calls only`] : []),
-      `${m} edit calls observed`,
-    ];
+    const kinds = new Map<string, number>();
+    for (const worker of workers) {
+      const label = formatAgentKind(worker);
+      kinds.set(label, (kinds.get(label) ?? 0) + 1);
+    }
+    const kindParts = [...kinds].map(([label, count]) => `${count} ${label}`);
     lines.push(
       `Coverage: ${observed} worker files read of ${plural(
         created,

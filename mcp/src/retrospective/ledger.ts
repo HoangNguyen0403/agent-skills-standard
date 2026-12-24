@@ -1313,6 +1313,14 @@ function buildLedgerPermissionRequests(
     mergedTools.clear();
     mergedPrograms.clear();
     const actors = new Set<string>();
+    let dedupNotifications = 0;
+    let dedupToolApprovals = 0;
+    let dedupJoined = 0;
+    let sourcesClassified = true;
+    let dedupApproverLocal = 0;
+    let dedupApproverExtension = 0;
+    let dedupApproverUnknown = 0;
+    let dedupHasApprovers = false;
     for (const event of permissionEvents) {
       if (!event.observedRequest) {
         if (event.verdict !== null) totalAnsweredWithoutRequest += 1;
@@ -1320,6 +1328,23 @@ function buildLedgerPermissionRequests(
       }
       totalAsked += 1;
       actors.add(event.actorKey);
+      if (event.source === "both") {
+        dedupNotifications += 1;
+        dedupToolApprovals += 1;
+        dedupJoined += 1;
+      } else if (event.source === "notification") {
+        dedupNotifications += 1;
+      } else if (event.source === "approval") {
+        dedupToolApprovals += 1;
+      } else {
+        sourcesClassified = false;
+      }
+      if (event.verdict !== null && event.hostBy !== undefined) {
+        dedupHasApprovers = true;
+        if (event.hostBy === "local") dedupApproverLocal += 1;
+        else if (event.hostBy === "extension") dedupApproverExtension += 1;
+        else dedupApproverUnknown += 1;
+      }
       const tool = SAFE_PERMISSION_NAME_REGEX.test(event.tool)
         ? event.tool
         : "other";
@@ -1363,6 +1388,21 @@ function buildLedgerPermissionRequests(
       if (program !== null && programTally !== null) {
         mergedPrograms.set(program, programTally);
       }
+    }
+    // Source and approver channels describe observation channels. Rebuild them
+    // from the same deduplicated identities so a shared request is not counted
+    // once per node; if a legacy event has no channel, keep the raw node sums.
+    if (sourcesClassified) {
+      sourceNotifications = dedupNotifications;
+      sourceToolApprovals = dedupToolApprovals;
+      sourceJoined = dedupJoined;
+      hasSources = dedupNotifications > 0 || dedupToolApprovals > 0;
+    }
+    if (dedupHasApprovers) {
+      approverLocal = dedupApproverLocal;
+      approverExtension = dedupApproverExtension;
+      approverUnknown = dedupApproverUnknown;
+      hasApprovers = true;
     }
     totalAgentsAsked = actors.size;
     for (const tally of [...mergedTools.values(), ...mergedPrograms.values()]) {
@@ -2774,6 +2814,11 @@ export function buildLedger(input: LedgerInput): Ledger {
           irreversible: decisionCounts.irreversible,
           rejected: decisionCounts.rejected,
           unconfirmed: decisionCounts.unconfirmed,
+          ...(decisionCounts.unmeasuredEvalDecisions > 0
+            ? {
+                unmeasuredEvalDecisions: decisionCounts.unmeasuredEvalDecisions,
+              }
+            : {}),
           ruleRefs: topDecisionRefs,
           otherRuleRefs:
             (decisionCounts.otherRuleRefs ?? 0) +

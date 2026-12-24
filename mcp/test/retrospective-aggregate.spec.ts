@@ -3503,6 +3503,8 @@ describe("retrospective aggregate pass", () => {
         id: MAIN.sessionId,
         timestamp: "2026-10-01T10:00:00.000Z",
       },
+      // Each reset starts from a guarded state so shake and compaction resets
+      // are each proven independently rather than by one cumulative count.
       ompAssistantRow({
         messageId: "m1",
         timestamp: "2026-10-01T10:00:10.000Z",
@@ -3522,14 +3524,30 @@ describe("retrospective aggregate pass", () => {
         timestamp: "2026-10-01T10:00:20.000Z",
         calls: [{ id: "c3", name: "edit" }],
       }),
+      ompAssistantRow({
+        messageId: "m3",
+        timestamp: "2026-10-01T10:00:22.000Z",
+        calls: [
+          serverCall({ id: "c4", tool: "load_skills_for_files" }),
+          { id: "c5", name: "edit" },
+        ],
+      }),
       {
         type: "compaction",
         timestamp: "2026-10-01T10:00:25.000Z",
       },
       ompAssistantRow({
-        messageId: "m3",
+        messageId: "m4",
         timestamp: "2026-10-01T10:00:30.000Z",
-        calls: [{ id: "c4", name: "edit" }],
+        calls: [{ id: "c6", name: "edit" }],
+      }),
+      ompAssistantRow({
+        messageId: "m5",
+        timestamp: "2026-10-01T10:00:32.000Z",
+        calls: [
+          serverCall({ id: "c7", tool: "load_skills_for_files" }),
+          { id: "c8", name: "edit" },
+        ],
       }),
       {
         type: "custom",
@@ -3538,16 +3556,16 @@ describe("retrospective aggregate pass", () => {
         data: { anchor: "synthetic" },
       },
       ompAssistantRow({
-        messageId: "m4",
+        messageId: "m6",
         timestamp: "2026-10-01T10:00:40.000Z",
-        calls: [{ id: "c5", name: "edit" }],
+        calls: [{ id: "c9", name: "edit" }],
       }),
     ]);
 
     expect(result.compactions).toBe(1);
     expect(result.contextReductions).toBe(2);
-    expect(result.routing.editEpisodes).toBe(4);
-    // m1 edit is guarded; each shake and the full compaction reset the guard.
+    expect(result.routing.editEpisodes).toBe(6);
+    // c2, c5 and c8 are guarded; each shake and the compaction reset the guard.
     expect(result.routing.unguardedEditEpisodes).toBe(3);
   });
 
@@ -6718,6 +6736,48 @@ describe("retrospective roll-up caps", () => {
     expect(tree.coverage).toBe("partial");
   });
 });
+describe("provider roll-up retention", () => {
+  it("marks provider truncation when the tree cap drops distinct providers", () => {
+    const aggregates = Array.from({ length: 51 }, (_, index) =>
+      aggregatedSession({
+        node: { hostId: `h${index}`, sessionId: `s${index}` },
+        providerErrors: {
+          [`provider-${index}`]: { turns: 1, errorStops: 1, abortedStops: 0 },
+        },
+      }),
+    );
+    const tree = rollUp(aggregates);
+    expect(Object.keys(tree.providerErrors ?? {})).toHaveLength(50);
+    expect(tree.providerErrorsTruncated).toBe(true);
+  });
+
+  it("keeps an observed stop by evicting a zero-failure provider at the tree cap", () => {
+    const zeroFailure = Array.from({ length: 50 }, (_, index) =>
+      aggregatedSession({
+        node: { hostId: `h${index}`, sessionId: `s${index}` },
+        providerErrors: {
+          [`provider-${index}`]: { turns: 1, errorStops: 0, abortedStops: 0 },
+        },
+      }),
+    );
+    zeroFailure.push(
+      aggregatedSession({
+        node: { hostId: "h-stop", sessionId: "s-stop" },
+        providerErrors: {
+          "provider-stop": { turns: 1, errorStops: 1, abortedStops: 0 },
+        },
+      }),
+    );
+
+    const tree = rollUp(zeroFailure);
+    const providers = Object.keys(tree.providerErrors ?? {});
+
+    expect(providers).toHaveLength(50);
+    expect(providers).toContain("provider-stop");
+    expect(providers).not.toContain("provider-0");
+    expect(tree.providerErrorsTruncated).toBe(true);
+  });
+});
 
 describe("retrospective agent-delivered user rows", () => {
   it("classifies trailing paseo-message agent rows as automatic, not human", async () => {
@@ -6840,6 +6900,10 @@ describe("retrospective real-shaped embedded calls", () => {
     expect(result.skillLoad.skillLoadCalls).toBe(2);
     expect(result.routing.editEpisodes).toBe(1);
     expect(result.routing.unguardedEditEpisodes).toBe(0);
+    // The status event exposes only the operation name, so no decision detail
+    // is recorded; the report must disclose that instead of implying zero.
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(1);
   });
 
   it("counts a bash execute command and ignores the same command in help mode", async () => {
@@ -6903,6 +6967,7 @@ describe("retrospective real-shaped embedded calls", () => {
     expect(result.decisions?.accepted[0]?.label).toBe(
       "Synthetic embedded decision",
     );
+    expect(result.decisions?.unmeasuredEvalDecisions).toBe(0);
   });
 });
 
@@ -6998,6 +7063,121 @@ describe("retrospective tool approval rows", () => {
     });
     expect(result.permissionLatencySeconds).toEqual([3, 3, 3]);
     expect(result.permissionRequestEvents).toHaveLength(4);
+  });
+
+  it("keeps host-resolution provenance when an earlier response call replaces the verdict", async () => {
+    const root = await temporaryRoot();
+    const approvalRow = (
+      customType: "tool_approval_requested" | "tool_approval_resolved",
+      data: Record<string, unknown>,
+      second: number,
+    ): Record<string, unknown> => ({
+      type: "custom",
+      customType,
+      timestamp: `2026-10-01T10:00:${String(second).padStart(2, "0")}.000Z`,
+      data,
+    });
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      approvalRow(
+        "tool_approval_requested",
+        {
+          approvalMode: "ask",
+          requestId: "req-earlier-response",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        1,
+      ),
+      // Host resolution for req-a is processed before the earlier response call.
+      approvalRow(
+        "tool_approval_resolved",
+        {
+          approved: true,
+          by: "local",
+          resolvedAt: "2026-10-01T10:00:20.000Z",
+          requestId: "req-earlier-response",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        20,
+      ),
+      approvalRow(
+        "tool_approval_requested",
+        {
+          approvalMode: "ask",
+          requestId: "req-earlier-resolution",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        2,
+      ),
+      approvalRow(
+        "tool_approval_resolved",
+        {
+          approved: true,
+          by: "extension",
+          resolvedAt: "2026-10-01T10:00:30.000Z",
+          requestId: "req-earlier-resolution",
+          agentId: "agent-alpha-001",
+          toolName: "bash",
+        },
+        30,
+      ),
+      ompAssistantRow({
+        messageId: "m-response-a",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [
+          {
+            id: "perm-earlier-response",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-earlier-response",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      ...permissionResultRows([{ id: "perm-earlier-response" }]),
+      ompAssistantRow({
+        messageId: "m-response-b",
+        timestamp: "2026-10-01T10:00:40.000Z",
+        calls: [
+          {
+            id: "perm-earlier-resolution",
+            name: "respond_to_permission",
+            arguments: {
+              agentId: "agent-alpha-001",
+              requestId: "req-earlier-resolution",
+              response: { behavior: "allow" },
+            },
+          },
+        ],
+      }),
+      ...permissionResultRows([{ id: "perm-earlier-resolution" }]),
+    ];
+
+    const result = await aggregateRows(
+      root,
+      "permission-provenance.jsonl",
+      rows,
+    );
+
+    expect(result.permissionAnswers.allow).toBe(2);
+    expect(result.permissionRequests.answered).toBe(2);
+    // Both requests keep the channel from their host-resolution row regardless
+    // of which observation supplied the selected verdict.
+    expect(result.permissionRequests.approvers).toEqual({
+      local: 1,
+      extension: 1,
+      unknown: 0,
+    });
   });
 
   it("does not count an errored respond_to_permission call as allowed or denied and reports failed separately", async () => {

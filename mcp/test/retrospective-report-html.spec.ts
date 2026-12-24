@@ -266,6 +266,21 @@ describe("renderReportHtml", () => {
     expect(html).toContain("not attributed to the agents that used them");
   });
 
+  it("shows provider truncation coverage even when no provider row survives", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        providerFailures: [],
+        providerFailuresTruncated: true,
+      }),
+    );
+
+    expect(html).toContain("Provider stops");
+    expect(html).toContain(
+      "provider list capped at 20; later providers omitted",
+    );
+    expect(html).toContain("no retained provider rows");
+  });
+
   it("labels agent kinds by what was observed, including unknown edits for codex", () => {
     const agent = {
       label: "worker-1",
@@ -309,6 +324,51 @@ describe("renderReportHtml", () => {
     expect(html).toContain("shell calls; edits unknown");
     expect(html).toContain("edit or write calls observed");
     expect(html).toContain("no edit or shell calls observed");
+    expect(html).toContain("<th>Successful permission responses</th>");
+  });
+
+  it("labels successful permission responses separately from attempts", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("permission-answers", {
+            answers: 4,
+            allow: 3,
+            deny: 1,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+            resultMissing: 1,
+          }),
+        ],
+        improvements: [
+          {
+            rule: "guardrail-answers",
+            level: "act",
+            destination: "permission-setup",
+            audience: "manager",
+            claimIds: ["c_permission-answers"],
+            evidence: [],
+            values: {
+              answers: 4,
+              allow: 3,
+              deny: 1,
+              targetsAtLeast3: 0,
+              per100Tenths: 40,
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("Recorded permission responses: 4");
+    expect(html).toContain("successful permission responses per 100 turns");
+    // The tile still counts every observed attempt, including failures.
+    expect(html).toContain("Permission response attempts</span><b>7</b>");
+    expect(html).not.toContain("Permission response attempts: 4");
   });
 
   it("shows failed permission answers in the permission tile", () => {
@@ -355,9 +415,39 @@ describe("renderReportHtml", () => {
     );
 
     expect(html).toContain(
+      "Raw-observation request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
+    );
+    expect(html).toContain(
+      "Raw-observation approvers: 1 local, 1 extension, 0 unknown.",
+    );
+
+    const deduplicated = renderReportHtml(
+      createLedgerFixture({
+        permissionRequests: {
+          asked: 2,
+          answered: 2,
+          unanswered: 0,
+          answeredWithoutRequest: 0,
+          agentsAsked: 1,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          commands: [],
+          distinctCommands: 0,
+          commandsOmitted: 0,
+          requestCountsBasis: "deduplicated-events",
+          sources: { notifications: 1, toolApprovals: 1, joined: 1 },
+          approvers: { local: 1, extension: 1, unknown: 0 },
+        },
+      }),
+    );
+    expect(deduplicated).toContain(
       "Request sources: 1 notification row, 1 tool-approval row, 1 joined by shared id.",
     );
-    expect(html).toContain("Approvers: 1 local, 1 extension, 0 unknown.");
+    expect(deduplicated).toContain(
+      "Approvers: 1 local, 1 extension, 0 unknown.",
+    );
+    expect(deduplicated).not.toContain("Raw-observation request sources");
   });
 
   it("renders context reductions separately from full compactions", () => {
@@ -1180,7 +1270,7 @@ describe("renderReportHtml", () => {
         ],
       }),
     );
-    expect(mismatched).toContain("Permission response attempts: 9");
+    expect(mismatched).toContain("Recorded permission responses: 9");
     expect(mismatched).not.toContain('href="#sec-permissions">Evidence');
 
     const matchedError = renderReportHtml(
@@ -1410,9 +1500,9 @@ describe("renderReportHtml", () => {
       const ledger = createLedgerFixture({ improvements: [imp] });
       const html = renderReportHtml(ledger);
 
-      expect(html).toContain("Permission response attempts: 4");
+      expect(html).toContain("Recorded permission responses: 4");
       expect(html).toContain("3 requested allow, 1 requested deny");
-      expect(html).toContain("respond_to_permission call attempts");
+      expect(html).toContain("successful respond_to_permission results");
       expect(html).toContain(
         "answering actor and human provenance are not measured",
       );
@@ -1421,7 +1511,7 @@ describe("renderReportHtml", () => {
         "counts alone do not establish safety or justify allowlisting",
       );
       expect(html).toContain(
-        "Next time: permission response attempts per 100 turns (now 1.5).",
+        "Next time: successful permission responses per 100 turns (now 1.5).",
       );
       expect(html).toContain(
         "Unknown: whether each command was safe: read the commands in Permission requests.",
@@ -2122,7 +2212,7 @@ describe("renderReportHtml", () => {
       );
       // Card must not report 0 other when the improvement carried no `other` value.
       expect(html).toMatch(
-        /Permission response attempts: 47[^<]*\b41\b[^<]*other/,
+        /Recorded permission responses: 47[^<]*\b41\b[^<]*other/,
       );
     });
 
@@ -3465,7 +3555,9 @@ describe("renderReportHtml", () => {
 
       // 7 metrics
       expect(html).toContain("<td>Cost per 100 turns</td>");
-      expect(html).toMatch(/<td>Permission [^<]*per 100 turns<\/td>/);
+      expect(html).toContain(
+        "<td>Successful permission responses per 100 turns</td>",
+      );
       expect(html).toContain("<td>Error stops per 100 turns</td>");
       expect(html).toContain("<td>Tool errors per 100 calls</td>");
       expect(html).toContain("<td>Lookups matching nothing</td>");
@@ -4295,6 +4387,34 @@ describe("renderReportHtml", () => {
         /<h4>Pending-review defaults \(first 50\)<\/h4>[\s\S]*?<ol>([\s\S]*?)<\/ol>/,
       );
       expect(pendingList?.[1].match(/<li>/g)).toHaveLength(50);
+    });
+
+    it("discloses unmeasured eval-embedded decision details", () => {
+      const html = renderReportHtml(
+        createLedgerFixture({
+          decisions: {
+            total: 0,
+            byBasis: { rule: 0, defaultPendingReview: 0 },
+            byImpact: {
+              high: { rule: 0, defaultPendingReview: 0 },
+              medium: { rule: 0, defaultPendingReview: 0 },
+              low: { rule: 0, defaultPendingReview: 0 },
+            },
+            irreversible: 0,
+            rejected: 0,
+            unconfirmed: 0,
+            ruleRefs: [],
+            otherRuleRefs: 0,
+            items: [],
+            itemsOmitted: 0,
+            unmeasuredEvalDecisions: 1,
+          },
+        }),
+      );
+
+      expect(html).toContain(
+        "1 eval-embedded record_decision call exposed only an operation name; the decision details are unmeasured.",
+      );
     });
 
     it("(d) the hint line appears iff a collapsed section exists", () => {
