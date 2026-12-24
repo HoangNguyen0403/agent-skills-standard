@@ -310,7 +310,7 @@ export const CANDIDATE_RULE_LABELS: Readonly<Record<string, string>> =
   Object.freeze({
     "guardrail-answers": "Permission answers",
     "cost-concentration": "Main agent carries most of the cost",
-    "unguarded-edits": "Edits without a file lookup",
+    "unguarded-edits": "Edits without a file-routed lookup",
     "lookup-misses": "Lookups that matched nothing",
     "human-intervention": "Human interventions",
     "repeated-permission-requests": "Repeated permission requests",

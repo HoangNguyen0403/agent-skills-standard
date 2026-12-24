@@ -979,6 +979,19 @@ describe("retrospective ledger", () => {
     expect(
       storedLedgerV2FieldsSchema.safeParse({
         ...legacy,
+        providerFailures: [
+          {
+            provider: "provider-alpha",
+            turns: 4,
+            errorStops: 1,
+            abortedStops: 0,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...legacy,
         versions: {
           state: "measured",
           collectionMode: "native-files",
@@ -1340,6 +1353,7 @@ describe("retrospective ledger", () => {
       cacheReadPerTurnMain: 10,
       cacheReadPerTurnOthers: 10,
       compactionsMain: 0,
+      contextReductionsMain: 0,
       postCompactionCacheReadPerTurnMain: 0,
       maxCacheReadMain: 100,
       mainToolCalls: 8,
@@ -3036,9 +3050,11 @@ describe("retrospective ledger", () => {
         expect(ledger.agents[i].costCents).toBe(500);
       }
 
-      // Check kind determination: editing when editEpisodes > 0 or bash > 0
+      // Odd workers have bash but no edits; even workers have edits.
       for (let i = 1; i < 51; i += 1) {
-        expect(ledger.agents[i].kind).toBe("editing");
+        expect(ledger.agents[i].kind).toBe(
+          i % 2 === 1 ? "commands-only" : "editing",
+        );
       }
 
       // otherAgents captures remaining 3 workers (53 - 50 = 3)
@@ -3071,6 +3087,125 @@ describe("retrospective ledger", () => {
       }
 
       expect(verifyLedger(ledger, input)).toEqual({ ok: true });
+    });
+
+    it("classifies a worker that only ran bash commands as commands-only, not editing", () => {
+      const nodes: NodeUsage[] = [
+        createNodeUsage(0, {
+          cost: 5,
+          routing: { editEpisodes: 1, unguardedEditEpisodes: 0 },
+          toolCallsByName: { edit: 1 },
+        }),
+        createNodeUsage(1, {
+          cost: 3,
+          routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+          toolCallsByName: { bash: 4, read: 2 },
+        }),
+        createNodeUsage(2, {
+          cost: 1,
+          routing: { editEpisodes: 0, unguardedEditEpisodes: 0 },
+          toolCallsByName: { read: 5 },
+        }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.agents[0].kind).toBe("editing");
+      expect(ledger.agents[1].kind).toBe("commands-only");
+      expect(ledger.agents[2].kind).toBe("read-only");
+    });
+
+    it("lists the top model and how many other models were used when a node switched models", () => {
+      const nodes: NodeUsage[] = [
+        createNodeUsage(0, {
+          cost: 5,
+          models: {
+            "provider/model-a": 10,
+            "provider/model-b": 3,
+            "provider/model-c": 1,
+          },
+        }),
+        createNodeUsage(1, {
+          cost: 2,
+          models: {
+            "provider/model-a": 4,
+            "provider/model-b": 2,
+          },
+        }),
+        createNodeUsage(2, {
+          cost: 1,
+          models: {
+            "provider/model-a": 5,
+          },
+        }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.agents[0].model).toBe("provider/model-a (+2 others)");
+      expect(ledger.agents[1].model).toBe("provider/model-a (+1 other)");
+      expect(ledger.agents[2].model).toBe("provider/model-a");
+    });
+
+    it("projects providerFailures sorted by errorStops and abortedStops separate from agents", () => {
+      const tree = createTreeFixture({
+        nodes: [createNodeUsage(0, { turns: 5, cost: 1 })],
+        providerErrors: {
+          "provider-ok": { turns: 3, errorStops: 0, abortedStops: 0 },
+          "provider-beta": { turns: 2, errorStops: 1, abortedStops: 2 },
+          "provider-alpha": { turns: 4, errorStops: 2, abortedStops: 0 },
+        },
+      });
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree,
+      });
+
+      expect(ledger.providerFailures).toEqual([
+        {
+          provider: "provider-alpha",
+          turns: 4,
+          errorStops: 2,
+          abortedStops: 0,
+        },
+        {
+          provider: "provider-beta",
+          turns: 2,
+          errorStops: 1,
+          abortedStops: 2,
+        },
+      ]);
+    });
+
+    it("reports context reductions separately from full compactions", () => {
+      const nodes: NodeUsage[] = [
+        createNodeUsage(0, { compactions: 1, contextReductions: 2 }),
+        createNodeUsage(1, { compactions: 0, contextReductions: 1 }),
+        createNodeUsage(2, { compactions: 3 }),
+      ];
+
+      const ledger = buildLedger({
+        ...DEFAULT_INPUT,
+        tree: createTreeFixture({ nodes }),
+      });
+
+      expect(ledger.agents[0]).toMatchObject({
+        compactions: 1,
+        contextReductions: 2,
+      });
+      expect(ledger.agents[1].contextReductions).toBe(1);
+      expect(ledger.agents[2].contextReductions).toBeUndefined();
+      const costClaim = ledger.claims.find(
+        (claim) => claim.template === "cost-drivers",
+      );
+      expect(costClaim?.values.contextReductionsMain).toBe(2);
     });
   });
 
@@ -3317,6 +3452,39 @@ describe("retrospective ledger", () => {
       ).toBe(false);
     });
 
+    it("reports errored permission answers separately from allowed and denied", () => {
+      const tree = createTreeFixture({
+        nodes: [
+          createNodeUsage(0, {
+            permissionAnswers: {
+              allow: 0,
+              deny: 0,
+              other: 0,
+              failed: 2,
+              byTarget: {},
+              untrackedTargets: 0,
+            },
+            toolCallsByName: {},
+            abortedStops: 0,
+          }),
+        ],
+      });
+
+      const ledger = buildLedger({ ...DEFAULT_INPUT, tree });
+      const permClaim = ledger.claims.find(
+        (c) => c.template === "permission-answers",
+      );
+
+      expect(permClaim).toBeDefined();
+      expect(permClaim?.values).toMatchObject({
+        answers: 0,
+        allow: 0,
+        deny: 0,
+        other: 0,
+        failed: 2,
+      });
+    });
+
     it("builds cost-drivers claim with call-share attribution and handles zero mainToolCalls edge case", () => {
       const mainNode = createNodeUsage(0, {
         cost: 10, // 1000 cents
@@ -3368,6 +3536,7 @@ describe("retrospective ledger", () => {
         cacheReadPerTurnMain: 200, // 3000 / 15
         cacheReadPerTurnOthers: 100, // 1000 / 10
         compactionsMain: 2,
+        contextReductionsMain: 0,
         postCompactionCacheReadPerTurnMain: 2000, // 4000 / 2
         maxCacheReadMain: 5000,
         mainToolCalls: 10,

@@ -690,11 +690,14 @@ function renderTiles(
         ? permClaim.values.other
         : Math.max(0, answers - countOf(permClaim.values, "allow") - deny);
     const asks = countOf(permClaim.values, "askCalls");
+    const failed =
+      typeof permClaim.values.failed === "number" ? permClaim.values.failed : 0;
+    const failedSuffix = failed > 0 ? `, ${failed} failed` : "";
     permAnswersFormatted = String(answers);
-    if (answers === 0) {
+    if (answers === 0 && failed === 0) {
       permDetailText = "none observed";
     } else {
-      permDetailText = `${deny} requested deny, ${other} other, ${plural(
+      permDetailText = `${deny} requested deny, ${other} other${failedSuffix}, ${plural(
         asks,
         "ask-tool call",
       )}`;
@@ -853,7 +856,7 @@ function getManagerImprovementFields(
       break;
     }
     case "unguarded-edits": {
-      title = `${val.unguardedEdits ?? 0} of ${val.editEpisodes ?? 0} edits ran without a file lookup`;
+      title = `${val.unguardedEdits ?? 0} of ${val.editEpisodes ?? 0} edits ran without a file-routed lookup`;
       saw = `edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; ${val.byFilesTotal ?? 0} file lookups vs ${val.getSkillTotal ?? 0} lookups by name.`;
       change =
         "check the router trigger and the brief given to agents that edit files";
@@ -1159,7 +1162,7 @@ function renderPermissionRequests(
         : "Event capture was incomplete, so request totals and tool/program breakdowns use raw observations and may include duplicates; cross-node matching is unavailable.";
     body += `<p>${escapeHtml(requestBasis)}</p>\n`;
   }
-  body += `<p>Request totals combine tool_approval_requested/resolved custom rows (keyed by toolCallId) and permission-required notifications (keyed by actor+requestId); the two sources are not joined, so one logical approval recorded in both counts twice.</p>\n`;
+  body += `<p>Request totals combine tool_approval_requested/resolved custom rows and permission-required notifications, joined by actor+requestId when requestId is present (approval-only rows without requestId are keyed by toolCallId).</p>\n`;
   body += `<p>${plural(asked, "request")} from ${plural(agentsAsked, "agent")}; ${answered} with recorded responses (${allowed} requested allow, ${denied} requested deny, ${other} other), ${unanswered} unanswered.</p>\n`;
   body += `<h4>By tool</h4>
 <div class="table-wrap">
@@ -1515,7 +1518,7 @@ function renderOutcome(outcome: LedgerOutcome | undefined): RenderedSection {
 </tbody>
 </table>
 </div>
-<p class="mt">Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
+<p class="mt">Commits are counted across all branches of the session folder's repository in the session window (other repositories are excluded) and may include other work; the branch is the current one, not necessarily the session's.</p>\n`;
     headline = `${plural(effectiveOutcome.commits, "commit")}, ${plural(effectiveOutcome.filesChanged, "file")} changed`;
   }
 
@@ -1612,6 +1615,17 @@ function renderCostAndModels(
     const compactionsOthers = (ledger.agents ?? [])
       .filter((a) => a.label !== "main")
       .reduce((sum, a) => sum + (a.compactions ?? 0), 0);
+    const contextReductionsMeasured = Object.hasOwn(
+      costDriversClaim.values,
+      "contextReductionsMain",
+    );
+    const contextReductionsMain = countOf(
+      costDriversClaim.values,
+      "contextReductionsMain",
+    );
+    const contextReductionsOthers = (ledger.agents ?? [])
+      .filter((a) => a.label !== "main")
+      .reduce((sum, a) => sum + (a.contextReductions ?? 0), 0);
 
     const reads = countOf(costDriversClaim.values, "mainReadCalls");
     const edits = countOf(costDriversClaim.values, "mainEditCalls");
@@ -1638,7 +1652,7 @@ function renderCostAndModels(
 <tr><td>Cost</td><td>${escapeHtml(formatMoney(costCentsMain))} est.</td><td>${escapeHtml(formatMoney(costCentsOthers))} est.</td></tr>
 <tr><td>Cached tokens per turn</td><td>${escapeHtml(formatTokensK(cacheReadPerTurnMain))}</td><td>${escapeHtml(turnsOthers > 0 ? formatTokensK(cacheReadPerTurnOthers) : "none")}</td></tr>
 <tr><td>Compactions</td><td>${compactionsMain}</td><td>${compactionsOthers}</td></tr>
-</tbody>
+${contextReductionsMeasured ? `<tr><td>Context reductions (not full compactions)</td><td>${contextReductionsMain}</td><td>${contextReductionsOthers}</td></tr>\n` : ""}</tbody>
 </table>
 </div>
 <p>Main made ${escapeHtml(plural(reads, "read"))}, ${escapeHtml(plural(edits, "edit"))}, ${bash} bash and ${escapeHtml(plural(coord, "coordination call"))} itself; call-share estimate: reads ${escapeHtml(costReads)}, coordination ${escapeHtml(costCoord)} (estimate).</p>\n`;
@@ -2556,6 +2570,28 @@ ${rows}</tbody>
   };
 }
 
+function renderProviderFailures(ledger: ViewLedger): RenderedSection | null {
+  const failures = ledger.providerFailures;
+  if (!failures || failures.length === 0) return null;
+  const parts = failures.map(
+    (p) =>
+      `${escapeHtml(p.provider)} ${p.errorStops} error/${p.abortedStops} aborted in ${escapeHtml(plural(p.turns, "turn"))}`,
+  );
+  return {
+    html: wrapCollapsed(
+      "<h3>Provider failures</h3>",
+      `${failures.length} provider${failures.length === 1 ? "" : "s"}`,
+      `<p>Provider failures (not agent performance): ${parts.join(", ")}. Grouped by provider; these are not attributed to the agents that used them.</p>`,
+      { id: "sec-provider-failures", open: false },
+    ),
+    nav: {
+      id: "sec-provider-failures",
+      label: "Provider failures",
+      badge: `${failures.length}`,
+    },
+  };
+}
+
 function renderAgentsTable(
   agents: LedgerAgent[] | undefined,
   otherAgents: ViewLedger["otherAgents"],
@@ -2820,6 +2856,7 @@ export function renderReportHtml(
       vLedger.inventory,
       hasAct("agent-error-concentration") || hasAct("human-intervention"),
     ),
+    renderProviderFailures(vLedger),
     renderLimits(inventory, friction),
     renderMaintainerImprovements(
       vLedger.improvements,

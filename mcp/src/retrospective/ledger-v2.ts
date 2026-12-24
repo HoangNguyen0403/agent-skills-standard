@@ -457,6 +457,18 @@ const storedCandidatesSchema = z
   .max(32)
   .optional();
 
+const storedProviderFailuresSchema = z
+  .array(
+    z.strictObject({
+      provider: z.string().min(1),
+      turns: count,
+      errorStops: count,
+      abortedStops: count,
+    }),
+  )
+  .max(20)
+  .optional();
+
 /** Strict version-2 fields shared by every stored-ledger reader. */
 const storedOutcomeStoreHealthSchema = z.strictObject({
   corruptLines: z.number().int().nonnegative(),
@@ -474,4 +486,5 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   signals: storedSignalsSchema,
   outcomeStoreHealth: storedOutcomeStoreHealthSchema.nullable().optional(),
   candidates: storedCandidatesSchema,
+  providerFailures: storedProviderFailuresSchema,
 });

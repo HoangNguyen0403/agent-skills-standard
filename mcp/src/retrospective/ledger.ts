@@ -400,10 +400,12 @@ export type LedgerCell = {
 };
 export type LedgerAgent = {
   label: string;
-  kind: "read-only" | "editing";
+  kind: "read-only" | "commands-only" | "editing";
   turns: number;
   costCents: number;
   compactions: number;
+  /** Context-reducing records that were not full compactions; absent means none. */
+  contextReductions?: number;
   cacheReadPerTurn: number;
   errorStops: number;
   toolCalls: number;
@@ -415,6 +417,13 @@ export type LedgerAgent = {
   permissionAnswers: number;
   model: string;
   activeSeconds: number | null;
+};
+
+export type LedgerProviderFailure = {
+  provider: string;
+  turns: number;
+  errorStops: number;
+  abortedStops: number;
 };
 
 export type Ledger = {
@@ -462,7 +471,8 @@ export type Ledger = {
   versions?: LedgerVersions;
   /** Optional: absent means typed outcome evidence was not measured. */
   outcomeEvidence?: LedgerOutcomeEvidence;
-  /** Optional additive counts-only session signals. */
+  /** Optional provider-grouped error/aborted stops, separate from agent performance. */
+  providerFailures?: LedgerProviderFailure[];
   signals?: PromptSignals;
   /** Optional local store health, not part of tree-scoped outcome evidence. */
   outcomeStoreHealth?: { corruptLines: number } | null;
@@ -541,7 +551,10 @@ function deriveTopModel(models: Record<string, number> | undefined): string {
     if (b[1] !== a[1]) return b[1] - a[1];
     return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
   });
-  return sanitizeModel(entries[0][0]);
+  const top = sanitizeModel(entries[0][0]);
+  const others = entries.length - 1;
+  if (others <= 0) return top;
+  return `${top} (+${others} other${others === 1 ? "" : "s"})`;
 }
 const COUNT_KEYS: ReadonlyArray<keyof LedgerCounts> = [
   "agentsCreated",
@@ -2746,10 +2759,16 @@ export function buildLedger(input: LedgerInput): Ledger {
           : null;
       const editEpisodes = node.routing?.editEpisodes ?? 0;
       const bashCalls = node.toolCallsByName?.bash ?? 0;
-      const isEditing = editEpisodes > 0 || bashCalls > 0;
+      const kind: LedgerAgent["kind"] =
+        editEpisodes > 0
+          ? "editing"
+          : bashCalls > 0
+            ? "commands-only"
+            : "read-only";
       const turns = node.turns;
       const costCents = Math.round(node.cost * 100);
       const compactions = node.compactions;
+      const contextReductions = node.contextReductions ?? 0;
       const cacheReadPerTurn =
         turns > 0 ? Math.round(node.tokens.cacheRead / turns) : 0;
       const errorStops = node.errorStops;
@@ -2767,10 +2786,11 @@ export function buildLedger(input: LedgerInput): Ledger {
 
       return {
         label,
-        kind: isEditing ? "editing" : "read-only",
+        kind,
         turns,
         costCents,
         compactions,
+        ...(contextReductions > 0 ? { contextReductions } : {}),
         cacheReadPerTurn,
         errorStops,
         toolCalls,
@@ -2841,6 +2861,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     let permAllow = 0;
     let permDeny = 0;
     let permOther = 0;
+    let permFailed = 0;
     let askCalls = 0;
     let abortedStops = 0;
     const targetMap = new Map<string, number>();
@@ -2850,6 +2871,7 @@ export function buildLedger(input: LedgerInput): Ledger {
         permAllow += node.permissionAnswers.allow;
         permDeny += node.permissionAnswers.deny;
         permOther += node.permissionAnswers.other;
+        permFailed += node.permissionAnswers.failed ?? 0;
         for (const [target, count] of Object.entries(
           node.permissionAnswers.byTarget,
         )) {
@@ -2861,7 +2883,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     }
 
     const answers = permAllow + permDeny + permOther;
-    if (answers > 0 || askCalls > 0 || abortedStops > 0) {
+    if (answers > 0 || askCalls > 0 || abortedStops > 0 || permFailed > 0) {
       const targets = targetMap.size;
       const targetCounts = Array.from(targetMap.values());
       const maxPerTarget =
@@ -2874,6 +2896,7 @@ export function buildLedger(input: LedgerInput): Ledger {
         allow: permAllow,
         deny: permDeny,
         other: permOther,
+        ...(permFailed > 0 ? { failed: permFailed } : {}),
         targets,
         maxPerTarget,
         targetsAtLeast3,
@@ -2938,6 +2961,7 @@ export function buildLedger(input: LedgerInput): Ledger {
       turnsOthers > 0 ? Math.round(cacheReadOthers / turnsOthers) : 0;
 
     const compactionsMain = mainNode.compactions;
+    const contextReductionsMain = mainNode.contextReductions ?? 0;
     const postCompactionTurnsMain = mainNode.context?.postCompactionTurns ?? 0;
     const postCompactionCacheReadSumMain =
       mainNode.context?.postCompactionCacheReadSum ?? 0;
@@ -2986,6 +3010,7 @@ export function buildLedger(input: LedgerInput): Ledger {
       cacheReadPerTurnMain,
       cacheReadPerTurnOthers,
       compactionsMain,
+      contextReductionsMain,
       postCompactionCacheReadPerTurnMain,
       maxCacheReadMain,
       mainToolCalls,
@@ -3542,7 +3567,35 @@ export function buildLedger(input: LedgerInput): Ledger {
     hypotheses: claims.filter((claim) => claim.type === "hypothesis").length,
   };
 
+  const providerFailures: LedgerProviderFailure[] = [];
+  if (tree?.providerErrors) {
+    for (const [rawProvider, countsEntry] of Object.entries(
+      tree.providerErrors,
+    )) {
+      if (countsEntry.errorStops > 0 || countsEntry.abortedStops > 0) {
+        providerFailures.push({
+          provider: sanitizeModel(rawProvider),
+          turns: countsEntry.turns,
+          errorStops: countsEntry.errorStops,
+          abortedStops: countsEntry.abortedStops,
+        });
+      }
+    }
+    providerFailures.sort((a, b) => {
+      if (b.errorStops !== a.errorStops) return b.errorStops - a.errorStops;
+      if (b.abortedStops !== a.abortedStops) {
+        return b.abortedStops - a.abortedStops;
+      }
+      if (b.turns !== a.turns) return b.turns - a.turns;
+      return a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0;
+    });
+    if (providerFailures.length > 20) {
+      providerFailures.length = 20;
+    }
+  }
+
   return {
+    ...(providerFailures.length > 0 ? { providerFailures } : {}),
     schemaVersion: 2,
     cutoff: input.cutoff,
     session,

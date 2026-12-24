@@ -242,6 +242,66 @@ describe("format helpers", () => {
 });
 
 describe("renderReportHtml", () => {
+  it("renders provider failures as a section separate from agent performance", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        providerFailures: [
+          {
+            provider: "provider-alpha",
+            turns: 4,
+            errorStops: 2,
+            abortedStops: 1,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain(
+      "Provider failures (not agent performance): provider-alpha 2 error/1 aborted in 4 turns.",
+    );
+    expect(html).toContain("not attributed to the agents that used them");
+  });
+
+  it("shows failed permission answers in the permission tile", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("permission-answers", {
+            answers: 0,
+            allow: 0,
+            deny: 0,
+            other: 0,
+            askCalls: 0,
+            abortedStops: 0,
+            targetsAtLeast3: 0,
+            turns: 10,
+            failed: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(html).toContain("2 failed");
+  });
+
+  it("renders context reductions separately from full compactions", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        claims: [
+          createClaim("cost-drivers", {
+            turnsMain: 10,
+            compactionsMain: 1,
+            contextReductionsMain: 2,
+          }),
+        ],
+      }),
+    );
+
+    expect(html).toContain(
+      "<td>Context reductions (not full compactions)</td><td>2</td>",
+    );
+  });
+
   it("leads partial coverage warning with session read counts without claiming unread reasons", () => {
     const partial = renderReportHtml(
       createLedgerFixture({
@@ -1328,7 +1388,7 @@ describe("renderReportHtml", () => {
       const ledger = createLedgerFixture({ improvements: [imp] });
       const html = renderReportHtml(ledger);
 
-      expect(html).toContain("5 of 10 edits ran without a file lookup");
+      expect(html).toContain("5 of 10 edits ran without a file-routed lookup");
       expect(html).toContain(
         "edit and file-write calls with no load_skills_for_files by the same agent since its last compaction; 2 file lookups vs 1 lookups by name.",
       );
@@ -1339,7 +1399,7 @@ describe("renderReportHtml", () => {
       expect(html).toContain(
         "Unknown: whether the edited files needed a skill.",
       );
-      expect(html).toContain("5 of 10 edits ran without a file lookup");
+      expect(html).toContain("5 of 10 edits ran without a file-routed lookup");
       expect(html).not.toContain(">Evidence</a>");
     });
 
@@ -2428,7 +2488,7 @@ describe("renderReportHtml", () => {
         "<td>2026-10-01T08:00:00.000Z to 2026-10-01T12:00:00.000Z</td>",
       );
       expect(html).toContain(
-        "Commits are counted across all branches of the session folder's repository in the session window and may include other work; the branch is the current one, not necessarily the session's.",
+        "Commits are counted across all branches of the session folder's repository in the session window (other repositories are excluded) and may include other work; the branch is the current one, not necessarily the session's.",
       );
     });
 
