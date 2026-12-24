@@ -1,11 +1,11 @@
 import { z } from "zod";
 import type { ToolContext, ToolResult } from "./index";
-import { readConsent } from "../retrospective/consent";
+import { consentNotice, readConsent } from "../retrospective/consent";
+import { StoreError } from "../retrospective/store";
+import { preparationRunMessage } from "../retrospective/run-messages";
 import {
-  collectIndex,
   parseIndexQuery,
-  renderIndexHtml,
-  writeIndex,
+  prepareIndexPage,
   type IndexQueryError,
 } from "../retrospective/index-report";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../retrospective/run";
 import { DEFAULT_LIMITS } from "../retrospective/contracts";
 import type { CompletionReadiness } from "../services/WorkflowTelemetry";
+import { sessionSelectionEnv } from "../services/ClientIdentity";
 
 export const prepareRetrospectiveSchema = z.object({
   title: z
@@ -114,7 +115,10 @@ function renderPrepared(
 function renderFailedRunResultText(
   code: string | undefined,
   automatic: boolean,
+  consentPath?: string,
 ): string {
+  const runMessage = preparationRunMessage(code, consentPath);
+  if (runMessage !== null) return runMessage;
   switch (code) {
     case "SOURCE_TOO_LARGE": {
       const mib = DEFAULT_LIMITS.sourceBytes / (1024 * 1024);
@@ -142,7 +146,10 @@ function renderFailedRunResultText(
   }
 }
 
-export function renderRunResultText(result: RunResult): string {
+export function renderRunResultText(
+  result: RunResult,
+  consentPath?: string,
+): string {
   switch (result.state) {
     case "prepared":
     case "already-prepared":
@@ -160,14 +167,18 @@ export function renderRunResultText(result: RunResult): string {
     case "no-native-evidence":
       return "Retrospective skipped: automatic preparation requires a positively bound native session.";
     case "failed":
-      return renderFailedRunResultText(result.code, false);
+      return renderFailedRunResultText(result.code, false, consentPath);
   }
 }
 
 /** Runs the real preparation engine under the shared 60s deadline. */
 async function executeRetrospective(
   ctx: ToolContext,
-  options: { title?: string; requireNativeMain?: boolean },
+  options: {
+    title?: string;
+    requireNativeMain?: boolean;
+    requestContext?: unknown;
+  },
 ): Promise<RunResult> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
@@ -180,7 +191,19 @@ async function executeRetrospective(
         tracker: ctx.tracker,
         workspace: ctx.projectRoot,
         ...(ctx.consentPath ? { consentPath: ctx.consentPath } : {}),
-        ...(ctx.hostEnv === undefined ? {} : { hostEnv: ctx.hostEnv }),
+        // A client whose sessions AGS cannot read gets no selection from the
+        // environment, whatever its launcher passed in.
+        ...(ctx.hostEnv === undefined
+          ? {}
+          : {
+              hostEnv: sessionSelectionEnv(
+                ctx.clientNameOf?.(options.requestContext) ?? null,
+                ctx.hostEnv,
+              ),
+            }),
+        ...(ctx.startFolder === undefined
+          ? {}
+          : { startFolder: ctx.startFolder }),
         ...options,
       } as RunDeps,
       controller.signal,
@@ -204,6 +227,7 @@ function markPrepared(ctx: ToolContext): void {
 export async function automaticRetrospectiveText(
   args: CompletionTriggerArgs,
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<string | null> {
   const completion = args.completion;
   if (!completion) return null;
@@ -222,7 +246,10 @@ export async function automaticRetrospectiveText(
 
   let result: RunResult;
   try {
-    result = await executeRetrospective(ctx, { requireNativeMain: true });
+    result = await executeRetrospective(ctx, {
+      requireNativeMain: true,
+      requestContext,
+    });
   } catch {
     return "Automatic retrospective preparation failed.";
   }
@@ -235,9 +262,9 @@ export async function automaticRetrospectiveText(
     return `${header}\n\n${renderPrepared(result)}`;
   }
   if (result.state === "failed") {
-    return renderFailedRunResultText(result.code, true);
+    return renderFailedRunResultText(result.code, true, ctx.consentPath);
   }
-  return `${header}\n\n${renderRunResultText(result)}`;
+  return `${header}\n\n${renderRunResultText(result, ctx.consentPath)}`;
 }
 
 export async function prepareRetrospective(
@@ -246,10 +273,12 @@ export async function prepareRetrospective(
 export async function prepareRetrospective(
   args: { title?: string },
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult>;
 export async function prepareRetrospective(
   argsOrCtx: { title?: string } | ToolContext,
   maybeCtx?: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   let title: string | undefined;
   let ctx: ToolContext;
@@ -266,13 +295,13 @@ export async function prepareRetrospective(
   }
 
   try {
-    const result = await executeRetrospective(ctx, { title });
+    const result = await executeRetrospective(ctx, { title, requestContext });
 
     if (result.state === "prepared" || result.state === "already-prepared") {
       markPrepared(ctx);
     }
 
-    const text = renderRunResultText(result);
+    const text = renderRunResultText(result, ctx.consentPath);
     return {
       content: [{ type: "text", text }],
       ...(result.state === "failed" ? { isError: true } : {}),
@@ -291,11 +320,12 @@ export async function getRetrospectiveStatus(
   try {
     const consent = await readConsent(ctx.consentPath);
     if (consent.state === "enabled") {
+      const notice = consentNotice(consent.record);
       return {
         content: [
           {
             type: "text",
-            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.${consent.record.consentTextVersion === "6" ? " Prompt signal counts require the new consent text; run ags retrospective enable." : ""}`,
+            text: `Retrospective consent is enabled (version: ${consent.record.consentTextVersion}). Allowed source roots: ${consent.record.allowedSourceRoots.length}.${notice === null ? "" : ` ${notice}`}`,
           },
         ],
       };
@@ -395,27 +425,27 @@ export async function prepareRetrospectiveIndex(
   }
 
   try {
-    const consent = await readConsent(ctx.consentPath);
-    if (consent.state !== "enabled") {
+    const page = await prepareIndexPage(ctx.consentPath, parsed.query);
+    if (page.state === "disabled") {
       return {
         content: [{ type: "text", text: DISABLED_RETROSPECTIVE_TEXT }],
       };
     }
 
-    const result = await collectIndex(consent.record.storeRoot, parsed.query);
-    const html = renderIndexHtml(result);
-    const indexPath = await writeIndex(consent.record.storeRoot, html);
-
-    const text = `Retrospective index written: ${result.rows.length} sessions (${result.omitted} older in range not shown), ${result.unreadable} unreadable, window ${result.query.since} to ${result.query.until}. Open: ${indexPath}`;
+    const text = `Retrospective index written: ${page.result.rows.length} sessions (${page.result.omitted} older in range not shown), ${page.result.unreadable} unreadable, window ${page.result.query.since} to ${page.result.query.until}. Open: ${page.path}`;
     return {
       content: [{ type: "text", text }],
     };
-  } catch {
+  } catch (error) {
     return {
       content: [
         {
           type: "text",
-          text: "Retrospective index preparation failed.",
+          text:
+            error instanceof StoreError
+              ? (preparationRunMessage(error.code, ctx.consentPath) ??
+                "Retrospective index preparation failed.")
+              : "Retrospective index preparation failed.",
         },
       ],
       isError: true,

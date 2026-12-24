@@ -10,6 +10,7 @@
  *   conditions — never a filesystem message, a stack trace or file content.
  */
 import fsp from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -17,39 +18,62 @@ import { parseArgs } from "node:util";
 import {
   CONSENT_TEXT,
   CONSENT_TEXT_VERSION,
+  consentCovers,
+  consentLinkFailed,
+  consentNotice,
+  MAX_TEXT_CHOICES,
   consentFilePath,
+  isSameGrant,
   readConsent,
   removeConsent,
+  withConsentLock,
   writeConsent,
+  type ConsentRead,
   type ConsentRecord,
+  type TextChoice,
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
-import { DEFAULT_LIMITS } from "./retrospective/contracts";
 import { StoreError, whileNobodyPublishes } from "./retrospective/store";
-import { runRetrospective } from "./retrospective/run";
+import { runRetrospective, type RunResult } from "./retrospective/run";
+import {
+  MAX_CHOSEN_SESSIONS,
+  askChosenSessions,
+  confirmationFor,
+  listChosenFiles,
+} from "./retrospective/chosen-sessions";
+import type { ConfirmedSessions } from "./retrospective/question-text-rule";
 import {
   BUSY_NOTICE,
   CONSENT_TEXT_NOTICE,
   DISABLED_NOTICE,
   FINISHED_DEFAULT_WINDOW_MS,
   UNSUITABLE_DISK_NOTICE,
+  consentLinkNotice,
   prepareFinishedSessions,
   type FinishedOutcome,
 } from "./retrospective/finished";
 import { SessionTracker } from "./services/SessionTracker";
-import { lstatOrNull } from "./retrospective/platform-private";
 import {
-  collectIndex,
+  ensurePrivateRoot,
+  lstatOrNull,
+} from "./retrospective/platform-private";
+import { identifyProject } from "./retrospective/project-identity";
+import {
   parseIndexQuery,
-  renderIndexHtml,
-  writeIndex,
+  prepareIndexPage,
 } from "./retrospective/index-report";
+import {
+  consentCommandMessage,
+  preparationRunMessage,
+  sourceTooLargeMessage,
+} from "./retrospective/run-messages";
 
 const EXIT_OK = 0;
 const EXIT_REFUSED = 1;
 const EXIT_USAGE = 2;
 
-const MAX_ARGV = 24;
+/** The command plus two arguments for each allowed `--session`, with small headroom. */
+const MAX_ARGV = 2 * MAX_CHOSEN_SESSIONS + 4;
 const MAX_ARG_CHARS = 4_096;
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -65,11 +89,16 @@ export const USAGE = [
   "    discloses any local Claude Code or Gemini transcript folder by presence",
   "    only (never read, enumerated, or consented).",
   "  agent-skills-standard-mcp retrospective disable",
+  "  agent-skills-standard-mcp retrospective text-on [--project <folder>]",
+  "  agent-skills-standard-mcp retrospective text-off [--project <folder> | --id <id> | --all]",
   "  agent-skills-standard-mcp retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]",
-  "  agent-skills-standard-mcp retrospective prepare --session <absolute>",
-  "    Selects one native session file inside a consented source root and follows",
-  "    its evidenced descendants. A worker session is refused, never promoted.",
-  "  agent-skills-standard-mcp retrospective prepare --manifest <absolute>",
+  "  agent-skills-standard-mcp retrospective prepare --session <file> [--session <file>]...",
+  "    Selects one to 50 native session files inside consented source roots and",
+  "    publishes one record each. Relative paths are resolved against the working",
+  "    folder. At a terminal, AGS can ask which project they belong to and which",
+  "    of them to keep question text for; only the confirmed files keep text. A",
+  "    worker session is refused, never promoted.",
+  "  agent-skills-standard-mcp retrospective prepare --manifest <file>",
   "    Reads exactly the declared manifest nodes that resolve inside a consented",
   "    source root, then publishes a local summary, ledger and HTML report. A",
   "    declared actor that is missing, restricted or unavailable stays a visible",
@@ -78,8 +107,10 @@ export const USAGE = [
   "    Prepares one current report for every finished session inside the consented",
   "    source roots. A session is finished when its file has not changed for two",
   "    hours. Files changed in the last 7 days are in range; --since reaches back",
-  "    to an earlier start (2026-11-30 or later). It prints one JSON line of",
-  "    counts only and stops after 50 new reports or 10 minutes.",
+  "    to an earlier start (2026-11-30 or later). Its reports keep no question",
+  "    text: a person prepares such a session with --session to keep it. It",
+  "    prints one JSON line of counts only and stops after 50 new reports or",
+  "    10 minutes.",
   "  agent-skills-standard-mcp retrospective consent-status",
   "",
   "Invoking `ags retrospective <cmd>` runs the same commands through the CLI.",
@@ -93,7 +124,14 @@ export const USAGE = [
   "2 usage error.",
 ].join("\n");
 
-type Command = "enable" | "disable" | "consent-status" | "index" | "prepare";
+type Command =
+  | "enable"
+  | "disable"
+  | "consent-status"
+  | "index"
+  | "prepare"
+  | "text-on"
+  | "text-off";
 
 const COMMANDS: readonly Command[] = [
   "enable",
@@ -101,6 +139,8 @@ const COMMANDS: readonly Command[] = [
   "consent-status",
   "index",
   "prepare",
+  "text-on",
+  "text-off",
 ];
 
 const OPTIONS = {
@@ -114,7 +154,10 @@ const OPTIONS = {
   until: { type: "string" },
   folder: { type: "string" },
   manifest: { type: "string" },
-  session: { type: "string" },
+  session: { type: "string", multiple: true },
+  project: { type: "string" },
+  id: { type: "string" },
+  all: { type: "boolean" },
 } as const;
 
 type ValueKey = keyof typeof OPTIONS;
@@ -133,6 +176,8 @@ const ALLOWED: Record<Command, readonly ValueKey[]> = {
   "consent-status": ["help"],
   index: ["since", "until", "folder", "help"],
   prepare: ["manifest", "session", "finished", "since", "help"],
+  "text-on": ["project", "help"],
+  "text-off": ["project", "id", "all", "help"],
 };
 
 type TranscriptStoreCandidate = {
@@ -524,11 +569,25 @@ async function describeUnsupportedStores(home: string): Promise<string[]> {
   return lines;
 }
 
+function sameConsentRead(left: ConsentRead, right: ConsentRead): boolean {
+  if (left.state !== right.state) return false;
+  if (left.state === "enabled" && right.state === "enabled") {
+    return isSameGrant(left.record, right.record);
+  }
+  return (
+    left.state === "disabled" &&
+    right.state === "disabled" &&
+    left.reason === right.reason
+  );
+}
+
 async function runEnable(
   values: Values,
   io: CliIo,
 ): Promise<{ schemaVersion: 1; enabled: true }> {
   if (!io.isTTY) throw new Refusal("TTY_REQUIRED");
+  const targetPath = consentFilePath(io.env, io.platform, io.home);
+  const original = await readConsent(targetPath);
 
   const home = io.home ?? os.homedir();
 
@@ -573,6 +632,15 @@ async function runEnable(
       ...unsupportedStores,
     );
   }
+  if (
+    original.state === "enabled" &&
+    (original.record.textChoices?.length ?? 0) > 0
+  ) {
+    promptLines.push(
+      "",
+      "Question text will be off for every project. Your earlier choices for single projects are removed.",
+    );
+  }
   promptLines.push("", 'Type "yes" to enable: ');
   const promptText = promptLines.join("\n");
 
@@ -585,40 +653,76 @@ async function runEnable(
   const record: ConsentRecord = {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: randomBytes(16).toString("hex"),
     grantedAt: new Date().toISOString(),
     storeRoot,
     allowedSourceRoots,
     allowedAgentRecordRoots,
     storageRiskAcknowledged: true,
+    textChoices: [],
   };
 
-  const targetPath = consentFilePath(io.env, io.platform, io.home);
-  await writeConsent(record, targetPath);
+  await ensurePrivateRoot(path.dirname(targetPath));
+  await withConsentLock(async () => {
+    const current = await readConsent(targetPath);
+    if (!sameConsentRead(original, current)) {
+      throw new Refusal("CONSENT_CHANGED");
+    }
+    await writeConsent(record, targetPath);
+  }, targetPath);
   return { schemaVersion: 1, enabled: true };
 }
+
+/** Said when the store stayed busy: one report may still appear after this answer. */
+const STILL_SAVING_NOTICE =
+  "Reports are off. Another AGS process was still saving a report, so that one can still appear.\n";
 
 async function runDisable(
   io: CliIo,
 ): Promise<{ schemaVersion: 1; enabled: false; removed: boolean }> {
   const targetPath = consentFilePath(io.env, io.platform, io.home);
-  const consent = await readConsent(targetPath);
-  // The deletion happens under the store lock: a publication checks the
-  // consent and saves its report under the same lock, so afterwards "no
-  // consent" always means nothing more will appear.
-  let removed = false;
-  if (consent.state === "enabled") {
+  const parent = await lstatOrNull(path.dirname(targetPath));
+  if (parent === null || !parent.isDirectory()) {
+    return { schemaVersion: 1, enabled: false, removed: false };
+  }
+  /** Deletes the consent file, and with it every text choice in it. */
+  const deleteConsent = async (): Promise<boolean> => {
+    const consent = await readConsent(targetPath);
+    if (consent.state !== "enabled") return await removeConsent(targetPath);
+    let deleted = false;
     try {
       await whileNobodyPublishes(consent.record.storeRoot, async () => {
-        removed = await removeConsent(targetPath);
+        deleted = await removeConsent(targetPath);
       });
-    } catch {
-      // The store cannot be waited for. Deleting without the lock still ends
-      // with the consent gone, and the answer keeps saying whether it was
-      // there; a task that already deleted it leaves `removed` true.
-      removed = removed || (await removeConsent(targetPath));
+      return deleted;
+    } catch (error) {
+      // The store cannot be waited for. Deleting without the store lock still
+      // ends with the consent gone; a task that already deleted it keeps
+      // `deleted` true.
+      deleted = deleted || (await removeConsent(targetPath));
+      // A store that stays busy is a process that may be saving a report right
+      // now; it can still appear after this answer. Another failure means
+      // nothing can be saved there, so there is nothing to say.
+      if (error instanceof StoreError && error.code === "STORE_BUSY")
+        io.write(STILL_SAVING_NOTICE);
+      return deleted;
     }
-  } else {
-    removed = await removeConsent(targetPath);
+  };
+  let removed: boolean;
+  try {
+    // Both locks, in the order every other command takes them: a run takes the
+    // consent lock while it takes text out of the session and saves the record,
+    // and a server of version 0.13.0 that is still running knows only the store
+    // lock.
+    removed = await withConsentLock(deleteConsent, targetPath);
+  } catch (error) {
+    // A settings folder on a disk without hard links, accepted by a version
+    // that needed no lock there. Deleting without the consent lock is safe:
+    // on such a disk no run of this version can take that lock either, so
+    // none is taking text out or saving while this command works.
+    if (!(error instanceof StoreError) || error.code !== "CONSENT_LINK_FAILED")
+      throw error;
+    removed = await deleteConsent();
   }
   return { schemaVersion: 1, enabled: false, removed };
 }
@@ -630,6 +734,12 @@ async function runConsentStatus(io: CliIo): Promise<
       storeRoot: string;
       allowedSourceRoots: string[];
       allowedAgentRecordRoots: string[];
+      questionText: Array<{
+        name: string;
+        id: string;
+        text: "on" | "off";
+        since: string;
+      }>;
       notice?: string;
     }
   | {
@@ -641,25 +751,218 @@ async function runConsentStatus(io: CliIo): Promise<
   const targetPath = consentFilePath(io.env, io.platform, io.home);
   const consent = await readConsent(targetPath);
   if (consent.state === "enabled") {
+    const notice = consentNotice(consent.record);
     return {
       schemaVersion: 1,
       state: "enabled",
       storeRoot: consent.record.storeRoot,
       allowedSourceRoots: consent.record.allowedSourceRoots,
       allowedAgentRecordRoots: consent.record.allowedAgentRecordRoots ?? [],
-      ...(consent.record.consentTextVersion === "6"
-        ? {
-            notice:
-              "Prompt signal counts require the new consent text; run ags retrospective enable.",
-          }
-        : {}),
+      questionText: (consent.record.textChoices ?? []).map((choice) => ({
+        name: choice.name,
+        id: choice.projectId.slice(0, 12),
+        text: choice.text,
+        since: choice.onSince ?? choice.changedAt,
+      })),
+      ...(notice === null ? {} : { notice }),
     };
   }
+  io.write(
+    consent.reason === "version"
+      ? "Reports are off: this version of AGS needs a new consent. Turn them on again with: ags retrospective enable\n"
+      : "Reports are off. Turn them on with: ags retrospective enable\n",
+  );
   return {
     schemaVersion: 1,
     state: "disabled",
     reason: consent.reason,
   };
+}
+
+function projectFolder(raw: string | undefined): string {
+  return raw === undefined ? process.cwd() : path.resolve(process.cwd(), raw);
+}
+
+function textOnPrompt(name: string, folder: string): string {
+  const visibleFolder = folder.replace(/[\p{Cc}\p{Cf}]/gu, "");
+  return `Turn on question text for "${name}" (${visibleFolder})?\nReports for this project will copy your questions, options and answers into private files on this machine.\nSecret removal can miss things, and an agent running as you could open the files.\nAll worktrees of this clone are included. Other clones are not.\nSessions that have already started are not included, this one too, unless you choose and confirm them later.\nTo stop: ags retrospective text-off\nType "yes" to turn it on: `;
+}
+
+function choiceForProject(
+  record: ConsentRecord,
+  projectId: string,
+): TextChoice | undefined {
+  return record.textChoices?.find((choice) => choice.projectId === projectId);
+}
+
+async function identify(folder: string) {
+  return identifyProject(folder, new AbortController().signal);
+}
+
+async function runTextOn(values: Values, io: CliIo): Promise<unknown> {
+  if (!io.isTTY) throw new Refusal("TTY_REQUIRED");
+  const targetPath = consentFilePath(io.env, io.platform, io.home);
+  const original = await readConsent(targetPath);
+  if (original.state !== "enabled") throw new Refusal("CONSENT_REQUIRED");
+  // An older accepted text covers no question forms, so turning text on would
+  // promise something this consent does not allow. Nothing is asked or looked
+  // up before this answer.
+  if (!consentCovers(original.record).questionForms)
+    throw new Refusal("CONSENT_OUTDATED");
+
+  const folder = projectFolder(
+    typeof values.project === "string" ? values.project : undefined,
+  );
+  const project = await identify(folder);
+  if (!project) throw new Refusal("PROJECT_UNKNOWN");
+  const existing = choiceForProject(original.record, project.id);
+  if (existing?.text === "on") {
+    return {
+      schemaVersion: 1,
+      questionText: "on",
+      changed: false,
+      project: { name: existing.name, id: existing.projectId.slice(0, 12) },
+      since: existing.onSince,
+    };
+  }
+  if (
+    !existing &&
+    (original.record.textChoices?.length ?? 0) >= MAX_TEXT_CHOICES
+  )
+    throw new Refusal("TEXT_CHOICES_FULL");
+
+  io.write(textOnPrompt(project.name, folder));
+  if ((await io.ask('Type "yes" to turn it on: ')).trim() !== "yes")
+    throw new Refusal("CONSENT_DECLINED");
+
+  const afterPrompt = await identify(folder);
+  if (!afterPrompt || afterPrompt.id !== project.id)
+    throw new Refusal("CONSENT_CHANGED");
+
+  let changedAt = "";
+  await withConsentLock(async () => {
+    const current = await readConsent(targetPath);
+    if (
+      current.state !== "enabled" ||
+      !isSameGrant(original.record, current.record)
+    ) {
+      throw new Refusal("CONSENT_CHANGED");
+    }
+    const now = new Date().toISOString();
+    changedAt = now;
+    const nextChoice: TextChoice = {
+      projectId: project.id,
+      name: project.name,
+      text: "on",
+      choiceId: randomBytes(16).toString("hex"),
+      onSince: now,
+      changedAt: now,
+    };
+    const choices = [...(current.record.textChoices ?? [])];
+    const index = choices.findIndex(
+      (choice) => choice.projectId === project.id,
+    );
+    if (index === -1) choices.push(nextChoice);
+    else choices[index] = nextChoice;
+    await writeConsent({ ...current.record, textChoices: choices }, targetPath);
+  }, targetPath);
+  return {
+    schemaVersion: 1,
+    questionText: "on",
+    changed: true,
+    project: { name: project.name, id: project.id.slice(0, 12) },
+    since: changedAt,
+  };
+}
+
+async function runTextOff(values: Values, io: CliIo): Promise<unknown> {
+  const hasProject = typeof values.project === "string";
+  const hasId = typeof values.id === "string";
+  const all = values.all === true;
+  if (Number(hasProject) + Number(hasId) + Number(all) > 1)
+    throw new UsageError("Use only one of --project, --id or --all.");
+  if (hasId && !/^[0-9a-fA-F]{6,64}$/.test(values.id as string))
+    throw new UsageError("--id must be 6 to 64 hexadecimal characters.");
+
+  const targetPath = consentFilePath(io.env, io.platform, io.home);
+  const parent = await lstatOrNull(path.dirname(targetPath));
+  if (parent === null || !parent.isDirectory()) {
+    throw new Refusal("CONSENT_REQUIRED");
+  }
+  const existingConsent = await readConsent(targetPath);
+  if (existingConsent.state === "enabled") {
+    // An older text has no text choices, so there is nothing to turn off and
+    // no project to look up.
+    if (!consentCovers(existingConsent.record).questionForms) {
+      return {
+        schemaVersion: 1,
+        questionText: "off",
+        changed: false,
+        projects: [],
+      };
+    }
+  }
+  let projectId: string | undefined;
+  if (!all && !hasId) {
+    if (existingConsent.state !== "enabled")
+      throw new Refusal("CONSENT_REQUIRED");
+    const folder = projectFolder(
+      hasProject ? (values.project as string) : undefined,
+    );
+    const project = await identify(folder);
+    if (!project) throw new Refusal("PROJECT_UNKNOWN");
+    projectId = project.id;
+  }
+  return await withConsentLock(async () => {
+    const current = await readConsent(targetPath);
+    if (current.state !== "enabled") throw new Refusal("CONSENT_REQUIRED");
+    let selected: TextChoice[] = [];
+    if (all) {
+      selected = current.record.textChoices ?? [];
+    } else if (hasId) {
+      const matches = (current.record.textChoices ?? []).filter((choice) =>
+        choice.projectId.startsWith((values.id as string).toLowerCase()),
+      );
+      if (matches.length === 0) throw new Refusal("PROJECT_UNKNOWN");
+      if (matches.length > 1) throw new Refusal("PROJECT_ID_AMBIGUOUS");
+      selected = matches;
+    } else {
+      selected = (current.record.textChoices ?? []).filter(
+        (choice) => choice.projectId === projectId,
+      );
+    }
+
+    const changed: TextChoice[] = [];
+    const now = new Date().toISOString();
+    const next = (current.record.textChoices ?? []).map((choice) => {
+      if (
+        !selected.some((item) => item.projectId === choice.projectId) ||
+        choice.text === "off"
+      ) {
+        return choice;
+      }
+      const updated: TextChoice = {
+        ...choice,
+        text: "off",
+        choiceId: randomBytes(16).toString("hex"),
+        onSince: null,
+        changedAt: now,
+      };
+      changed.push(updated);
+      return updated;
+    });
+    if (changed.length > 0)
+      await writeConsent({ ...current.record, textChoices: next }, targetPath);
+    return {
+      schemaVersion: 1,
+      questionText: "off",
+      changed: changed.length > 0,
+      projects: changed.map((choice) => ({
+        name: choice.name,
+        id: choice.projectId.slice(0, 12),
+      })),
+    };
+  }, targetPath);
 }
 
 async function runIndex(values: Values, io: CliIo): Promise<unknown> {
@@ -676,29 +979,68 @@ async function runIndex(values: Values, io: CliIo): Promise<unknown> {
   }
 
   const targetPath = consentFilePath(io.env, io.platform, io.home);
-  const consent = await readConsent(targetPath);
-  if (consent.state !== "enabled") {
+  const page = await prepareIndexPage(targetPath, parsed.query);
+  if (page.state === "disabled") {
     return {
       schemaVersion: 1,
       state: "disabled",
-      reason: consent.reason,
+      reason: page.reason,
     };
   }
-
-  const result = await collectIndex(consent.record.storeRoot, parsed.query);
-  const html = renderIndexHtml(result);
-  const absolutePath = await writeIndex(consent.record.storeRoot, html);
-
   return {
     schemaVersion: 1,
     state: "written",
-    path: absolutePath,
-    sessions: result.rows.length,
-    omitted: result.omitted,
-    unreadable: result.unreadable,
-    since: result.query.since,
-    until: result.query.until,
+    path: page.path,
+    sessions: page.result.rows.length,
+    omitted: page.result.omitted,
+    unreadable: page.result.unreadable,
+    since: page.result.query.since,
+    until: page.result.query.until,
   };
+}
+
+type PreparedRun = Extract<
+  RunResult,
+  { state: "prepared" | "already-prepared" }
+>;
+
+/** A several-session answer with at least one failure still prints its JSON. */
+class ChosenFailure {
+  constructor(readonly payload: unknown) {}
+}
+
+function preparedEntry(result: PreparedRun): Record<string, unknown> {
+  return {
+    state: result.state,
+    evidenceMode: result.evidenceMode,
+    artifactId: result.artifactId,
+    coverage: result.coverage,
+    fullyRead: result.fullyRead,
+    sessions: result.sessions,
+    counts: result.counts,
+    views: {
+      summary: result.viewPaths.summary,
+      ledger: result.viewPaths.ledger,
+      html: result.viewPaths.reportHtml,
+    },
+  };
+}
+
+function failureCodeOf(result: RunResult): string {
+  switch (result.state) {
+    case "child-session":
+      return "CHILD_SESSION";
+    case "unavailable-session":
+      return "UNAVAILABLE_SESSION";
+    case "ambiguous-session":
+      return "AMBIGUOUS_SESSION";
+    case "disabled":
+      return "CONSENT_REQUIRED";
+    case "failed":
+      return result.code ?? "PREPARATION_FAILED";
+    default:
+      return "PREPARATION_FAILED";
+  }
 }
 
 /**
@@ -730,6 +1072,8 @@ async function runFinishedPrepare(io: CliIo, values: Values): Promise<unknown> {
   if (outcome.state === "busy") throw new NoticeRefusal(BUSY_NOTICE);
   if (outcome.state === "unsuitable-disk")
     throw new NoticeRefusal(UNSUITABLE_DISK_NOTICE);
+  if (outcome.state === "consent-link-failed")
+    throw new NoticeRefusal(consentLinkNotice(outcome.folder));
   if (outcome.state === "store-full") {
     throw new NoticeRefusal(
       `The retrospective store is full. Move or delete the folder ${outcome.storeRoot}, then run this command again.`,
@@ -744,66 +1088,143 @@ async function runFinishedPrepare(io: CliIo, values: Values): Promise<unknown> {
 
 async function runPrepare(values: Values, io: CliIo): Promise<unknown> {
   if (values.finished === true) return await runFinishedPrepare(io, values);
-  const manifest = values.manifest;
-  const session = values.session;
-  if (manifest !== undefined && session !== undefined) {
+  if (values.since !== undefined) {
+    throw new UsageError("--since works only with --finished.");
+  }
+  const rawManifest = values.manifest;
+  const rawSessions = values.session;
+  const sessionArgs: unknown[] =
+    rawSessions === undefined
+      ? []
+      : Array.isArray(rawSessions)
+        ? rawSessions
+        : [rawSessions];
+  const badPath =
+    (rawManifest !== undefined && typeof rawManifest !== "string") ||
+    (typeof rawManifest === "string" && rawManifest.length === 0) ||
+    sessionArgs.some(
+      (value) => typeof value !== "string" || value.length === 0,
+    );
+  if (badPath) {
+    throw new UsageError("--manifest or --session requires a path.");
+  }
+  if (rawManifest !== undefined && sessionArgs.length > 0) {
     throw new UsageError("--manifest and --session are mutually exclusive.");
   }
-  if (manifest === undefined && session === undefined) {
-    throw new UsageError("--manifest or --session requires an absolute path.");
+  if (rawManifest === undefined && sessionArgs.length === 0) {
+    throw new UsageError("--manifest or --session requires a path.");
   }
-  if (
-    (manifest !== undefined && typeof manifest !== "string") ||
-    (session !== undefined && typeof session !== "string") ||
-    (typeof manifest === "string" && manifest.length === 0) ||
-    (typeof session === "string" && session.length === 0)
-  ) {
-    throw new UsageError("--manifest or --session requires an absolute path.");
+  if (sessionArgs.length > MAX_CHOSEN_SESSIONS) {
+    throw new UsageError(
+      `At most ${MAX_CHOSEN_SESSIONS} --session paths are allowed.`,
+    );
   }
+  const sessions = [
+    ...new Set(
+      (sessionArgs as string[]).map((value) =>
+        path.resolve(process.cwd(), value),
+      ),
+    ),
+  ];
+  const manifest =
+    typeof rawManifest === "string"
+      ? path.resolve(process.cwd(), rawManifest)
+      : null;
 
   const targetPath = consentFilePath(io.env, io.platform, io.home);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120_000);
-  try {
-    const result = await runRetrospective(
-      {
-        tracker: new SessionTracker(),
-        workspace: process.cwd(),
-        consentPath: targetPath,
-        ...(typeof manifest === "string"
-          ? { manifestPath: manifest }
-          : { sessionPath: session as string }),
-      },
-      controller.signal,
-    );
-    if (result.state === "prepared" || result.state === "already-prepared") {
-      return {
-        schemaVersion: 1,
-        state: result.state,
-        evidenceMode: result.evidenceMode,
-        artifactId: result.artifactId,
-        coverage: result.coverage,
-        fullyRead: result.fullyRead,
-        sessions: result.sessions,
-        counts: result.counts,
-        views: {
-          summary: result.viewPaths.summary,
-          ledger: result.viewPaths.ledger,
-          html: result.viewPaths.reportHtml,
+  const consent = await readConsent(targetPath);
+  if (consent.state !== "enabled") throw new Refusal("CONSENT_REQUIRED");
+
+  const files = await listChosenFiles({
+    manifest,
+    sessions,
+    consent: consent.record,
+    platform: io.platform ?? process.platform,
+  });
+  const answer = await askChosenSessions({
+    files,
+    choices: consent.record.textChoices ?? [],
+    io,
+    home: io.home ?? os.homedir(),
+  });
+
+  const confirmedFor = (
+    numbers: ReadonlySet<number> | undefined,
+  ): ConfirmedSessions | undefined => confirmationFor(files, answer, numbers);
+  const run = async (request: {
+    sessionPath?: string;
+    manifestPath?: string;
+    confirmed?: ConfirmedSessions;
+  }): Promise<RunResult> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 120_000);
+    try {
+      return await runRetrospective(
+        {
+          tracker: new SessionTracker(),
+          workspace: process.cwd(),
+          consentPath: targetPath,
+          ...request,
         },
-      };
+        controller.signal,
+      );
+    } finally {
+      clearTimeout(timeoutId);
     }
-    if (result.state === "disabled") {
-      throw new Refusal("CONSENT_REQUIRED");
+  };
+
+  if (manifest !== null || files.length <= 1) {
+    const file = files[0];
+    const confirmed =
+      manifest !== null
+        ? confirmedFor(undefined)
+        : confirmedFor(file === undefined ? new Set() : new Set([file.number]));
+    const result = await run({
+      ...(manifest !== null
+        ? { manifestPath: manifest }
+        : { sessionPath: file?.file ?? sessions[0] ?? "" }),
+      ...(confirmed === undefined ? {} : { confirmed }),
+    });
+    if (result.state === "prepared" || result.state === "already-prepared") {
+      return { schemaVersion: 1, ...preparedEntry(result) };
     }
-    throw new Refusal(
-      "code" in result && typeof result.code === "string"
-        ? result.code
-        : "PREPARATION_FAILED",
-    );
-  } finally {
-    clearTimeout(timeoutId);
+    throw new Refusal(failureCodeOf(result));
   }
+
+  const entries: Array<Record<string, unknown>> = [];
+  let failed = false;
+  for (const file of files) {
+    const confirmed = confirmedFor(new Set([file.number]));
+    const result = await run({
+      sessionPath: file.file,
+      ...(confirmed === undefined ? {} : { confirmed }),
+    });
+    if (result.state === "prepared" || result.state === "already-prepared") {
+      entries.push({ session: file.number, ...preparedEntry(result) });
+      if (io.isTTY) {
+        io.write(
+          `${file.number} of ${files.length}: ${result.state === "already-prepared" ? "already prepared" : "prepared"}\n`,
+        );
+      }
+      continue;
+    }
+    const code = failureCodeOf(result);
+    entries.push({ session: file.number, state: "failed", code });
+    failed = true;
+    if (io.isTTY) {
+      io.write(
+        `${file.number} of ${files.length}: not prepared, ${chosenFailureText(code, targetPath)}\n`,
+      );
+    }
+  }
+  const payload = { schemaVersion: 1, sessions: entries };
+  return failed ? new ChosenFailure(payload) : payload;
+}
+
+/** What one line of a several-session answer says about a session that failed. */
+function chosenFailureText(code: string, consentPath: string): string {
+  if (code === "SOURCE_TOO_LARGE") return sourceTooLargeMessage();
+  return preparationRunMessage(code, consentPath) ?? code;
 }
 
 async function dispatch(invocation: Invocation, io: CliIo): Promise<unknown> {
@@ -818,8 +1239,77 @@ async function dispatch(invocation: Invocation, io: CliIo): Promise<unknown> {
       return runIndex(invocation.values, io);
     case "prepare":
       return runPrepare(invocation.values, io);
+    case "text-on":
+      return runTextOn(invocation.values, io);
+    case "text-off":
+      return runTextOff(invocation.values, io);
     default:
       throw new UsageError("A command is required.");
+  }
+}
+
+function refusalMessage(
+  code: string,
+  command: Command,
+  io: CliIo,
+): string | null {
+  const consentPath = consentFilePath(io.env, io.platform, io.home);
+  if (code === "CONSENT_BUSY") {
+    return ["enable", "disable", "text-on", "text-off"].includes(command)
+      ? consentCommandMessage(code, consentPath)
+      : preparationRunMessage(code, consentPath);
+  }
+  if (code === "CONSENT_LINK_FAILED") {
+    const notice = consentLinkFailed(path.dirname(consentPath)).message;
+    return ["enable", "disable", "text-on", "text-off"].includes(command)
+      ? `Nothing changed: ${notice}`
+      : `Nothing was stored: ${notice}`;
+  }
+  if (command === "prepare" && code === "CONSENT_DECLINED") {
+    return 'Nothing was prepared: the question was closed without an answer. To prepare the sessions without text, answer "none".';
+  }
+  if (command === "index" && code === "CONSENT_CHANGED") {
+    return preparationRunMessage(
+      code,
+      consentFilePath(io.env, io.platform, io.home),
+    );
+  }
+  if (command === "prepare") {
+    const failure = preparationRunMessage(
+      code,
+      consentFilePath(io.env, io.platform, io.home),
+    );
+    if (failure !== null) return failure;
+  }
+  if (
+    command !== "text-on" &&
+    command !== "text-off" &&
+    code !== "CONSENT_BUSY" &&
+    code !== "CONSENT_CHANGED"
+  ) {
+    return null;
+  }
+  switch (code) {
+    case "TTY_REQUIRED":
+      return "Nothing changed. Turning on question text needs an interactive terminal.";
+    case "CONSENT_REQUIRED":
+      return "Nothing changed. Reports are off. Turn them on first with: ags retrospective enable";
+    case "PROJECT_UNKNOWN":
+      return command === "text-off"
+        ? "Nothing changed. AGS does not recognise a Git clone there. You can use the ID from: ags retrospective status"
+        : "Nothing changed. AGS does not recognise a Git clone there.";
+    case "CONSENT_DECLINED":
+      return "Nothing changed. Question text was not turned on.";
+    case "CONSENT_CHANGED":
+      return "Nothing changed. The settings or the folder changed in the meantime. Please run the command again.";
+    case "PROJECT_ID_AMBIGUOUS":
+      return "Nothing changed. This ID fits more than one project. Use the complete ID from: ags retrospective status";
+    case "TEXT_CHOICES_FULL":
+      return `Nothing changed. The list already has ${MAX_TEXT_CHOICES} projects. "ags retrospective enable" starts a new list.`;
+    case "CONSENT_OUTDATED":
+      return "Nothing changed. Question text needs the new consent text. Accept it first with: ags retrospective enable";
+    default:
+      return null;
   }
 }
 
@@ -833,10 +1323,18 @@ function refusalCode(error: unknown): string {
   return code !== null && SAFE_CODE.test(code) ? code : "FAILED";
 }
 
-function refusalMessage(code: string): string | undefined {
-  if (code !== "SOURCE_TOO_LARGE") return undefined;
-  const mib = DEFAULT_LIMITS.sourceBytes / (1024 * 1024);
-  return `Selected native session source exceeds the ${DEFAULT_LIMITS.sourceBytes.toLocaleString("en-US")}-byte (${mib} MiB) limit.`;
+/**
+ * Questions are written to stderr, so every stream must be a terminal: with
+ * `2>/dev/null` the question is invisible and an answer would still count.
+ */
+function streamsAreTerminals(streams: {
+  readonly stdin: { readonly isTTY?: boolean };
+  readonly stdout: { readonly isTTY?: boolean };
+  readonly stderr: { readonly isTTY?: boolean };
+}): boolean {
+  return Boolean(
+    streams.stdin.isTTY && streams.stdout.isTTY && streams.stderr.isTTY,
+  );
 }
 
 function usageOutcome(message?: string): CliOutcome {
@@ -853,7 +1351,7 @@ export async function runRetrospectiveCli(
   io?: CliIo,
 ): Promise<CliOutcome> {
   const effectiveIo: CliIo = {
-    isTTY: io?.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    isTTY: io?.isTTY ?? streamsAreTerminals(process),
     ask: io?.ask ?? (async () => ""),
     write: io?.write ?? (() => {}),
     env: io?.env ?? process.env,
@@ -873,8 +1371,10 @@ export async function runRetrospectiveCli(
   try {
     const payload = await dispatch(invocation, effectiveIo);
     return {
-      code: EXIT_OK,
-      stdout: `${JSON.stringify(payload)}\n`,
+      code: payload instanceof ChosenFailure ? EXIT_REFUSED : EXIT_OK,
+      stdout: `${JSON.stringify(
+        payload instanceof ChosenFailure ? payload.payload : payload,
+      )}\n`,
       stderr: "",
     };
   } catch (error) {
@@ -883,13 +1383,16 @@ export async function runRetrospectiveCli(
       return { code: EXIT_REFUSED, stdout: "", stderr: `${error.notice}\n` };
     }
     const code = refusalCode(error);
-    const message = refusalMessage(code);
+    const detail =
+      code === "SOURCE_TOO_LARGE" ? sourceTooLargeMessage() : undefined;
+    const message = refusalMessage(code, invocation.command, effectiveIo);
+    if (message !== null) effectiveIo.write(`${message}\n`);
     return {
       code: EXIT_REFUSED,
       stdout: "",
       stderr: `${JSON.stringify({
         schemaVersion: 1,
-        error: { code, ...(message === undefined ? {} : { message }) },
+        error: { code, ...(detail === undefined ? {} : { message: detail }) },
       })}\n`,
     };
   }
@@ -906,7 +1409,7 @@ export async function runRetrospectiveCliFromProcess(
     input: process.stdin,
   });
   const io: CliIo = {
-    isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    isTTY: streamsAreTerminals(process),
     ask: (question: string) =>
       new Promise<string>((resolve, reject) => {
         let answered = false;

@@ -14,11 +14,16 @@ import {
   formatAgentKind,
   formatEvidenceCoverageSummary,
   formatMoney,
+  formatQuestionFormsLine,
   formatRate,
   formatSessionReadCoverage,
   formatSessionSignals,
   formatTokensK,
+  NEEDS_CONSENT_TEXT,
   plural,
+  QUESTION_FORMS_LIMITS,
+  QUESTION_FORMS_MAY_BE_INCOMPLETE,
+  questionFormsMayBeIncomplete,
   rosterGapDetails,
 } from "./format";
 const MAX_SUMMARY_LINES = 80;
@@ -1377,6 +1382,27 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
     lines.push("Decisions: not measured.");
   }
 
+  if (ledger.questionForms === undefined) {
+    lines.push("Question forms: not recorded.");
+  } else if (ledger.questionForms.state === "measured") {
+    lines.push(
+      `${formatQuestionFormsLine(ledger.questionForms.counts)}.${
+        questionFormsMayBeIncomplete(
+          ledger.questionForms,
+          ledger.evidenceCoverage,
+        )
+          ? ` ${QUESTION_FORMS_MAY_BE_INCOMPLETE}`
+          : ""
+      }`,
+    );
+  } else {
+    lines.push(
+      ledger.questionForms.reason === "needs-consent"
+        ? `Question forms: not measured (${NEEDS_CONSENT_TEXT}).`
+        : "Question forms: not measured.",
+    );
+  }
+
   // AGS routing scorecard lines
   if (routingClaim) {
     const lookupsMain = countOf(routingClaim.values, "lookupsMain");
@@ -1534,6 +1560,9 @@ function renderLines(ledger: ViewLedger, options: RenderOptions): string[] {
   lines.push("");
   lines.push("## Limits");
   lines.push("- Counts show where to look, not why.");
+  // Near the top of this section: the 80-line limit cuts lines from the end.
+  lines.push(`- ${QUESTION_FORMS_LIMITS}`);
+  lines.push("- This summary shows no question or answer text.");
   lines.push(
     "- Cost is a price-table estimate; call-share attribution is an estimate.",
   );
@@ -1587,6 +1616,8 @@ export function renderSummary(rawLedger: Ledger): string {
 
   if (fitsBudget(last)) return last;
   const lines = last.split("\n");
+  // Advice was dropped by the candidates above; if still over 80 lines, cut
+  // only at the end.
   if (lines.length > MAX_SUMMARY_LINES) {
     return lines.slice(0, MAX_SUMMARY_LINES).join("\n");
   }

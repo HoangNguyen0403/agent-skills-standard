@@ -6,7 +6,7 @@ import pkg from '../../../package.json';
 import { Agent } from '../../constants';
 import { MCP_COMPATIBLE_VERSION } from '../../constants/mcp';
 import { SkillConfig } from '../../models/config';
-import { PACKAGE } from '../McpConfigService';
+import { McpConfigService, PACKAGE } from '../McpConfigService';
 import { DoctorDeps, DoctorService } from '../DoctorService';
 
 describe('DoctorService', () => {
@@ -391,10 +391,37 @@ describe('DoctorService', () => {
     expect(d.installMcp).toHaveBeenCalledWith(root, Agent.Claude, CONFIG);
   });
 
+  it('17d. reports pin drift from a Codex entry whose env_vars holds a table', async () => {
+    await fs.outputFile(
+      path.join(root, '.codex/config.toml'),
+      '[mcp_servers.agent-skills-standard]\ncommand = "npx"\nargs = ["-y", "--prefer-offline", "agent-skills-standard-mcp@0.6.1"]\nenv_vars = [{ name = "FOO", source = "local" }]\n',
+    );
+    const mcpConfig = new McpConfigService();
+    const d = deps({
+      loadConfig: vi.fn().mockResolvedValue({
+        ...CONFIG,
+        agents: [Agent.Codex],
+      } as unknown as SkillConfig),
+      detectAgents: vi.fn().mockResolvedValue({ [Agent.Codex]: true }),
+      // The real parser and the real status rows, so a list of tables cannot
+      // hide the launch line.
+      mcpStatus: (rootDir: string, agents: Agent[]) =>
+        mcpConfig.status({ rootDir, agents }),
+    });
+    const svc = new DoctorService(d);
+    const checks = await svc.runChecks({ rootDir: root, offline: true });
+    const mcp = byName(checks, 'mcp');
+
+    expect(mcp.status).toBe('warn');
+    expect(mcp.evidence).toContain('MCP pin drift');
+    expect(mcp.evidence).toContain('agent-skills-standard-mcp@0.6.1');
+  });
+
   it('17b. stays ok when the configured entry matches the expected entry', async () => {
     const expected = {
       command: 'npx',
       args: ['-y', '--prefer-offline', `${PACKAGE}@${MCP_COMPATIBLE_VERSION}`],
+      env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
     };
     const d = deps({
       mcpStatus: vi.fn().mockResolvedValue([
@@ -485,6 +512,7 @@ describe('DoctorService', () => {
               '--prefer-offline',
               `${PACKAGE}@${MCP_COMPATIBLE_VERSION}`,
             ],
+            env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
           },
         },
       ]),
@@ -494,6 +522,40 @@ describe('DoctorService', () => {
     const checks = await svc.runChecks({ rootDir: root, offline: true });
 
     expect(byName(checks, 'mcp').status).toBe('ok');
+  });
+
+  it('17f. warns when the entry has the launch line but not the agent ID', async () => {
+    const args = [
+      '-y',
+      '--prefer-offline',
+      `${PACKAGE}@${MCP_COMPATIBLE_VERSION}`,
+    ];
+    const d = deps({
+      buildMcpEntry: vi.fn().mockReturnValue({
+        command: 'npx',
+        args,
+        env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
+      }),
+      mcpStatus: vi.fn().mockResolvedValue([
+        {
+          agent: Agent.Claude,
+          project: true,
+          projectEntry: { command: 'npx', args },
+        },
+      ]),
+    });
+    const svc = new DoctorService(d);
+    const checks = await svc.runChecks({ rootDir: root, offline: true });
+    const mcp = byName(checks, 'mcp');
+
+    expect(d.buildMcpEntry).toHaveBeenCalledWith(CONFIG);
+    expect(mcp.status).toBe('warn');
+    expect(mcp.evidence).toContain(
+      'claude project does not name the agent ID, so several agents in one folder can share one server.',
+    );
+    expect(mcp.evidence).not.toContain('MCP pin drift');
+    await mcp.fix!.apply();
+    expect(d.installMcp).toHaveBeenCalledWith(root, Agent.Claude, CONFIG);
   });
 
   // Test intent: skips hooks check gracefully when hook files contain no script or script does not exist on disk

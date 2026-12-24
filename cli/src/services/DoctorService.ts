@@ -13,8 +13,17 @@ import {
   VerifyResult,
 } from './LockfileService';
 import { MCP_COMPATIBLE_VERSION } from '../constants/mcp';
-import { McpConfigService, McpStatusRow } from './McpConfigService';
-import { McpServerEntry, sameMcpEntry } from './utils/codexTomlMcp';
+import {
+  McpConfigService,
+  McpStatusRow,
+  entryForAgent,
+  missingAgentIdMessage,
+} from './McpConfigService';
+import {
+  McpServerEntry,
+  sameMcpLaunch,
+  satisfiesMcpEntry,
+} from './utils/codexTomlMcp';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 export interface DoctorFix {
@@ -286,29 +295,34 @@ export class DoctorService {
       );
     }
 
-    const expected = this.deps.buildMcpEntry
+    const pin = config.mcp.version ?? MCP_COMPATIBLE_VERSION;
+    // One build, one version probe; per-agent keys come from the capability.
+    const baseEntry = this.deps.buildMcpEntry
       ? this.deps.buildMcpEntry(config)
       : new McpConfigService().buildEntry({
           version: config.mcp.version,
           via: config.mcp.via,
         });
-    const pin = config.mcp.version ?? MCP_COMPATIBLE_VERSION;
     const drifted: Array<{
       agent: Agent;
       scope: 'project' | 'user';
       entry: McpServerEntry;
+      expected: McpServerEntry;
     }> = [];
     for (const row of rows) {
+      // Only some runtimes add keys, and extra variables are fine.
+      const expected = entryForAgent(baseEntry, row.agent);
       if (scope === 'project') {
         if (
           row.project &&
           row.projectEntry &&
-          !sameMcpEntry(row.projectEntry, expected)
+          !satisfiesMcpEntry(row.projectEntry, expected)
         ) {
           drifted.push({
             agent: row.agent,
             scope: 'project',
             entry: row.projectEntry,
+            expected,
           });
         }
         continue;
@@ -316,31 +330,52 @@ export class DoctorService {
       if (
         row.project &&
         row.projectEntry &&
-        !sameMcpEntry(row.projectEntry, expected)
+        !satisfiesMcpEntry(row.projectEntry, expected)
       ) {
         drifted.push({
           agent: row.agent,
           scope: 'project',
           entry: row.projectEntry,
+          expected,
         });
       }
-      if (row.user && row.userEntry && !sameMcpEntry(row.userEntry, expected)) {
+      if (
+        row.user &&
+        row.userEntry &&
+        !satisfiesMcpEntry(row.userEntry, expected)
+      ) {
         drifted.push({
           agent: row.agent,
           scope: 'user',
           entry: row.userEntry,
+          expected,
         });
       }
     }
     if (drifted.length > 0) {
       const driftedAgents = [...new Set(drifted.map((item) => item.agent))];
-      const detail = drifted
-        .map(
-          (item) =>
-            `${item.agent} ${item.scope} pins ${item.entry.command}${item.entry.args.length ? ` ${item.entry.args.join(' ')}` : ''} but this CLI expects agent-skills-standard-mcp@${pin}`,
-        )
-        .join('; ');
-      return check('mcp', 'warn', `MCP pin drift: ${detail}`, {
+      const pinDrift = drifted.filter(
+        (item) => !sameMcpLaunch(item.entry, item.expected),
+      );
+      const missingAgentId = drifted.filter((item) =>
+        sameMcpLaunch(item.entry, item.expected),
+      );
+      const parts: string[] = [];
+      if (pinDrift.length > 0) {
+        const detail = pinDrift
+          .map(
+            (item) =>
+              `${item.agent} ${item.scope} pins ${item.entry.command}${item.entry.args.length ? ` ${item.entry.args.join(' ')}` : ''} but this CLI expects agent-skills-standard-mcp@${pin}`,
+          )
+          .join('; ');
+        parts.push(`MCP pin drift: ${detail}`);
+      }
+      parts.push(
+        ...missingAgentId.map((item) =>
+          missingAgentIdMessage(item.agent, item.scope),
+        ),
+      );
+      return check('mcp', 'warn', parts.join(' '), {
         description: `refresh MCP entry for ${driftedAgents.join(', ')}`,
         apply: async () => {
           for (const agent of driftedAgents)

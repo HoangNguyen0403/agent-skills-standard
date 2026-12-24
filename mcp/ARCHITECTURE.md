@@ -186,10 +186,12 @@ Why no persistence:
 The retrospective tools are an explicit exception to the server's ordinary project-file read-only
 behavior. With a human-managed consent record, they read allowlisted session data from consented
 roots, optionally read four fields from separately consented Paseo agent-record roots, and publish
-private report generations under the consented store root. Consent version 6 is required for the
-agent-record read surface and the hashed `record_outcome` store; existing older consent records fail
-closed until a human re-enables. This opt-in flow does not persist ordinary MCP session-tracker
-state.
+private report generations under the consented store root. Consent version 8 is required for
+question-text choices and question forms, and keeps version 7's prompt counting, version 6's
+agent-record read surface and the hashed `record_outcome` store; versions 7 and 6 stay valid for what
+they say, and older consent records fail closed until a human re-enables. The store and the consent
+file use the same kind of lock file. This opt-in flow does not persist
+ordinary MCP session-tracker state.
 
 `record_outcome` is the one retrospective tool that writes session evidence. It accepts canonical
 UUID v4 check/attempt ids plus a passed/failed declaration and an optional explicit retry or
@@ -205,6 +207,34 @@ durable source; retrospective aggregation reads and revalidates only this server
 `record_decision` call and its result from the recording agent's session file. No other tool
 arguments become readable through that exception. Reported decision counts are agent-declared and
 unverified; labels stay in the local ledger/report and never appear in tool receipts.
+
+In an OMP session file, a row that is older than the start time in the first row is treated as a copy
+from an earlier session and skipped before anything is counted, so a fork does not count it twice.
+Only two states carry over: the current model, and whether skills were loaded since the last
+compaction or smaller cut of the context.
+Question forms are counted while a session is read, from the `ask` tool name, call id, error flag
+and row time (using the message time when the row has no usable time). Only the consent-locked
+publication section takes question or answer text out of retained rows; other processing counts
+forms without extracting their text. The consent lock is acquired before the
+store lock and then the session lock; no path acquires the consent lock while holding another lock.
+`prepareV2` does not wait for another run: it returns an existing finished record or fails with
+`RUN_ACTIVE` when an unfinished claim remains.
+
+For a session that a person chooses with `ags retrospective prepare`, only an answer at a terminal
+allows text. `chosen-sessions.ts` makes the list and turns the answer into a confirmation: one text
+choice and, for each file, its path, session ID and first row. The run checks all of them again
+before it reads any text. The MCP tool accepts no confirmation; only the local command sets one.
+
+Each call becomes one form with one status (answered, cancelled, not readable) and the time between
+the call and its first result. At most 1,000 forms are listed per record; the rest stay in the counts.
+A record over the 1 MiB stored limit loses question text first, then its listed forms, and finally
+fails with `LEDGER_TOO_LARGE` instead of publishing a file AGS cannot read back.
+
+`question-words.ts` reads the words of one text. `question-repeats.ts` uses it to link repeated
+attempts and to group similar questions from the kept text of one record. Both are pure: no files, no
+store, no clock. The record page calls them, and the result is never stored. `question-index.ts`
+chooses the stored questions for the cross-session page and groups them for each project; it is pure
+too. The text goes from there only into the page, never into `IndexResult`.
 
 The diagnostic-signals and native secure-ingress changes are unreleased source candidates, separate from the released manual retrospective tools. Native package assets are explicit per-target files for Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no install/startup compilation or runtime download is configured. Target configuration is not a claim of artifact availability, release, or execution.
 

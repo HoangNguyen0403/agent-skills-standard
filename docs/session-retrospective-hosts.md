@@ -8,8 +8,8 @@ an optional `title` up to 200 chars, displayed as "agent-supplied, unverified"),
 index generation; optional `since`, `until`, `folder`). It works with or without OMP or Paseo, and
 without a host adapter package or a host version check. The three original MCP retrospective tools
 and `ags retrospective` CLI command exist in the released `agent-skills-standard-mcp` 0.8.1 package
-over local stdio. The stdio-only `record_outcome` producer is unreleased source and requires consent
-version 6.
+over local stdio. The stdio-only `record_outcome` producer is unreleased source and works with every
+accepted consent text from version 6 on; version 7 adds prompt counting, and version 8 the question forms and the per-project question text.
 The extended automatic completion preparation via `get_session_cost` is unreleased source in PR #295.
 The MCP tools and the `ags retrospective` CLI command are the surfaces; there are no host adapter packages.
 Everything reachable by the feature is reachable through the MCP server or from a terminal.
@@ -20,11 +20,11 @@ Everything reachable by the feature is reachable through the MCP server or from 
 > facts below come from installed binaries, released SDK packages and public host documentation — not
 > from a completed integration run. See `CHANGELOG.md` → `[Unreleased]`.
 
-Consent v6, ledger v2, diagnostic signals, `record_decision`, `record_outcome`, and the native
-secure-ingress package/CI configuration belong to unreleased source work. The approved artifact targets are Darwin
-arm64/x64 and GNU/Linux glibc arm64/x64; configured targets do not establish artifact availability,
-runtime support, or verification. They are not part of MCP 0.8.1; source parity and Gate-C execution
-remain pending.
+Consent v7, ledger v2, diagnostic signals, `record_decision`, `record_outcome`, and the native
+secure-ingress package/CI configuration belong to unreleased source work. The approved artifact
+targets are Darwin arm64/x64 and GNU/Linux glibc arm64/x64; configured targets do not establish
+artifact availability, runtime support, or verification. They are not part of MCP 0.8.1; source
+parity and Gate-C execution remain pending.
 
 ## Transport rule
 
@@ -93,7 +93,7 @@ host can contribute to the analysis; Provider coverage above does that.
 
 | Surface | Invocation | Status |
 | --- | --- | --- |
-| Terminal / CLI | `ags retrospective enable`, `disable`, `status`, `index` and (source) `prepare --manifest` after a source build or local tarball install | source build or local tarball; macOS-only verification |
+| Terminal / CLI | `ags retrospective enable`, `disable`, `status`, `index` and (source) `prepare --session <file>` / `prepare --manifest` after a source build or local tarball install | source build or local tarball; macOS-only verification |
 | MCP-capable host (including OMP, Paseo) | `prepare_retrospective`, `get_retrospective_status`, `prepare_retrospective_index` via local stdio server | unreleased source; local stdio only |
 
 There are no host adapter packages. A host uses the MCP-native route over a local stdio
@@ -125,13 +125,23 @@ Without host adapter packages:
 ## Paseo
 Paseo uses the MCP-native route: an agent that calls a local stdio `agent-skills-standard` server
 can prepare a retrospective through it. There is no Paseo adapter package, status panel, or plugin.
-Whether that server inherits Paseo's session environment variables (`PASEO_*`) is untested; see
-Known limits.
+Paseo's agent ID (`PASEO_AGENT_ID`) reaches that server through the entry that starts it, and it
+selects the session for an OMP agent. Codex and Claude Code ignore it: AGS cannot read their session
+files, so a record there holds counts only, also when their shell carries an OMP agent's ID. Two
+agents in one folder need the entry to declare the ID so each gets its own server process; see
+"Several agents in one folder" in [`session-retrospective.md`](./session-retrospective.md).
 
 ## OMP
 
 OMP uses the MCP-native route through a local stdio server. There is no OMP
 adapter package, extension, or slash command.
+
+OMP hands no session file or session ID to MCP servers. Under Paseo, AGS reaches the session
+through the agent ID: an entry that names `PASEO_AGENT_ID` in `env` (`.mcp.json`) or `env_vars`
+(`.codex/config.toml`) gets its own server process, and the server follows the agent record to the
+session file. Without Paseo, OMP gives AGS nothing to read the session file with, so at most the
+tool makes the `tracker-only` record from its own tool calls; for a full record, name the file in a
+terminal with `ags retrospective prepare --session <file>`.
 
 OMP is also the only provider whose native session files currently yield per-session timing and
 host skill reads (`read skill://<name>` calls). Only a path-derived, sanitized skill id is kept, and
@@ -153,19 +163,24 @@ tools, and an empty nudge leaves the output byte-identical to the output without
 - A manual call with no trusted native selector publishes an explicitly labelled tracker-only report only when the current process tracker has substantive calls; with no calls, it returns `unavailable-session`.
 - An empty tracker does not block host selection: trusted host metadata may still bind an archived session for native evidence.
 - Automatic preparation without selector evidence returns `no-native-evidence`; failed explicit or host selection keeps its selector result.
-- An explicit \`--session <absolute path>\` is CLI-only and is not an argument to the MCP tool.
+- `--session <file>` (one or more) and `--manifest <file>` are CLI options only; the MCP tool takes no path. A chosen file keeps question text only after a person confirms it at a terminal in that run.
 - Restart alone does not create a duplicate generation. Identical evidence resolves to the same
   checkpoint and is not published again; changed evidence may produce a new generation. Existing
   artifacts are retained and never rewritten or deleted by preparation.
 - The session root is labelled `unverified root`: the report does not claim the configured source
   roots are the host's complete session store.
+- OMP hands no session file or session ID to MCP servers. Under Paseo, AGS selects the session from the agent ID passed through the entry; without Paseo there is no selector, so the tool cannot read the session file and at most makes the `tracker-only` record. The CLI option `--session <file>` names the file for a full record.
 - Whether a deployed stdio server inherits host metadata from its launcher is environment-dependent; absent metadata means no native binding, but a manual call may still use the explicitly labelled tracker-only fallback above.
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four
   record fields are read. Missing or ambiguous links remain gaps and keep tree coverage partial.
-- Consent text version 7 enables prompt and finish signals; version 6 remains valid for existing collection but shows these signals as not measured, and versions 1–5 require human re-consent;
-  approval of the wording is not consent on an actual machine.
-- `record_outcome` requires trusted `PI_SESSION_ID`; its actor reference hashes the collector's
+- Consent text is version 8. Versions 7 and 6 stay valid for what they say: version 7 counts prompts
+  but not question forms, version 6 counts neither. Older records fail closed with reason `version`
+  and require a person to run `ags retrospective enable` again. Version 8 keeps version 6's optional
+  agent-record roots and agent-declared outcome records; approval of the wording is not consent on an
+  actual machine.
+- `record_outcome` works with every accepted consent text from version 6 on, and requires trusted
+  `PI_SESSION_ID`; its actor reference hashes the collector's
   native host id (`local`) and session id. No raw identifier is stored. A declared check outcome is
   not proof that the check passed.
 - The decision tool is stateless: `record_decision` validates and returns a fixed receipt, while

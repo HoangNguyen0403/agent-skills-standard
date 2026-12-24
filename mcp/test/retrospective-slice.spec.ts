@@ -73,6 +73,7 @@ function createConsentRecord(
   return {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: new Date().toISOString(),
     storeRoot: storeDir,
     allowedSourceRoots: allowedRoots,

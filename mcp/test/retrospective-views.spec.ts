@@ -201,6 +201,7 @@ type ViewLedgerInput = {
   activity?: Ledger["activity"];
   time?: Ledger["time"];
   evidenceCoverage?: Ledger["evidenceCoverage"];
+  questionForms?: Ledger["questionForms"];
   versions?: Ledger["versions"];
   candidates?: Ledger["candidates"];
   outcomeEvidence?: Ledger["outcomeEvidence"];
@@ -208,6 +209,8 @@ type ViewLedgerInput = {
   providerFailures?: Ledger["providerFailures"];
   providerFailuresTruncated?: Ledger["providerFailuresTruncated"];
   providerFailuresUnattributedTurns?: Ledger["providerFailuresUnattributedTurns"];
+  signals?: Ledger["signals"];
+  decisions?: Ledger["decisions"];
 };
 
 function viewLedger(input: ViewLedgerInput = {}): Ledger {
@@ -273,9 +276,11 @@ function viewLedger(input: ViewLedgerInput = {}): Ledger {
     activity: input.activity ?? null,
     failureRuns: input.failureRuns ?? null,
     time: input.time ?? null,
-    decisions: null,
+    decisions: input.decisions ?? null,
+    signals: input.signals,
     otherAgents: input.otherAgents ?? null,
     evidenceCoverage: input.evidenceCoverage,
+    questionForms: input.questionForms,
     versions: input.versions,
     candidates: input.candidates,
     outcomeEvidence: input.outcomeEvidence,
@@ -2221,15 +2226,21 @@ describe("retrospective summary view v3", () => {
 
     expect(lines[limitsIdx + 1]).toBe("- Counts show where to look, not why.");
     expect(lines[limitsIdx + 2]).toBe(
-      "- Cost is a price-table estimate; call-share attribution is an estimate.",
+      "- Question forms leave out sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms that could not be read.",
     );
     expect(lines[limitsIdx + 3]).toBe(
-      "- Agents without a read session file are not covered.",
+      "- This summary shows no question or answer text.",
     );
     expect(lines[limitsIdx + 4]).toBe(
-      "- The root session is not verified against the host.",
+      "- Cost is a price-table estimate; call-share attribution is an estimate.",
     );
     expect(lines[limitsIdx + 5]).toBe(
+      "- Agents without a read session file are not covered.",
+    );
+    expect(lines[limitsIdx + 6]).toBe(
+      "- The root session is not verified against the host.",
+    );
+    expect(lines[limitsIdx + 7]).toBe(
       "- AGS lookups are counted, not whether the rules were followed.",
     );
   });
@@ -4436,5 +4447,462 @@ describe("retrospective summary view v3", () => {
       expect(fallbackLine).toContain("bash 2, read 1");
       expect(fallbackLine).toMatch(/1 unanswered/);
     });
+  });
+});
+
+describe("question forms in summary.md", () => {
+  function formsPart(overrides: {
+    state?: "measured" | "not-measured";
+    total?: number;
+    answered?: number;
+    cancelled?: number;
+    unreadable?: number;
+  }) {
+    const total = overrides.total ?? 39;
+    return {
+      state: overrides.state ?? ("measured" as const),
+      counts: {
+        total,
+        answered: overrides.answered ?? 23,
+        cancelled: overrides.cancelled ?? 16,
+        unreadable: overrides.unreadable ?? 0,
+      },
+      items: [],
+      itemsOmitted: 0,
+    };
+  }
+
+  const COMPLETE_COVERAGE: Ledger["evidenceCoverage"] = {
+    root: "unverified-root",
+    confidence: "complete",
+    provenance: "observed-native",
+    known: true,
+    state: "complete",
+    descendants: {
+      created: 0,
+      read: 0,
+      gapped: 0,
+      unlinked: 0,
+      restricted: 0,
+      unavailable: 0,
+      missing: 0,
+      remote: 0,
+    },
+    hostAgents: {
+      created: 0,
+      read: 0,
+      gapped: 0,
+      source: "call-count",
+      truncated: false,
+    },
+    partialReasons: [],
+    captureFailures: {
+      restrictedActors: 0,
+      unavailableActors: 0,
+      missingActors: 0,
+      remoteActors: 0,
+      unlinkedActors: 0,
+      truncatedHostInventory: false,
+      skippedLines: 0,
+    },
+  };
+
+  it("writes the counts line after Decisions and states what the count does not cover", () => {
+    const summary = renderSummary(
+      viewLedger({
+        questionForms: {
+          ...formsPart({}),
+          project: { id: "a".repeat(64), name: "PROJECT-MARKER" },
+          items: [
+            {
+              at: null,
+              node: 0,
+              status: "answered" as const,
+              openSeconds: null,
+              text: "included" as const,
+              questions: [
+                {
+                  key: "field",
+                  question: "QUESTION-MARKER",
+                  options: [
+                    {
+                      label: "OPTION-MARKER",
+                      preselected: false,
+                      recommended: false,
+                      chosen: true,
+                    },
+                  ],
+                  typed: "ANSWER-MARKER",
+                  shortened: false,
+                },
+              ],
+            },
+          ],
+        },
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(summary).toContain("39 question forms: 23 answered, 16 cancelled.");
+    expect(summary).toContain(
+      "- This summary shows no question or answer text.",
+    );
+    const lines = summary.split("\n");
+    const limitsLine = lines.findIndex((line) => line === "## Limits");
+    const questionLimitsLine = lines.findIndex((line) =>
+      line.startsWith("- Question forms leave out"),
+    );
+    expect(questionLimitsLine).toBeGreaterThan(limitsLine);
+    expect(lines[questionLimitsLine + 1]).toBe(
+      "- This summary shows no question or answer text.",
+    );
+    expect(summary).toContain(
+      "- Question forms leave out sessions nobody prepared",
+    );
+    expect(summary).not.toContain("This count may be incomplete");
+    expect(summary).not.toContain("PROJECT-MARKER");
+    expect(summary).not.toContain("QUESTION-MARKER");
+    expect(summary).not.toContain("OPTION-MARKER");
+    expect(summary).not.toContain("ANSWER-MARKER");
+    const decisionsLine = summary
+      .split("\n")
+      .findIndex((entry) => entry.startsWith("Decisions"));
+    const formsLine = summary
+      .split("\n")
+      .findIndex((entry) => entry.startsWith("39 question forms"));
+    expect(formsLine).toBeGreaterThan(decisionsLine);
+  });
+
+  it("shows one form, no forms and unreadable forms as the same shared wording", () => {
+    const one = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ total: 1, answered: 1, cancelled: 0 }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(one).toContain("1 question form: 1 answered, 0 cancelled.");
+
+    const none = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ total: 0, answered: 0, cancelled: 0 }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(none).toContain("No question forms.");
+
+    const unreadable = renderSummary(
+      viewLedger({
+        questionForms: formsPart({
+          total: 41,
+          answered: 23,
+          cancelled: 16,
+          unreadable: 2,
+        }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+      }),
+    );
+    expect(unreadable).toContain(", 2 not readable.");
+  });
+
+  it("never reports an unmeasured or older record as zero", () => {
+    const notMeasured = renderSummary(
+      viewLedger({ questionForms: formsPart({ state: "not-measured" }) }),
+    );
+    expect(notMeasured).toContain("Question forms: not measured.");
+    expect(notMeasured).toContain("- Question forms leave out");
+
+    const notRecorded = renderSummary(viewLedger());
+    expect(notRecorded).toContain("Question forms: not recorded.");
+    expect(notRecorded).toContain("- Question forms leave out");
+    expect(notRecorded).not.toContain("0 answered");
+  });
+
+  it("marks a measured count as possibly incomplete only when reading was partial", () => {
+    const missingCoverage = renderSummary(
+      viewLedger({ questionForms: formsPart({}) }),
+    );
+    expect(missingCoverage).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+
+    const partial = renderSummary(
+      viewLedger({
+        questionForms: formsPart({}),
+        evidenceCoverage: {
+          ...COMPLETE_COVERAGE,
+          partialReasons: ["time-ceiling"],
+        },
+      }),
+    );
+    expect(partial).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+
+    const unmeasuredPartial = renderSummary(
+      viewLedger({
+        questionForms: formsPart({ state: "not-measured" }),
+        evidenceCoverage: {
+          ...COMPLETE_COVERAGE,
+          partialReasons: ["time-ceiling"],
+        },
+      }),
+    );
+    expect(unmeasuredPartial).not.toContain("This count may be incomplete");
+  });
+
+  it("names the newer consent for question forms, and keeps the old words without it", () => {
+    const counted = {
+      state: "not-measured" as const,
+      sessionsNotMeasured: 2,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    };
+    const needsConsent = renderSummary(
+      viewLedger({
+        questionForms: { ...counted, reason: "needs-consent" },
+      }),
+    );
+    expect(needsConsent).toContain(
+      "Question forms: not measured (needs the new consent text; run ags retrospective enable).",
+    );
+
+    const plain = renderSummary(viewLedger({ questionForms: counted }));
+    expect(plain).toContain("Question forms: not measured.");
+    expect(plain).not.toContain("needs the new consent text");
+  });
+
+  it("keeps the 80-line and 8,192-byte summary budget with both sides", () => {
+    const summary = renderSummary(
+      viewLedger({
+        questionForms: formsPart({}),
+        evidenceCoverage: COMPLETE_COVERAGE,
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 18,
+          linked: 18,
+          read: 18,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 5,
+          actors: [],
+        },
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: null,
+          workflows: [{ id: "build", version: null }],
+          skills: [],
+          tools: [{ id: "read", version: "1.0.0" }],
+        },
+      }),
+    );
+    expect(summary.split("\n").length).toBeLessThanOrEqual(80);
+    expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
+    expect(summary).toContain("39 question forms: 23 answered, 16 cancelled");
+    expect(summary).toContain("Tree:");
+  });
+
+  it("keeps the same budget when everything of both sides is in one record", () => {
+    // Every provider key of the closed list, so the section is at its longest.
+    const providers = [
+      "anthropic",
+      "openai",
+      "openai-codex",
+      "google",
+      "google-antigravity",
+      "antigravity",
+      "xai",
+      "openrouter",
+      "deepseek",
+      "mistral",
+      "groq",
+      "amazon-bedrock",
+      "azure",
+      "ollama",
+      "other",
+    ];
+    const summary = renderSummary(
+      viewLedger({
+        questionForms: formsPart({
+          total: 1200,
+          answered: 1000,
+          cancelled: 200,
+          unreadable: 2,
+        }),
+        evidenceCoverage: COMPLETE_COVERAGE,
+        inventory: {
+          provenance: "declared-user",
+          known: true,
+          expected: 18,
+          linked: 18,
+          read: 18,
+          missing: 0,
+          restricted: 0,
+          unavailable: 0,
+          remote: 0,
+          unlinked: 5,
+          actors: [],
+        },
+        versions: {
+          state: "measured",
+          collectionMode: "native-files",
+          server: null,
+          workflows: [{ id: "build", version: null }],
+          skills: [],
+          tools: [{ id: "read", version: "1.0.0" }],
+        },
+        signals: {
+          prompts: {
+            state: "measured",
+            typedPrompts: 1200,
+            goAheadPrompts: 700,
+            corrections: 40,
+          },
+          finishChecks: {
+            state: "measured",
+            passed: 300,
+            reminded: 200,
+            notVerified: 100,
+            last: "reminded",
+          },
+        },
+        decisions: {
+          total: 1200,
+          byBasis: { rule: 1000, defaultPendingReview: 200 },
+          byImpact: {
+            high: { rule: 100, defaultPendingReview: 100 },
+            medium: { rule: 400, defaultPendingReview: 100 },
+            low: { rule: 500, defaultPendingReview: 0 },
+          },
+          irreversible: 100,
+          rejected: 200,
+          unconfirmed: 100,
+          unmeasuredEvalDecisions: 3,
+        },
+        claims: [
+          viewClaim("claim:perm", "permission-answers", {
+            turns: 5000,
+            answers: 4000,
+            allow: 3000,
+            deny: 500,
+            other: 500,
+            failed: 200,
+            resultMissing: 100,
+            askCalls: 700,
+            abortedStops: 300,
+            targetsAtLeast3: 200,
+          }),
+          viewClaim("claim:cost", "cost-drivers", {
+            turnsMain: 4000,
+            compactionsMain: 200,
+            contextReductionsMain: 300,
+            costCentsMain: 12345,
+          }),
+        ],
+        permissionRequests: {
+          asked: 4000,
+          answered: 3900,
+          unanswered: 100,
+          answeredWithoutRequest: 0,
+          requestCountsBasis: "deduplicated-events",
+          agentsAsked: 400,
+          tools: [],
+          programs: [],
+          distinctPrograms: 0,
+          sources: { notifications: 3000, toolApprovals: 1000, joined: 500 },
+          approvers: { local: 2000, extension: 1500, unknown: 500 },
+          overlapUnresolved: true,
+        },
+        permissionFriction: {
+          requests: 4000,
+          answered: 3900,
+          unanswered: 100,
+          repeatedRequests: 0,
+          overlapUnresolved: true,
+          humanAnswers: null,
+          orchestratorAnswers: null,
+          waitMs: null,
+          waitMeasuredRequests: 0,
+          coverage: "complete",
+          limitations: [],
+          byAgent: [],
+          byTool: [],
+        },
+        providerFailures: providers.map((provider) => ({
+          provider,
+          turns: 1000,
+          errorStops: 1000,
+          abortedStops: 1000,
+        })),
+        providerFailuresTruncated: true,
+        providerFailuresUnattributedTurns: 1000,
+        agents: [
+          {
+            label: "main",
+            kind: "editing",
+            turns: 1000,
+            costCents: 10000,
+            compactions: 100,
+            cacheReadPerTurn: 1000,
+            errorStops: 100,
+            toolCalls: 1000,
+            toolErrors: 100,
+            editCalls: 100,
+            bashCalls: 0,
+            readCalls: 100,
+            agsLookups: 100,
+            permissionAnswers: 100,
+            model: "anthropic/model-a",
+          },
+          {
+            label: "worker-1",
+            kind: "commands-only",
+            editsMeasured: false,
+            turns: 1000,
+            costCents: 10000,
+            compactions: 100,
+            cacheReadPerTurn: 1000,
+            errorStops: 100,
+            toolCalls: 1000,
+            toolErrors: 100,
+            editCalls: 0,
+            bashCalls: 100,
+            readCalls: 0,
+            agsLookups: 100,
+            permissionAnswers: 100,
+            model: "openai/codex",
+          },
+          {
+            label: "worker-2",
+            kind: "read-only",
+            turns: 1000,
+            costCents: 10000,
+            compactions: 100,
+            cacheReadPerTurn: 1000,
+            errorStops: 100,
+            toolCalls: 1000,
+            toolErrors: 100,
+            editCalls: 0,
+            bashCalls: 0,
+            readCalls: 1000,
+            agsLookups: 100,
+            permissionAnswers: 100,
+            model: "anthropic/model-b",
+          },
+        ],
+      }),
+    );
+    const lines = summary.split("\n");
+    // Both sections and every count of ours are present before the budget is read.
+    expect(summary).toContain("1200 question forms: ");
+    expect(summary).toContain("Provider stops");
+    expect(summary).toMatch(/^## Limits$/m);
+    expect(summary).toContain("1200 typed, 700 go-ahead, 40 corrections");
+    expect(summary).toContain("300 passed, 200 reminded, 100 not verified");
+    expect(lines.length).toBeLessThanOrEqual(80);
+    expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(8192);
   });
 });

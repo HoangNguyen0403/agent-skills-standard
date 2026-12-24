@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { timestampSchema } from "./contracts";
+import { FORM_TEXTS, MAX_LISTED_QUESTION_FORMS } from "./question-forms";
 
 export type TreeCoverage = {
   state: "complete" | "partial" | "not-measured";
@@ -460,6 +462,78 @@ const storedCandidatesSchema = z
   .max(32)
   .optional();
 
+const storedFormQuestionSchema = z.strictObject({
+  key: z.string().max(40),
+  question: z.string().max(2_001),
+  options: z
+    .array(
+      z.strictObject({
+        label: z.string().max(301),
+        preselected: z.boolean().nullable(),
+        recommended: z.boolean(),
+        chosen: z.boolean(),
+      }),
+    )
+    .max(12),
+  typed: z.string().max(2_001).nullable(),
+  shortened: z.boolean(),
+});
+
+const storedQuestionFormItemSchema = z
+  .strictObject({
+    at: timestampSchema.nullable(),
+    node: count,
+    status: z.enum(["answered", "cancelled", "unreadable"]),
+    openSeconds: count.nullable(),
+    // The host's timer state is stored only on a form that was answered.
+    sentByTimer: z.boolean().optional(),
+    text: z.enum(FORM_TEXTS).optional(),
+    questions: z.array(storedFormQuestionSchema).max(20).optional(),
+  })
+  .superRefine((item, context) => {
+    if (item.sentByTimer !== undefined && item.status !== "answered") {
+      context.addIssue({
+        code: "custom",
+        message: "sentByTimer is stored only on an answered form",
+        path: ["sentByTimer"],
+      });
+    }
+    if ((item.text === "included") !== (item.questions !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        message: "Questions are present exactly when text is included",
+        path: ["questions"],
+      });
+    }
+  });
+
+/** The stored part that holds question forms; readers check it on its own. */
+export const storedQuestionFormsSchema = z
+  .strictObject({
+    state: z.enum(["measured", "not-measured"]),
+    sessionsNotMeasured: count,
+    counts: z.strictObject({
+      total: count,
+      answered: count,
+      cancelled: count,
+      unreadable: count,
+    }),
+    items: z.array(storedQuestionFormItemSchema).max(MAX_LISTED_QUESTION_FORMS),
+    itemsOmitted: count,
+    // Only the consent gap is stored: any other reason was never written.
+    reason: z.literal("needs-consent").optional(),
+    project: z
+      .strictObject({
+        id: z.string().regex(/^[0-9a-f]{64}$/),
+        name: z.string().max(200),
+      })
+      .nullable()
+      .optional(),
+    // `prepare --finished` asks nobody; the mark stays when the list is dropped.
+    nobodyAsked: z.literal(true).optional(),
+  })
+  .optional();
+
 const storedProviderFailuresSchema = z
   .array(
     z.strictObject({
@@ -484,6 +558,8 @@ export const storedLedgerV2FieldsSchema = z.strictObject({
   decisions: storedDecisionsSchema,
   // Additive and optional: version-2 ledgers written before these fields stay readable.
   evidenceCoverage: storedEvidenceCoverageSchema,
+  // Additive and optional: older version-2 ledgers stored no form counts.
+  questionForms: storedQuestionFormsSchema,
   versions: storedVersionsSchema,
   outcomeEvidence: storedOutcomeEvidenceSchema,
   signals: storedSignalsSchema,

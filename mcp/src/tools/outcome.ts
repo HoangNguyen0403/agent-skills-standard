@@ -1,9 +1,9 @@
-import type { ConsentRecord } from "../retrospective/consent";
-import { readConsent } from "../retrospective/consent";
+import { isSameGrant, readConsent } from "../retrospective/consent";
 import {
   appendOutcomeRecord,
   outcomeInputSchema,
 } from "../retrospective/outcome-store";
+import { sessionSelectionEnv } from "../services/ClientIdentity";
 import type { ToolContext, ToolResult } from "./index";
 
 export const recordOutcomeSchema = outcomeInputSchema;
@@ -35,23 +35,6 @@ function invalidFields(error: {
   return `Invalid outcome fields: ${fields.join(", ")}.`;
 }
 
-function sameConsentGrant(
-  original: ConsentRecord,
-  current: ConsentRecord,
-): boolean {
-  return (
-    original.schemaVersion === current.schemaVersion &&
-    original.consentTextVersion === current.consentTextVersion &&
-    original.grantedAt === current.grantedAt &&
-    original.storeRoot === current.storeRoot &&
-    original.storageRiskAcknowledged === current.storageRiskAcknowledged &&
-    JSON.stringify(original.allowedSourceRoots) ===
-      JSON.stringify(current.allowedSourceRoots) &&
-    JSON.stringify(original.allowedAgentRecordRoots ?? null) ===
-      JSON.stringify(current.allowedAgentRecordRoots ?? null)
-  );
-}
-
 /** Test seam only; production callers use the default. */
 export type RecordOutcomeHooks = {
   afterConsentRead?: () => Promise<void>;
@@ -61,6 +44,7 @@ export async function recordOutcome(
   args: unknown,
   ctx: ToolContext,
   hooks: RecordOutcomeHooks = {},
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   if (ctx.transport !== undefined && ctx.transport !== "stdio") {
     return {
@@ -93,15 +77,20 @@ export async function recordOutcome(
   await hooks.afterConsentRead?.();
   const originalGrant = consent.record;
 
+  // A client whose sessions AGS cannot read gets no trusted session context,
+  // whatever its launcher passed in.
   const result = await appendOutcomeRecord({
     storeRoot: originalGrant.storeRoot,
-    env: ctx.hostEnv ?? process.env,
+    env: sessionSelectionEnv(
+      ctx.clientNameOf?.(requestContext) ?? null,
+      ctx.hostEnv ?? process.env,
+    ),
     outcome: parsed.data,
     revalidateConsent: async () => {
       const current = await readConsent(ctx.consentPath);
       return (
         current.state === "enabled" &&
-        sameConsentGrant(originalGrant, current.record)
+        isSameGrant(originalGrant, current.record)
       );
     },
   });

@@ -2,13 +2,23 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { verifyPrivateRoot, writePrivateFileAtomic } from "./platform-private";
+import { readConsent, withConsentLock } from "./consent";
 import { listPublishedLedgers } from "./store";
+import {
+  collectIndexQuestions,
+  nobodyWasAsked,
+  type IndexedRecord,
+} from "./question-index";
+import { renderIndexQuestions } from "./views/question-index-html";
 import { computeRates } from "./trend";
 import {
   CANDIDATE_RULE_LABELS,
   escapeHtml,
   formatMoney,
+  formatQuestionFormsBreakdown,
   plural,
+  questionFormsMayBeIncomplete,
+  QUESTION_FORMS_LIMITS,
 } from "./views/format";
 import { REPORT_CSS } from "./views/report-html";
 
@@ -95,6 +105,17 @@ export type IndexRow = {
   candidatesNotMeasured?: number | null;
   decisions?: IndexDecisionCounts | null;
   decisionsHighPending?: number | null;
+  /**
+   * Form counts read from the stored record; null when the record has no such
+   * part (stored before forms were counted), never a measured zero.
+   */
+  questionForms?: {
+    state: "measured" | "not-measured";
+    answered: number;
+    cancelled: number;
+    unreadable: number;
+    mayBeIncomplete: boolean;
+  } | null;
   generations: number; // how many reports exist for this session (latest is shown)
   reportHref: string | null; // relative URL from the index file to that generation's report.html, null when missing
 };
@@ -451,6 +472,24 @@ const looseCandidatesSchema = z
   .max(64)
   .optional();
 
+const looseQuestionFormsSchema = z
+  .object({
+    state: z.enum(["measured", "not-measured"]),
+    sessionsNotMeasured: storedCount,
+    // A stored part always has its counts; a part without them is damaged, so
+    // the whole record is counted as unreadable rather than shown as zero.
+    counts: z
+      .object({
+        total: storedCount,
+        answered: storedCount,
+        cancelled: storedCount,
+        unreadable: storedCount,
+      })
+      .passthrough(),
+  })
+  .passthrough()
+  .optional();
+
 const looseLedgerSchema = z
   .object({
     schemaVersion: z.number(),
@@ -468,6 +507,7 @@ const looseLedgerSchema = z
       .passthrough()
       .optional(),
     evidenceCoverage: looseEvidenceCoverageSchema,
+    questionForms: looseQuestionFormsSchema,
     outcomeEvidence: looseOutcomeEvidenceSchema,
     versions: z
       .object({ state: z.enum(["measured", "not-measured"]) })
@@ -648,13 +688,11 @@ type ScannedReport = {
   sessionId: string | null;
   /**
    * One key per session, used for grouping and counting. Two OMP sessions
-   * often show the same first eight characters of their id, so only the store
-   * key tells them apart; a report without a session file shares a synthetic
-   * store key with every other one of its workspace, so each of those is a
-   * session of its own.
+   * often show the same first eight characters of their id, so only the full
+   * session ID tells them apart; a report without a session file is a session
+   * of its own.
    */
   key: string;
-  artifactId: string;
   to: string;
   from: string;
   day: string;
@@ -662,11 +700,56 @@ type ScannedReport = {
   htmlPath: string;
 };
 
-export async function collectIndex(
+/** The later report wins; an equal end time keeps the later one in the store's list. */
+function isLaterOrEqual(report: ScannedReport, kept: ScannedReport): boolean {
+  return report.to >= kept.to;
+}
+
+/** True when the agent of that report gave it a title. */
+function hasTitle(report: ScannedReport): boolean {
+  const label = report.data.label;
+  return typeof label === "string" && label.length > 0;
+}
+
+/** True when that report holds questions somebody was asked for. */
+function gaveQuestions(report: ScannedReport | null): boolean {
+  return (
+    report !== null &&
+    report.data.questionForms?.state === "measured" &&
+    report.data.questionForms.counts.total > 0
+  );
+}
+
+/** The relative link to a report's page, or null when it is missing. */
+async function reportHrefOf(
+  root: string,
+  report: ScannedReport,
+): Promise<string | null> {
+  try {
+    const htmlStats = await fsp.stat(report.htmlPath);
+    if (htmlStats.isFile()) {
+      const rel = path.relative(root, report.htmlPath);
+      const segments = rel.split(path.sep);
+      if (!segments.includes("..") && !path.isAbsolute(rel)) {
+        return segments.map(encodeURIComponent).join("/");
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Every session of the range, also those above the row cap: the result for the
+ * page, and the stored parts that the question part needs. The text never reaches
+ * the result.
+ */
+export async function scanIndex(
   root: string,
   query: IndexQuery,
   options: { maxRows?: number } = {},
-): Promise<IndexResult> {
+): Promise<{ result: IndexResult; records: IndexedRecord[] }> {
   const emptyResult: IndexResult = {
     query,
     rows: [],
@@ -780,8 +863,7 @@ export async function collectIndex(
           key:
             sessionId === null
               ? `report:${resolved.artifactId}`
-              : resolved.sessionToken,
-          artifactId: resolved.artifactId,
+              : resolved.mainSession,
           to,
           from,
           day,
@@ -804,7 +886,12 @@ export async function collectIndex(
     }
 
     type SessionCandidate = {
+      /** The newest report: every number on the page comes from it. */
       bestReport: ScannedReport;
+      /** The newest report that somebody was asked for; null when there is none. */
+      questionsReport: ScannedReport | null;
+      /** The newest report whose agent gave a title; null when none did. */
+      titleReport: ScannedReport | null;
       generations: number;
     };
 
@@ -815,22 +902,33 @@ export async function collectIndex(
       if (!existing) {
         sessionGroups.set(report.key, {
           bestReport: report,
+          questionsReport: nobodyWasAsked(report.data.questionForms)
+            ? null
+            : report,
+          titleReport: hasTitle(report) ? report : null,
           generations: 1,
         });
         continue;
       }
       existing.generations++;
-      const currentBest = existing.bestReport;
-      let isNewer = false;
-      if (report.to > currentBest.to) {
-        isNewer = true;
-      } else if (report.to === currentBest.to) {
-        if (report.artifactId > currentBest.artifactId) {
-          isNewer = true;
-        }
-      }
-      if (isNewer) {
+      if (isLaterOrEqual(report, existing.bestReport)) {
         existing.bestReport = report;
+      }
+      if (
+        !nobodyWasAsked(report.data.questionForms) &&
+        (existing.questionsReport === null ||
+          isLaterOrEqual(report, existing.questionsReport))
+      ) {
+        existing.questionsReport = report;
+      }
+      // A report of the nightly command has no title; the newest one with a
+      // title still names the session.
+      if (
+        hasTitle(report) &&
+        (existing.titleReport === null ||
+          isLaterOrEqual(report, existing.titleReport))
+      ) {
+        existing.titleReport = report;
       }
     }
 
@@ -838,6 +936,7 @@ export async function collectIndex(
     const storeSessions = sessionGroups.size;
 
     const matchedRows: IndexRow[] = [];
+    const records: IndexedRecord[] = [];
     const matchedLedgers: ParsedLedger[] = [];
     const matchedComparable: boolean[] = [];
 
@@ -855,19 +954,7 @@ export async function collectIndex(
         continue;
       }
 
-      let reportHref: string | null = null;
-      try {
-        const htmlStats = await fsp.stat(report.htmlPath);
-        if (htmlStats.isFile()) {
-          const rel = path.relative(root, report.htmlPath);
-          const segments = rel.split(path.sep);
-          if (!segments.includes("..") && !path.isAbsolute(rel)) {
-            reportHref = segments.map(encodeURIComponent).join("/");
-          }
-        }
-      } catch {
-        reportHref = null;
-      }
+      const reportHref = await reportHrefOf(root, report);
 
       const rates = computeRates({
         session: data.session ?? null,
@@ -996,6 +1083,21 @@ export async function collectIndex(
               },
             };
 
+      const storedQuestionForms = data.questionForms;
+      const questionForms =
+        storedQuestionForms === undefined
+          ? null
+          : {
+              state: storedQuestionForms.state,
+              answered: storedQuestionForms.counts.answered,
+              cancelled: storedQuestionForms.counts.cancelled,
+              unreadable: storedQuestionForms.counts.unreadable,
+              mayBeIncomplete: questionFormsMayBeIncomplete(
+                storedQuestionForms,
+                coverage,
+              ),
+            };
+
       const outcomeEvidence = data.outcomeEvidence;
       const outcomeEvidenceState = outcomeEvidence?.state ?? "unknown";
       // Declared failed is an agent declaration, never a verified failure. Only
@@ -1022,7 +1124,7 @@ export async function collectIndex(
         folderName,
         folderParent,
         branch: outcomeData.branch,
-        title: data.label ?? null,
+        title: candidate.titleReport?.data.label ?? null,
         outcome: outcomeData.outcome,
         treeCoverage,
         evidenceMode,
@@ -1046,6 +1148,7 @@ export async function collectIndex(
         decisions,
         decisionsHighPending:
           data.decisions?.byImpact?.high?.defaultPendingReview ?? null,
+        questionForms,
         turns,
         costCents,
         costMeasured: costCents !== null,
@@ -1058,6 +1161,22 @@ export async function collectIndex(
       };
 
       matchedRows.push(row);
+      // The numbers come from the newest report, the questions from the newest
+      // report that somebody was asked for; nothing older than that is read, so
+      // a record with text off or with a declined answer still hides older text.
+      const asked = gaveQuestions(candidate.questionsReport)
+        ? candidate.questionsReport
+        : null;
+      const askedForms = (asked ?? report).data.questionForms;
+      records.push({
+        session: row.sessionShort,
+        to: asked?.to ?? row.to,
+        href: asked === null ? row.reportHref : await reportHrefOf(root, asked),
+        forms: askedForms,
+        newerForms:
+          (data.questionForms?.counts.total ?? 0) >
+          (askedForms?.counts.total ?? 0),
+      });
       matchedLedgers.push(data);
       matchedComparable.push(comparablePopulation);
     }
@@ -1202,23 +1321,41 @@ export async function collectIndex(
     const omitted = matched - rows.length;
 
     return {
-      query,
-      rows,
-      matched,
-      omitted,
-      storeSessions,
-      newestDay,
-      unreadable,
-      totals,
-      recurringExcludedSessions,
-      recurring,
+      result: {
+        query,
+        rows,
+        matched,
+        omitted,
+        storeSessions,
+        newestDay,
+        unreadable,
+        totals,
+        recurringExcludedSessions,
+        recurring,
+      },
+      records,
     };
   } catch {
-    return emptyResult;
+    return { result: emptyResult, records: [] };
   }
 }
 
-export function renderIndexHtml(result: IndexResult): string {
+/** The page's result alone; the stored parts stay inside the page. */
+export async function collectIndex(
+  root: string,
+  query: IndexQuery,
+  options: { maxRows?: number } = {},
+): Promise<IndexResult> {
+  return (await scanIndex(root, query, options)).result;
+}
+
+/** The part that questions get on the page: what the page's question view made of them. */
+export type IndexQuestionsPart = { html: string; hasText: boolean };
+
+export function renderIndexHtml(
+  result: IndexResult,
+  questions?: IndexQuestionsPart,
+): string {
   const parts: string[] = [];
 
   const headerHtml = `<h1>Agent retrospectives</h1>
@@ -1292,6 +1429,8 @@ export function renderIndexHtml(result: IndexResult): string {
     parts.push(renderRecurringTable(result.recurring, result.totals.sessions));
   }
 
+  if (questions !== undefined) parts.push(questions.html);
+
   if (result.rows.length === 0) {
     const storeInfo =
       result.storeSessions > 0
@@ -1309,6 +1448,11 @@ export function renderIndexHtml(result: IndexResult): string {
   if (result.unreadable > 0) {
     notesHtml += `<p class="hint">${plural(result.unreadable, "stored report")} could not be read (older format or damaged).</p>\n`;
   }
+  notesHtml += `<p class="hint">${escapeHtml(QUESTION_FORMS_LIMITS)}</p>\n`;
+  notesHtml +=
+    questions?.hasText === true
+      ? `<p class="hint">The questions and answers above are copied from stored records. Known secrets are removed on a best-effort basis; unusual secrets can remain. After text-off, or after you delete a record, they stay on this page until it is built again.</p>\n`
+      : `<p class="hint">This page shows no question or answer text.</p>\n`;
   notesHtml += `<p class="hint">Narrow or widen with: ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME</p>`;
   parts.push(notesHtml);
 
@@ -1343,6 +1487,7 @@ th.left,td.left{text-align:left}
 th.status,td.status{text-align:left;white-space:nowrap}
 th.date,td.date,th.money,td.money,th.num,td.num,th.outcome,td.outcome,th.action,td.action{white-space:nowrap}
 th.col-session,td.col-session{text-align:left;min-width:150px;max-width:260px}
+th.forms,td.forms{text-align:left;white-space:normal;overflow-wrap:normal;word-break:normal;min-width:120px;max-width:170px;width:150px}
 th.col-folder,td.col-folder{text-align:left;min-width:100px;max-width:190px}
 th.col-branch,td.col-branch{text-align:left;min-width:90px;max-width:170px}
 table td.col-session,table td.col-folder,table td.col-branch{white-space:normal;text-align:left;overflow-wrap:anywhere;word-break:break-word}
@@ -1402,6 +1547,20 @@ function renderRecurringTable(
 ${rowsHtml}</tbody>
 </table>
 </div>`;
+}
+
+/** One cell: counts, or an explicit unknown — never a measured zero. */
+function renderQuestionFormsCell(forms: IndexRow["questionForms"]): string {
+  if (forms === null || forms === undefined) return "not recorded";
+  if (forms.state !== "measured") return "not measured";
+  return formatQuestionFormsBreakdown(
+    {
+      answered: forms.answered,
+      cancelled: forms.cancelled,
+      unreadable: forms.unreadable,
+    },
+    forms.mayBeIncomplete,
+  );
 }
 
 function renderMonthlySections(rows: IndexRow[]): string {
@@ -1489,6 +1648,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
         row.costCents === null || row.costMeasured === false
           ? "not measured"
           : `${formatMoney(row.costCents)} est.`;
+      const questionFormsContent = renderQuestionFormsCell(row.questionForms);
       const reportContent =
         row.reportHref !== null
           ? `<a class="open-btn" href="${escapeHtml(row.reportHref)}">Open report</a>`
@@ -1498,7 +1658,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
           ? "not measured"
           : String(row.decisionsHighPending);
 
-      tableRows += `<tr class="${rowClass}"><td class="date">${escapeHtml(row.day)}</td><td class="col-session">${sessionContent}</td><td class="col-folder">${folderContent}</td><td class="col-branch">${branchContent}</td><td class="num">${treeContent}</td><td class="outcome left">${escapeHtml(row.outcome)}</td><td class="money">${escapeHtml(costContent)}</td><td class="num">${decisionsContent}</td><td class="num">${actBadge}</td><td class="num">${watchBadge}</td><td class="num">${deniedBadge}</td><td class="action">${reportContent}</td></tr>\n`;
+      tableRows += `<tr class="${rowClass}"><td class="date">${escapeHtml(row.day)}</td><td class="col-session">${sessionContent}</td><td class="col-folder">${folderContent}</td><td class="col-branch">${branchContent}</td><td class="num">${treeContent}</td><td class="outcome left">${escapeHtml(row.outcome)}</td><td class="money">${escapeHtml(costContent)}</td><td class="forms">${escapeHtml(questionFormsContent)}</td><td class="num">${decisionsContent}</td><td class="num">${actBadge}</td><td class="num">${watchBadge}</td><td class="num">${deniedBadge}</td><td class="action">${reportContent}</td></tr>\n`;
     }
 
     sections.push(`<details class="sec"${isOpen ? " open" : ""}>
@@ -1506,7 +1666,7 @@ function renderMonthlySections(rows: IndexRow[]): string {
 <div class="table-wrap">
 <table>
 <thead>
-<tr><th class="date">Date</th><th class="col-session">Session (agent-supplied)</th><th class="col-folder">Folder</th><th class="col-branch">Branch</th><th class="num">Tree read/created (evidence)</th><th class="outcome left">Outcome</th><th class="money">Cost</th><th class="num">High-impact default pending review</th><th class="num">ACT</th><th class="num">WATCH</th><th class="num">Denied</th><th class="action">Report</th></tr>
+<tr><th class="date">Date</th><th class="col-session">Session (agent-supplied)</th><th class="col-folder">Folder</th><th class="col-branch">Branch</th><th class="num">Tree read/created (evidence)</th><th class="outcome left">Outcome</th><th class="money">Cost</th><th class="forms">Question forms</th><th class="num">High-impact default pending review</th><th class="num">ACT</th><th class="num">WATCH</th><th class="num">Denied</th><th class="action">Report</th></tr>
 </thead>
 <tbody>
 ${tableRows}</tbody>
@@ -1523,4 +1683,45 @@ export async function writeIndex(root: string, html: string): Promise<string> {
   const target = path.join(verifiedRoot, "index.html");
   await writePrivateFileAtomic(target, html);
   return target;
+}
+
+/** Read current consent, and build/write the page while choices cannot change. */
+export async function prepareIndexPage(
+  consentPath: string | undefined,
+  query: IndexQuery,
+): Promise<
+  | { state: "disabled"; reason: string }
+  | { state: "written"; result: IndexResult; path: string }
+> {
+  const initial = await readConsent(consentPath);
+  if (initial.state !== "enabled") {
+    return { state: "disabled", reason: initial.reason };
+  }
+  return await withConsentLock(async () => {
+    const consent = await readConsent(consentPath);
+    if (consent.state !== "enabled") {
+      return { state: "disabled" as const, reason: consent.reason };
+    }
+    const { result, records } = await scanIndex(
+      consent.record.storeRoot,
+      query,
+    );
+    const questions = collectIndexQuestions(
+      records,
+      consent.record.textChoices ?? [],
+    );
+    // The part is only there when text is on somewhere and a session is in range.
+    const part =
+      questions === null || records.length === 0
+        ? undefined
+        : {
+            html: renderIndexQuestions(questions, records),
+            hasText: questions.projects.length > 0,
+          };
+    const indexPath = await writeIndex(
+      consent.record.storeRoot,
+      renderIndexHtml(result, part),
+    );
+    return { state: "written" as const, result, path: indexPath };
+  }, consentPath);
 }

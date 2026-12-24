@@ -9,6 +9,7 @@ import {
 import type { ResolvedConfig } from "./config";
 import { buildServer } from "./server";
 import type { SessionTracker } from "./services/SessionTracker";
+import type { FolderIdentity } from "./retrospective/project-identity";
 
 /**
  * Bound for a client that closed stdin with a request still unanswered. The
@@ -273,6 +274,7 @@ export interface StdioServerOptions {
   /** Runs once when the connection reaches its real close. */
   onClose?: () => void;
   onError?: (error: Error) => void;
+  startFolder?: FolderIdentity | null;
 }
 
 /**
@@ -302,7 +304,12 @@ export function createStdioServer(
       }),
   };
   return serveStdio(
-    () => buildServer(config, { tracker, transport: "stdio" }),
+    () =>
+      buildServer(config, {
+        tracker,
+        transport: "stdio",
+        startFolder: options.startFolder ?? null,
+      }),
     serveOptions,
   );
 }

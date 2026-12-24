@@ -53,6 +53,7 @@ function createConsent(
   return {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: "2026-11-01T12:00:00.000Z",
     storeRoot: storeDir,
     allowedSourceRoots: allowedRoots,
@@ -219,6 +220,19 @@ describe("retrospective tree collection", () => {
     expect(hostSessionSelection({})).toBeNull();
   });
 
+  it("treats an unfilled environment placeholder as missing", () => {
+    expect(
+      hostSessionSelection({ PASEO_AGENT_ID: "${PASEO_AGENT_ID:-}" }),
+    ).toBeNull();
+    expect(
+      hostSessionSelection({ PASEO_AGENT_ID: "${PASEO_AGENT_ID}" }),
+    ).toBeNull();
+    expect(hostSessionSelection({ PASEO_AGENT_ID: "agent-0001" })).toEqual({
+      kind: "host",
+      agentId: "agent-0001",
+    });
+  });
+
   it("follows agent-record edges recursively and deduplicates repeated children", async () => {
     const root = await temporaryDirectory();
     const sessions = path.join(root, "sessions");
@@ -301,6 +315,20 @@ describe("retrospective tree collection", () => {
     ).toBe("reviewer-0001");
     expect(discovery.coverage.source).toBe("agent-records");
     expect(discovery.coverage.enumeration).toBe("complete");
+    expect(discovery.mainOrigin).toEqual({
+      folder: workspace,
+      startedMs: Date.parse("2026-11-01T12:00:00.000Z"),
+      moved: false,
+    });
+    expect(
+      discovery.childSessions.find(
+        (child) => child.sessionId === "reviewer-0001",
+      )?.origin,
+    ).toEqual({
+      folder: workspace,
+      startedMs: Date.parse("2026-11-01T12:00:00.000Z"),
+      moved: false,
+    });
     expect(discovery.hostAgentsReadCount).toBe(2);
   });
 
@@ -1134,6 +1162,133 @@ describe("retrospective tree collection", () => {
   });
 });
 
+describe("retrospective tree collection: copied rows", () => {
+  it("counts a launch copied into a linked fork only once", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0030.jsonl");
+    const forkFile = path.join(sessions, "fork-0030.jsonl");
+    const launch = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id,
+        timestamp,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: `call-${id}`,
+              name: "create_agent",
+              arguments: { title: "made-up worker" },
+            },
+          ],
+        },
+      });
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0030", cwd: workspace }),
+      launch("launch-old", "2026-11-01T12:01:00.000Z"),
+    ]);
+    await writeSession(forkFile, [
+      sessionHeader({
+        id: "fork-0030",
+        cwd: workspace,
+        timestamp: "2026-11-01T12:30:00.000Z",
+        parentSession: "main-0030",
+      }),
+      launch("launch-old", "2026-11-01T12:01:00.000Z"),
+      launch("launch-new", "2026-11-01T12:40:00.000Z"),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.nodes.map((node) => node.key.sessionId).sort()).toEqual([
+      "fork-0030",
+      "main-0030",
+    ]);
+    expect(discovery.hostAgentsCreatedCount).toBe(2);
+    expect(discovery.taskAgentsCreatedCount).toBe(0);
+    expect(discovery.createdAgentsCount).toBe(2);
+  });
+
+  it("uses a reused call's result as the last substantive event", async () => {
+    const copiedCall = JSON.stringify({
+      type: "message",
+      id: "copied-call-row",
+      timestamp: "2026-11-01T11:58:00.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "same", name: "bash", arguments: {} },
+        ],
+      },
+    });
+    const copiedResult = JSON.stringify({
+      type: "message",
+      id: "copied-result-row",
+      timestamp: "2026-11-01T11:59:00.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "same",
+        toolName: "bash",
+        isError: false,
+      },
+    });
+    const newCall = JSON.stringify({
+      type: "message",
+      id: "new-call-row",
+      timestamp: "2026-11-01T12:01:00.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "same", name: "bash", arguments: {} },
+        ],
+      },
+    });
+    const checkpointIds: string[] = [];
+
+    for (const [index, resultId] of ["result-one", "result-two"].entries()) {
+      const root = await temporaryDirectory();
+      const sessions = path.join(root, "sessions");
+      const workspace = path.join(root, "workspace");
+      const consent = createConsent([sessions], path.join(root, "store"));
+      const mainFile = path.join(sessions, `main-result-${index}.jsonl`);
+      await writeSession(mainFile, [
+        sessionHeader({ id: "main-checkpoint", cwd: workspace }),
+        copiedCall,
+        copiedResult,
+        newCall,
+        JSON.stringify({
+          type: "message",
+          id: resultId,
+          timestamp: "2026-11-01T12:02:00.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "same",
+            toolName: "bash",
+            isError: false,
+          },
+        }),
+      ]);
+      const discovery = await discoverSession(
+        consent,
+        observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+      );
+      expect(discovery.state).toBe("bound");
+      if (discovery.state !== "bound") return;
+      checkpointIds.push(discovery.manifest.checkpointId);
+    }
+
+    expect(checkpointIds[0]).not.toBe(checkpointIds[1]);
+  });
+});
+
 describe("retrospective spawn evidence", () => {
   it("does not count a create_agent or task call whose result is an error", async () => {
     const root = await temporaryDirectory();
@@ -1373,5 +1528,68 @@ describe("retrospective embedded spawn linking", () => {
     expect(discovery.hostAgentsReadCount).toBe(1);
     expect(discovery.unlinkedAgents).toBe(0);
     expect(discovery.coverage.enumeration).toBe("complete");
+  });
+});
+
+describe("retrospective tree collection: a copied launch's late error result", () => {
+  it("does not count the copied launch and does not lower a count for its error result", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const file = path.join(sessions, "fork-launch.jsonl");
+    const launch = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id,
+        timestamp,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: `call-${id}`,
+              name: "create_agent",
+              arguments: { title: "made-up worker" },
+            },
+          ],
+        },
+      });
+    const errorResult = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id: `result-${id}`,
+        timestamp,
+        message: {
+          role: "toolResult",
+          toolCallId: `call-${id}`,
+          toolName: "create_agent",
+          isError: true,
+        },
+      });
+    await writeSession(file, [
+      sessionHeader({
+        id: "fork-launch",
+        cwd: workspace,
+        timestamp: "2026-11-01T12:30:00.000Z",
+      }),
+      launch("copied-one", "2026-11-01T12:01:00.000Z"),
+      launch("copied-two", "2026-11-01T12:02:00.000Z"),
+      launch("new-launch", "2026-11-01T12:40:00.000Z"),
+      errorResult("new-launch", "2026-11-01T12:50:00.000Z"),
+      errorResult("copied-one", "2026-11-01T12:55:00.000Z"),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, { kind: "explicit", absolutePath: file }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    // Two copied launches counted as none; the error of one must not go below
+    // zero when its own launch was never counted.
+    expect(discovery.hostAgentsCreatedCount).toBe(0);
+    expect(discovery.taskAgentsCreatedCount).toBe(0);
+    expect(discovery.createdAgentsCount).toBe(0);
   });
 });

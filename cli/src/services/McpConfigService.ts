@@ -45,6 +45,18 @@ export interface McpTarget {
 export const SERVER_NAME = 'agent-skills-standard';
 export const PACKAGE = 'agent-skills-standard-mcp';
 
+/**
+ * One sentence for an entry that matches the launch line but not the agent
+ * ID. Shared by `ags mcp status` and `ags doctor` so both name the same
+ * consequence: several agents in one folder can share one server.
+ */
+export function missingAgentIdMessage(
+  agent: Agent,
+  scope: 'project' | 'user',
+): string {
+  return `${agent} ${scope} does not name the agent ID, so several agents in one folder can share one server.`;
+}
+
 /** Sentinel: the `ags-mcp` command is not on PATH (no manifest fallback allowed). */
 const GLOBAL_BINARY_MISSING = Symbol('ags-mcp-missing');
 const SEMVER_PREFIX = /^\d+\.\d+\.\d+/;
@@ -157,15 +169,14 @@ export class McpConfigService {
       (via === 'auto' &&
         platform !== 'win32' &&
         this.detectGlobalVersion() === version);
-    if (useGlobal) {
-      return platform === 'win32'
-        ? { command: 'cmd', args: ['/c', 'ags-mcp'] }
-        : { command: 'ags-mcp', args: [] };
+    if (!useGlobal) {
+      return {
+        command: 'npx',
+        args: ['-y', '--prefer-offline', `${PACKAGE}@${version}`],
+      };
     }
-    return {
-      command: 'npx',
-      args: ['-y', '--prefer-offline', `${PACKAGE}@${version}`],
-    };
+    if (platform === 'win32') return { command: 'cmd', args: ['/c', 'ags-mcp'] };
+    return { command: 'ags-mcp', args: [] };
   }
 
   /**
@@ -319,12 +330,14 @@ export class McpConfigService {
     }
 
     const TARGETS = this.getTargets();
-    const entry = this.buildEntry({ version: mcp.version, via: mcp.via });
+    // One build, one version probe: the per-agent keys are added without
+    // asking the launcher anything again.
+    const baseEntry = this.buildEntry({ version: mcp.version, via: mcp.via });
     // Only generate snippets if:
     // 1. scope is 'snippets-only'
     // 2. user explicitly requested snippets via mcp.snippets flag
     if (mcp.scope === 'snippets-only' || mcp.snippets) {
-      await this.generateSnippets(rootDir, agents, entry, report);
+      await this.generateSnippets(rootDir, agents, baseEntry, report);
     }
 
     if (mcp.scope === 'snippets-only') {
@@ -341,7 +354,11 @@ export class McpConfigService {
       // Project-scope writes — always allowed when scope is project or user.
       if (target.projectFile) {
         const abs = path.join(rootDir, target.projectFile);
-        const action = await this.mergeFile(abs, target, entry);
+        const action = await this.mergeFile(
+          abs,
+          target,
+          entryForAgent(baseEntry, agent),
+        );
         report.projectWrites.push({ agent, file: target.projectFile, action });
         if (target.legacyJson?.projectFile) {
           await this.cleanupLegacyJson(
@@ -359,7 +376,11 @@ export class McpConfigService {
           report.declined.push({ agent, file: target.userFile });
           continue;
         }
-        const action = await this.mergeFile(target.userFile, target, entry);
+        const action = await this.mergeFile(
+          target.userFile,
+          target,
+          entryForAgent(baseEntry, agent),
+        );
         report.userWrites.push({ agent, file: target.userFile, action });
         if (target.legacyJson?.userFile) {
           await this.cleanupLegacyJson(target.legacyJson.userFile);
@@ -491,13 +512,30 @@ export class McpConfigService {
     const args = Array.isArray(record.args)
       ? record.args.map((arg) => String(arg))
       : [];
-    return { command: record.command, args };
+    const entry: McpServerEntry = { command: record.command, args };
+    const env = record.env;
+    if (
+      typeof env === 'object' &&
+      env !== null &&
+      !Array.isArray(env) &&
+      Object.values(env).every((v) => typeof v === 'string')
+    ) {
+      entry.env = env as Record<string, string>;
+    }
+    const envVars = record.env_vars;
+    if (
+      Array.isArray(envVars) &&
+      envVars.every((v): v is string => typeof v === 'string')
+    ) {
+      entry.env_vars = envVars;
+    }
+    return entry;
   }
 
   private async generateSnippets(
     rootDir: string,
     agents: Agent[],
-    entry: { command: string; args: string[] },
+    entry: McpServerEntry,
     report: McpWriteReport,
   ): Promise<void> {
     const dir = path.join(rootDir, 'mcp-config-snippets');
@@ -506,17 +544,18 @@ export class McpConfigService {
     for (const agent of agents) {
       const target = TARGETS[agent];
       if (!target) continue;
+      const agentEntry = entryForAgent(entry, agent);
       if (target.format === 'toml') {
         const file = path.join(dir, `${agent}.toml`);
         await fs.writeFile(
           file,
-          renderTomlMcpServer(SERVER_NAME, entry),
+          renderTomlMcpServer(SERVER_NAME, agentEntry),
           'utf8',
         );
         report.snippets.push({ agent, file: path.relative(rootDir, file) });
       } else {
         const file = path.join(dir, `${agent}.json`);
-        const snippet = this.buildFreshDoc(target, entry);
+        const snippet = this.buildFreshDoc(target, agentEntry);
         await fs.writeJson(file, snippet, { spaces: 2 });
         report.snippets.push({ agent, file: path.relative(rootDir, file) });
       }
@@ -750,6 +789,19 @@ export class McpConfigService {
       shape: 'map',
     });
   }
+}
+
+/**
+ * Adds the keys one runtime's capability declares to a shared entry. Every
+ * other agent gets the entry unchanged, so the launch line is built once and
+ * the version probe never repeats per agent.
+ */
+export function entryForAgent(
+  entry: McpServerEntry,
+  agent: Agent,
+): McpServerEntry {
+  const additions = AGENT_CAPABILITIES[agent]?.mcp?.entryAdditions;
+  return additions ? { ...entry, ...additions } : entry;
 }
 
 /** Default mcp config block used when none is present in `.skillsrc`. */

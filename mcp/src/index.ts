@@ -13,6 +13,7 @@ import {
   isRetrospectiveInvocation,
   runRetrospectiveCliFromProcess,
 } from "./retrospective-cli";
+import { readFolderIdentity } from "./retrospective/project-identity";
 
 async function main() {
   if (process.argv.includes("--version") || process.argv.includes("-v")) {
@@ -25,6 +26,8 @@ async function main() {
     );
     return;
   }
+  // Read once at startup; a later path lookup could identify a replacement folder.
+  const startFolder = await readFolderIdentity(process.cwd());
   const config = await resolveConfig();
   const transportMode = process.env.MCP_TRANSPORT || "stdio";
   const tracker = new SessionTracker();
@@ -92,7 +95,7 @@ async function main() {
       transport: "stdio",
     });
     await preflight.close();
-    createStdioServer(config, tracker, { onClose: flushOnce });
+    createStdioServer(config, tracker, { onClose: flushOnce, startFolder });
     process.stderr.write(`[ags-mcp] stdio transport connected\n`);
   }
 }

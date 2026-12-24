@@ -79,7 +79,8 @@ function rowsOf(id: string, cwd: string, parentSession?: string) {
     {
       failed = false,
       decidedBy,
-    }: { failed?: boolean; decidedBy?: string } = {},
+      details,
+    }: { failed?: boolean; decidedBy?: string; details?: object } = {},
   ) => {
     const toolCallId = `${id}-call-${second}`;
     const about = { toolCallId, toolName: name };
@@ -108,6 +109,7 @@ function rowsOf(id: string, cwd: string, parentSession?: string) {
           toolName: name,
           isError: failed,
           content: [{ type: "text", text: "x" }],
+          ...(details === undefined ? {} : { details }),
         },
       },
     ];
@@ -137,8 +139,140 @@ function mainSession(cwd: string): object[] {
     ];
   };
   const tests = { command: "npm test" };
+  /**
+   * The rows OMP copies from an earlier session when it forks one: all older
+   * than the start time in the header.
+   */
+  const copiedBashCall = "copied-bash";
+  const copiedAsk = "copied-ask";
+  const copiedUsage = {
+    input: 900,
+    output: 90,
+    cacheRead: 9000,
+    cacheWrite: 0,
+    cost: { total: 9 },
+  };
+  const copied = [
+    {
+      type: "message",
+      timestamp: at(-60),
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Copied prompt" }],
+      },
+    },
+    {
+      type: "message",
+      id: "copied-turn",
+      timestamp: at(-59),
+      message: {
+        role: "assistant",
+        provider: "openai",
+        model: "model-copied",
+        stopReason: "toolUse",
+        usage: copiedUsage,
+        content: [
+          {
+            type: "toolCall",
+            id: copiedBashCall,
+            name: "bash",
+            arguments: tests,
+          },
+        ],
+      },
+    },
+    {
+      type: "custom",
+      customType: "tool_approval_requested",
+      timestamp: at(-58),
+      data: {
+        toolCallId: copiedBashCall,
+        toolName: "bash",
+        requestedAt: at(-58),
+      },
+    },
+    {
+      type: "custom",
+      customType: "tool_approval_resolved",
+      timestamp: at(-57),
+      data: {
+        toolCallId: copiedBashCall,
+        toolName: "bash",
+        approved: true,
+        by: "local",
+        resolvedAt: at(-57),
+      },
+    },
+    {
+      type: "custom",
+      customType: "tool_approval_requested",
+      timestamp: at(-56),
+      data: {
+        agentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        requestId: "copied-request",
+        toolName: "bash",
+        requestedAt: at(-56),
+      },
+    },
+    {
+      type: "custom",
+      customType: "tool_approval_resolved",
+      timestamp: at(-55),
+      data: {
+        agentId: "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        requestId: "copied-request",
+        approved: false,
+        by: "local",
+        resolvedAt: at(-55),
+      },
+    },
+    {
+      type: "message",
+      id: "copied-ask-turn",
+      timestamp: at(-54),
+      message: {
+        role: "assistant",
+        provider: "openai",
+        model: "model-copied",
+        stopReason: "toolUse",
+        usage: copiedUsage,
+        content: [
+          {
+            type: "toolCall",
+            id: copiedAsk,
+            name: "ask",
+            arguments: { questions: [{ question: "Copied question?" }] },
+          },
+        ],
+      },
+    },
+    {
+      type: "message",
+      timestamp: at(-53),
+      message: {
+        role: "toolResult",
+        toolCallId: copiedAsk,
+        toolName: "ask",
+        isError: false,
+        content: [{ type: "text", text: "x" }],
+        details: {
+          answers: [{ question: "Copied question?", answer: "Copied answer" }],
+          timedOut: false,
+        },
+      },
+    },
+    {
+      type: "custom",
+      customType: "shake-delta-v1",
+      timestamp: at(-52),
+      data: { anchor: "copied" },
+    },
+  ];
   return [
     header,
+    // They are copies and count nothing: every number stays as it was without
+    // them, which the saved report proves.
+    ...copied,
     user("Please build it"),
     user("continue", { steering: true }),
     user("No, that's wrong"),
@@ -161,6 +295,21 @@ function mainSession(cwd: string): object[] {
     ...call("bash", tests, { failed: true, decidedBy: "extension" }),
     ...call("bash", tests, { decidedBy: "local" }),
     ...call("create_agent", { title: "x", provider: "p/m" }, { failed: true }),
+    ...call(
+      "ask",
+      { questions: [{ question: "Which one?" }] },
+      {
+        details: {
+          answers: [{ question: "Which one?", answer: "The first" }],
+          timedOut: false,
+        },
+      },
+    ),
+    ...call(
+      "ask",
+      { questions: [{ question: "Which one?" }] },
+      { failed: true },
+    ),
     ...answer("request-1", { behavior: "allow" }),
     ...answer("request-2", '{"behavior":"deny"}'),
     ...answer("request-3", { behavior: "allow" }, true),
@@ -183,6 +332,8 @@ type Row = Record<string, unknown>;
 /** The fields that can name a row in a list, the most specific one first. */
 const NAMES = [
   "label",
+  // A question form carries no name of its own; its time names it.
+  "at",
   "text",
   "template",
   "rule",
@@ -272,6 +423,8 @@ it("counts a session the same way until the evidence revision is raised", async 
   const consentPath = path.join(root, "consent.json");
   await writeConsent(
     {
+      // Version 8 names the grant, and the grant is part of the evidence ID.
+      grantId: "a".repeat(32),
       schemaVersion: 1,
       consentTextVersion: CONSENT_TEXT_VERSION,
       grantedAt: at(0),

@@ -82,6 +82,7 @@ async function createHarness(): Promise<Harness> {
   const record: ConsentRecord = {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: new Date().toISOString(),
     storeRoot,
     allowedSourceRoots: [sourceRoot],

@@ -41,6 +41,7 @@ import {
   automaticRetrospectiveText,
   retrospectiveNudge,
 } from "./retrospective";
+import type { FolderIdentity } from "../retrospective/project-identity";
 
 export interface ToolContext {
   projectRoot: string;
@@ -51,6 +52,8 @@ export interface ToolContext {
   transport?: "stdio" | "sse";
   retrospectiveMark?: { preparedAtProgress: number };
   consentPath?: string;
+  /** Disk identity captured once when the local stdio server starts. */
+  startFolder?: FolderIdentity | null;
   /** Trusted host environment; tests may inject it. Defaults to process.env. */
   hostEnv?: NodeJS.ProcessEnv;
   /**
@@ -779,6 +782,7 @@ export async function getSessionCost(
     };
   },
   ctx: ToolContext,
+  requestContext?: unknown,
 ): Promise<ToolResult> {
   const empty = maybeEmptyState(ctx);
   if (empty) return empty;
@@ -881,7 +885,7 @@ export async function getSessionCost(
       text = `${text}\n\n${nudge}`;
     }
   }
-  const automatic = await automaticRetrospectiveText(args, ctx);
+  const automatic = await automaticRetrospectiveText(args, ctx, requestContext);
   if (automatic) {
     text = `${text}\n\n${automatic}`;
   }

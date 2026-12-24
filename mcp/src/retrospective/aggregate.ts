@@ -25,7 +25,19 @@ import {
   extractServerToolName,
 } from "./server-tools";
 import { parseLookupResult, type ParsedLookupResult } from "./lookup-results";
+import { createCopiedRows } from "./copied-rows";
+import { toEpochMillis } from "./row-time";
+import { isSameOrigin, sessionOriginOf } from "./session-origin";
+import type { SessionOrigin } from "./session-origin";
 import { deduplicatePermissionEvents } from "./permission-friction";
+import {
+  createQuestionFormCollector,
+  mergeQuestionForms,
+  QUESTION_FORM_TOOL,
+  type QuestionForms,
+  type SessionQuestionForms,
+} from "./question-forms";
+import type { RawQuestionForm } from "./question-text";
 import {
   parsePermissionRequestMessage,
   permissionActorKey,
@@ -511,6 +523,14 @@ export type SessionAggregate = {
     | "unreadable-lines"
     | "unknown-time-exclusions";
   skippedLines: number;
+  /**
+   * Every `ask` call counted, and the first 1,000 by time listed. Absent means
+   * this host's forms were not measured; a measured session with no calls has
+   * zero counts and no listed forms.
+   */
+  questionForms?: SessionQuestionForms;
+  /** Raw rows aligned with questionForms.items; absent without a row budget. */
+  questionRows?: ReadonlyArray<RawQuestionForm | "limit" | null>;
 };
 
 export type SourceSnapshot = {
@@ -657,6 +677,8 @@ export type TreeAggregate = {
   skippedLines: number;
   metricCompleteness: MetricCompleteness;
   series: JointSeries;
+  /** Rolled-up form counts; `rollUp` always emits it. */
+  questionForms?: QuestionForms;
   activity?: {
     userRows: {
       total: number;
@@ -1072,6 +1094,21 @@ function boundIdentifier(value: unknown): string {
   return value.slice(0, MAX_IDENTIFIER_LENGTH);
 }
 
+function isCompactionRow(row: Record<string, unknown>): boolean {
+  if (
+    row.type === "compaction" ||
+    row.type === "context_compaction" ||
+    row.type === "compact"
+  ) {
+    return true;
+  }
+  if (row.type === "custom") return row.customType === "compaction";
+  if (row.type === "message") {
+    return isObject(row.message) && row.message.role === "compaction";
+  }
+  return false;
+}
+
 /** Public provider names that may be stored as a provider map key. */
 const PUBLIC_PROVIDER_NAMES: Record<string, true> = {
   anthropic: true,
@@ -1100,25 +1137,48 @@ function providerKey(raw: string): string {
   return PUBLIC_PROVIDER_NAMES[normalized] === true ? normalized : "other";
 }
 
-const MAX_EPOCH_MILLIS = 8_640_000_000_000_000;
-// Values below this are treated as epoch seconds, at or above as epoch millis.
-const EPOCH_MILLIS_THRESHOLD = 1e11;
-
-function toEpochMillis(value: unknown): number | null {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || value < 0) return null;
-    const millis =
-      value >= EPOCH_MILLIS_THRESHOLD ? value : Math.round(value * 1000);
-    if (!Number.isFinite(millis) || millis > MAX_EPOCH_MILLIS) return null;
-    return millis;
+/**
+ * The server calls embedded in a result's `details`: the status events of an
+ * `eval` cell and the tool commands it ran. The counting and the copied-row
+ * carry read them through this one reader, so both see the same calls.
+ */
+function* embeddedServerCalls(
+  details: Record<string, unknown>,
+): Generator<{ tool: string; resultText: string | null; failed: boolean }> {
+  if (Array.isArray(details.cells)) {
+    for (const cell of details.cells.slice(0, 1024)) {
+      if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
+      for (const event of cell.statusEvents.slice(0, 256)) {
+        if (!isObject(event)) continue;
+        const tool = extractEmbeddedServerToolName(event.op);
+        // A status event names the operation only, so it holds no result text.
+        if (tool !== null) yield { tool, resultText: null, failed: false };
+      }
+    }
   }
-  if (typeof value === "string" && value) {
-    const parsed = Date.parse(value);
-    if (!Number.isFinite(parsed)) return null;
-    if (parsed < 0 || parsed > MAX_EPOCH_MILLIS) return null;
-    return parsed;
+  if (Array.isArray(details.toolCommands)) {
+    for (const command of details.toolCommands.slice(0, 1024)) {
+      if (!isObject(command) || command.mode !== "execute") continue;
+      const inner = isObject(command.inner) ? command.inner : null;
+      const innerName = inner?.mcpToolName;
+      const tool =
+        extractEmbeddedServerToolName(command.tool) ??
+        (typeof innerName === "string"
+          ? extractEmbeddedServerToolName(
+              `${SERVER_TOOL_MCP_PREFIX}${innerName}`,
+            )
+          : null);
+      if (tool === null) continue;
+      yield {
+        tool,
+        resultText:
+          inner !== null && typeof inner.rawContent === "string"
+            ? inner.rawContent
+            : null,
+        failed: typeof command.exitCode === "number" && command.exitCode !== 0,
+      };
+    }
   }
-  return null;
 }
 
 function extractDay(timestamp: unknown): string {
@@ -1270,7 +1330,17 @@ export async function aggregateSession(
     node: NodeKey;
     format: "omp" | "codex";
     expectedSessionId?: string;
+    /** Origin from discovery; a mismatch means the session changed before the read. */
+    expectedOrigin?: SessionOrigin;
+    /** Row budget shared across all files of this retrospective record. */
+    questionRows?: { remainingBytes: number };
+    /** Opt-in: without it, no prompt signal or finish check is counted. */
     promptSignalsEnabled?: boolean;
+    /**
+     * Opt-in: without it, no question row reaches the collector and the result
+     * carries no form counts.
+     */
+    questionFormsEnabled?: boolean;
   } & SourceLocation,
   snapshot: SourceSnapshot,
   limits: AggregateLimits,
@@ -1446,6 +1516,51 @@ export async function aggregateSession(
     let folder: FolderLabel | null = null;
     let cwdRaw: string | null = null;
     const lookupCallTool = new Map<string, LookupToolName>();
+    // Opt-in: without the consent for question forms, no row is collected and
+    // no budget is spent on their text.
+    const questionForms =
+      source.questionFormsEnabled === true
+        ? createQuestionFormCollector(source.questionRows)
+        : null;
+    let firstSessionRowSeen = false;
+
+    /**
+     * Counting uses only the tool name, call ID, error flag, and time.
+     * The first result also gives the timer state, kept as one boolean. Arguments
+     * and results are retained only with a row budget; row time takes precedence
+     * over message time.
+     */
+    const recordQuestionFormCall = (
+      rawToolName: unknown,
+      callId: unknown,
+      rowTimestamp: unknown,
+      messageTimestamp: unknown,
+      args?: unknown,
+    ): void => {
+      if (rawToolName !== QUESTION_FORM_TOOL || questionForms === null) return;
+      questionForms.recordCall(
+        typeof callId === "string" ? callId : null,
+        toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
+        args,
+      );
+    };
+
+    const recordQuestionFormResult = (
+      rawToolName: unknown,
+      callId: unknown,
+      isError: boolean,
+      rowTimestamp: unknown,
+      messageTimestamp: unknown,
+      result?: unknown,
+    ): void => {
+      if (rawToolName !== QUESTION_FORM_TOOL || questionForms === null) return;
+      questionForms.recordResult(
+        typeof callId === "string" ? callId : null,
+        isError,
+        toEpochMillis(rowTimestamp) ?? toEpochMillis(messageTimestamp),
+        result,
+      );
+    };
 
     const recordParsedLookup = (
       lookupTool: LookupToolName,
@@ -1518,43 +1633,9 @@ export async function aggregateSession(
       // Embedded decision calls expose no validated payload: only the count is
       // recorded, so no label, rule reference or free-form text can be persisted.
       let unmeasuredEmbeddedDecisions = 0;
-      if (Array.isArray(details.cells)) {
-        for (const cell of details.cells.slice(0, 1024)) {
-          if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
-          for (const event of cell.statusEvents.slice(0, 256)) {
-            if (!isObject(event)) continue;
-            const tool = extractEmbeddedServerToolName(event.op);
-            if (tool !== null) {
-              // Status events expose the operation name only. A decision whose
-              // payload is absent stays unmeasured rather than fabricated.
-              if (tool === "record_decision") unmeasuredEmbeddedDecisions += 1;
-              recordEmbeddedServerCall(tool, null, false);
-            }
-          }
-        }
-      }
-      if (Array.isArray(details.toolCommands)) {
-        for (const command of details.toolCommands.slice(0, 1024)) {
-          if (!isObject(command) || command.mode !== "execute") continue;
-          const inner = isObject(command.inner) ? command.inner : null;
-          const innerName = inner?.mcpToolName;
-          const tool =
-            extractEmbeddedServerToolName(command.tool) ??
-            (typeof innerName === "string"
-              ? extractEmbeddedServerToolName(
-                  `${SERVER_TOOL_MCP_PREFIX}${innerName}`,
-                )
-              : null);
-          if (tool === null) continue;
-          const rawContent =
-            inner !== null && typeof inner.rawContent === "string"
-              ? inner.rawContent
-              : null;
-          const failed =
-            typeof command.exitCode === "number" && command.exitCode !== 0;
-          if (tool === "record_decision") unmeasuredEmbeddedDecisions += 1;
-          recordEmbeddedServerCall(tool, rawContent, failed);
-        }
+      for (const call of embeddedServerCalls(details)) {
+        if (call.tool === "record_decision") unmeasuredEmbeddedDecisions += 1;
+        recordEmbeddedServerCall(call.tool, call.resultText, call.failed);
       }
       decisions.unmeasuredEvalDecisions += unmeasuredEmbeddedDecisions;
     };
@@ -1673,6 +1754,12 @@ export async function aggregateSession(
       );
     };
 
+    const noteCompaction = (): void => {
+      compactions += 1;
+      afterCompaction = true;
+      filesLookupSeen = false;
+    };
+
     let promptSignalStart: string | null = null;
     let promptCounts: PromptCounts = {
       state: "measured",
@@ -1694,6 +1781,7 @@ export async function aggregateSession(
       }
       if (recordTimestamps) updateTimestamps(row.timestamp);
       if (row.type === "session") {
+        firstSessionRowSeen = true;
         if (typeof row.cwd === "string") {
           folder = folderLabel(row.cwd);
           cwdRaw = row.cwd.length <= 1024 ? row.cwd : null;
@@ -1710,14 +1798,8 @@ export async function aggregateSession(
         return;
       }
 
-      if (
-        row.type === "compaction" ||
-        row.type === "context_compaction" ||
-        row.type === "compact"
-      ) {
-        compactions += 1;
-        afterCompaction = true;
-        filesLookupSeen = false;
+      if (row.type !== "message" && isCompactionRow(row)) {
+        noteCompaction();
         return;
       }
 
@@ -1748,12 +1830,6 @@ export async function aggregateSession(
             if (result === "not_verified") finishChecks.notVerified += 1;
             finishChecks.last = result;
           }
-        }
-        if (row.customType === "compaction") {
-          compactions += 1;
-          afterCompaction = true;
-          filesLookupSeen = false;
-          return;
         }
         if (row.customType === "shake-delta-v1") {
           contextReductions += 1;
@@ -1901,6 +1977,12 @@ export async function aggregateSession(
               recordBoundedMap(toolCalls, toolName);
             }
           }
+          recordQuestionFormCall(
+            row.data.toolName,
+            toolCallId,
+            row.timestamp,
+            null,
+          );
         }
         return;
       }
@@ -1932,6 +2014,11 @@ export async function aggregateSession(
       if (row.type === "message" && isObject(row.message)) {
         const msg = row.message;
         if (recordTimestamps) updateTimestamps(msg.timestamp);
+
+        if (isCompactionRow(row)) {
+          noteCompaction();
+          return;
+        }
 
         if (msg.role === "user") {
           userMessages += 1;
@@ -2024,13 +2111,6 @@ export async function aggregateSession(
           return;
         }
 
-        if (msg.role === "compaction") {
-          compactions += 1;
-          afterCompaction = true;
-          filesLookupSeen = false;
-          return;
-        }
-
         if (msg.role === "toolResult") {
           const toolName =
             typeof msg.toolName === "string"
@@ -2054,6 +2134,14 @@ export async function aggregateSession(
           if (toolName) {
             recordFailureResult(toolName, msg.isError === true);
           }
+          recordQuestionFormResult(
+            msg.toolName,
+            toolCallId,
+            msg.isError === true,
+            row.timestamp,
+            msg.timestamp,
+            { content: msg.content, details: msg.details },
+          );
           if (
             toolCallId &&
             (toolName === "respond_to_permission" ||
@@ -2071,7 +2159,13 @@ export async function aggregateSession(
             resultMillis === null ? null : new Date(resultMillis).toISOString(),
           );
 
-          if (toolCallId && lookupCallTool.has(toolCallId)) {
+          // An `ask` result never reaches the lookup parser, even if its call
+          // ID was reused by a lookup.
+          if (
+            toolCallId &&
+            msg.toolName !== QUESTION_FORM_TOOL &&
+            lookupCallTool.has(toolCallId)
+          ) {
             const lookupTool = lookupCallTool.get(toolCallId)!;
             lookupCallTool.delete(toolCallId);
             lookups.tools[lookupTool].calls += 1;
@@ -2289,6 +2383,16 @@ export async function aggregateSession(
                     : typeof part.toolCallId === "string"
                       ? part.toolCallId
                       : undefined;
+                // Outside `isNewToolCall`: a `tool_execution_start` row may have
+                // recorded this call already, and the collector fills only a
+                // missing call time.
+                recordQuestionFormCall(
+                  typeof part.name === "string" ? part.name : part.toolName,
+                  toolCallId,
+                  row.timestamp,
+                  msg.timestamp,
+                  source.questionRows ? part.arguments : undefined,
+                );
                 if (serverTool !== null && LOOKUP_TOOLS_SET.has(serverTool)) {
                   if (toolCallId) {
                     if (lookupCallTool.has(toolCallId)) {
@@ -2698,9 +2802,95 @@ export async function aggregateSession(
       }
     };
 
+    const copiedRows = source.format === "omp" ? createCopiedRows() : null;
+
+    /**
+     * A copied row keeps two states and nothing else: the current model, and
+     * whether skills were loaded since the last compaction or smaller cut of
+     * the context. Calls inside `eval` and `bash` load skills, too; they stand
+     * on the result row.
+     */
+    const carryCopiedRow = (row: Record<string, unknown>): void => {
+      if (row.type === "model_change") {
+        if (typeof row.model === "string") {
+          currentModel = boundIdentifier(row.model);
+        }
+        return;
+      }
+      if (
+        isCompactionRow(row) ||
+        (row.type === "custom" && row.customType === "shake-delta-v1")
+      ) {
+        filesLookupSeen = false;
+        return;
+      }
+      const message = row.message;
+      if (isObject(message) && message.role === "toolResult") {
+        if (isObject(message.details)) {
+          for (const call of embeddedServerCalls(message.details)) {
+            if (call.tool === "load_skills_for_files") filesLookupSeen = true;
+          }
+        }
+        return;
+      }
+      if (
+        isObject(message) &&
+        message.role === "assistant" &&
+        Array.isArray(message.content)
+      ) {
+        for (const part of message.content) {
+          if (
+            isObject(part) &&
+            (part.type === "toolCall" || part.type === "tool_use") &&
+            extractServerToolName(part.name, part.arguments) ===
+              "load_skills_for_files"
+          ) {
+            filesLookupSeen = true;
+            return;
+          }
+        }
+      }
+    };
+
+    const rejectChangedOrigin = (): never => {
+      throw new RetrospectiveError(
+        "SOURCE_CHANGED",
+        "Session origin changed between discovery and aggregation",
+      );
+    };
+    const skipLine = (countWhenTimedOut = false): void => {
+      if (
+        !timeCeiling &&
+        source.format === "omp" &&
+        source.expectedOrigin !== undefined &&
+        !firstSessionRowSeen
+      ) {
+        rejectChangedOrigin();
+      }
+      if (!timeCeiling || countWhenTimedOut) skippedLines += 1;
+    };
+
     const processRow = (row: unknown): void => {
       if (!isObject(row)) {
-        skippedLines += 1;
+        skipLine();
+        return;
+      }
+      if (
+        source.format === "omp" &&
+        source.expectedOrigin !== undefined &&
+        !firstSessionRowSeen &&
+        !(row.type === "title" && row.v === 1)
+      ) {
+        firstSessionRowSeen = true;
+        if (
+          row.type !== "session" ||
+          !isSameOrigin(sessionOriginOf(row), source.expectedOrigin)
+        ) {
+          rejectChangedOrigin();
+        }
+      }
+      if (copiedRows !== null && copiedRows.isCopied(row)) {
+        carryCopiedRow(row);
         return;
       }
       let recordTimestamps = true;
@@ -2723,6 +2913,7 @@ export async function aggregateSession(
           recordTimestamps = false;
         }
       }
+      copiedRows?.noteCounted(row);
       if (recordTimestamps) {
         const timestamp =
           row.timestamp ??
@@ -2752,7 +2943,7 @@ export async function aggregateSession(
       try {
         row = JSON.parse(text);
       } catch {
-        if (!timeCeiling) skippedLines += 1;
+        skipLine();
         return;
       }
       if (
@@ -2803,7 +2994,7 @@ export async function aggregateSession(
           start = index + 1;
 
           if (tooLong) {
-            skippedLines += 1;
+            skipLine(true);
             tooLong = false;
             parts = [];
             currentLength = 0;
@@ -2811,7 +3002,7 @@ export async function aggregateSession(
           }
 
           if (currentLength + segment.length > lineLimit) {
-            skippedLines += 1;
+            skipLine(true);
             tooLong = false;
             parts = [];
             currentLength = 0;
@@ -2841,7 +3032,7 @@ export async function aggregateSession(
       }
 
       if (tooLong) {
-        skippedLines += 1;
+        skipLine(true);
       } else if (parts.length > 0) {
         const lineBuf = parts.length === 1 ? parts[0] : Buffer.concat(parts);
         processLineBuffer(lineBuf);
@@ -3051,6 +3242,18 @@ export async function aggregateSession(
       failureRunRecord[tool] = { runs: value.runs, longest: value.longest };
     }
 
+    if (
+      source.expectedOrigin &&
+      !firstSessionRowSeen &&
+      !sizeCeiling &&
+      !timeCeiling
+    ) {
+      rejectChangedOrigin();
+    }
+    const collected =
+      source.format === "omp" && questionForms !== null
+        ? questionForms.finish()
+        : null;
     const providerErrorsRecord = Object.create(null) as Record<
       string,
       { turns: number; errorStops: number; abortedStops: number }
@@ -3119,6 +3322,14 @@ export async function aggregateSession(
       coverage,
       ...(partialReason !== undefined ? { partialReason } : {}),
       skippedLines,
+      ...(collected === null
+        ? {}
+        : {
+            questionForms: collected.forms,
+            ...(collected.rows === null
+              ? {}
+              : { questionRows: collected.rows }),
+          }),
       series,
       snapshot: { ...snapshot },
       metricCompleteness,
@@ -3532,6 +3743,9 @@ export function rollUp(aggregates: AggregatedSession[]): TreeAggregate {
     skippedLines,
     metricCompleteness,
     series,
+    questionForms: mergeQuestionForms(
+      aggregates.map((agg) => agg.questionForms),
+    ),
     activity:
       aggregates.length > 0
         ? {
