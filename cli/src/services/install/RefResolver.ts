@@ -1,6 +1,7 @@
 import { SkillConfig } from '../../models/config';
-import { RegistryMetadata } from '../../models/types';
+import { RegistryMetadata, RevocationEntry } from '../../models/types';
 import { GithubService } from '../GithubService';
+import { newestPublishedRef } from './publishedVersions';
 
 export interface ResolvedSource {
   ref: string;
@@ -18,8 +19,31 @@ export interface ResolvedRefs {
 
 export class RefResolver {
   constructor(
-    private github: Pick<GithubService, 'resolveCommit' | 'getRepoInfo'>,
+    private github: Pick<
+      GithubService,
+      'resolveCommit' | 'getRepoInfo' | 'getTagNames'
+    >,
   ) {}
+
+  /**
+   * The release that the registry names, if it exists. The default branch names
+   * a version before its tag is pushed; then it is the newest tag of the same
+   * prefix. Undefined: nothing published.
+   */
+  private async publishedRef(
+    owner: string,
+    repo: string,
+    category: string,
+    entry: { version?: string; tag_prefix?: string } | undefined,
+    revocations: RevocationEntry[] | undefined,
+  ): Promise<string | undefined> {
+    if (!entry?.version || entry.tag_prefix === undefined) return undefined;
+    const named = `${entry.tag_prefix}${entry.version}`;
+    if (await this.github.resolveCommit(owner, repo, named)) return named;
+    const tags = await this.github.getTagNames(owner, repo);
+    if (tags === null || tags.includes(named)) return named;
+    return newestPublishedRef(tags, entry.tag_prefix, revocations, category);
+  }
 
   async resolve(
     config: SkillConfig,
@@ -39,17 +63,37 @@ export class RefResolver {
       return defaultBranch;
     };
 
+    // Only a source that is missing its pin is looked up; both are asked at
+    // the same time so a first sync shares one tag request.
+    const [publishedWorkflows, publishedSpecialists] = await Promise.all([
+      config.workflows_ref
+        ? undefined
+        : this.publishedRef(
+            owner,
+            repo,
+            'workflows',
+            registryMeta?.releases?.workflows,
+            registryMeta?.revocations,
+          ),
+      config.specialists_ref
+        ? undefined
+        : this.publishedRef(
+            owner,
+            repo,
+            'specialists',
+            registryMeta?.categories?.specialists,
+            registryMeta?.revocations,
+          ),
+    ]);
+
     // Workflows resolution
     let workflowsRef: string;
     let workflowsPinned: boolean;
     if (config.workflows_ref) {
       workflowsRef = config.workflows_ref;
       workflowsPinned = true;
-    } else if (
-      registryMeta?.releases?.workflows?.version &&
-      registryMeta?.releases?.workflows?.tag_prefix !== undefined
-    ) {
-      workflowsRef = `${registryMeta.releases.workflows.tag_prefix}${registryMeta.releases.workflows.version}`;
+    } else if (publishedWorkflows !== undefined) {
+      workflowsRef = publishedWorkflows;
       workflowsPinned = true;
       newPins.workflows_ref = workflowsRef;
     } else {
@@ -67,11 +111,8 @@ export class RefResolver {
     if (config.specialists_ref) {
       specialistsRef = config.specialists_ref;
       specialistsPinned = true;
-    } else if (
-      registryMeta?.categories?.specialists?.version &&
-      registryMeta?.categories?.specialists?.tag_prefix !== undefined
-    ) {
-      specialistsRef = `${registryMeta.categories.specialists.tag_prefix}${registryMeta.categories.specialists.version}`;
+    } else if (publishedSpecialists !== undefined) {
+      specialistsRef = publishedSpecialists;
       specialistsPinned = true;
       newPins.specialists_ref = specialistsRef;
     } else {

@@ -264,6 +264,85 @@ describe('GithubService', () => {
     });
   });
 
+  describe('getTagNames', () => {
+    it('returns tag names without the refs/tags/ prefix', async () => {
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve([
+            { ref: 'refs/tags/golang-v1.3.14', node_id: 'a' },
+            { ref: 'refs/tags/common-v2.10.4', node_id: 'b' },
+          ]),
+      } as Response);
+
+      const tags = await githubService.getTagNames('owner', 'repo');
+
+      expect(tags).toEqual(['golang-v1.3.14', 'common-v2.10.4']);
+      expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'https://api.github.com/repos/owner/repo/git/matching-refs/tags/',
+        ),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'token mock-token',
+          }),
+        }),
+      );
+    });
+
+    it('shares one request between two callers', async () => {
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve([{ ref: 'refs/tags/common-v2.10.4' }]),
+      } as Response);
+
+      const [first, second] = await Promise.all([
+        githubService.getTagNames('owner', 'repo'),
+        githubService.getTagNames('owner', 'repo'),
+      ]);
+
+      expect(first).toEqual(['common-v2.10.4']);
+      expect(second).toEqual(['common-v2.10.4']);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns null when the repository has no readable tag list', async () => {
+      vi.mocked(fetch).mockResolvedValue({
+        ok: false,
+        status: 404,
+      } as Response);
+
+      const tags = await githubService.getTagNames('owner', 'repo');
+
+      expect(tags).toBeNull();
+    });
+
+    it('returns null when the connection fails', async () => {
+      vi.mocked(fetch).mockRejectedValue(new Error('API Down'));
+
+      const tags = await githubService.getTagNames('owner', 'repo');
+
+      expect(tags).toBeNull();
+    });
+
+    it('throws the typed error for a rate limit', async () => {
+      vi.mocked(fetch).mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: new Headers({ 'retry-after': '60' }),
+        text: () => Promise.resolve(''),
+      } as unknown as Response);
+
+      const failure = await githubService
+        .getTagNames('owner', 'repo')
+        .catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(GithubRequestError);
+      expect((failure as GithubRequestError).kind).toBe('rate-limited');
+    });
+  });
+
   describe('downloadFilesConcurrent', () => {
     it('should hit concurrency limit', async () => {
       vi.mocked(fetch).mockResolvedValue({
