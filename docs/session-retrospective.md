@@ -368,6 +368,9 @@ declared `label` (a report alias, max 24 safe characters), and for `local-allowe
 
 - The file must declare `provenance: "user-supplied"`. A manifest claiming `host-local` is refused:
   a provenance string never proves trusted host origin.
+- The manifest file itself must lie in a folder you allowed with `enable`, also after symlinks are
+  followed, and it must be a regular file. A link or a path that leads out of those folders is refused
+  with `UNSAFE_MANIFEST_PATH`.
 - Every `local-allowed` source must resolve (lexically **and** after symlink canonicalization) inside
   a consented source root. Outside paths, symlink aliases and duplicate sources are refused before
   any read.
