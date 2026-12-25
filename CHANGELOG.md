@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [database-v1.4.5] / [golang-v1.3.14] / [nestjs-v1.4.11] / [system-design-v1.2.10] - 2026-12-25
+
+**Category**: Skill & Workflow Packs
+
+### Added
+- Go skills explain how to release files, database rows and response bodies that are opened in a loop (#376).
+
+### Fixed
+- Fix migration file matching for Prisma SQL and NestJS TypeORM migrations, align Redis TTL jitter, PostgreSQL expand-contract migration example, advisory-lock pooling rules, and scaling order guidance across `database`, `nestjs`, and `system-design`, and add paired design and code evals. (#453)
+
 ## [common-v2.10.4] - 2026-12-24
 
 **Category**: Skill & Workflow Packs
