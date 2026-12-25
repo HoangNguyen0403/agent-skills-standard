@@ -61,22 +61,17 @@ const JWT_REGEX =
   /(?<=^|[^A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{5,1000}\.[A-Za-z0-9_-]{5,1000}\.[A-Za-z0-9_-]{5,1000}(?![A-Za-z0-9_.-])/g;
 
 const GENERIC_SECRET_RUN_REGEX =
-  /(?<![A-Za-z0-9+_=-])[A-Za-z0-9+_=-]{40,4000}(?![A-Za-z0-9+_=-])/g;
+  /(?<![A-Za-z0-9+_=-])[A-Za-z0-9+_=-]{40,}(?![A-Za-z0-9+_=-])/g;
 
 /**
- * Redacts secrets from command text per Contract v3.4 Section 2.
+ * Removes known secret shapes from text per Contract v3.4 Section 2.
  * Pure, bounded, linear-time, never throws.
+ *
+ * Callers cut their own input first; the patterns see the whole text they get.
  */
-export function redactCommand(text: string): string {
-  if (typeof text !== "string") {
-    return "";
-  }
-
-  // 1. Input beyond 4000 chars is cut first
-  let sanitized = text.length > 4000 ? text.slice(0, 4000) : text;
-
+export function redactSecrets(text: string): string {
   // Replace control characters except \n and \t with a space
-  sanitized = sanitized.replace(CONTROL_CHARACTERS_EXCEPT_NL_TAB, " ");
+  let sanitized = text.replace(CONTROL_CHARACTERS_EXCEPT_NL_TAB, " ");
 
   // 2. Secret redactions
   // Environment assignments NAME=value
@@ -118,6 +113,24 @@ export function redactCommand(text: string): string {
       ? "[redacted]"
       : run,
   );
+
+  return sanitized;
+}
+
+/**
+ * Redacts secrets from command text per Contract v3.4 Section 2.
+ * Pure, bounded, linear-time, never throws.
+ */
+export function redactCommand(text: string): string {
+  if (typeof text !== "string") {
+    return "";
+  }
+
+  // 1. Input beyond 4000 chars is cut first
+  let sanitized = text.length > 4000 ? text.slice(0, 4000) : text;
+
+  // 2. Secret redactions
+  sanitized = redactSecrets(sanitized);
 
   // 3. Length ceiling
   if (sanitized.length > MAX_COMMAND_CHARS) {

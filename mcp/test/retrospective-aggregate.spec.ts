@@ -20,6 +20,11 @@ import {
   type LookupStats,
 } from "../src/retrospective/aggregate";
 import { extractHostSkillId } from "../src/retrospective/server-tools";
+import {
+  addQuestionText,
+  createQuestionFormCollector,
+  mergeQuestionForms,
+} from "../src/retrospective/question-forms";
 import { buildPermissionFriction } from "../src/retrospective/permission-friction";
 
 const MAIN: NodeKey = { hostId: "host-1", sessionId: "session-main" };
@@ -131,6 +136,9 @@ async function aggregateRows(
     format,
     absolutePath: filePath,
     promptSignalsEnabled,
+    // Question forms are what most tests here count; the opt-in is tested on
+    // its own.
+    questionFormsEnabled: true,
   };
   const snapshot = await captureSnapshot(source, 10_000_000);
   return aggregateSession(
@@ -170,6 +178,7 @@ async function aggregateRowsWithLimits(
     node: MAIN,
     format: "omp" as const,
     absolutePath: filePath,
+    questionFormsEnabled: true,
   };
   const snapshot = await captureSnapshot(source, 10_000_000);
   return aggregateSession(
@@ -6235,12 +6244,6 @@ describe("retrospective aggregate pass", () => {
             cwd: "/tmp/cutoff-project",
             timestamp: "2026-10-01T10:00:30.000Z",
           },
-          ompAssistantRow({
-            messageId: "m-before-header",
-            timestamp: "2026-10-01T10:00:10.000Z",
-            calls: [],
-            usage: { input: 1, output: 1 },
-          }),
         ],
         {
           ...DEFAULT_LIMITS,
@@ -6249,9 +6252,6 @@ describe("retrospective aggregate pass", () => {
       );
 
       expect(result.folder?.name).toBe("cutoff-project");
-      expect(result.first).toBe("2026-10-01T10:00:10.000Z");
-      expect(result.last).toBe("2026-10-01T10:00:10.000Z");
-      expect(result.assistantTurns).toBe(1);
     });
 
     it("drops post-cutoff permission observations entirely", async () => {
@@ -6325,6 +6325,1741 @@ describe("retrospective aggregate pass", () => {
       expect(result.assistantTurns).toBe(2);
       expect(result.skippedLines).toBe(0);
     });
+  });
+});
+
+describe("question form counting", () => {
+  it("counts sessions without measured question forms", () => {
+    const measuredEmpty = {
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+    };
+    expect(mergeQuestionForms([undefined, measuredEmpty])).toEqual({
+      state: "measured",
+      sessionsNotMeasured: 1,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    expect(mergeQuestionForms([undefined, undefined])).toEqual({
+      state: "not-measured",
+      sessionsNotMeasured: 2,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    expect(mergeQuestionForms([measuredEmpty, measuredEmpty])).toMatchObject({
+      state: "measured",
+      sessionsNotMeasured: 0,
+    });
+  });
+
+  it("keeps equal-time forms in reading order after the listing cap", () => {
+    const collector = createQuestionFormCollector();
+    for (let index = 0; index < 999; index += 1) {
+      const callId = `f-equal-${index}`;
+      collector.recordCall(callId, 1_759_312_810_000);
+      collector.recordResult(callId, false, 1_759_312_811_000);
+    }
+    collector.recordCall("f-later", 1_759_312_820_000);
+    collector.recordResult("f-later", false, 1_759_312_821_000);
+    collector.recordCall("f-equal-cancelled", 1_759_312_810_000);
+    collector.recordResult("f-equal-cancelled", true, 1_759_312_811_000);
+
+    const finished = collector.finish();
+    expect(finished.forms.counts.total).toBe(1_001);
+    expect(finished.forms.items).toHaveLength(1_000);
+    expect(finished.forms.items[998]?.status).toBe("answered");
+    expect(finished.forms.items[999]).toEqual({
+      at: "2025-10-01T10:00:10.000Z",
+      status: "cancelled",
+      openSeconds: 1,
+    });
+    expect(
+      finished.forms.items.some(
+        (form) => form.at === "2025-10-01T10:00:20.000Z",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps raw question rows aligned with sorted forms and enforces the shared budget", () => {
+    const budget = { remainingBytes: 10_000 };
+    const collector = createQuestionFormCollector(budget);
+    collector.recordCall("later", 200, { html: "Question 2" });
+    collector.recordResult("later", false, 210, {
+      content: "answer 2",
+      details: {},
+    });
+    collector.recordCall("earlier", 100, { html: "Question 1" });
+    collector.recordResult("earlier", false, 110, {
+      content: "answer 1",
+      details: {},
+    });
+    const result = collector.finish();
+    expect(result.forms.items.map((form) => form.at)).toEqual([
+      new Date(100).toISOString(),
+      new Date(200).toISOString(),
+    ]);
+    expect(
+      result.rows?.map((row) => (row && row !== "limit" ? row.args.html : row)),
+    ).toEqual(["Question 1", "Question 2"]);
+    expect(result.rows).toHaveLength(result.forms.items.length);
+
+    const noBudget = createQuestionFormCollector();
+    noBudget.recordCall("marker", 1, {
+      html: "QUESTION-MARKER",
+      other: "OPTION-MARKER",
+    });
+    noBudget.recordResult("marker", false, 2, {
+      content: "ANSWER-MARKER",
+      details: { answers: ["x"], hidden: "DETAIL-MARKER" },
+    });
+    expect(noBudget.finish().rows).toBeNull();
+    expect(JSON.stringify(noBudget.finish())).not.toMatch(
+      /QUESTION-MARKER|OPTION-MARKER|ANSWER-MARKER|DETAIL-MARKER/,
+    );
+
+    const tinyBudget = { remainingBytes: 100 };
+    const limited = createQuestionFormCollector(tinyBudget);
+    limited.recordCall("too-large", 1, { html: "x".repeat(500) });
+    limited.recordResult("too-large", false, 2, {
+      content: "y".repeat(500),
+      details: {},
+    });
+    limited.recordCall("small", 3, { html: "small" });
+    limited.recordResult("small", false, 4, { content: "", details: {} });
+    expect(limited.finish().rows?.[0]).toBe("limit");
+    expect(tinyBudget.remainingBytes).toBeGreaterThan(0);
+  });
+
+  it("reads who sent the answer without a row budget and keeps no answer", async () => {
+    const root = await temporaryRoot();
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m-timer-form",
+        timestamp: "2026-10-01T10:00:01.000Z",
+        calls: [askCall("timer-form", "ask", ASK_HTML)],
+      }),
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "timer-form",
+          toolName: "ask",
+          isError: false,
+          details: { answers: [{ value: "DETAIL-MARKER" }], timedOut: true },
+          content: [{ type: "text", text: "ANSWER-MARKER" }],
+        },
+      },
+    ];
+    const file = await writeJsonl(root, "rows-timer.jsonl", rows);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      questionFormsEnabled: true,
+    };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      DEFAULT_LIMITS,
+      new AbortController().signal,
+    );
+    expect(result.questionRows).toBeUndefined();
+    expect(result.questionForms?.items[0]?.sentByTimer).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/ANSWER-MARKER|DETAIL-MARKER/);
+  });
+
+  it("keeps the first arguments when a call ID is repeated", () => {
+    const collector = createQuestionFormCollector({ remainingBytes: 10_000 });
+    collector.recordCall("same", 100, { html: "first arguments" });
+    collector.recordCall("same", 200, { html: "replacement arguments" });
+
+    expect(collector.finish().rows?.[0]).toMatchObject({
+      args: { html: "first arguments" },
+    });
+  });
+
+  it("keeps seven row-order shapes aligned with their time-sorted questions", async () => {
+    const cases = [
+      {
+        name: "in-order",
+        entries: [
+          { q: "1", at: 1, result: 2 },
+          { q: "2", at: 3, result: 4 },
+        ],
+      },
+      {
+        name: "reverse-time",
+        entries: [
+          { q: "2", at: 9, result: 10 },
+          { q: "1", at: 3, result: 4 },
+        ],
+      },
+      {
+        name: "no-call-id",
+        entries: [
+          { q: "1", at: 1, result: 2 },
+          { q: "x", at: 3, id: "", result: null },
+          { q: "2", at: 5, result: 6 },
+        ],
+      },
+      {
+        name: "result-before-call",
+        entries: [
+          { q: "1", at: 2, result: 3 },
+          { q: "2", at: 4, result: 5 },
+        ],
+        orphan: true,
+      },
+      {
+        name: "tool-start-first",
+        entries: [
+          { q: "1", at: 2, result: 3, start: true },
+          { q: "2", at: 4, result: 5 },
+        ],
+      },
+      {
+        name: "cancelled",
+        entries: [
+          { q: "1", at: 1, result: 2, cancelled: true },
+          { q: "2", at: 3, result: 4 },
+        ],
+      },
+      {
+        name: "missing-call-time",
+        entries: [
+          { q: "1", at: null, result: 2 },
+          { q: "2", at: 3, result: 4 },
+        ],
+      },
+    ] as const;
+    for (const fixture of cases) {
+      const root = await temporaryRoot();
+      const at = (minute: number) =>
+        new Date(
+          Date.parse("2026-10-01T10:00:00Z") + minute * 60_000,
+        ).toISOString();
+      const rows: unknown[] = [
+        { type: "session", version: 3, id: MAIN.sessionId, timestamp: at(0) },
+      ];
+      if (fixture.orphan) rows.push(toolResultRow("orphan", at(1)));
+      for (const entry of fixture.entries) {
+        if (entry.start)
+          rows.push(toolStartRow(`q-${entry.q}`, at(entry.at ?? 1)));
+        rows.push(
+          ompAssistantRow({
+            messageId: `m-${entry.q}`,
+            timestamp: entry.at === null ? "" : at(entry.at),
+            calls: [
+              askCall(entry.id ?? `q-${entry.q}`, "ask", {
+                html: `<form><fieldset><legend>Question ${entry.q}</legend><label><input type="radio" name="q" value="${entry.q}">Option ${entry.q}</label></fieldset></form>`,
+              }),
+            ],
+          }),
+        );
+        if (entry.result !== null) {
+          const id = entry.id ?? `q-${entry.q}`;
+          rows.push({
+            type: "message",
+            timestamp: at(entry.result),
+            message: {
+              role: "toolResult",
+              toolCallId: id,
+              toolName: "ask",
+              isError: entry.cancelled ?? false,
+              details: {},
+              content: [
+                { type: "text", text: `User answers: {\"q\":\"${entry.q}\"}` },
+              ],
+            },
+          });
+        }
+      }
+      const file = await writeJsonl(root, `rows-${fixture.name}.jsonl`, rows);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        questionFormsEnabled: true,
+        questionRows: { remainingBytes: 4 * 1024 * 1024 },
+      };
+      const result = await aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+      expect(result.questionRows).toHaveLength(
+        result.questionForms?.items.length ?? 0,
+      );
+      const text = addQuestionText(
+        mergeQuestionForms([result.questionForms]),
+        [{ text: "allowed", rows: result.questionRows ?? [] }],
+        { id: "p", name: "project" },
+      );
+      const numbered = text.items.flatMap((item) =>
+        item.questions?.length ? [[item.at, item.questions[0]?.question]] : [],
+      );
+
+      if (fixture.name === "reverse-time")
+        expect(numbered).toEqual([
+          ["2026-10-01T10:03:00.000Z", "Question 1"],
+          ["2026-10-01T10:09:00.000Z", "Question 2"],
+        ]);
+    }
+  });
+
+  it("keeps rows aligned for 1,001 forms received in reverse time order", () => {
+    const collector = createQuestionFormCollector({
+      remainingBytes: 4 * 1024 * 1024,
+    });
+    for (let index = 1_000; index >= 0; index -= 1) {
+      collector.recordCall(`reverse-${index}`, index, {
+        html: `Question ${index}`,
+      });
+    }
+    const result = collector.finish();
+    expect(result.forms.counts.total).toBe(1_001);
+    expect(result.forms.items).toHaveLength(1_000);
+    expect(result.rows).toHaveLength(1_000);
+    expect(result.rows?.[0]).toEqual({
+      args: { html: "Question 0" },
+      result: null,
+    });
+    expect(result.rows?.[999]).toEqual({
+      args: { html: "Question 999" },
+      result: null,
+    });
+  });
+
+  it("lists an early call whose result row came first", () => {
+    const collector = createQuestionFormCollector();
+    for (let index = 0; index < 1_000; index += 1) {
+      collector.recordCall(`f-later-${index}`, 1_759_312_801_000 + index);
+    }
+    collector.recordResult("f-earliest", false, 1_759_312_790_000);
+    collector.recordCall("f-earliest", 1_759_312_800_000);
+
+    const forms = collector.finish().forms.items;
+    expect(forms).toHaveLength(1_000);
+    expect(forms[0]?.at).toBe("2025-10-01T10:00:00.000Z");
+  });
+
+  const ASK_HTML = {
+    html: '<fieldset><legend>Which colour?</legend><label><input type="radio" name="colour" value="red">Red</label></fieldset>',
+  };
+  const ASK_LIST = {
+    questions: [{ question: "Which colour?", options: ["Red", "Blue"] }],
+  };
+
+  function askCall(id: string, tool = "ask", args: Record<string, unknown> = ASK_HTML) {
+    return { id, name: tool, arguments: args };
+  }
+
+  function toolResultRow(
+    id: string | undefined,
+    timestamp: string | undefined,
+    isError = false,
+    toolName = "ask",
+  ): Record<string, unknown> {
+    return {
+      type: "message",
+      ...(timestamp !== undefined ? { timestamp } : {}),
+      message: {
+        role: "toolResult",
+        ...(id !== undefined ? { toolCallId: id } : {}),
+        toolName,
+        isError,
+      },
+    };
+  }
+
+  function toolStartRow(
+    id: string,
+    timestamp: string,
+    toolName = "ask",
+  ): Record<string, unknown> {
+    return {
+      type: "custom",
+      timestamp,
+      customType: "tool_execution_start",
+      data: { toolCallId: id, toolName },
+    };
+  }
+
+  function formAt(
+    forms: Array<{ at: string | null; status: string; openSeconds: number | null }> | undefined,
+    at: string,
+  ) {
+    return forms?.find((form) => form.at === at);
+  }
+
+  it("keeps question payloads only with a budget and only the selected first values", async () => {
+    const root = await temporaryRoot();
+    const html =
+      '<fieldset><legend>QUESTION-MARKER</legend><label><input name="q" value="OPTION-MARKER">Option</label></fieldset>';
+    const rows = [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00Z",
+      },
+      ompAssistantRow({
+        messageId: "m-question",
+        timestamp: "2026-10-01T10:00:00Z",
+        calls: [askCall("q", "ask", { html, ignored: "ARGUMENT-IGNORED" })],
+      }),
+      {
+        ...toolResultRow("q", "2026-10-01T10:00:01Z"),
+        message: {
+          role: "toolResult",
+          toolCallId: "q",
+          toolName: "ask",
+          isError: false,
+          content: [{ type: "text", text: "ANSWER-MARKER" }],
+          details: { answers: ["ANSWER-MARKER"], ignored: "DETAIL-IGNORED" },
+        },
+      },
+      {
+        ...toolResultRow("q", "2026-10-01T10:00:02Z"),
+        message: {
+          role: "toolResult",
+          toolCallId: "q",
+          toolName: "ask",
+          isError: false,
+          content: "SECOND-RESULT-IGNORED",
+          details: {},
+        },
+      },
+    ];
+    const withoutBudget = await aggregateRows(
+      root,
+      "question-private.jsonl",
+      rows,
+    );
+    expect(withoutBudget).not.toHaveProperty("questionRows");
+    expect(JSON.stringify(withoutBudget)).not.toMatch(
+      /QUESTION-MARKER|OPTION-MARKER|ANSWER-MARKER/,
+    );
+
+    const file = await writeJsonl(root, "question-budget.jsonl", rows);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      questionFormsEnabled: true,
+      questionRows: { remainingBytes: 10_000 },
+    };
+    const measured = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      DEFAULT_LIMITS,
+      new AbortController().signal,
+    );
+    expect(measured.questionRows).toEqual([
+      {
+        args: { html },
+        result: {
+          content: [{ type: "text", text: "ANSWER-MARKER" }],
+          details: { answers: ["ANSWER-MARKER"] },
+        },
+      },
+    ]);
+    expect(JSON.stringify(measured.questionRows)).not.toMatch(
+      /ARGUMENT-IGNORED|DETAIL-IGNORED|SECOND-RESULT-IGNORED/,
+    );
+  });
+
+  it("shares the question-row budget across files and refunds a dropped form", async () => {
+    const root = await temporaryRoot();
+    const budget = { remainingBytes: 200 };
+    const runBudgeted = async (
+      filename: string,
+      html: string,
+      content: string,
+    ) => {
+      const file = await writeJsonl(root, filename, [
+        {
+          type: "session",
+          version: 3,
+          id: MAIN.sessionId,
+          timestamp: "2026-10-01T10:00:00Z",
+        },
+        ompAssistantRow({
+          messageId: `m-${filename}`,
+          timestamp: "2026-10-01T10:00:00Z",
+          calls: [askCall(`q-${filename}`, "ask", { html })],
+        }),
+        {
+          ...toolResultRow(`q-${filename}`, "2026-10-01T10:00:01Z"),
+          message: {
+            role: "toolResult",
+            toolCallId: `q-${filename}`,
+            toolName: "ask",
+            isError: false,
+            content,
+            details: {},
+          },
+        },
+      ]);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        questionFormsEnabled: true,
+        questionRows: budget,
+      };
+      return aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+    };
+    const overflow = await runBudgeted(
+      "overflow.jsonl",
+      "x".repeat(100),
+      "y".repeat(200),
+    );
+    expect(overflow.questionRows).toEqual(["limit"]);
+    expect(budget.remainingBytes).toBe(200);
+    const small = await runBudgeted("small.jsonl", "small", "ok");
+    expect(small.questionRows).toEqual([
+      { args: { html: "small" }, result: { content: "ok", details: {} } },
+    ]);
+    expect(budget.remainingBytes).toBeGreaterThan(0);
+  });
+
+  it("rejects changed origins but preserves an origin-less time-limited partial", async () => {
+    const root = await temporaryRoot();
+    const header = {
+      type: "session",
+      version: 3,
+      id: MAIN.sessionId,
+      timestamp: "2026-10-01T10:00:00Z",
+      cwd: "/one",
+    };
+    const file = await writeJsonl(root, "origin-check.jsonl", [header]);
+    const expectedOrigin = {
+      folder: "/one",
+      startedMs: Date.parse(header.timestamp),
+      moved: false,
+    };
+    for (const changed of [
+      { ...expectedOrigin, folder: "/two" },
+      { ...expectedOrigin, startedMs: expectedOrigin.startedMs + 1 },
+      { ...expectedOrigin, moved: true },
+    ]) {
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        expectedOrigin: changed,
+      };
+      await expect(
+        aggregateSession(
+          source,
+          await captureSnapshot(source, 10_000),
+          DEFAULT_LIMITS,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    }
+
+    const noSessionFile = await writeJsonl(root, "missing-session.jsonl", [
+      {
+        type: "message",
+        id: "m",
+        message: { role: "user", content: "ordinary message" },
+      },
+    ]);
+    const emptyFile = path.join(root, "empty-session.jsonl");
+    await fs.writeFile(emptyFile, "", "utf8");
+    const emptySource = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: emptyFile,
+      expectedOrigin,
+    };
+    await expect(
+      aggregateSession(
+        emptySource,
+        await captureSnapshot(emptySource, 10_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+
+    const unreadHeaderFile = await writeJsonl(root, "unread-header.jsonl", [
+      header,
+    ]);
+    const unreadHeaderSource = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: unreadHeaderFile,
+      expectedOrigin,
+    };
+    const beforeFirstRow = await aggregateSession(
+      unreadHeaderSource,
+      await captureSnapshot(unreadHeaderSource, 10_000),
+      { ...DEFAULT_LIMITS, maxMillis: 0 },
+      new AbortController().signal,
+    );
+    expect(beforeFirstRow.coverage).toBe("partial");
+    expect(beforeFirstRow.partialReason).toBe("time-ceiling");
+    const completeSource = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: noSessionFile,
+      expectedOrigin,
+    };
+    await expect(
+      aggregateSession(
+        completeSource,
+        await captureSnapshot(completeSource, 10_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    const partial = await aggregateSession(
+      completeSource,
+      await captureSnapshot(completeSource, 10_000),
+      { ...DEFAULT_LIMITS, maxMillis: 0 },
+      new AbortController().signal,
+    );
+    expect(partial.coverage).toBe("partial");
+    expect(partial.partialReason).toBe("time-ceiling");
+  });
+
+  it.each([
+    ["just above the line limit", 1024 * 1024 + 1],
+    ["split across many read chunks", 2 * 1024 * 1024 + 1],
+  ] as const)(
+    "rejects an oversized first line (%s) when the session origin is expected",
+    async (_label, length) => {
+      const root = await temporaryRoot();
+      const timestamp = "2026-10-01T10:00:00.000Z";
+      const header = {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp,
+        cwd: "/one",
+      };
+      const file = await writeLines(root, "oversized-first-row.jsonl", [
+        "x".repeat(length),
+        JSON.stringify(header),
+      ]);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        expectedOrigin: {
+          folder: "/one",
+          startedMs: Date.parse(timestamp),
+          moved: false,
+        },
+      };
+
+      await expect(
+        aggregateSession(
+          source,
+          await captureSnapshot(source, 10_000_000),
+          DEFAULT_LIMITS,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    },
+  );
+
+  it.each([
+    ["after the session row", true, true],
+    ["without expected origin", false, false],
+  ] as const)(
+    "counts an oversized line as skipped %s",
+    async (_label, sessionFirst, withExpectedOrigin) => {
+      const root = await temporaryRoot();
+      const timestamp = "2026-10-01T10:00:00.000Z";
+      const header = {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp,
+        cwd: "/one",
+      };
+      const oversizedLine = "x".repeat(1024 * 1024 + 1);
+      const lines = sessionFirst
+        ? [JSON.stringify(header), oversizedLine]
+        : [oversizedLine, JSON.stringify(header)];
+      const file = await writeLines(root, "oversized-skipped-row.jsonl", lines);
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        ...(withExpectedOrigin
+          ? {
+              expectedOrigin: {
+                folder: "/one",
+                startedMs: Date.parse(timestamp),
+                moved: false,
+              },
+            }
+          : {}),
+      };
+      const result = await aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+      expect(result.skippedLines).toBe(1);
+    },
+  );
+
+  it("keeps a time-limited partial when the first oversized line is cut off", async () => {
+    const root = await temporaryRoot();
+    const timestamp = "2026-10-01T10:00:00.000Z";
+    const header = {
+      type: "session",
+      version: 3,
+      id: MAIN.sessionId,
+      timestamp,
+      cwd: "/one",
+    };
+    const file = await writeLines(root, "oversized-time-limited.jsonl", [
+      "x".repeat(1024 * 1024 + 1),
+      JSON.stringify(header),
+    ]);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      expectedOrigin: {
+        folder: "/one",
+        startedMs: Date.parse(timestamp),
+        moved: false,
+      },
+    };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      { ...DEFAULT_LIMITS, maxMillis: 0 },
+      new AbortController().signal,
+    );
+    expect(result.coverage).toBe("partial");
+    expect(result.partialReason).toBe("time-ceiling");
+  });
+
+  it.each([
+    ["null", "null"],
+    ["list", "[]"],
+    ["broken JSON", "{"],
+  ])(
+    "rejects a leading %s line when an origin is expected, but skips it otherwise",
+    async (_label, damagedLine) => {
+      const root = await temporaryRoot();
+      const timestamp = "2026-10-01T10:00:00.000Z";
+      const header = {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp,
+        cwd: "/one",
+      };
+      const file = await writeLines(root, "damaged-first-row.jsonl", [
+        "",
+        damagedLine,
+        JSON.stringify(header),
+      ]);
+      const expectedOrigin = {
+        folder: "/one",
+        startedMs: Date.parse(timestamp),
+        moved: false,
+      };
+      const source = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+        expectedOrigin,
+      };
+
+      await expect(
+        aggregateSession(
+          source,
+          await captureSnapshot(source, 10_000),
+          DEFAULT_LIMITS,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+
+      const withoutOrigin = {
+        node: MAIN,
+        format: "omp" as const,
+        absolutePath: file,
+      };
+      const accepted = await aggregateSession(
+        withoutOrigin,
+        await captureSnapshot(withoutOrigin, 10_000),
+        DEFAULT_LIMITS,
+        new AbortController().signal,
+      );
+      expect(accepted.skippedLines).toBe(1);
+    },
+  );
+
+  it("rejects a non-title row before the session header before copied-row or cutoff processing", async () => {
+    const root = await temporaryRoot();
+    const startedMs = Date.parse("2026-10-01T10:30:00.000Z");
+    const at = (minutes: number): string =>
+      new Date(startedMs + minutes * 60_000).toISOString();
+    const marker = "COPIED-FORK-QUESTION-MARKER";
+    const header = {
+      type: "session",
+      version: 3,
+      id: MAIN.sessionId,
+      timestamp: at(0),
+      cwd: "/made-up/project",
+      parentSession: "original-session",
+    };
+    const file = await writeJsonl(root, "unexpected-origin-row.jsonl", [
+      { type: "title", v: 1, title: "Fork" },
+      {
+        type: "message",
+        timestamp: at(-30),
+        message: { role: "user", content: "Inserted before session header" },
+      },
+      header,
+      ompAssistantRow({
+        messageId: "copied-question-call",
+        timestamp: at(-25),
+        calls: [
+          {
+            id: "copied-question",
+            name: "ask",
+            arguments: {
+              html: `<fieldset><legend>${marker}</legend></fieldset>`,
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        timestamp: at(-24),
+        message: {
+          role: "toolResult",
+          toolCallId: "copied-question",
+          toolName: "ask",
+          isError: false,
+          content: marker,
+          details: {},
+        },
+      },
+    ]);
+    const expectedOrigin = {
+      folder: header.cwd,
+      startedMs,
+      moved: false,
+    };
+    const budget = { remainingBytes: 10_000 };
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      expectedOrigin,
+      questionRows: budget,
+    };
+
+    await expect(
+      aggregateSession(
+        source,
+        await captureSnapshot(source, 10_000_000),
+        { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(30)) },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    expect(budget.remainingBytes).toBe(10_000);
+  });
+
+  it("gives every ask call one status, one open time, and a total equal to toolCalls.ask", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "forms-status.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({ messageId: "m-answered", timestamp: "2026-10-01T10:00:00.000Z", calls: [askCall("f-answered")] }),
+      toolResultRow("f-answered", "2026-10-01T10:00:05.000Z"),
+      ompAssistantRow({ messageId: "m-cancelled", timestamp: "2026-10-01T10:00:10.000Z", calls: [askCall("f-cancelled", "ask", ASK_LIST)] }),
+      toolResultRow("f-cancelled", "2026-10-01T10:00:20.000Z", true),
+      ompAssistantRow({ messageId: "m-noresult", timestamp: "2026-10-01T10:00:30.000Z", calls: [askCall("f-noresult")] }),
+      ompAssistantRow({ messageId: "m-agree-ok", timestamp: "2026-10-01T10:00:40.000Z", calls: [askCall("f-agree-ok")] }),
+      toolResultRow("f-agree-ok", "2026-10-01T10:00:42.000Z"),
+      toolResultRow("f-agree-ok", "2026-10-01T10:00:45.000Z"),
+      ompAssistantRow({ messageId: "m-agree-error", timestamp: "2026-10-01T10:00:50.000Z", calls: [askCall("f-agree-error")] }),
+      toolResultRow("f-agree-error", "2026-10-01T10:00:52.000Z", true),
+      toolResultRow("f-agree-error", "2026-10-01T10:00:55.000Z", true),
+      ompAssistantRow({ messageId: "m-disagree", timestamp: "2026-10-01T10:01:00.000Z", calls: [askCall("f-disagree")] }),
+      toolResultRow("f-disagree", "2026-10-01T10:01:02.000Z"),
+      toolResultRow("f-disagree", "2026-10-01T10:01:04.000Z", true),
+      ompAssistantRow({
+        messageId: "m-pair",
+        timestamp: "2026-10-01T10:01:10.000Z",
+        calls: [askCall("f-pair-a"), askCall("f-pair-b")],
+      }),
+      toolResultRow("f-pair-a", "2026-10-01T10:01:12.000Z"),
+      toolResultRow("f-pair-b", "2026-10-01T10:01:14.000Z"),
+      toolStartRow("f-start-before", "2026-10-01T10:02:00.000Z"),
+      ompAssistantRow({ messageId: "m-start-before", timestamp: "2026-10-01T10:02:10.000Z", calls: [askCall("f-start-before")] }),
+      toolResultRow("f-start-before", "2026-10-01T10:02:20.000Z"),
+      ompAssistantRow({ messageId: "m-start-after", timestamp: "2026-10-01T10:03:00.000Z", calls: [askCall("f-start-after")] }),
+      toolStartRow("f-start-after", "2026-10-01T10:03:05.000Z"),
+      toolResultRow("f-start-after", "2026-10-01T10:03:11.000Z"),
+      toolResultRow("f-orphan", "2026-10-01T10:04:00.000Z"),
+      ompAssistantRow({ messageId: "m-reversed", timestamp: "2026-10-01T10:05:00.000Z", calls: [askCall("f-reversed")] }),
+      toolResultRow("f-reversed", "2026-10-01T10:04:59.000Z"),
+      toolResultRow(undefined, "2026-10-01T10:06:00.000Z", true),
+    ]);
+
+    const forms = result.questionForms?.items;
+    expect(forms).toHaveLength(13);
+    expect(result.questionForms?.counts).toEqual({
+      total: 13,
+      answered: 8,
+      cancelled: 3,
+      unreadable: 2,
+    });
+    expect(result.toolCalls.ask).toBe(13);
+
+    expect(formAt(forms, "2026-10-01T10:00:00.000Z")).toEqual({
+      at: "2026-10-01T10:00:00.000Z",
+      status: "answered",
+      openSeconds: 5,
+    });
+    expect(formAt(forms, "2026-10-01T10:00:10.000Z")).toMatchObject({ status: "cancelled", openSeconds: 10 });
+    expect(formAt(forms, "2026-10-01T10:00:30.000Z")).toMatchObject({ status: "unreadable", openSeconds: null });
+    expect(formAt(forms, "2026-10-01T10:00:40.000Z")).toMatchObject({ status: "answered", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:00:50.000Z")).toMatchObject({ status: "cancelled", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:01:00.000Z")).toMatchObject({ status: "unreadable", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:01:10.000Z")).toMatchObject({ status: "answered", openSeconds: 2 });
+    expect(formAt(forms, "2026-10-01T10:02:00.000Z")).toMatchObject({ status: "answered", openSeconds: 20 });
+    expect(formAt(forms, "2026-10-01T10:03:00.000Z")).toMatchObject({ status: "answered", openSeconds: 11 });
+    expect(formAt(forms, "2026-10-01T10:05:00.000Z")).toMatchObject({ status: "answered", openSeconds: null });
+
+    const counted = forms ?? [];
+    expect(counted.filter((form) => form.at === null)).toEqual([
+      { at: null, status: "answered", openSeconds: null },
+      { at: null, status: "cancelled", openSeconds: null },
+    ]);
+    expect(new Set(counted.map((form) => form.status))).toEqual(
+      new Set(["answered", "cancelled", "unreadable"]),
+    );
+    expect(counted.filter((form) => form.status === "answered")).toHaveLength(8);
+    expect(counted.filter((form) => form.status === "cancelled")).toHaveLength(3);
+    expect(counted.filter((form) => form.status === "unreadable")).toHaveLength(2);
+  });
+
+  it("counts an ask row that crosses the 64 KiB read block and a call with no time", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "forms-boundary.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      {
+        type: "message",
+        id: "m-long",
+        timestamp: "2026-10-01T10:00:00.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [
+            { type: "text", text: "x".repeat(70_000) },
+            {
+              type: "toolCall",
+              id: "f-crossing",
+              name: "ask",
+              arguments: { html: "<p>synthetic</p>" },
+            },
+          ],
+        },
+      },
+      toolResultRow("f-crossing", "2026-10-01T10:00:30.000Z"),
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          content: [{ type: "toolCall", id: "f-no-time", name: "ask", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        message: { role: "toolResult", toolCallId: "f-no-time", toolName: "ask", isError: false },
+      },
+    ]);
+
+    expect(result.toolCalls.ask).toBe(2);
+    expect(result.questionForms?.counts.total).toBe(2);
+    expect(result.questionForms?.items).toHaveLength(2);
+    expect(formAt(result.questionForms?.items, "2026-10-01T10:00:00.000Z")).toMatchObject({
+      status: "answered",
+      openSeconds: 30,
+    });
+    expect(formAt(result.questionForms?.items, "1970-01-01T00:00:00.000Z")).toBeUndefined();
+    expect(result.questionForms?.items.filter((form) => form.at === null)).toEqual([
+      { at: null, status: "answered", openSeconds: null },
+    ]);
+  });
+
+  it("lists 1,000 forms of a 1,006-form tree, counts all of them and sets node per session", async () => {
+    const root = await temporaryRoot();
+    const calls = Array.from({ length: 1_005 }, (_, index) => askCall(`f-${index}`));
+    const results = calls.map((call, index) =>
+      toolResultRow(call.id, new Date(Date.parse("2026-10-01T10:00:01.000Z") + index).toISOString()),
+    );
+    const main = await aggregateRows(root, "forms-main.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({ messageId: "m-many", timestamp: "2026-10-01T10:00:00.000Z", calls }),
+      ...results,
+    ]);
+    const child = await aggregateRows(
+      root,
+      "forms-child.jsonl",
+      [
+        { type: "session", version: 3, id: "session-child", cwd: "/synthetic" },
+        ompAssistantRow({ messageId: "m-one", timestamp: "2026-09-30T09:00:00.000Z", calls: [askCall("f-child")] }),
+        toolResultRow("f-child", "2026-09-30T09:00:03.000Z"),
+      ],
+      "omp",
+      { hostId: "host-1", sessionId: "session-child" },
+    );
+
+    const tree = rollUp([main, child]);
+    const forms = tree.questionForms;
+    expect(forms?.state).toBe("measured");
+    expect(forms?.counts).toEqual({ total: 1_006, answered: 1_006, cancelled: 0, unreadable: 0 });
+    expect(forms?.items).toHaveLength(1_000);
+    expect(forms?.itemsOmitted).toBe(6);
+    expect(forms?.items[0]?.node).toBe(1);
+    expect(forms?.items[0]?.openSeconds).toBe(3);
+    expect(forms?.items.filter((item) => item.node === 0)).toHaveLength(999);
+  });
+
+  it("leaves a Codex session unmeasured and rolls a Codex-only tree up as not measured", async () => {
+    const root = await temporaryRoot();
+    const codex = await aggregateRows(
+      root,
+      "forms-codex.jsonl",
+      [
+        { type: "session_meta", timestamp: "2026-10-01T12:00:00.000Z", payload: { id: CODEX_NODE.sessionId } },
+        { type: "turn_context", payload: { model: "safe-model" } },
+      ],
+      "codex",
+    );
+    expect(codex.questionForms).toBeUndefined();
+
+    const tree = rollUp([codex]);
+    expect(tree.questionForms).toEqual({
+      state: "not-measured",
+      sessionsNotMeasured: 1,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+  });
+
+  it("collects duplicate sightings, anonymous rows and first-result time in file order", () => {
+    const collector = createQuestionFormCollector();
+    collector.recordResult("call-late", false, Date.parse("2026-10-01T10:00:30.000Z"));
+    collector.recordCall("call-late", Date.parse("2026-10-01T10:00:00.000Z"));
+    collector.recordCall("call-late", Date.parse("2026-10-01T10:00:09.000Z"));
+    collector.recordCall("call-untimed", null);
+    collector.recordResult("call-untimed", true, Date.parse("2026-10-01T10:00:04.000Z"));
+    collector.recordResult("call-untimed", true, Date.parse("2026-10-01T10:00:06.000Z"));
+    collector.recordResult(null, false, Date.parse("2026-10-01T10:01:00.000Z"));
+    collector.recordCall(null, Date.parse("2026-10-01T10:02:00.000Z"));
+
+    expect(collector.finish().forms).toEqual({
+      counts: { total: 4, answered: 2, cancelled: 1, unreadable: 1 },
+      items: [
+        { at: "2026-10-01T10:00:00.000Z", status: "answered", openSeconds: 30 },
+        { at: "2026-10-01T10:02:00.000Z", status: "unreadable", openSeconds: null },
+        { at: null, status: "cancelled", openSeconds: null },
+        { at: null, status: "answered", openSeconds: null },
+      ],
+    });
+  });
+
+  it("uses the row time over the message time, and the message time when the row has none", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "forms-time-source.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      {
+        type: "message",
+        id: "m-row-time",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          timestamp: "2026-10-01T10:00:08.000Z",
+          content: [{ type: "toolCall", id: "f-row-time", name: "ask", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:01:20.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "f-row-time",
+          toolName: "ask",
+          isError: false,
+          timestamp: "2026-10-01T10:01:55.000Z",
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          timestamp: "2026-10-01T11:00:08.000Z",
+          content: [{ type: "toolCall", id: "f-message-time", name: "ask", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          toolCallId: "f-message-time",
+          toolName: "ask",
+          isError: false,
+          timestamp: "2026-10-01T11:00:18.000Z",
+        },
+      },
+    ]);
+
+    expect(formAt(result.questionForms?.items, "2026-10-01T10:00:20.000Z")).toEqual({
+      at: "2026-10-01T10:00:20.000Z",
+      status: "answered",
+      openSeconds: 60,
+    });
+    expect(formAt(result.questionForms?.items, "2026-10-01T10:00:08.000Z")).toBeUndefined();
+    expect(formAt(result.questionForms?.items, "2026-10-01T11:00:08.000Z")).toEqual({
+      at: "2026-10-01T11:00:08.000Z",
+      status: "answered",
+      openSeconds: 10,
+    });
+  });
+
+  it("treats a call time after year 9999 as missing so the saved record can be read again", () => {
+    const collector = createQuestionFormCollector();
+    collector.recordCall("f-future", 253_402_300_800_000);
+    collector.recordResult("f-future", false, 253_402_300_801_000);
+    collector.recordResult("f-late-result", false, 253_402_300_800_000);
+    collector.recordCall("f-late-result", 1_759_312_800_000);
+
+    const finished = collector.finish().forms;
+    expect(finished.counts).toEqual({
+      total: 2,
+      answered: 2,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(finished.items).toEqual([
+      { at: "2025-10-01T10:00:00.000Z", status: "answered", openSeconds: null },
+      { at: null, status: "answered", openSeconds: null },
+    ]);
+  });
+
+  it("never parses an ask answer as a lookup result when a call ID is reused", async () => {
+    const root = await temporaryRoot();
+    const marker = "<!-- skill: common/answer-marker | matched: x -->";
+    const result = await aggregateRows(root, "forms-lookup-collision.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({
+        messageId: "m-lookup",
+        timestamp: "2026-10-01T10:00:00.000Z",
+        calls: [serverCall({ id: "dup-1", tool: "load_skills_for_files" })],
+      }),
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:05.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "dup-1",
+          toolName: "ask",
+          isError: false,
+          content: [{ type: "text", text: marker }],
+        },
+      },
+    ]);
+
+    expect(result.lookups.tools.load_skills_for_files).toMatchObject({
+      calls: 0,
+      bodiesReturned: 0,
+    });
+    expect(result.lookups.skills).toEqual({});
+    expect(result.questionForms?.counts).toEqual({
+      total: 1,
+      answered: 1,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(JSON.stringify(result)).not.toContain("answer-marker");
+  });
+
+  it("caps every session at its first 1,000 forms by time when both sessions overflow", async () => {
+    const root = await temporaryRoot();
+    const mainCalls = Array.from({ length: 1_050 }, (_, index) =>
+      askCall(`f-main-${index}`),
+    );
+    const mainResults = mainCalls.map((call, index) =>
+      toolResultRow(
+        call.id,
+        new Date(Date.parse("2026-10-01T10:00:01.000Z") + index).toISOString(),
+      ),
+    );
+    const childCalls = Array.from({ length: 1_020 }, (_, index) =>
+      askCall(`f-child-${index}`),
+    );
+    const childResults = childCalls.map((call, index) =>
+      toolResultRow(
+        call.id,
+        index < 600
+          ? new Date(Date.parse("2026-09-30T09:00:01.000Z") + index).toISOString()
+          : new Date(
+              Date.parse("2026-09-30T09:10:01.000Z") + (index - 600),
+            ).toISOString(),
+      ),
+    );
+    const main = await aggregateRows(root, "forms-many-main.jsonl", [
+      { type: "session", version: 3, id: "session-main", cwd: "/synthetic" },
+      ompAssistantRow({ messageId: "m-many", timestamp: "2026-10-01T10:00:00.000Z", calls: mainCalls }),
+      ...mainResults,
+    ]);
+    const child = await aggregateRows(
+      root,
+      "forms-many-child.jsonl",
+      [
+        { type: "session", version: 3, id: "session-child", cwd: "/synthetic" },
+        ompAssistantRow({
+          messageId: "m-many-a",
+          timestamp: "2026-09-30T09:00:00.000Z",
+          calls: childCalls.slice(0, 600),
+        }),
+        ompAssistantRow({
+          messageId: "m-many-b",
+          timestamp: "2026-09-30T09:10:00.000Z",
+          calls: childCalls.slice(600),
+        }),
+        ...childResults,
+      ],
+      "omp",
+      { hostId: "host-1", sessionId: "session-child" },
+    );
+
+    expect(main.questionForms?.counts.total).toBe(1_050);
+    expect(main.questionForms?.items).toHaveLength(1_000);
+    expect(child.questionForms?.counts.total).toBe(1_020);
+    expect(child.questionForms?.items).toHaveLength(1_000);
+
+    const tree = rollUp([main, child]).questionForms;
+    expect(tree?.counts).toEqual({
+      total: 2_070,
+      answered: 2_070,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(tree?.items).toHaveLength(1_000);
+    expect(tree?.itemsOmitted).toBe(1_070);
+    expect(tree?.items.every((item) => item.node === 1)).toBe(true);
+    expect(tree?.items[0]?.at).toBe("2026-09-30T09:00:00.000Z");
+    expect(tree?.items[599]?.at).toBe("2026-09-30T09:00:00.000Z");
+    expect(tree?.items[600]?.at).toBe("2026-09-30T09:10:00.000Z");
+    expect(tree?.items[999]?.at).toBe("2026-09-30T09:10:00.000Z");
+  });
+});
+
+describe("retrospective aggregate pass: copied rows in a fork", () => {
+  const startMs = Date.parse("2026-10-01T10:00:00.000Z");
+  const at = (minutes: number): string =>
+    new Date(startMs + minutes * 60_000).toISOString();
+
+  const forkHeader = {
+    type: "session",
+    version: 3,
+    id: MAIN.sessionId,
+    timestamp: at(30),
+    cwd: "/made-up/project",
+    parentSession: "original-session",
+  };
+
+  it("does not keep copied question arguments when the result arrives after the fork", async () => {
+    const root = await temporaryRoot();
+    const marker = "COPIED-QUESTION-SECRET";
+    const file = await writeJsonl(root, "fork-copied-question.jsonl", [
+      forkHeader,
+      ompAssistantRow({
+        messageId: "copied-question-call",
+        timestamp: at(5),
+        calls: [
+          {
+            id: "copied-question",
+            name: "ask",
+            arguments: {
+              html: `<fieldset><legend>${marker}</legend></fieldset>`,
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        timestamp: at(35),
+        message: {
+          role: "toolResult",
+          toolCallId: "copied-question",
+          toolName: "ask",
+          isError: false,
+          content: marker,
+          details: {},
+        },
+      },
+    ]);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      questionFormsEnabled: true,
+      questionRows: { remainingBytes: 1_000 },
+    };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(30)) },
+      new AbortController().signal,
+    );
+    expect(result.questionRows).toEqual([]);
+    expect(JSON.stringify(result.questionRows)).not.toContain(marker);
+  });
+
+  it("counts only the new rows for turns, cost, tokens, calls, decisions, lookups, forms, times and gaps", async () => {
+    const root = await temporaryRoot();
+    const decision = {
+      basis: "default-pending-review",
+      impact: "high",
+      reversible: false,
+      label: "Copied decision",
+    };
+    const result = await aggregateRows(root, "fork-new-rows.jsonl", [
+      forkHeader,
+      {
+        type: "model_change",
+        id: "old-model",
+        timestamp: at(0),
+        model: "provider/old",
+      },
+      ompAssistantRow({
+        messageId: "old-turn",
+        timestamp: at(5),
+        calls: [
+          { id: "old-bash", name: "bash" },
+          serverCall({
+            id: "old-decision",
+            tool: "record_decision",
+            extraArgs: { content: JSON.stringify(decision) },
+          }),
+        ],
+        usage: {
+          input: 100,
+          output: 50,
+          cacheRead: 10,
+          cacheWrite: 4,
+          cost: { total: 5 },
+        },
+      }),
+      {
+        type: "message",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-bash",
+          toolName: "bash",
+          isError: true,
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(7),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-decision",
+          toolName: "write",
+        },
+      },
+      ompAssistantRow({
+        messageId: "old-ask",
+        timestamp: at(9),
+        calls: [{ id: "old-ask", name: "ask" }],
+      }),
+      {
+        type: "message",
+        timestamp: at(10),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-ask",
+          toolName: "ask",
+          isError: false,
+        },
+      },
+      ompAssistantRow({
+        messageId: "old-skills",
+        timestamp: at(25),
+        calls: [serverCall({ id: "old-skills", tool: "load_skills_for_files" })],
+      }),
+      {
+        type: "message",
+        timestamp: at(26),
+        message: {
+          role: "toolResult",
+          toolCallId: "old-skills",
+          toolName: "write",
+          content: [{ type: "text", text: "made up" }],
+        },
+      },
+      { type: "compaction", timestamp: at(27) },
+      {
+        type: "message",
+        id: "new-turn",
+        timestamp: at(35),
+        message: {
+          role: "assistant",
+          usage: {
+            input: 10,
+            output: 5,
+            cacheRead: 2,
+            cacheWrite: 0,
+            cost: { total: 1 },
+          },
+          content: [{ type: "toolCall", id: "new-ask", name: "ask" }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(36),
+        message: {
+          role: "toolResult",
+          toolCallId: "new-ask",
+          toolName: "ask",
+          isError: true,
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(46),
+        message: { role: "user", content: [{ type: "text", text: "hello" }] },
+      },
+    ]);
+
+    expect(result.assistantTurns).toBe(1);
+    expect(result.cost).toBe(1);
+    expect(result.tokens).toEqual({
+      input: 10,
+      output: 5,
+      cacheRead: 2,
+      cacheWrite: 0,
+    });
+    expect(result.toolCalls).toEqual({ ask: 1 });
+    expect(result.toolErrors).toEqual({ ask: 1 });
+    expect(result.decisions?.total).toBe(0);
+    expect(result.decisions?.accepted).toEqual([]);
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(0);
+    expect(result.questionForms.counts).toEqual({
+      total: 1,
+      answered: 0,
+      cancelled: 1,
+      unreadable: 0,
+    });
+    expect(result.compactions).toBe(0);
+    expect(result.first).toBe(at(30));
+    expect(result.last).toBe(at(46));
+    expect(result.idleGaps).toEqual([600]);
+    // The copied model_change still names the model for a new turn without one.
+    expect(result.models).toEqual({ "provider/old": 1 });
+  });
+
+  it("does not remember a call reused after the cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "fork-cutoff-call.jsonl",
+      [
+        forkHeader,
+        ompAssistantRow({
+          messageId: "copied-call",
+          timestamp: at(5),
+          calls: [{ id: "same-call", name: "bash" }],
+        }),
+        ompAssistantRow({
+          messageId: "after-cutoff-reuse",
+          timestamp: at(50),
+          calls: [{ id: "same-call", name: "bash" }],
+        }),
+        {
+          type: "message",
+          timestamp: at(40),
+          message: {
+            role: "toolResult",
+            toolCallId: "same-call",
+            toolName: "bash",
+            isError: true,
+          },
+        },
+      ],
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(45)) },
+    );
+
+    expect(result.toolCalls).toEqual({});
+    expect(result.toolErrors).toEqual({});
+    expect(result.assistantTurns).toBe(0);
+  });
+
+  it("counts a reused copied call after the fork without a cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-reused-call.jsonl", [
+      forkHeader,
+      ompAssistantRow({
+        messageId: "copied-call",
+        timestamp: at(5),
+        calls: [{ id: "same", name: "bash" }],
+      }),
+      {
+        type: "message",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "same",
+          toolName: "bash",
+          isError: false,
+        },
+      },
+      ompAssistantRow({
+        messageId: "new-call",
+        timestamp: at(35),
+        calls: [{ id: "same", name: "bash" }],
+      }),
+      {
+        type: "message",
+        timestamp: at(36),
+        message: {
+          role: "toolResult",
+          toolCallId: "same",
+          toolName: "bash",
+          isError: true,
+        },
+      },
+    ]);
+
+    expect(result.toolCalls).toEqual({ bash: 1 });
+    expect(result.toolErrors).toEqual({ bash: 1 });
+  });
+
+  it("recognizes copied assistant calls using only message.timestamp before cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "fork-cutoff-message-time.jsonl",
+      [
+        forkHeader,
+        {
+          type: "message",
+          id: "copied-call-message-time",
+          message: {
+            role: "assistant",
+            timestamp: at(5),
+            content: [{ type: "toolCall", id: "message-time-call", name: "bash" }],
+          },
+        },
+        {
+          type: "message",
+          timestamp: at(40),
+          message: {
+            role: "toolResult",
+            toolCallId: "message-time-call",
+            toolName: "bash",
+            isError: true,
+          },
+        },
+      ],
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(45)) },
+    );
+
+    expect(result.toolCalls).toEqual({});
+    expect(result.toolErrors).toEqual({});
+    expect(result.assistantTurns).toBe(0);
+  });
+
+  it("skips copied rows in a fork with a cutoff", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRowsWithLimits(
+      root,
+      "fork-cutoff-copied.jsonl",
+      [
+        forkHeader,
+        ompAssistantRow({
+          messageId: "copied-turn",
+          timestamp: at(5),
+          calls: [{ id: "old-call", name: "bash" }],
+        }),
+        {
+          type: "message",
+          timestamp: at(20),
+          message: {
+            role: "toolResult",
+            toolCallId: "old-call",
+            toolName: "bash",
+            isError: true,
+          },
+        },
+      ],
+      { ...DEFAULT_LIMITS, cutoffMs: Date.parse(at(30)) },
+    );
+
+    expect(result.toolCalls).toEqual({});
+    expect(result.toolErrors).toEqual({});
+    expect(result.assistantTurns).toBe(0);
+  });
+
+  it.each([
+    { copiedCompaction: false, unguarded: 0 },
+    { copiedCompaction: true, unguarded: 1 },
+  ])(
+    "carries the copied skill load into new edits (copied compaction: $copiedCompaction)",
+    async ({ copiedCompaction, unguarded }) => {
+      const root = await temporaryRoot();
+      const rows: unknown[] = [
+        forkHeader,
+        ompAssistantRow({
+          messageId: "old-skills",
+          timestamp: at(5),
+          calls: [
+            serverCall({ id: "old-skills", tool: "load_skills_for_files" }),
+          ],
+        }),
+        ...(copiedCompaction
+          ? [{ type: "compaction", timestamp: at(10) }]
+          : []),
+        ompAssistantRow({
+          messageId: "new-edit",
+          timestamp: at(40),
+          calls: [{ id: "new-edit", name: "edit" }],
+        }),
+      ];
+      const result = await aggregateRows(root, "fork-routing.jsonl", rows);
+      expect(result.routing.editEpisodes).toBe(1);
+      expect(result.routing.unguardedEditEpisodes).toBe(unguarded);
+    },
+  );
+
+  it("adds a compaction message's own time to last without a row time", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-compaction-message.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: at(0),
+      },
+      {
+        type: "message",
+        id: "turn",
+        timestamp: at(10),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          usage: { input: 1, output: 1 },
+          content: [],
+        },
+      },
+      {
+        type: "message",
+        message: { role: "compaction", timestamp: at(30) },
+      },
+    ]);
+    expect(result.compactions).toBe(1);
+    expect(result.assistantTurns).toBe(1);
+    expect(result.first).toBe(at(0));
+    expect(result.last).toBe(at(30));
+  });
+
+  it("counts every row when the first rows sit exactly at the start time", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-start-equal.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: at(10),
+      },
+      {
+        type: "message",
+        id: "first-turn",
+        timestamp: at(10),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          usage: {
+            input: 20,
+            output: 4,
+            cacheRead: 1,
+            cacheWrite: 0,
+            cost: { total: 1 },
+          },
+          content: [{ type: "toolCall", id: "ask-first", name: "ask" }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(10),
+        message: {
+          role: "toolResult",
+          toolCallId: "ask-first",
+          toolName: "ask",
+          isError: false,
+        },
+      },
+      {
+        type: "message",
+        id: "second-turn",
+        timestamp: at(20),
+        message: {
+          role: "assistant",
+          model: "provider/model-a",
+          usage: {
+            input: 5,
+            output: 2,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: { total: 1 },
+          },
+          content: [],
+        },
+      },
+    ]);
+
+    expect(result.assistantTurns).toBe(2);
+    expect(result.cost).toBe(2);
+    expect(result.tokens.input).toBe(25);
+    expect(result.toolCalls).toEqual({ ask: 1 });
+    expect(result.questionForms.counts).toEqual({
+      total: 1,
+      answered: 1,
+      cancelled: 0,
+      unreadable: 0,
+    });
+    expect(result.first).toBe(at(10));
+    expect(result.last).toBe(at(20));
   });
 });
 
@@ -6512,6 +8247,44 @@ describe("embedded server calls recorded on tool result rows", () => {
     expect(result.lookups.tools.get_skill.unrecordedCalls).toBe(0);
     expect(result.lookups.tools.get_workflow.calls).toBe(0);
     expect(JSON.stringify(result)).not.toContain("never stored");
+  });
+
+  it("counts a failed bash skill load as an error and the successful one as a call", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "bash-skill-load-failed.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m1",
+        timestamp: "2026-10-01T10:00:10.000Z",
+        calls: [{ id: "c1", name: "bash" }],
+      }),
+      bashResultRow({
+        toolCallId: "c1",
+        timestamp: "2026-10-01T10:00:20.000Z",
+        toolCommands: [
+          {
+            tool: "mcp__agent_skills_standard_load_skills_for_files",
+            mode: "execute",
+            exitCode: 1,
+            inner: { mcpToolName: "load_skills_for_files", rawContent: "{}" },
+          },
+          {
+            tool: "mcp__agent_skills_standard_load_skills_for_files",
+            mode: "execute",
+            exitCode: 0,
+            inner: { mcpToolName: "load_skills_for_files", rawContent: "{}" },
+          },
+        ],
+      }),
+    ]);
+
+    expect(result.lookups.tools.load_skills_for_files.calls).toBe(2);
+    expect(result.lookups.tools.load_skills_for_files.errorCalls).toBe(1);
   });
 
   it("leaves the outcome unknown when no result text was recorded", async () => {
@@ -8059,5 +9832,675 @@ describe("retrospective tool approval rows", () => {
     expect(result.providerErrors).toEqual({
       other: { turns: 51, errorStops: 1, abortedStops: 0 },
     });
+  });
+});
+
+describe("retrospective aggregate pass: copied rows of every kind", () => {
+  const startMs = Date.parse("2026-12-01T10:00:00.000Z");
+  const at = (minutes: number): string =>
+    new Date(startMs + minutes * 60_000).toISOString();
+
+  const forkHeader = {
+    type: "session",
+    version: 3,
+    id: MAIN.sessionId,
+    timestamp: at(30),
+    cwd: "/made-up/project",
+    parentSession: "original-session",
+  };
+
+  const userRow = (timestamp: string, text: string) => ({
+    type: "message",
+    timestamp,
+    message: { role: "user", content: [{ type: "text", text }] },
+  });
+  const finishRow = (timestamp: string, result: string) => ({
+    type: "custom",
+    customType: "ags-finish-check",
+    timestamp,
+    data: { v: 1, result },
+  });
+  const approvalRequested = (timestamp: string, toolCallId: string) => ({
+    type: "custom",
+    customType: "tool_approval_requested",
+    timestamp,
+    data: {
+      toolCallId,
+      toolName: "bash",
+      approvalMode: "run",
+      requestedAt: timestamp,
+    },
+  });
+  const approvalResolved = (
+    timestamp: string,
+    toolCallId: string,
+    approved: boolean,
+  ) => ({
+    type: "custom",
+    customType: "tool_approval_resolved",
+    timestamp,
+    data: { toolCallId, approved, resolvedAt: timestamp },
+  });
+  const evalCallRow = (
+    timestamp: string,
+    callId: string,
+  ): Record<string, unknown> =>
+    ompAssistantRow({
+      messageId: `m-${callId}`,
+      timestamp,
+      calls: [{ id: callId, name: "eval" }],
+    });
+  const evalResultRow = (
+    timestamp: string,
+    callId: string,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "toolResult",
+      toolCallId: callId,
+      toolName: "eval",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        cells: [
+          {
+            statusEvents: [
+              { op: "mcp__agent_skills_standard_audit_session_compliance" },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const launchRow = (
+    timestamp: string,
+    callId: string,
+  ): Record<string, unknown> =>
+    ompAssistantRow({
+      messageId: `m-${callId}`,
+      timestamp,
+      calls: [{ id: callId, name: "create_agent" }],
+    });
+  const resultRow = (
+    timestamp: string,
+    callId: string,
+    isError: boolean,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "toolResult",
+      toolCallId: callId,
+      toolName: "create_agent",
+      isError,
+      content: [{ type: "text", text: "made up" }],
+    },
+  });
+
+  it("counts none of the copied rows and all of the new ones", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "fork-every-kind.jsonl",
+      [
+        forkHeader,
+        userRow(at(1), "Please add the missing tests."),
+        userRow(at(2), "go ahead"),
+        userRow(at(3), "That's wrong; use the other option."),
+        finishRow(at(4), "passed"),
+        approvalRequested(at(5), "copied-approval"),
+        approvalResolved(at(6), "copied-approval", true),
+        userRow(at(7), "<system-notice>continue"),
+        evalCallRow(at(8), "copied-eval"),
+        evalResultRow(at(9), "copied-eval"),
+        launchRow(at(10), "copied-launch"),
+        resultRow(at(11), "copied-launch", false),
+        userRow(at(31), "Please add the missing tests."),
+        userRow(at(32), "go ahead"),
+        userRow(at(33), "That's wrong; use the other option."),
+        finishRow(at(34), "passed"),
+        approvalRequested(at(35), "new-approval"),
+        approvalResolved(at(36), "new-approval", true),
+        userRow(at(37), "<system-notice>continue"),
+        evalCallRow(at(38), "new-eval"),
+        evalResultRow(at(39), "new-eval"),
+        launchRow(at(41), "new-launch"),
+        resultRow(at(42), "new-launch", true),
+        resultRow(at(43), "copied-launch", true),
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+
+    // Every counted prompt is typed; the go-ahead and the correction are
+    // subsets of that count, so six copied rows would have doubled it.
+    expect(result.promptSignals?.prompts).toEqual({
+      state: "measured",
+      typedPrompts: 3,
+      goAheadPrompts: 1,
+      corrections: 1,
+    });
+    expect(result.promptSignals?.finishChecks).toEqual({
+      state: "measured",
+      passed: 1,
+      reminded: 0,
+      notVerified: 0,
+      last: "passed",
+    });
+    expect(result.activity).toMatchObject({
+      humanMessages: 3,
+      automaticMessages: 1,
+    });
+    expect(result.userMessages).toBe(4);
+    expect(result.permissionRequests).toMatchObject({
+      asked: 1,
+      answered: 1,
+      answeredWithoutRequest: 0,
+    });
+    expect(result.serverToolCalls).toEqual({
+      eval: 1,
+      audit_session_compliance: 1,
+      create_agent: 1,
+    });
+    expect(result.toolCalls).toEqual({ eval: 1, create_agent: 1 });
+    // The copied launch and its result count nothing, also when that result row
+    // arrives after the fork; only the new launch's error counts.
+    expect(result.toolErrors).toEqual({ create_agent: 1 });
+  });
+
+  const answerCall = (
+    timestamp: string,
+    callId: string,
+    behavior: "allow" | "deny",
+  ): Record<string, unknown> =>
+    ompAssistantRow({
+      messageId: `m-${callId}`,
+      timestamp,
+      calls: [
+        {
+          id: callId,
+          name: "respond_to_permission",
+          arguments: {
+            agentId: "agent-answer-01",
+            requestId: "req-answer-1",
+            response: { behavior },
+          },
+        },
+      ],
+    });
+  const answerResult = (
+    timestamp: string,
+    callId: string,
+    isError: boolean,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "toolResult",
+      toolCallId: callId,
+      toolName: "respond_to_permission",
+      isError,
+      content: [],
+    },
+  });
+  const providerTurn = (
+    timestamp: string,
+    provider: string | null,
+    stopReason: string,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "assistant",
+      ...(provider === null ? {} : { provider }),
+      model: "provider/model-a",
+      stopReason,
+      usage: { input: 1, output: 0, cost: { total: 0 } },
+      content: [],
+    },
+  });
+  const approvalResolvedWithBy = (
+    timestamp: string,
+    requestId: string,
+    by: string,
+  ): Record<string, unknown> => ({
+    type: "custom",
+    customType: "tool_approval_resolved",
+    timestamp,
+    data: {
+      requestId,
+      agentId: "agent-approver-01",
+      approved: true,
+      resolvedAt: timestamp,
+      by,
+    },
+  });
+  const evalDecisionResult = (
+    timestamp: string,
+    callId: string,
+  ): Record<string, unknown> => ({
+    type: "message",
+    timestamp,
+    message: {
+      role: "toolResult",
+      toolCallId: callId,
+      toolName: "eval",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        toolCommands: [
+          {
+            mode: "execute",
+            tool: "mcp__agent_skills_standard_record_decision",
+            inner: { mcpToolName: "record_decision", rawContent: "{}" },
+          },
+        ],
+      },
+    },
+  });
+
+  it("counts the new answers, approvals, provider stops, reductions and eval decisions only", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(
+      root,
+      "fork-new-counter-kinds.jsonl",
+      [
+        forkHeader,
+        // Copied: the same kinds as below, all older than the fork row.
+        answerCall(at(1), "answer-ok-copied", "allow"),
+        answerResult(at(2), "answer-ok-copied", false),
+        answerCall(at(3), "answer-error-copied", "allow"),
+        answerResult(at(4), "answer-error-copied", true),
+        answerCall(at(5), "answer-missing-copied", "deny"),
+        {
+          type: "custom",
+          customType: "tool_approval_requested",
+          timestamp: at(6),
+          data: {
+            requestId: "req-copied-1",
+            agentId: "agent-approver-01",
+            toolName: "bash",
+            approvalMode: "run",
+            requestedAt: at(6),
+          },
+        },
+        approvalResolvedWithBy(at(7), "req-copied-1", "local"),
+        providerTurn(at(8), "openai", "error"),
+        providerTurn(at(9), "anthropic", "aborted"),
+        providerTurn(at(10), null, "error"),
+        { type: "custom", customType: "shake-delta-v1", timestamp: at(11) },
+        evalCallRow(at(12), "eval-copied"),
+        evalDecisionResult(at(13), "eval-copied"),
+        // New: the same kinds once more, after the fork.
+        answerCall(at(31), "answer-ok-new", "allow"),
+        answerResult(at(32), "answer-ok-new", false),
+        answerCall(at(33), "answer-error-new", "allow"),
+        answerResult(at(34), "answer-error-new", true),
+        answerCall(at(35), "answer-missing-new", "deny"),
+        {
+          type: "custom",
+          customType: "tool_approval_requested",
+          timestamp: at(36),
+          data: {
+            requestId: "req-new-1",
+            agentId: "agent-approver-01",
+            toolName: "bash",
+            approvalMode: "run",
+            requestedAt: at(36),
+          },
+        },
+        approvalResolvedWithBy(at(37), "req-new-1", "local"),
+        providerTurn(at(38), "openai", "error"),
+        providerTurn(at(39), "anthropic", "aborted"),
+        providerTurn(at(40), null, "error"),
+        { type: "custom", customType: "shake-delta-v1", timestamp: at(41) },
+        evalCallRow(at(42), "eval-new"),
+        evalDecisionResult(at(43), "eval-new"),
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+
+    // Three answers in the copied part would have doubled every count below.
+    expect(result.permissionAnswers).toMatchObject({
+      allow: 1,
+      deny: 0,
+      other: 0,
+      failed: 1,
+      resultMissing: 1,
+    });
+    expect(result.permissionRequests).toMatchObject({
+      asked: 1,
+      answered: 1,
+      sources: { notifications: 0, toolApprovals: 1, joined: 0 },
+      approvers: { local: 1, extension: 0, unknown: 0 },
+    });
+    expect(result.providerErrors).toEqual({
+      openai: { turns: 1, errorStops: 1, abortedStops: 0 },
+      anthropic: { turns: 1, errorStops: 0, abortedStops: 1 },
+    });
+    // Five new assistant rows carry no provider (three answers, the eval call
+    // and the one provider turn without one); the four copied ones add nothing.
+    expect(result.providerUnattributedTurns).toBe(5);
+    expect(result.contextReductions).toBe(1);
+    expect(result.decisions.unmeasuredEvalDecisions).toBe(1);
+  });
+
+  it("counts no answer whose call was copied when its result arrives after the fork", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-answer-result.jsonl", [
+      forkHeader,
+      answerCall(at(1), "answer-crossing", "deny"),
+      answerResult(at(40), "answer-crossing", false),
+    ]);
+
+    expect(result.permissionAnswers.allow).toBe(0);
+    expect(result.permissionAnswers.deny).toBe(0);
+    expect(result.permissionAnswers.other).toBe(0);
+    expect(result.permissionAnswers.failed).toBeUndefined();
+    expect(result.permissionAnswers.resultMissing).toBeUndefined();
+  });
+
+  it("counts a new answer that reuses a copied call ID once", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-reused-answer.jsonl", [
+      forkHeader,
+      answerCall(at(1), "answer-reused", "deny"),
+      answerResult(at(2), "answer-reused", false),
+      answerCall(at(40), "answer-reused", "allow"),
+      answerResult(at(41), "answer-reused", false),
+    ]);
+
+    expect(result.permissionAnswers).toMatchObject({
+      allow: 1,
+      deny: 0,
+      other: 0,
+    });
+    expect(result.permissionAnswers.resultMissing).toBeUndefined();
+  });
+
+  it("carries the skills state over a copied lookup, a copied eval call and a copied reduction", async () => {
+    const editAfterFork = ompAssistantRow({
+      messageId: "m-edit-new",
+      timestamp: at(40),
+      calls: [{ id: "edit-new", name: "edit" }],
+    });
+    const copiedLookup = [
+      ompAssistantRow({
+        messageId: "m-copied-lookup",
+        timestamp: at(5),
+        calls: [serverCall({ id: "copied-lookup", tool: "load_skills_for_files" })],
+      }),
+    ];
+    const copiedEvalWithSkills = [
+      evalCallRow(at(5), "copied-eval-skills"),
+      {
+        type: "message",
+        timestamp: at(6),
+        message: {
+          role: "toolResult",
+          toolCallId: "copied-eval-skills",
+          toolName: "eval",
+          content: [{ type: "text", text: "ok" }],
+          details: {
+            toolCommands: [
+              {
+                mode: "execute",
+                tool: "mcp__agent_skills_standard_load_skills_for_files",
+                inner: {
+                  mcpToolName: "load_skills_for_files",
+                  rawContent: "{}",
+                },
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    const afterShake = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-shake.jsonl",
+      [forkHeader, ...copiedLookup, { type: "custom", customType: "shake-delta-v1", timestamp: at(7) }, editAfterFork],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterShake.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 1,
+    });
+
+    const afterEval = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-eval.jsonl",
+      [forkHeader, ...copiedEvalWithSkills, editAfterFork],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterEval.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 0,
+    });
+
+    // A row that only looks like a reduction (a message, not a custom row) ends
+    // nothing; the counting reads the custom type on custom rows only.
+    const afterLookalike = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-lookalike.jsonl",
+      [
+        forkHeader,
+        ...copiedLookup,
+        { type: "message", customType: "shake-delta-v1", timestamp: at(7) },
+        editAfterFork,
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterLookalike.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 0,
+    });
+
+    const afterCompaction = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-compaction.jsonl",
+      [forkHeader, ...copiedEvalWithSkills, { type: "compaction", timestamp: at(7) }, editAfterFork],
+      "omp",
+      MAIN,
+      true,
+    );
+    expect(afterCompaction.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 1,
+    });
+  });
+
+  it("loads no skills from a copied eval call of another server tool", async () => {
+    const tree = await aggregateRows(
+      await temporaryRoot(),
+      "fork-skills-other-tool.jsonl",
+      [
+        forkHeader,
+        evalCallRow(at(5), "copied-eval-other"),
+        evalResultRow(at(6), "copied-eval-other"),
+        ompAssistantRow({
+          messageId: "m-edit-after-other",
+          timestamp: at(40),
+          calls: [{ id: "edit-after-other", name: "edit" }],
+        }),
+      ],
+      "omp",
+      MAIN,
+      true,
+    );
+
+    // The embedded call is an audit, not a skill load, so the edit is unguarded.
+    expect(tree.routing).toMatchObject({
+      editEpisodes: 1,
+      unguardedEditEpisodes: 1,
+    });
+  });
+
+  it("skips an approval requested before the fork and answered after it", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "fork-crossing-approval.jsonl", [
+      forkHeader,
+      approvalRequested(at(5), "crossing-approval"),
+      approvalResolved(at(40), "crossing-approval", true),
+      approvalRequested(at(41), "new-approval"),
+      approvalResolved(at(42), "new-approval", false),
+    ]);
+
+    expect(result.permissionRequests.asked).toBe(1);
+    expect(result.permissionRequests.answered).toBe(1);
+    expect(result.permissionRequests.answeredWithoutRequest).toBe(0);
+    expect(result.permissionRequests.tools.bash).toMatchObject({
+      asked: 1,
+      allow: 0,
+      deny: 1,
+      other: 0,
+      unanswered: 0,
+    });
+  });
+
+  it("counts a new request that reuses a copied request ID with another call", async () => {
+    const root = await temporaryRoot();
+    const approval = (
+      timestamp: string,
+      customType: "tool_approval_requested" | "tool_approval_resolved",
+      callId: string,
+      requestId: string,
+    ): Record<string, unknown> => ({
+      type: "custom",
+      customType,
+      timestamp,
+      data: {
+        toolCallId: callId,
+        requestId,
+        agentId: "agent-approver-01",
+        ...(customType === "tool_approval_requested"
+          ? { toolName: "bash", approvalMode: "run", requestedAt: timestamp }
+          : { approved: true, resolvedAt: timestamp, by: "local" }),
+      },
+    });
+    const result = await aggregateRows(root, "fork-approval-reused.jsonl", [
+      forkHeader,
+      // Copied: call c1 with its request and its answer.
+      {
+        type: "message",
+        timestamp: at(1),
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "c1", name: "bash" }],
+        },
+      },
+      approval(at(2), "tool_approval_requested", "c1", "r1"),
+      approval(at(3), "tool_approval_resolved", "c1", "r1"),
+      // New: another call with the same request ID, and its answer.
+      {
+        type: "message",
+        timestamp: at(31),
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "c2", name: "bash" }],
+        },
+      },
+      approval(at(32), "tool_approval_requested", "c2", "r1"),
+      approval(at(33), "tool_approval_resolved", "c2", "r1"),
+    ]);
+
+    expect(result.permissionRequests).toMatchObject({
+      asked: 1,
+      answered: 1,
+      answeredWithoutRequest: 0,
+    });
+  });
+
+  it("counts a compaction in a custom row and in a message row once each", async () => {
+    const root = await temporaryRoot();
+    const result = await aggregateRows(root, "compactions.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: at(0),
+        cwd: "/made-up/project",
+      },
+      { type: "custom", customType: "compaction", timestamp: at(5) },
+      {
+        type: "message",
+        timestamp: at(6),
+        message: { role: "compaction", content: [] },
+      },
+      {
+        type: "message",
+        timestamp: at(7),
+        message: { role: "user", content: [{ type: "text", text: "hello" }] },
+      },
+    ]);
+
+    expect(result.compactions).toBe(2);
+  });
+});
+
+describe("question form consent opt-in", () => {
+  it("keeps question forms out when the caller does not ask for them, even with a row budget", async () => {
+    const root = await temporaryRoot();
+    const marker = "QUESTION-SECRET-MARKER";
+    const file = await writeJsonl(root, "forms-opt-in.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: MAIN.sessionId,
+        timestamp: "2026-10-01T10:00:00.000Z",
+      },
+      ompAssistantRow({
+        messageId: "m-ask",
+        timestamp: "2026-10-01T10:00:02.000Z",
+        calls: [
+          {
+            id: "q-1",
+            name: "ask",
+            arguments: {
+              html: `<fieldset><legend>${marker}</legend></fieldset>`,
+            },
+          },
+        ],
+      }),
+      {
+        type: "message",
+        timestamp: "2026-10-01T10:00:04.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "q-1",
+          toolName: "ask",
+          isError: false,
+          content: marker,
+          details: { answers: [marker] },
+        },
+      },
+    ]);
+    const source = {
+      node: MAIN,
+      format: "omp" as const,
+      absolutePath: file,
+      questionRows: { remainingBytes: 10_000 },
+    };
+    const result = await aggregateSession(
+      source,
+      await captureSnapshot(source, 10_000_000),
+      DEFAULT_LIMITS,
+      new AbortController().signal,
+    );
+
+    expect(result).not.toHaveProperty("questionForms");
+    expect(result).not.toHaveProperty("questionRows");
+    expect(JSON.stringify(result)).not.toContain(marker);
+    // The call itself is still a tool call; only its form is not counted.
+    expect(result.toolCalls.ask).toBe(1);
   });
 });

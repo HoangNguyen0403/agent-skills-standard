@@ -179,17 +179,19 @@ Why no persistence:
 
 - Each AI session is independent. Cross-session audit data is the AI runtime's job (transcript logs), not the MCP's.
 - Persisting would require a config dir, write permissions, and a privacy story we don't want to own.
-- `audit_session_compliance()` reads from RAM. Fast, accurate, scoped.
+- `audit_session_compliance()` reads from RAM. Fast, and scoped to the process. ADR-MCP-006 says how a process stays with one session.
 
 ### Opt-in retrospective (separate local store)
 
 The retrospective tools are an explicit exception to the server's ordinary project-file read-only
 behavior. With a human-managed consent record, they read allowlisted session data from consented
 roots, optionally read four fields from separately consented Paseo agent-record roots, and publish
-private report generations under the consented store root. Consent version 6 is required for the
-agent-record read surface and the hashed `record_outcome` store; existing older consent records fail
-closed until a human re-enables. This opt-in flow does not persist ordinary MCP session-tracker
-state.
+private report generations under the consented store root. Consent version 8 is required for
+question-text choices and question forms, and keeps version 7's prompt counting, version 6's
+agent-record read surface and the hashed `record_outcome` store; versions 7 and 6 stay valid for what
+they say, and older consent records fail closed until a human re-enables. The store and the consent
+file use the same kind of lock file. This opt-in flow does not persist
+ordinary MCP session-tracker state.
 
 `record_outcome` is the one retrospective tool that writes session evidence. It accepts canonical
 UUID v4 check/attempt ids plus a passed/failed declaration and an optional explicit retry or
@@ -205,6 +207,39 @@ durable source; retrospective aggregation reads and revalidates only this server
 `record_decision` call and its result from the recording agent's session file. No other tool
 arguments become readable through that exception. Reported decision counts are agent-declared and
 unverified; labels stay in the local ledger/report and never appear in tool receipts.
+
+In an OMP session file, a row that is older than the start time in the first row is treated as a copy
+from an earlier session and skipped before anything is counted, so a fork does not count it twice.
+Only two states carry over: the current model, and whether skills were loaded since the last
+compaction or smaller cut of the context.
+Question forms are counted while a session is read, from the `ask` tool name, call id, error flag
+and row time (using the message time when the row has no usable time). Only the consent-locked
+publication section takes question or answer text out of retained rows; other processing counts
+forms without extracting their text. The consent lock is acquired before the
+store lock and then the session lock; no path acquires the consent lock while holding another lock.
+`prepareV2` does not wait for another run: it returns an existing finished record or fails with
+`RUN_ACTIVE` when an unfinished claim remains.
+
+For a session that a person chooses with `ags retrospective prepare`, only an answer at a terminal
+allows text. `chosen-sessions.ts` makes the list and turns the answer into a confirmation: one text
+choice and, for each file, its path, session ID and first row. The run checks all of them again
+before it reads any text. The MCP tool accepts no confirmation; only the local command sets one.
+
+Each call becomes one form with one status (answered, cancelled, not readable) and the time between
+the call and its first result. At most 1,000 forms are listed per record; the rest stay in the counts.
+A record over the 1 MiB stored limit loses question text first, then its listed forms, and finally
+fails with `LEDGER_TOO_LARGE` instead of publishing a file AGS cannot read back.
+
+`question-words.ts` reads the words of one text. `question-repeats.ts` uses it to link repeated
+attempts and to group similar questions from the kept text of one record. Both are pure: no files, no
+store, no clock. The record page calls them, and the result is never stored. `question-index.ts`
+chooses the stored questions for the cross-session page and groups them for each project; it is pure
+too. The text goes from there only into the page, never into `IndexResult`. A group shows its usual
+answer, and groups with the same usual answer and one more shared question word become one group,
+unless that answer says too little about the question ("Yes", "Approve", one that says no, a sign, or
+several options).
+`question-index.ts` shows the groups that have a usual answer and questions from at least three
+sessions, and folds all others into one part.
 
 The diagnostic-signals and native secure-ingress changes are unreleased source candidates, separate from the released manual retrospective tools. Native package assets are explicit per-target files for Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no install/startup compilation or runtime download is configured. Target configuration is not a claim of artifact availability, release, or execution.
 
@@ -260,6 +295,7 @@ The principle: **the server starts even when nothing is set up**. Tools are resp
 | `services/SkillParser.ts`       | Reads a single `SKILL.md` and extracts frontmatter `metadata.triggers`. Pure function.                                                     |
 | `services/SkillIndex.ts`        | Owns the in-memory index. Loads `metadata.json`, scans skills, exposes `matchFiles` / `matchKeywords` / `findSkill`.                       |
 | `services/SessionTracker.ts`    | Append-only log of tool calls in this process. Backs `audit_session_compliance` and `get_session_cost`.                                    |
+| `services/SessionScope.ts`      | Knows which hosts share or stop server processes, and says whose lookups the tracker's list can contain.                                  |
 | `services/WorkflowTelemetry.ts` | Host-side helpers for assembling workflow-end usage/pricing payloads and triggering `get_session_cost` only on terminal workflow states.   |
 | `services/PolicyIndex.ts`      | Reads and validates `.ags/policy.json`, monitors mtime, and evaluates path rules and required checks.     |
 | `tools/index.ts`                | The tool handlers. Integrates policy rules alongside skills; all graceful-empty-state checks live here.    |
@@ -303,7 +339,16 @@ The principle: **the server starts even when nothing is set up**. Tools are resp
 
 **Decision**: `SessionTracker` lives in process memory only. State is lost on restart.
 
-**Reason**: Persistence would require a config directory, write permissions, a cleanup story, and a privacy story for what amounts to debug data. AI runtimes already persist their session transcripts — the MCP doesn't need to duplicate that. `audit_session_compliance` is scoped to the current MCP process, which exactly matches an AI session's lifetime.
+**Reason**: Persistence would require a config directory, write permissions, a cleanup story, and a privacy story for what amounts to debug data. AI runtimes already persist their session transcripts — the MCP doesn't need to duplicate that. `audit_session_compliance` is scoped to the current MCP process. That is one AI session on every host that starts one process per session and keeps it, such as Claude Code.
+
+**OMP** does neither by default ([#450](https://github.com/HoangNguyen0403/agent-skills-standard/issues/450)): it gives one process to all sessions with the same command, folder and declared `env`, and it stops a server of the stateless 2026-07-28 revision after five idle minutes.
+
+- **Idle:** when OMP asks `server/discover`, the server lists only the handshake revisions. OMP then uses the handshake and keeps the process as long as a session is attached. This works when OMP checks the server for the first time. OMP remembers the result for each command, folder and declared `env`, and does not check a server again that spoke 2026-07-28. So after an upgrade behind the same command it goes on with that revision and the five minutes, until one of the three changes. The server must keep serving these requests: with an error instead, OMP finds no tools at all.
+- **Sharing:** only the MCP entry that OMP uses can prevent it. When that entry names `PASEO_AGENT_ID`, OMP starts one process for each Paseo agent. The server cannot see whether it does, because OMP hands the variable down in both cases. So the audit names the agent its process was started for, and the condition.
+
+OMP without Paseo and the HTTP server have nothing that separates sessions. There the audit says that it is not a record of one session.
+
+**Trade-off**: With the handshake, the process stays on OMP until the last session is gone (measured on macOS: about 40 MB when idle). The list starts anew when the host restarts the process.
 
 ### ADR-MCP-007: Composite-trigger expansion honoring `foundational_composite_rules`
 

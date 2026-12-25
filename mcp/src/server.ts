@@ -3,6 +3,7 @@ import { z } from "zod";
 import pkg from "../package.json";
 import { ResolvedConfig } from "./config";
 import { SessionTracker } from "./services/SessionTracker";
+import type { FolderIdentity } from "./retrospective/project-identity";
 import { createNativeSkillsExtension } from "./skills/native-skills";
 import { createClientNameResolver } from "./services/ClientIdentity";
 import { loadPolicyView } from "./services/PolicyIndex";
@@ -240,6 +241,7 @@ export async function buildServer(
     retrospectiveMark?: { preparedAtProgress: number };
     consentPath?: string;
     hostEnv?: NodeJS.ProcessEnv;
+    startFolder?: FolderIdentity | null;
   } = {},
 ): Promise<McpServer> {
   const index = new SkillIndex(
@@ -275,6 +277,7 @@ export async function buildServer(
     transport,
     retrospectiveMark,
     hostEnv: options.hostEnv ?? process.env,
+    startFolder: options.startFolder ?? null,
     clientNameOf: createClientNameResolver(() =>
       server.server.getClientVersion(),
     ),
@@ -382,10 +385,11 @@ export async function buildServer(
 
 <aliases>"which rules did I load", "what skills are active", "show my compliance log", "did I check the right standards", "audit my work"</aliases>
 - For PR reviews, paste the loaded-skills list into the review header so the author can verify.
-- Each session's audit log is in-memory and resets when the MCP server restarts.
+- The list lives in the memory of this server process and starts anew when the process restarts. If the process can serve more than one session, the output says so first.
 </important_notes>`,
     inputSchema: auditSessionComplianceSchema,
-    handler: () => auditSessionCompliance({}, ctx),
+    handler: (_args, requestContext) =>
+      auditSessionCompliance({}, ctx, requestContext),
   });
 
   register(server, {
@@ -426,7 +430,7 @@ export async function buildServer(
 - The completion object is caller-declared readiness, not host-authenticated proof. Workers and unsettled plans omit it.
 </important_notes>`,
     inputSchema: getSessionCostSchema,
-    handler: (args) =>
+    handler: (args, requestContext) =>
       getSessionCost(
         args as {
           workflow?: string;
@@ -451,6 +455,7 @@ export async function buildServer(
           };
         },
         ctx,
+        requestContext,
       ),
   });
 
@@ -510,7 +515,8 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
       title: "Record an agent-declared check outcome",
       description: RECORD_OUTCOME_DESCRIPTION,
       inputSchema: recordOutcomeSchema,
-      handler: (args) => recordOutcome(args, ctx),
+      handler: (args, requestContext) =>
+        recordOutcome(args, ctx, {}, requestContext),
     });
     register(server, {
       name: "prepare_retrospective",
@@ -520,7 +526,7 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
 <important_notes>
 - Orchestrator or unassigned agent only. Workers holding an assignment packet must not call this.
 - Pass \`title\` = one line saying what this session was for; it is shown as agent-supplied and unverified.
-- Requires consent version 7 via \`ags retrospective enable\` for prompt and finish signals; version 6 remains valid for existing collection but shows these signals as not measured, and older versions fail closed.
+- Consent version 8 via \`ags retrospective enable\` covers everything. Versions 6 and 7 stay valid for what they say: version 6 shows prompt and finish signals as not measured, and both show question forms as not measured. Older versions fail closed.
 - MCP native selection uses trusted host metadata (\`PI_SESSION_FILE\`, \`PI_SESSION_ID\`) or a consented Paseo agent record. The CLI's \`--session <absolute path>\` selection is CLI-only; this MCP tool does not accept it. Timestamps, titles and workspace folders never establish identity.
 - Selector refusals (\`unavailable-session\`, \`ambiguous-session\`, \`child-session\`) are returned before fallback.
 - An explicit or host-selected source that is absent, cannot be opened, or otherwise fails candidate validation returns \`unavailable-session\`; conflicting identities, multiple matches, or a truncated ID search return \`ambiguous-session\`.
@@ -528,10 +534,12 @@ It never returns rule bodies or filesystem paths and does not activate routing.`
 - Manual preparation without a trusted native selector publishes an explicitly labelled tracker-only report only when tracker activity is substantive; with no activity it returns \`unavailable-session\`.
 - Automatic preparation with no selector evidence returns \`no-native-evidence\`; failed explicit or host selection keeps its selector result. An empty tracker does not block trusted host metadata from selecting an archived session.
 - Zero model calls, zero outbound network requests.
+- Only eligible sessions that started after question text was last turned on for this project can have it in the ledger and HTML page; the response never does.
 - Returns only fixed counts and view file paths (summary, ledger and HTML report); never transcript text.
 </important_notes>`,
       inputSchema: prepareRetrospectiveSchema,
-      handler: (args) => prepareRetrospective(args as { title?: string }, ctx),
+      handler: (args, requestContext) =>
+        prepareRetrospective(args as { title?: string }, ctx, requestContext),
     });
 
     register(server, {

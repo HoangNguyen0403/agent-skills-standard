@@ -876,6 +876,246 @@ describe('McpCommand — actionStatus mismatch detection', () => {
       expect(output()).toContain('project: ✗ (none)');
     });
 
+    it('status names a missing agent ID instead of pin drift', async () => {
+      const entry = {
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      };
+      mockMcpService.buildEntry.mockReturnValue(entry);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        {
+          agent: Agent.Claude,
+          project: true,
+          user: false,
+          // Only a variable a person added; ours is missing.
+          projectEntry: { ...entry, env: { FOO: '1' } },
+          userEntry: null,
+        },
+      ]);
+
+      await command.run('status');
+
+      expect(output()).toContain(
+        'claude project does not name the agent ID, so several agents in one folder can share one server.',
+      );
+      expect(output()).not.toContain('MCP pin drift');
+      expect(output()).toContain(
+        'Run `ags sync` (or `ags mcp install`) to refresh; existing agents pick it up on their next MCP start.',
+      );
+    });
+
+    it('status names a missing agent ID in an old OMP entry', async () => {
+      const entry = {
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      };
+      mockMcpService.buildEntry.mockReturnValue(entry);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        {
+          agent: Agent.Omp,
+          project: true,
+          user: false,
+          // Only a variable a person added; ours is missing.
+          projectEntry: { ...entry, env: { FOO: '1' } },
+          userEntry: null,
+        },
+      ]);
+
+      await command.run('status');
+
+      expect(output()).toContain(
+        'omp project does not name the agent ID, so several agents in one folder can share one server.',
+      );
+      expect(output()).not.toContain('MCP pin drift');
+    });
+
+    it('status stays silent when only extra variables were added', async () => {
+      const entry = {
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      };
+      mockMcpService.buildEntry.mockReturnValue(entry);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        {
+          agent: Agent.Claude,
+          project: true,
+          user: false,
+          projectEntry: {
+            ...entry,
+            env: { FOO: '1', PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
+          },
+          userEntry: null,
+        },
+        {
+          agent: Agent.Cursor,
+          project: true,
+          user: false,
+          projectEntry: { ...entry, env: { FOO: '1' } },
+          userEntry: null,
+        },
+        {
+          agent: Agent.Gemini,
+          project: true,
+          user: false,
+          projectEntry: { ...entry },
+          userEntry: null,
+        },
+      ]);
+
+      await command.run('status');
+
+      expect(output()).not.toContain('does not name the agent ID');
+      expect(output()).not.toContain('MCP pin drift');
+    });
+
+    it('status says once that a refresh replaces the whole entry', async () => {
+      const entry = {
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      };
+      mockMcpService.buildEntry.mockReturnValue(entry);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue(
+        [Agent.Claude, Agent.Codex].map((agent) => ({
+          agent,
+          project: true,
+          user: false,
+          // Only a variable a person added; ours is missing.
+          projectEntry: { ...entry, env: { FOO: '1' } },
+          userEntry: null,
+        })),
+      );
+
+      await command.run('status');
+
+      const said = output();
+      expect(said.match(/does not name the agent ID/g)?.length).toBe(2);
+      expect(said.match(/This replaces the whole AGS entry\./g)?.length).toBe(
+        1,
+      );
+    });
+
+    it('status reports pin drift from a Codex entry whose env_vars holds a table', async () => {
+      mockMcpService.buildEntry.mockReturnValue({
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      });
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        {
+          agent: Agent.Codex,
+          project: true,
+          user: false,
+          // The real parser reads the launch line and passes the table over.
+          projectEntry: {
+            command: 'npx',
+            args: ['-y', '--prefer-offline', 'agent-skills-standard-mcp@0.6.1'],
+          },
+          userEntry: null,
+        },
+      ]);
+
+      await command.run('status');
+
+      expect(output()).toContain('MCP pin drift');
+      expect(output()).toContain('agent-skills-standard-mcp@0.6.1');
+    });
+
+    it('status names the missing agent ID for a Codex entry whose env_vars holds only a table', async () => {
+      const entry = {
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          `agent-skills-standard-mcp@${MCP_COMPATIBLE_VERSION}`,
+        ],
+      };
+      mockMcpService.buildEntry.mockReturnValue(entry);
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        {
+          agent: Agent.Codex,
+          project: true,
+          user: false,
+          projectEntry: entry,
+          userEntry: null,
+        },
+      ]);
+
+      await command.run('status');
+
+      expect(output()).toContain('codex project does not name the agent ID');
+      expect(output()).not.toContain('MCP pin drift');
+    });
+
+    it('status builds the expected entry once for every agent', async () => {
+      mockConfigService.loadConfig.mockResolvedValue(
+        makeConfig({
+          mcp: { enabled: true, scope: 'project', prompted: true },
+        }),
+      );
+      mockMcpService.status.mockResolvedValue([
+        { agent: Agent.Claude, project: true, user: false, projectEntry: null },
+        { agent: Agent.Cursor, project: true, user: false, projectEntry: null },
+        { agent: Agent.Gemini, project: true, user: false, projectEntry: null },
+      ]);
+
+      await command.run('status');
+
+      expect(mockMcpService.buildEntry).toHaveBeenCalledTimes(1);
+      expect(mockMcpService.buildEntry).toHaveBeenCalledWith({
+        version: undefined,
+        via: undefined,
+      });
+    });
+
     it('status renders (none) and stays silent when a present entry is unreadable', async () => {
       mockConfigService.loadConfig.mockResolvedValue(
         makeConfig({

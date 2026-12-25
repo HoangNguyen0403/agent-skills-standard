@@ -73,6 +73,24 @@ Rules:
 - Keep session context transient and project-specific conventions local. Only reviewed reusable procedures enter the registry.
 - Verified durable archive required before cleanup: evidence must be safely preserved in an append-only archive outside scratch directories before any workspace cleanup; never erase the only evidence copy.
 - Record canary outcomes and rollback transitions; merge or retire redundant guidance instead of endlessly appending rules.
+
+## Enforcement evidence
+
+`ENFORCED` means a check in the repository now rejects the mistake behind the lesson. The entry text never changes; the state goes in the archive's disposition table and the proof in the table below it.
+
+| Column | Rule |
+| --- | --- |
+| `Iteration` | `#N`, matching the disposition row |
+| `Check` | Backticked repository-relative path to a file that exists, optionally followed by the test name |
+| `Rejection evidence` | `failing-run:`, `fixture:` or `recreated:` followed by a concrete reference |
+| `Review` | Concrete review reference from someone other than the proposer; never empty or `pending` |
+
+- The check must reject the original mistake: a recorded failing run before the fix, a permanent fixture the check rejects, or a recreation labelled `recreated:`. A passing related test is not evidence.
+- A host setting, such as a required approval or a disabled merge button, does not count until a check in the repository verifies it. Until then the lesson stays `ACTIVE`.
+- `pnpm learning:check` reads the active log and the archive. It reports whether the record is complete: one disposition row per iteration, `ACTIVE` copies that match across both files, closed lessons gone from the active log, and for `ENFORCED` an existing check file with non-pending evidence and review. It does not prove the evidence true or the review authentic.
+- A project without an archive keeps the previous behavior, and the check says that no archive was checked.
+- **Documented limit** — a lesson whose entry and disposition row are deleted from both files leaves no trace, because neither file records removals. Do not add git-history checks for this; keep deletion out by the append-only review rule instead.
+
 ## Bootstrap Template
 
 If `AGENTS_LEARNING.md` does not exist, create it with this header first:
@@ -85,6 +103,7 @@ Active learning log, capped at 20 entries. Full history: `docs/learning/AGENTS_L
 - **ACTIVE** — still guides behavior; stays here.
 - **PROMOTED** — rule now lives in a named skill or workflow; archive it with that path.
 - **EXPIRED** — no recurrence in N sessions or 90 days; archive it.
+- **ENFORCED** — a named repository check now rejects the mistake; archive it with an evidence-table row.
 
 Add entries at the bottom. Do not delete history: move it to the archive first.
 

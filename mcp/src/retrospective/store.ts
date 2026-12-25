@@ -1,8 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { performance } from "node:perf_hooks";
-import { setTimeout as delay } from "node:timers/promises";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { assertBound, withFileLock, type FileLockBound } from "./file-lock";
 import { z } from "zod";
 import {
   DEFAULT_LIMITS,
@@ -25,7 +24,6 @@ import {
   ensurePrivateDirectory,
   ensurePrivateRoot,
   ensureWindowsPrivateStoreLayout,
-  installPrivateFileExclusive,
   lstatOrNull,
   readPrivateFileOptional,
   removePrivateFile,
@@ -39,29 +37,11 @@ import {
 
 export { StoreError } from "./platform-private";
 
-/**
- * Absolute monotonic budget for a bounded observation. The deadline is
- * `performance.now()`-based; the signal aborts lock retries, sleeps, file
- * reads, and Windows helper processes.
- */
-export type ObservationBound = {
-  readonly deadline: number;
-  readonly signal: AbortSignal;
-};
-
-function assertObservationBound(bound?: ObservationBound): void {
-  if (!bound) return;
-  if (bound.signal.aborted) throw new StoreError("ABORTED");
-  if (!Number.isFinite(bound.deadline) || performance.now() >= bound.deadline)
-    throw new StoreError("DEADLINE_EXCEEDED");
-}
-
 export const STORE_LIMITS = Object.freeze({
   bytes: 268_435_456,
   generations: 2_048,
 });
 export const CLAIM_STALE_MS = 15 * 60_000;
-export const STORE_LOCK_TIMEOUT_MS = 5_000;
 export const INDEX_PAGE_SIZE = 100;
 
 export const ARTIFACT_FILES = Object.freeze({
@@ -116,12 +96,8 @@ const MAX_INDEX_POINTER_BYTES = 256;
 const MAX_META_BYTES = 65_536;
 const MAX_RECORD_BYTES = 4_096;
 const MAX_LABEL_LENGTH = 200;
-const LOCK_RETRY_MS = 10;
 const INDEX_GENERATIONS_KEPT = 3;
 const MAX_MEASURE_DEPTH = 8;
-const PREPARATION_WAIT_INTERVAL_MS = 25;
-const PREPARATION_WAIT_READS = 128;
-const PREPARATION_WAIT_MAX_MS = 30_000;
 
 /**
  * Age guard for abandoned publication staging. Staging directories are
@@ -279,15 +255,6 @@ export type PreparationResolution =
   | { readonly status: "published"; readonly receipt: ArtifactReceipt }
   | { readonly status: "in-progress"; readonly runId: string };
 
-export type PreparationWaitOptions = {
-  /** Absolute `performance.now()` deadline from this process. */
-  readonly deadline: number;
-  readonly signal: AbortSignal;
-  /** Run the caller acquired or joined; any other run revokes the wait. */
-  readonly expectedRunId: string;
-  readonly layout?: GenerationLayout;
-};
-
 export type PublishArtifact = {
   artifactId: string;
   kind: ArtifactKind;
@@ -323,6 +290,8 @@ export type ResolvedArtifact = {
   kind: ArtifactKind;
   status: ArtifactStatus;
   sessionToken: string;
+  /** The full session ID; the short one is the same for sessions that start within about a minute. */
+  mainSession: string;
   generationId: string;
   absolutePath: string;
   bytes: number;
@@ -457,9 +426,9 @@ function layoutDirectories(layout: StoreLayout): string[] {
 
 export async function prepareStore(
   root: string,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<StoreLayout> {
-  assertObservationBound(bound);
+  assertBound(bound);
   if (process.platform === "win32") {
     const requested = storeLayout(root);
     const resolved = await ensureWindowsPrivateStoreLayout(
@@ -472,268 +441,10 @@ export async function prepareStore(
   const resolved = await ensurePrivateRoot(root, bound);
   const layout = storeLayout(resolved);
   for (const directory of layoutDirectories(layout)) {
-    assertObservationBound(bound);
+    assertBound(bound);
     await ensurePrivateDirectory(directory, bound);
   }
   return layout;
-}
-
-async function releaseLock(lockPath: string, token: string): Promise<void> {
-  const buffer = await readPrivateFileOptional(lockPath, MAX_RECORD_BYTES);
-  if (!buffer) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(buffer.toString("utf8"));
-  } catch {
-    throw new StoreError(
-      "STORE_BUSY",
-      "Lock record is unreadable during release.",
-    );
-  }
-  if (parsed === null || typeof parsed !== "object")
-    throw new StoreError(
-      "STORE_BUSY",
-      "Lock record is unreadable during release.",
-    );
-  if (Reflect.get(parsed, "token") !== token)
-    throw new StoreError(
-      "STORE_BUSY",
-      "Lock ownership changed during release.",
-    );
-  await fsp.rm(lockPath, { force: true });
-}
-
-/**
- * A lock record that cannot name its owner is abandoned only after this long.
- * Current code never leaves such a file: locks are complete before their name
- * exists, and a draft is never read. This stays for stores written by older
- * versions.
- */
-const LOCK_ABANDONED_MS = 60_000;
-/** A token becomes part of a file name, so only this shape is ever used. */
-const LOCK_TOKEN = /^[0-9a-f]{32}$/;
-
-/**
- * A name for what a dead process left here, or null while its owner may still
- * be working (or the file is gone). A file without a usable record has no
- * owner to ask, so only there the age decides. A lock is complete before its
- * name exists now, so only a store written by an older version holds one.
- */
-async function abandonedName(filePath: string): Promise<string | null> {
-  const buffer = await readPrivateFileOptional(filePath, MAX_RECORD_BYTES);
-  if (!buffer) return null;
-  let record: unknown;
-  try {
-    record = JSON.parse(buffer.toString("utf8"));
-  } catch {
-    record = null;
-  }
-  const fields =
-    record !== null && typeof record === "object"
-      ? (record as Record<string, unknown>)
-      : null;
-  const pid = fields?.pid;
-  const token = fields?.token;
-  if (
-    typeof pid === "number" &&
-    Number.isInteger(pid) &&
-    pid > 0 &&
-    typeof token === "string" &&
-    LOCK_TOKEN.test(token)
-  ) {
-    try {
-      process.kill(pid, 0);
-      return null;
-    } catch (error) {
-      // `EPERM` means the process exists but belongs to somebody else.
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return null;
-    }
-    // Between the read above and this question the creator may have deleted
-    // its right and ended, which frees the file for a new holder. A file that
-    // still holds the same content after its creator has ended cannot be taken
-    // back by it any more, so only then may its token name a new right.
-    const again = await readPrivateFileOptional(filePath, MAX_RECORD_BYTES);
-    return again?.equals(buffer) ? token : null;
-  }
-  // Cut off while being written, or a record that cannot name its owner.
-  const stats = await lstatOrNull(filePath);
-  if (!stats) return null;
-  if (Date.now() - Number(stats.mtimeMs) <= LOCK_ABANDONED_MS) return null;
-  return `unreadable-${Math.trunc(Number(stats.mtimeMs))}`;
-}
-
-/**
- * Delete a lock whose owner has gone, by following the right to do so.
- *
- * The right to delete a lock belongs to whoever creates a file named after
- * that lock's record. If its creator dies, the right passes on in the same
- * way, to a file named after the creator's record. While the dead lock
- * exists, only one living process can hold its chain: every right a caller
- * walked past stays where it is, so the next caller meets the same chain and
- * stops at its newest link. Once the lock is gone its name never comes back,
- * so a late right for it deletes nothing. Age never decides, except for a
- * file written by an older version.
- *
- * Returns true when a lock may have been removed, so the caller competes again.
- */
-async function takeOverAbandonedLock(
-  lockPath: string,
-  bound?: ObservationBound,
-): Promise<boolean> {
-  const dead = await abandonedName(lockPath);
-  if (dead === null) return false;
-  const tried = new Set<string>();
-  // Rights of dead holders this caller walked past, in the order it met them.
-  const older: string[] = [];
-  let own: string;
-  let name = dead;
-  for (;;) {
-    if (tried.has(name)) return false;
-    tried.add(name);
-    const right = `${lockPath}.${name}.takeover`;
-    try {
-      await installPrivateFileExclusive(
-        right,
-        JSON.stringify({
-          schemaVersion: 1,
-          token: randomHex(16),
-          pid: process.pid,
-          at: new Date().toISOString(),
-        }),
-        bound ? { bound } : {},
-      );
-      own = right;
-      break;
-    } catch (error) {
-      const taken =
-        (error as NodeJS.ErrnoException).code === "EEXIST" ||
-        (error instanceof StoreError && error.code === "FILE_EXISTS");
-      // Its creator is at work or just finished, or the creation failed on its
-      // own: this caller has created nothing, so it leaves every file in place.
-      if (!taken) return false;
-      const next = await abandonedName(right);
-      if (next === null) return false;
-      older.push(right);
-      name = next;
-    }
-  }
-  // From here on this caller holds the right. It is the only process allowed
-  // to touch these files until its own right is gone again.
-  let removed = false;
-  try {
-    if ((await abandonedName(lockPath)) !== dead) return false;
-    await fsp.rm(lockPath, { force: true });
-    removed = true;
-    return true;
-  } finally {
-    // The older rights may go only after the dead lock itself: while it
-    // exists, a missing one would let a second process claim it. However else
-    // this attempt ended, only its own right goes, so that the next caller can
-    // try again.
-    if (removed) {
-      for (const right of older) {
-        await fsp.rm(right, { force: true }).catch(() => undefined);
-      }
-    }
-    await fsp.rm(own, { force: true }).catch(() => undefined);
-  }
-}
-
-async function withFileLock<T>(
-  locksDir: string,
-  name: string,
-  task: () => Promise<T>,
-  bound?: ObservationBound,
-): Promise<T> {
-  const lockPath = path.join(locksDir, `${name}.lock`);
-  const token = randomHex(16);
-  const wallDeadline = Date.now() + STORE_LOCK_TIMEOUT_MS;
-  for (;;) {
-    assertObservationBound(bound);
-    try {
-      // A fresh lock is a private file like any other; creating it through the
-      // private primitive establishes the owner/ACL on Windows so the release
-      // read can verify it. Directly opening it left the default token owner.
-      // The hard link makes the record complete before the lock name exists,
-      // so a waiter never sees an empty lock it might take for abandoned.
-      await installPrivateFileExclusive(
-        lockPath,
-        JSON.stringify({
-          schemaVersion: 1,
-          token,
-          pid: process.pid,
-          at: new Date().toISOString(),
-        }),
-        bound ? { bound } : {},
-      );
-      assertObservationBound(bound);
-      break;
-    } catch (error) {
-      const busy =
-        (error as NodeJS.ErrnoException).code === "EEXIST" ||
-        (error instanceof StoreError && error.code === "FILE_EXISTS");
-      if (!busy) {
-        await releaseLock(lockPath, token).catch(() => undefined);
-        throw error;
-      }
-      const wallRemaining = wallDeadline - Date.now();
-      const boundRemaining = bound
-        ? bound.deadline - performance.now()
-        : Number.POSITIVE_INFINITY;
-      const remaining = Math.min(wallRemaining, boundRemaining);
-      if (remaining <= 0) {
-        if (boundRemaining <= 0) throw new StoreError("DEADLINE_EXCEEDED");
-        throw new StoreError("STORE_BUSY");
-      }
-      // A run that was killed leaves its lock behind; without this every
-      // later write, also a hand-made report, fails until somebody deletes it.
-      // A takeover that fails on its own changes nothing and is retried.
-      const takenOver = await takeOverAbandonedLock(lockPath, bound).catch(
-        () => false,
-      );
-      if (takenOver) continue;
-      try {
-        await delay(
-          Math.min(LOCK_RETRY_MS, remaining),
-          undefined,
-          bound ? { signal: bound.signal } : undefined,
-        );
-      } catch {
-        if (bound?.signal.aborted) throw new StoreError("ABORTED");
-        throw new StoreError("DEADLINE_EXCEEDED");
-      }
-    }
-  }
-  let outcome:
-    | { readonly ok: true; readonly value: T }
-    | { readonly ok: false; readonly error: unknown };
-  try {
-    assertObservationBound(bound);
-    outcome = { ok: true, value: await task() };
-  } catch (error) {
-    outcome = { ok: false, error };
-  }
-  try {
-    await releaseLock(lockPath, token);
-  } catch (releaseError) {
-    if (!outcome.ok) {
-      // Never replace the task's original failure with the release failure.
-      // Cause attachment is best-effort: a frozen error or throwing setter
-      // must not prevent the original value from being rethrown unchanged.
-      try {
-        if (outcome.error instanceof StoreError)
-          outcome.error.cause = releaseError;
-        else if (outcome.error !== null && typeof outcome.error === "object")
-          Object.assign(outcome.error, { cause: releaseError });
-      } catch {
-        // Best effort only; identity of the original error is what matters.
-      }
-      throw outcome.error;
-    }
-    throw releaseError;
-  }
-  if (!outcome.ok) throw outcome.error;
-  return outcome.value;
 }
 
 /**
@@ -748,7 +459,11 @@ export async function whileNobodyPublishes<T>(
   task: () => Promise<T>,
 ): Promise<T> {
   const layout = await prepareStore(root);
-  return await withFileLock(layout.locksDir, "root-mutation", task);
+  return await withFileLock(
+    path.join(layout.locksDir, "root-mutation.lock"),
+    "STORE_BUSY",
+    task,
+  );
 }
 
 /**
@@ -760,17 +475,17 @@ export async function withSessionLock<T>(
   root: string,
   main: NodeKey,
   task: (layout: StoreLayout, token: string) => Promise<T>,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<T> {
   const layout = await prepareStore(root, bound);
   const token = sessionToken(main);
   return await withFileLock(
-    layout.locksDir,
-    "root-mutation",
+    path.join(layout.locksDir, "root-mutation.lock"),
+    "STORE_BUSY",
     async () =>
       await withFileLock(
-        layout.locksDir,
-        token,
+        path.join(layout.locksDir, `${token}.lock`),
+        "STORE_BUSY",
         () => task(layout, token),
         bound,
       ),
@@ -793,7 +508,7 @@ async function readMeta(
 async function readClaimRecord(
   layout: StoreLayout,
   token: string,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<ClaimRecord | null> {
   const buffer = await readPrivateFileOptional(
     path.join(layout.claimsDir, `${token}.json`),
@@ -807,7 +522,7 @@ async function readClaimRecord(
 async function readFence(
   layout: StoreLayout,
   token: string,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<FenceRecord | null> {
   const buffer = await readPrivateFileOptional(
     path.join(layout.fencesDir, `${token}.json`),
@@ -1020,7 +735,7 @@ async function assertGenerationSupported(generationDir: string): Promise<void> {
 
 async function readIndex(
   layout: StoreLayout,
-  bound?: ObservationBound,
+  bound?: FileLockBound,
 ): Promise<IndexGeneration | null> {
   const pointer = await readPrivateFileOptional(
     layout.indexPointer,
@@ -1474,7 +1189,10 @@ export async function acquirePreparation(
         (entry.layout ?? "v1") === targetLayout &&
         isCurrentGeneration(entry, fence),
     );
-    if (previous) return { role: "join", runId: previous.runId };
+    if (previous) {
+      await promoteJoinedRun(layout, previous.runId);
+      return { role: "join", runId: previous.runId };
+    }
 
     const existing = await readClaimRecord(layout, token);
     if (existing) {
@@ -1543,12 +1261,39 @@ export async function acquirePreparation(
   });
 }
 
+/**
+ * The pages show the record saved last. A join hands back an older record, so
+ * its entries move to the end of the list: the same entries in the same order,
+ * in one new list generation. What stands after them does not matter, because
+ * another record of the same session can have another store key (another host
+ * name). Nothing is written when they are the last ones already.
+ */
+async function promoteJoinedRun(
+  layout: StoreLayout,
+  runId: string,
+): Promise<void> {
+  const index = await readIndex(layout);
+  if (!index || index.entries[index.entries.length - 1]?.runId === runId)
+    return;
+  const own = index.entries.filter((entry) => entry.runId === runId);
+  const entries = [
+    ...index.entries.filter((entry) => entry.runId !== runId),
+    ...own,
+  ];
+  await writeIndexGeneration(layout, {
+    schemaVersion: 1,
+    generation: index.generation + 1,
+    updatedAt: new Date().toISOString(),
+    counts: countEntries(entries),
+    entries,
+  });
+}
+
 /** Resolve only a primary entry committed by the indexed run generation. */
 export async function resolvePublishedPreparation(
   root: string,
   main: NodeKey,
   checkpointId: string,
-  bound?: ObservationBound,
   options?: { layout?: GenerationLayout },
 ): Promise<PreparationResolution> {
   const checkpoint = parseIdentifier(checkpointId, "INVALID_CHECKPOINT_ID");
@@ -1556,182 +1301,100 @@ export async function resolvePublishedPreparation(
   const targetLayout: GenerationLayout = options?.layout ?? "v1";
   const primaryKind = primaryKindForLayout(targetLayout);
 
-  return await withSessionLock(
-    root,
-    key,
-    async (layout, token) => {
-      assertObservationBound(bound);
-      const fence = await readFence(layout, token, bound);
-      assertObservationBound(bound);
-      const index = await readIndex(layout, bound);
-      const primaryEntry = index?.entries.find(
-        (entry) =>
-          entry.sessionToken === token &&
-          entry.checkpointId === checkpoint &&
-          entry.kind === primaryKind &&
-          (entry.layout ?? "v1") === targetLayout &&
-          isCurrentGeneration(entry, fence),
-      );
-      assertObservationBound(bound);
-      if (primaryEntry)
-        return {
-          status: "published",
-          receipt: receiptFromRun(
-            (index?.entries ?? []).filter(
-              (entry) =>
-                entry.sessionToken === token &&
-                isCurrentGeneration(entry, fence),
-            ),
-            primaryEntry.runId,
-            targetLayout,
+  return await withSessionLock(root, key, async (layout, token) => {
+    const fence = await readFence(layout, token);
+    const index = await readIndex(layout);
+    const primaryEntry = index?.entries.find(
+      (entry) =>
+        entry.sessionToken === token &&
+        entry.checkpointId === checkpoint &&
+        entry.kind === primaryKind &&
+        (entry.layout ?? "v1") === targetLayout &&
+        isCurrentGeneration(entry, fence),
+    );
+    if (primaryEntry) {
+      return {
+        status: "published",
+        receipt: receiptFromRun(
+          (index?.entries ?? []).filter(
+            (entry) =>
+              entry.sessionToken === token && isCurrentGeneration(entry, fence),
           ),
-        };
-      const claim = await readClaimRecord(layout, token, bound);
-      assertObservationBound(bound);
-      if (!claim) throw new StoreError("RUN_NOT_FOUND");
-      if (claim.checkpointId !== checkpoint)
-        throw new StoreError("RUN_NOT_FOUND");
-      const claimLayout = claim.layout ?? "v1";
-      if (claimLayout !== targetLayout) throw new StoreError("RUN_NOT_FOUND");
-      if (!isCurrentGeneration(claim, fence))
-        throw new StoreError(
-          "CLAIM_REVOKED",
-          "This run was revoked by a deletion or cancellation; re-run deletion or cancel explicitly to recover.",
-        );
-      if (claim.state !== "published") {
-        const committed = findCommittedRun(index, token, claim.runId, fence);
-        if (committed) throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
-      }
-      if (claim.state === "canceled") throw new StoreError("CLAIM_REVOKED");
-      if (claim.state === "published")
-        throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
-      if (Date.now() - Date.parse(claim.heartbeatAt) > CLAIM_STALE_MS)
-        throw new StoreError("STALE_CLAIM");
-      assertObservationBound(bound);
-      return { status: "in-progress", runId: claim.runId };
-    },
-    bound,
-  );
+          primaryEntry.runId,
+          targetLayout,
+        ),
+      };
+    }
+    const claim = await readClaimRecord(layout, token);
+    if (!claim) throw new StoreError("RUN_NOT_FOUND");
+    if (claim.checkpointId !== checkpoint)
+      throw new StoreError("RUN_NOT_FOUND");
+    const claimLayout = claim.layout ?? "v1";
+    if (claimLayout !== targetLayout) throw new StoreError("RUN_NOT_FOUND");
+    if (!isCurrentGeneration(claim, fence))
+      throw new StoreError(
+        "CLAIM_REVOKED",
+        "This run was revoked by a deletion or cancellation; re-run deletion or cancel explicitly to recover.",
+      );
+    if (claim.state !== "published") {
+      const committed = findCommittedRun(index, token, claim.runId, fence);
+      if (committed) throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
+    }
+    if (claim.state === "canceled") throw new StoreError("CLAIM_REVOKED");
+    if (claim.state === "published")
+      throw new StoreError("PREPARATION_RECEIPT_UNAVAILABLE");
+    if (Date.now() - Date.parse(claim.heartbeatAt) > CLAIM_STALE_MS)
+      throw new StoreError("STALE_CLAIM");
+    return { status: "in-progress", runId: claim.runId };
+  });
 }
 
 /**
- * Settle one observation at the caller's absolute deadline or abort while the
- * started operation keeps ownership of anything it acquires. The operation is
- * not abandoned: its own bound checks stop it at the first late await, and its
- * `finally` blocks close file handles and release locks. A late settlement is
- * discarded, so it can never return a receipt.
- *
- * ES2022 target: `Promise.withResolvers` is not available.
+ * The receipt of the session's newest record when the first part of its
+ * evidence ID is `evidencePart`, otherwise null. `evidencePart` ends with its
+ * hyphen, so only a whole first part matches. Not "any record with this
+ * evidence": when the evidence changed and later changed back, that record is
+ * no longer the newest, and handing it back would show old evidence as current
+ * (C-16). Reads only: a store or session that does not exist yet is not
+ * created by this question. The nightly command asks it to leave a record
+ * alone when nothing new happened, whatever its text rule.
  */
-async function settleObservation<T>(
-  bound: ObservationBound,
-  start: () => Promise<T>,
-): Promise<T> {
-  assertObservationBound(bound);
-  const operation = start();
-  const remaining = bound.deadline - performance.now();
-  if (remaining <= 0) {
-    operation.catch(() => undefined);
-    throw new StoreError("DEADLINE_EXCEEDED");
-  }
-  let timer: NodeJS.Timeout | undefined;
-  let onAbort: (() => void) | undefined;
-  const guard = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new StoreError("DEADLINE_EXCEEDED")),
-      remaining,
-    );
-    timer.unref?.();
-    onAbort = () => reject(new StoreError("ABORTED"));
-    if (bound.signal.aborted) onAbort();
-    else bound.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([operation, guard]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort) bound.signal.removeEventListener("abort", onAbort);
-  }
-}
-
-/** Observe an existing local run without holding a lock while waiting or restarting it. */
-export async function waitForPublishedPreparation(
+export async function findPublishedPreparation(
   root: string,
   main: NodeKey,
-  checkpointId: string,
-  options: PreparationWaitOptions,
-): Promise<ArtifactReceipt> {
-  const validateOptions = (): void => {
-    if (
-      !options ||
-      !options.signal ||
-      typeof options.signal.aborted !== "boolean" ||
-      !Number.isFinite(options.deadline) ||
-      options.deadline <= performance.now() ||
-      options.deadline - performance.now() > PREPARATION_WAIT_MAX_MS
-    )
-      throw new StoreError("PREPARATION_WAIT_DEADLINE");
-    if (options.signal.aborted)
-      throw new StoreError("PREPARATION_WAIT_ABORTED");
-  };
-  validateOptions();
-  const expectedRunId = parseIdentifier(
-    options.expectedRunId,
-    "INVALID_RUN_ID",
-  );
-  const bound: ObservationBound = {
-    deadline: options.deadline,
-    signal: options.signal,
-  };
-  const mapObservationError = (error: unknown): never => {
-    if (error instanceof StoreError) {
-      if (error.code === "RUN_NOT_FOUND") throw new StoreError("CLAIM_REVOKED");
-      if (error.code === "DEADLINE_EXCEEDED")
-        throw new StoreError("PREPARATION_WAIT_DEADLINE");
-      if (error.code === "ABORTED")
-        throw new StoreError("PREPARATION_WAIT_ABORTED");
-    }
+  evidencePart: string,
+  options: { layout?: GenerationLayout } = {},
+): Promise<ArtifactReceipt | null> {
+  const key = parseNodeKey(main, "INVALID_NODE_KEY");
+  const targetLayout: GenerationLayout = options.layout ?? "v1";
+  const primaryKind = primaryKindForLayout(targetLayout);
+  try {
+    await verifyPrivateRoot(root);
+  } catch (error) {
+    if (error instanceof StoreError && error.code === "ROOT_MISSING")
+      return null;
     throw error;
-  };
-  const observeOnce = async (): Promise<PreparationResolution> => {
-    try {
-      return await settleObservation(bound, () =>
-        resolvePublishedPreparation(root, main, checkpointId, bound, {
-          layout: options.layout,
-        }),
-      );
-    } catch (error) {
-      return mapObservationError(error);
-    }
-  };
-  const initial = await observeOnce();
-  validateOptions();
-  if (initial.status === "published") {
-    if (initial.receipt.runId !== expectedRunId)
-      throw new StoreError("CLAIM_REVOKED");
-    return initial.receipt;
   }
-  if (initial.runId !== expectedRunId) throw new StoreError("CLAIM_REVOKED");
-  for (let read = 1; read < PREPARATION_WAIT_READS; read += 1) {
-    validateOptions();
-    if (options.deadline - performance.now() < PREPARATION_WAIT_INTERVAL_MS)
-      throw new StoreError("PREPARATION_WAIT_DEADLINE");
-    try {
-      await delay(PREPARATION_WAIT_INTERVAL_MS, undefined, {
-        signal: options.signal,
-      });
-    } catch {
-      throw new StoreError("PREPARATION_WAIT_ABORTED");
-    }
-    validateOptions();
-    const result = await observeOnce();
-    validateOptions();
-    const resultRunId =
-      result.status === "published" ? result.receipt.runId : result.runId;
-    if (expectedRunId !== resultRunId) throw new StoreError("CLAIM_REVOKED");
-    if (result.status === "published") return result.receipt;
-  }
-  throw new StoreError("PREPARATION_WAIT_READ_LIMIT");
+  return await withSessionLock(root, key, async (layout, lockedToken) => {
+    const fence = await readFence(layout, lockedToken);
+    const index = await readIndex(layout);
+    const entries = index?.entries ?? [];
+    const current = entries.filter(
+      (entry) =>
+        entry.sessionToken === lockedToken && isCurrentGeneration(entry, fence),
+    );
+    const newest = current
+      .filter(
+        (entry) =>
+          entry.kind === primaryKind && (entry.layout ?? "v1") === targetLayout,
+      )
+      .at(-1);
+    if (!newest) return null;
+    // Only the newest record speaks for this session: an older one with the
+    // same evidence would describe a state that has since changed.
+    if (!newest.checkpointId.startsWith(evidencePart)) return null;
+    return receiptFromRun(current, newest.runId, targetLayout);
+  });
 }
 
 function prepareArtifacts(artifacts: PublishArtifact[]): PreparedArtifact[] {
@@ -1955,6 +1618,12 @@ export async function publishRun(
         STORE_LIMITS.bytes
       )
         throw new StoreError("STORE_BYTE_LIMIT");
+      // The list is the moment a report becomes visible: a caller that asked
+      // to check the settings again is asked here once more, so the time in
+      // which a report it no longer covers can still appear is no longer than
+      // this write. An older `disable` that deletes the consent without waiting
+      // is the case this shortens.
+      await options.guard?.();
       await writeIndexGeneration(layout, nextIndex);
       published = true;
 
@@ -2297,6 +1966,7 @@ async function resolveEntry(
     kind: entry.kind,
     status: entry.status,
     sessionToken: entry.sessionToken,
+    mainSession: meta.main.sessionId,
     generationId: entry.generationId,
     absolutePath,
     bytes: entry.bytes,

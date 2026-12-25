@@ -27,7 +27,10 @@ export interface LearningLogEntry {
 /** Repo-relative path of the log. */
 export const LEARNING_LOG_PATH = "AGENTS_LEARNING.md";
 
-const HEADING_RE = /^## Agent Learning Log: Iteration #(\d+)\s*$/;
+/** Repo-relative path of the archive. */
+export const LEARNING_ARCHIVE_PATH = "docs/learning/AGENTS_LEARNING_ARCHIVE.md";
+
+const HEADING_RE = /^ {0,3}## Agent Learning Log: Iteration #(\d+)\s*(?:#+\s*)?$/;
 const DATE_RE =
   /^\*\*Date\*\*:\s*(\d{4}-\d{2}-\d{2})(?:\s*\|\s*\*\*Task\*\*:\s*(.*?))?(?:\s*\|\s*\*\*Signal\*\*.*)?$/;
 const SIGNAL_RE = /^\*\*Signal\*\*:\s*(.+?)\s*$/;
@@ -95,6 +98,133 @@ function stripHtmlComments(text: string): string {
 export function readLearningLog(repoRoot: string): string | null {
   const file = path.join(repoRoot, LEARNING_LOG_PATH);
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+}
+
+/** Reads docs/learning/AGENTS_LEARNING_ARCHIVE.md; null when the repo has none. */
+export function readLearningArchive(repoRoot: string): string | null {
+  const file = path.join(repoRoot, LEARNING_ARCHIVE_PATH);
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+}
+
+export interface MarkdownLine {
+  /** 1-based line number. */
+  line: number;
+  /** Comment-stripped text; empty for lines fully inside an HTML comment. */
+  text: string;
+  /** True for fenced-block lines (markers included), which keep comments literally. */
+  fenced: boolean;
+  /** True when nothing outside an HTML comment remains on the line. */
+  hidden: boolean;
+}
+
+function stripCommentSegments(line: string, inComment: boolean): { text: string; inComment: boolean } {
+  let out = "";
+  let index = 0;
+  let open = inComment;
+  let codeTicks = 0;
+  while (index < line.length) {
+    if (open) {
+      const end = line.indexOf("-->", index);
+      if (end === -1) return { text: out, inComment: true };
+      index = end + 3;
+      open = false;
+      continue;
+    }
+    if (line[index] === "\`") {
+      let end = index + 1;
+      while (line[end] === "\`") end += 1;
+      const count = end - index;
+      if (codeTicks === 0) codeTicks = count;
+      else if (codeTicks === count) codeTicks = 0;
+      out += line.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (codeTicks === 0 && line.startsWith("<!--", index)) {
+      open = true;
+      index += 4;
+      continue;
+    }
+    out += line[index];
+    index += 1;
+  }
+  return { text: out, inComment: open };
+}
+
+/**
+ * One pass over Markdown: fences and HTML comments are tracked across lines.
+ * Fenced lines keep their literal text; commented-out text never reaches `text`.
+ */
+export function scanMarkdownLines(text: string): MarkdownLine[] {
+  const result: MarkdownLine[] = [];
+  let fence: FenceState | null = null;
+  let commentOpen = false;
+  text.split(/\r?\n/).forEach((raw, index) => {
+    if (fence) {
+      fence = nextFenceState(raw, fence).fence;
+      result.push({ line: index + 1, text: raw, fenced: true, hidden: false });
+      return;
+    }
+    const stripped = stripCommentSegments(raw, commentOpen);
+    commentOpen = stripped.inComment;
+    const fenceStep = nextFenceState(stripped.text, null);
+    if (fenceStep.fenced) {
+      fence = fenceStep.fence;
+      result.push({ line: index + 1, text: stripped.text, fenced: true, hidden: false });
+      return;
+    }
+    const visible = stripped.text.trim() !== "";
+    result.push({ line: index + 1, text: stripped.text, fenced: false, hidden: !visible && stripped.inComment });
+  });
+  return result;
+}
+
+export interface LearningEntryBlocks {
+  /** Normalized block per iteration; a duplicate iteration keeps the last block. */
+  blocks: Map<number, string>;
+  /** Iterations whose heading appears more than once in this file. */
+  duplicateIterations: number[];
+}
+
+/**
+ * Extracts each `## Agent Learning Log: Iteration #N` block using one
+ * Markdown-aware pass: a heading with a trailing HTML comment counts, while a
+ * heading inside a fence or a multiline HTML comment does not. A block ends at
+ * the next `##` section, so later prose never becomes part of a copy.
+ * Normalization drops only blank lines and `---` separators outside fences.
+ */
+export function extractLearningEntryBlocks(text: string): LearningEntryBlocks {
+  const blocks = new Map<number, string[]>();
+  const duplicateIterations: number[] = [];
+  let current: number | null = null;
+  for (const line of scanMarkdownLines(text)) {
+    if (line.hidden) continue;
+    if (!line.fenced) {
+      const heading = line.text.match(HEADING_RE);
+      if (heading) {
+        const iteration = Number(heading[1]);
+        if (blocks.has(iteration)) duplicateIterations.push(iteration);
+        current = iteration;
+        blocks.set(iteration, [line.text.trimEnd()]);
+        continue;
+      }
+      if (line.text.trim().startsWith("## ")) {
+        current = null;
+        continue;
+      }
+    }
+    if (current === null) continue;
+    if (line.fenced) {
+      blocks.get(current)?.push(line.text);
+      continue;
+    }
+    const trimmed = line.text.trim();
+    if (!trimmed || trimmed === "---") continue;
+    blocks.get(current)?.push(line.text.trimEnd());
+  }
+  const normalized = new Map<number, string>();
+  for (const [iteration, lines] of blocks) normalized.set(iteration, lines.join("\n"));
+  return { blocks: normalized, duplicateIterations };
 }
 
 /**

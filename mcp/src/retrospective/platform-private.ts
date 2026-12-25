@@ -55,6 +55,7 @@ const MAX_ROOT_PATH = 4_096;
 const MAX_LOCK_BYTES = 4_096;
 const WINDOWS_HELPER_TIMEOUT_MS = 30_000;
 const O_DIRECTORY = fs.constants.O_DIRECTORY ?? 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 const WINDOWS_HELPER_NAME = "windows-private.ps1";
 
 /**
@@ -441,7 +442,10 @@ async function readPrivateFile(
   bound?: AcquisitionBound,
 ): Promise<Buffer> {
   assertBound(bound);
-  const handle = await fsp.open(target, fs.constants.O_RDONLY | NOFOLLOW_FLAG);
+  const handle = await fsp.open(
+    target,
+    fs.constants.O_RDONLY | NOFOLLOW_FLAG | O_NONBLOCK,
+  );
   try {
     assertBound(bound);
     const stats = await handle.stat({ bigint: true });

@@ -3,3 +3,4 @@ sandbox_mode = "workspace-write"
 [mcp_servers.agent-skills-standard]
 command = "ags-mcp"
 args = []
+env_vars = ["PASEO_AGENT_ID"]

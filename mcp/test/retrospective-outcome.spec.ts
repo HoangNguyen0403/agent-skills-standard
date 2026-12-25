@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runGitCommand } from "../src/retrospective/git-command";
 import { readGitOutcome } from "../src/retrospective/outcome";
 
 const execFileAsync = promisify(execFile);
@@ -511,7 +512,7 @@ describe("readGitOutcome", () => {
     expect(outcome.commits).toBe(1);
 
     // Hostile commands must NOT have been executed
-    let fsmonitorMarkerExists = false;
+    let fsmonitorMarkerExists: boolean;
     try {
       await fs.access(markerFsmonitor);
       fsmonitorMarkerExists = true;
@@ -520,7 +521,7 @@ describe("readGitOutcome", () => {
     }
     expect(fsmonitorMarkerExists).toBe(false);
 
-    let hookMarkerExists = false;
+    let hookMarkerExists: boolean;
     try {
       await fs.access(markerHook);
       hookMarkerExists = true;
@@ -566,6 +567,100 @@ describe("readGitOutcome", () => {
       } finally {
         spy.mockRestore();
       }
+    },
+  );
+
+  it("fetches nothing in a partial clone and says it could not count", async () => {
+    const root = await createTempDir();
+    const remote = path.join(root, "remote");
+    const clone = path.join(root, "clone");
+    await fs.mkdir(remote);
+    await runGit(remote, ["init", "-q", "-b", "main"]);
+    await fs.writeFile(path.join(remote, "one.txt"), "a\nb\n", "utf8");
+    await runGit(remote, ["add", "."]);
+    await runGit(remote, ["commit", "-m", "first"], {
+      GIT_AUTHOR_DATE: "2026-11-01T10:10:00Z",
+      GIT_COMMITTER_DATE: "2026-11-01T10:10:00Z",
+    });
+    await fs.appendFile(path.join(remote, "one.txt"), "c\n");
+    await runGit(remote, ["commit", "-a", "-m", "second"], {
+      GIT_AUTHOR_DATE: "2026-11-01T10:20:00Z",
+      GIT_COMMITTER_DATE: "2026-11-01T10:20:00Z",
+    });
+    // The remote has to offer filtering, or the clone cannot leave files out.
+    await runGit(remote, ["config", "uploadpack.allowFilter", "true"]);
+    await runGit(remote, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    await runGit(root, [
+      "clone",
+      "-q",
+      "--no-local",
+      "--filter=blob:none",
+      `file://${remote}`,
+      clone,
+    ]);
+
+    // A missing file is fetched from the remote the first time Git wants it.
+    const missingNow = async (): Promise<number> => {
+      const result = await runGit(clone, [
+        "rev-list",
+        "--objects",
+        "--all",
+        "--missing=print",
+      ]);
+      return result.stdout.split("\n").filter((line) => line.startsWith("?"))
+        .length;
+    };
+    const before = await missingNow();
+    expect(before).toBeGreaterThan(0);
+
+    const outcome = await readGitOutcome(
+      {
+        cwd: clone,
+        from: "2026-11-01T10:00:00Z",
+        to: "2026-11-01T12:00:00Z",
+      },
+      new AbortController().signal,
+    );
+    expect(outcome).toEqual({ source: "unavailable", reason: "git-error" });
+    // Nothing was fetched: the same files are still missing.
+    expect(await missingNow()).toBe(before);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "hands Git both switches that keep a partial clone off the network",
+    async () => {
+      const root = await createTempDir();
+      const bin = path.join(root, "bin");
+      const dump = path.join(root, "env.txt");
+      await fs.mkdir(bin);
+      // A stand-in for Git that only records the environment it was given.
+      const script = path.join(bin, "git");
+      await fs.writeFile(
+        script,
+        // `env` from PATH, not `/bin/env`: macOS keeps it in /usr/bin.
+        `#!/bin/sh\nenv > '${dump}'\nexit 0\n`,
+        "utf8",
+      );
+      await fs.chmod(script, 0o755);
+
+      const realPath = process.env.PATH ?? "";
+      process.env.PATH = `${bin}${path.delimiter}${realPath}`;
+      try {
+        const result = await runGitCommand(
+          root,
+          ["status"],
+          new AbortController().signal,
+        );
+        expect(result.exitCode).toBe(0);
+      } finally {
+        process.env.PATH = realPath;
+      }
+
+      const lines = (await fs.readFile(dump, "utf8")).split("\n");
+      expect(lines).toContain("GIT_NO_LAZY_FETCH=1");
+      // A named value, not an empty one: an empty value may arrive on Windows
+      // as a missing one, and `none` is no protocol either way.
+      expect(lines).toContain("GIT_ALLOW_PROTOCOL=none");
     },
   );
 

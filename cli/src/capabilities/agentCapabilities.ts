@@ -172,11 +172,27 @@ export interface McpSpec {
   key: string;
   shape: 'map' | 'list';
   format?: 'json' | 'toml';
+  /** Extra keys for the generated entry; see `PASEO_AGENT_ENTRY_ADDITIONS`. */
+  entryAdditions?: {
+    env?: Record<string, string>;
+    env_vars?: string[];
+  };
   legacyJson?: {
     projectFile: string | null;
     userFile: (home: string) => string | null;
   };
 }
+
+/**
+ * Keys added to the entries of runtimes that can name a variable. OMP shares
+ * one server between all sessions in a folder unless a named variable differs
+ * between them; naming the Paseo agent ID gives each agent its own process and
+ * its own record. `${VAR:-}` is required because Claude Code warns and passes
+ * the raw text when the variable is unset.
+ */
+const PASEO_AGENT_ENTRY_ADDITIONS: NonNullable<McpSpec['entryAdditions']> = {
+  env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
+};
 
 export interface AgentDefinition {
   // --- existing fields, unchanged names and meaning ---
@@ -234,6 +250,7 @@ export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
       userFile: (home) => path.join(home, '.omp', 'agent', 'mcp.json'),
       key: 'mcpServers',
       shape: 'map',
+      entryAdditions: PASEO_AGENT_ENTRY_ADDITIONS,
     },
     limits: { skillBodyBytes: null },
   },
@@ -338,6 +355,7 @@ export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
       userFile: (home) => path.join(home, '.claude', '.mcp.json'),
       key: 'mcpServers',
       shape: 'map',
+      entryAdditions: PASEO_AGENT_ENTRY_ADDITIONS,
     },
     limits: { skillBodyBytes: null },
   },
@@ -467,6 +485,9 @@ export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
       key: 'mcp_servers',
       shape: 'map',
       format: 'toml',
+      entryAdditions: {
+        env_vars: ['PASEO_AGENT_ID'],
+      },
       legacyJson: {
         projectFile: '.codex/mcp_config.json',
         userFile: (home) => path.join(home, '.codex', 'mcp_config.json'),

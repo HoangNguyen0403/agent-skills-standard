@@ -98,9 +98,11 @@ export type CoverageInventory = {
 /**
  * Bumped whenever evidence semantics change (what counts as a linked actor or
  * complete coverage). It is part of every checkpoint, so a semantic change can
- * never join a generation published under older rules.
+ * never join a generation published under older rules. It is raised as well
+ * when a record's page shows something new from the same evidence; otherwise
+ * an unchanged session that is prepared again would get its old page.
  */
-export const EVIDENCE_SEMANTICS_REVISION = "retro-diagnostics-v6";
+export const EVIDENCE_SEMANTICS_REVISION = "retro-diagnostics-v12";
 
 export type EvidenceLimits = {
   sourceBytes: number;

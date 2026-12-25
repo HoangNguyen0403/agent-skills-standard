@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderRunResultText } from "../src/tools/retrospective";
 import {
   CONSENT_TEXT_VERSION,
   writeConsent,
@@ -94,11 +95,14 @@ function assistantCalls(
   });
 }
 
+const QUESTION_MARKER = "SYNTHETIC-QUESTION-MARKER-7f31";
+
 function simpleToolResult(
   id: string,
   name: string,
   timestamp: string,
   isError = false,
+  text?: string,
 ) {
   return line({
     type: "message",
@@ -109,9 +113,27 @@ function simpleToolResult(
       toolCallId: id,
       toolName: name,
       isError,
-      content: [{ type: "text", text: isError ? "synthetic failure" : "ok" }],
+      content: [
+        { type: "text", text: text ?? (isError ? "synthetic failure" : "ok") },
+      ],
     },
   });
+}
+
+async function readEveryFile(root: string): Promise<string[]> {
+  const contents: string[] = [];
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(absolute);
+      } else if (entry.isFile()) {
+        contents.push(await fs.readFile(absolute, "utf8"));
+      }
+    }
+  }
+  await walk(root);
+  return contents;
 }
 
 async function makeFixture() {
@@ -128,6 +150,7 @@ async function makeFixture() {
   const consent: ConsentRecord = {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: new Date().toISOString(),
     storeRoot,
     allowedSourceRoots: [sessionsRoot],
@@ -231,6 +254,43 @@ async function makeFixture() {
       "respond_to_permission",
       ts(17000),
     ),
+    assistantCalls("synthetic-ask-html", ts(18000), [
+      {
+        id: "ask-html-synthetic-001",
+        name: "ask",
+        arguments: {
+          html: `<fieldset><legend>${QUESTION_MARKER} colour?</legend><label><input type="radio" checked name="colour" value="red">${QUESTION_MARKER} red</label></fieldset>`,
+        },
+      },
+    ]),
+    simpleToolResult(
+      "ask-html-synthetic-001",
+      "ask",
+      ts(19000),
+      false,
+      `${QUESTION_MARKER} answered red`,
+    ),
+    assistantCalls("synthetic-ask-list", ts(20000), [
+      {
+        id: "ask-list-synthetic-001",
+        name: "ask",
+        arguments: {
+          questions: [
+            {
+              question: `${QUESTION_MARKER} size?`,
+              options: [`${QUESTION_MARKER} small`, `${QUESTION_MARKER} large`],
+            },
+          ],
+        },
+      },
+    ]),
+    simpleToolResult(
+      "ask-list-synthetic-001",
+      "ask",
+      ts(21000),
+      true,
+      `${QUESTION_MARKER} cancelled`,
+    ),
   ];
   await fs.writeFile(sessionPath, rows.join(""), { mode: 0o600 });
   if (process.platform !== "win32") await fs.chmod(sessionPath, 0o600);
@@ -247,6 +307,7 @@ async function makeFixture() {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     temporaryRoots
       .splice(0)
@@ -257,6 +318,22 @@ afterEach(async () => {
 describe("synthetic retrospective consumer smoke", () => {
   it("replays an OMP fixture through publication and renders a linked report/index", async () => {
     const fixture = await makeFixture();
+    const capturedOutput: string[] = [];
+    const capture = (chunk: unknown): boolean => {
+      capturedOutput.push(String(chunk));
+      return true;
+    };
+    vi.spyOn(process.stdout, "write").mockImplementation(
+      capture as unknown as typeof process.stdout.write,
+    );
+    vi.spyOn(process.stderr, "write").mockImplementation(
+      capture as unknown as typeof process.stderr.write,
+    );
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        capturedOutput.push(args.map(String).join(" "));
+      });
+    }
     const result = await runRetrospective(
       {
         tracker: fixture.tracker,
@@ -283,6 +360,7 @@ describe("synthetic retrospective consumer smoke", () => {
       };
       failureRuns: { runs: number; longest: { length: number } | null };
       time: { permissionLatency: { timed: number; maxSeconds: number } | null };
+      questionForms: unknown;
       treeCoverage: {
         task: { created: number; read: number };
         hostAgents: { created: number; read: number };
@@ -310,6 +388,29 @@ describe("synthetic retrospective consumer smoke", () => {
     });
     expect(index.rows).toHaveLength(1);
     expect(index.rows[0].decisionsHighPending).toBe(1);
+    expect(ledger.questionForms).toEqual({
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 2, answered: 1, cancelled: 1, unreadable: 0 },
+      items: [
+        {
+          at: new Date(fixture.center + 18_000).toISOString(),
+          status: "answered",
+          openSeconds: 1,
+          node: 0,
+          text: "project-unknown",
+        },
+        {
+          at: new Date(fixture.center + 20_000).toISOString(),
+          status: "cancelled",
+          openSeconds: 1,
+          node: 0,
+          text: "project-unknown",
+        },
+      ],
+      itemsOmitted: 0,
+      project: null,
+    });
     const indexPath = await writeIndex(
       fixture.storeRoot,
       renderIndexHtml(index),
@@ -317,9 +418,36 @@ describe("synthetic retrospective consumer smoke", () => {
     expect(await fs.readFile(result.viewPaths.reportHtml, "utf8")).toContain(
       "Decisions",
     );
+    expect(await fs.readFile(result.viewPaths.reportHtml, "utf8")).toContain(
+      "2 question forms: 1 answered, 1 cancelled.",
+    );
     expect(await fs.readFile(indexPath, "utf8")).toContain(
       "High-impact default pending review",
     );
+    expect(await fs.readFile(indexPath, "utf8")).toContain(
+      "1 answered, 1 cancelled",
+    );
+
+    // This fixture's session is read only in part (a host inventory gap).
+    const summaryText = await fs.readFile(result.viewPaths.summary, "utf8");
+    const reportText = await fs.readFile(result.viewPaths.reportHtml, "utf8");
+    const indexText = await fs.readFile(indexPath, "utf8");
+    expect(summaryText).toContain("may be incomplete");
+    expect(reportText).toContain("may be incomplete");
+    expect(indexText).toContain("may be incomplete");
+
+    // Marker text from questions, options and answers must not surface anywhere.
+    const storedContents = await readEveryFile(fixture.storeRoot);
+    expect(storedContents.length).toBeGreaterThan(0);
+    const surfaces = [
+      storedContents.join("\n"),
+      JSON.stringify(result),
+      renderRunResultText(result),
+      capturedOutput.join("\n"),
+    ];
+    for (const surface of surfaces) {
+      expect(surface).not.toContain(QUESTION_MARKER);
+    }
 
     const outputDir = process.env.AGS_RETRO_SMOKE_OUTPUT_DIR;
     if (outputDir) {

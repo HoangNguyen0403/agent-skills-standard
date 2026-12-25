@@ -1,5 +1,10 @@
 import { PassThrough, type Readable } from "node:stream";
-import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/server";
+import {
+  CLIENT_INFO_META_KEY,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  type JSONRPCMessage,
+  type Transport,
+} from "@modelcontextprotocol/server";
 import {
   StdioServerTransport,
   serveStdio,
@@ -8,7 +13,10 @@ import {
 } from "@modelcontextprotocol/server/stdio";
 import type { ResolvedConfig } from "./config";
 import { buildServer } from "./server";
+import { clientNameOf } from "./services/ClientIdentity";
+import { isProcessSharingClient } from "./services/SessionScope";
 import type { SessionTracker } from "./services/SessionTracker";
+import type { FolderIdentity } from "./retrospective/project-identity";
 
 /**
  * Bound for a client that closed stdin with a request still unanswered. The
@@ -273,6 +281,73 @@ export interface StdioServerOptions {
   /** Runs once when the connection reaches its real close. */
   onClose?: () => void;
   onError?: (error: Error) => void;
+  startFolder?: FolderIdentity | null;
+}
+
+/**
+ * Whether a `server/discover` request comes from a client that shares server
+ * processes; `undefined` for every other message.
+ */
+function discoverFromSharedClient(
+  message: JSONRPCMessage,
+): boolean | undefined {
+  if (
+    !("method" in message) ||
+    message.method !== "server/discover" ||
+    !("id" in message) ||
+    message.id === undefined
+  ) {
+    return undefined;
+  }
+  const params = message.params as
+    { _meta?: Record<string, unknown> } | undefined;
+  const clientName = clientNameOf(params?._meta?.[CLIENT_INFO_META_KEY]);
+  return isProcessSharingClient(clientName);
+}
+
+/**
+ * The server keeps one list per process, so a host that shares processes must
+ * not treat it as stateless: its `server/discover` answer offers only the
+ * handshake revisions. Answering with a result rather than an error keeps a
+ * host working that already remembers the stateless revision (an upgraded
+ * server behind the same command).
+ */
+function createProtocolScopeTransport(inner: Transport): Transport {
+  // One stdio connection has one client, and only the `server/discover` answer
+  // carries `supportedVersions`, so a flag is enough; a cancelled request
+  // leaves nothing behind.
+  let sharedClient = false;
+
+  function scopedAnswer(message: JSONRPCMessage): JSONRPCMessage {
+    if (!sharedClient) return message;
+    if (!("result" in message)) return message;
+    const result = message.result as { supportedVersions?: unknown };
+    if (!Array.isArray(result.supportedVersions)) return message;
+    return {
+      ...message,
+      result: {
+        ...message.result,
+        supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+      },
+    };
+  }
+
+  const transport: Transport = {
+    start: () => inner.start(),
+    close: () => inner.close(),
+    send: (message, sendOptions) =>
+      inner.send(scopedAnswer(message), sendOptions),
+  };
+
+  inner.onmessage = (message, extra) => {
+    const shared = discoverFromSharedClient(message);
+    if (shared !== undefined) sharedClient = shared;
+    transport.onmessage?.(message, extra);
+  };
+  inner.onerror = (error) => transport.onerror?.(error);
+  inner.onclose = () => transport.onclose?.();
+
+  return transport;
 }
 
 /**
@@ -292,7 +367,9 @@ export function createStdioServer(
   }
   const transport =
     options.transport ??
-    createDrainingStdioTransport({ onClose: options.onClose });
+    createProtocolScopeTransport(
+      createDrainingStdioTransport({ onClose: options.onClose }),
+    );
   const serveOptions: ServeStdioOptions = {
     transport,
     onerror:
@@ -302,7 +379,12 @@ export function createStdioServer(
       }),
   };
   return serveStdio(
-    () => buildServer(config, { tracker, transport: "stdio" }),
+    () =>
+      buildServer(config, {
+        tracker,
+        transport: "stdio",
+        startFolder: options.startFolder ?? null,
+      }),
     serveOptions,
   );
 }

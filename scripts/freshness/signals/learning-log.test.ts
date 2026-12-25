@@ -1,7 +1,7 @@
 // scripts/freshness/signals/learning-log.test.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { learningLogIssues, parseLearningLog } from "./learning-log";
+import { extractLearningEntryBlocks, learningLogIssues, parseLearningLog } from "./learning-log";
 
 const known = new Set(["nextjs/nextjs-caching", "golang/golang-logging", "common/common-tdd"]);
 
@@ -220,4 +220,34 @@ test("parseLearningLog preserves legacy skill mention extraction on ### subheadi
   const issues = learningLogIssues(entries, { today: new Date("2026-09-14T00:00:00Z"), windowDays: 90 });
   assert.equal(issues.length, 1);
   assert.equal(`${issues[0].category}/${issues[0].skillName}`, "common/common-tdd");
+});
+
+test("extractLearningEntryBlocks keeps a --- inside a fence and drops only structural separators", () => {
+  const text = `# Log
+
+---
+
+## Agent Learning Log: Iteration #1
+**Date**: 2026-01-01 | **Task**: Fenced separator.
+**Signal**: User correction
+
+\`\`\`yaml
+a: 1
+---
+b: 2
+\`\`\`
+
+---
+
+## Agent Learning Log: Iteration #2
+**Date**: 2026-01-02 | **Task**: Next.
+**Signal**: User correction
+`;
+  const { blocks, duplicateIterations } = extractLearningEntryBlocks(text);
+  assert.deepEqual(duplicateIterations, []);
+  assert.equal(blocks.size, 2);
+  const first = blocks.get(1) ?? "";
+  assert.match(first, /^a: 1\n---\nb: 2$/m);
+  assert.ok(!first.includes("\n\n"));
+  assert.equal(blocks.get(2), `## Agent Learning Log: Iteration #2\n**Date**: 2026-01-02 | **Task**: Next.\n**Signal**: User correction`);
 });

@@ -1,7 +1,7 @@
 # Agent Learning Log Archive
 
 Append-only history of every learning entry, including entries promoted into skills or expired from the active log.
-Entries are verbatim; lifecycle state lives in the disposition table only.
+Entries are verbatim; lifecycle state lives in the disposition table and enforcement evidence in the table below it. Never edit an entry to change its state.
 Never rewrite or delete an archived entry. New history is appended below the last entry.
 
 Lifecycle: `skills/common/common-learning-log` (active log capped at 20 entries).
@@ -13,29 +13,74 @@ Lifecycle: `skills/common/common-learning-log` (active log capped at 20 entries)
 | #1 | EXPIRED | no recurrence in 90+ days; migration-before-cleanup covered by `common-agent-guardrails` production-action gate |
 | #2 | EXPIRED | no recurrence in 90+ days |
 | #3 | EXPIRED | no recurrence in 90+ days |
-| #4 | ACTIVE | active log |
+| #4 | EXPIRED | no recurrence in 84 days and in all entries since |
 | #5 | PROMOTED | `skills/common/common-decision-discipline/SKILL.md` (recommended default, 2-3 options, smallest reversible option) |
-| #6 | ACTIVE | active log |
+| #6 | PROMOTED | `implement-feature` workflow: `repository_status` and `activation_status` stay separate |
 | #7 | PROMOTED | `skills/common/common-context-optimization/SKILL.md` (cache reads, replay and total actor cost; no partial cost claim) |
 | #8 | ACTIVE | active log |
 | #9 | ACTIVE | active log |
 | #10 | ACTIVE | active log |
 | #11 | ACTIVE | active log |
-| #12 | ACTIVE | active log |
+| #12 | PROMOTED | `common-subagent-driven-development` references/methodology.md: exact cross-worktree input paths and ranges |
 | #13 | PROMOTED | `skills/common/common-protocol-enforcement/SKILL.md` (observable evidence, no unobservable completion) |
 | #14 | ACTIVE | active log |
-| #15 | ACTIVE | active log |
-| #16 | ACTIVE | active log |
+| #15 | PROMOTED | `dev-fix` workflow: cross-check the code and reproduce with a failing test before a fix |
+| #16 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: Frozen Source Identity |
 | #17 | ACTIVE | active log |
 | #18 | ACTIVE | active log |
-| #19 | ACTIVE | active log |
-| #20 | ACTIVE | active log |
-| #21 | ACTIVE | active log |
+| #19 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: the frozen manifest includes ignored and untracked files |
+| #20 | PROMOTED | `common-review-policy`: a defect or data loss is a Blocker |
+| #21 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: identity per phase; acceptance and release decisions stay separate |
 | #22 | PROMOTED | `skills/common/common-protocol-enforcement/SKILL.md` (same rule as #13) |
-| #23 | ACTIVE | active log |
-| #24 | ACTIVE | active log |
-| #25 | ACTIVE | active log |
+| #23 | PROMOTED | `common-subagent-driven-development` references/delivery-report.md: exact artifact inventory before review |
+| #24 | ENFORCED | `cli/src/services/__tests__/SyncInstallLifecycle.spec.ts` — prunes retired members, adds PM, refreshes owned indexes, and keeps them on no-op sync; evidence row below |
+| #25 | PROMOTED | `common-git-collaboration`: local evidence cannot waive a required CI check |
 | #26 | ACTIVE | active log |
+| #27 | PROMOTED | `implement-feature` workflow: the final gate includes a real producer-to-consumer smoke test; #28 carries its improvement item |
+| #28 | ACTIVE | active log |
+| #29 | ACTIVE | active log |
+| #30 | ACTIVE | active log |
+| #31 | ACTIVE | active log |
+| #32 | ACTIVE | active log |
+| #33 | ACTIVE | active log |
+| #34 | ACTIVE | active log |
+| #35 | ACTIVE | active log |
+| #36 | ACTIVE | active log |
+| #37 | ACTIVE | active log |
+| #38 | ACTIVE | active log |
+
+## Enforcement evidence
+
+| Iteration | Check | Rejection evidence | Review |
+| --- | --- | --- | --- |
+| #24 | `cli/src/services/__tests__/SyncInstallLifecycle.spec.ts` prunes retired members, adds PM, refreshes owned indexes, and keeps them on no-op sync | recreated: scratch runs at `cli/src/services/__tests__/SyncInstallLifecycle.spec.ts:301-369` — early rendering failed on a retired skill still in the index; forced bridge pruning failed the bridge-retention assertion; forced index pruning gave four pruned paths instead of three; pruning only on the third sync failed the no-op assertion; my pre-review run also pruned the bridge at line 301 | slice 2 independent review, 2026-12-25 |
+
+## Backlog review
+
+One reviewed outcome for each lesson active when slice 2 started. The slice 2 independent review of 2026-12-25 confirmed #24, whose evidence row now sits in the Enforcement evidence table above, and kept #32 and #34 active. No entry text below changed. `recreated:` evidence was reproduced in a scratch copy outside this repository; the commands and output are in the slice 2 delivery report.
+
+| Iteration | Outcome | Evidence or missing check | Owner | Improvement item |
+| --- | --- | --- | --- | --- |
+| #8 | KEEP-ACTIVE | missing check: nothing fails when a reference or scorecard anchor reached from a changed `system-design` skill still states the removed rule; `scripts/evals/system-design-behavior.test.ts` grades case answers, not agreement between linked files | skills author | — |
+| #9 | KEEP-ACTIVE | missing check: no regression bounds retained identity state across selected journals, and nothing verifies repository skills were loaded before a source edit; `mcp/test/retrospective-aggregate.spec.ts` covers redaction, not the aggregate bound | tooling engineer | — |
+| #10 | KEEP-ACTIVE | missing check: no test installs with an explicit `--prefix` and asserts that nothing was written outside that directory | tooling engineer | — |
+| #11 | KEEP-ACTIVE | missing check: no check rejects a brief or plan that makes AGS or MCP a prerequisite of a project without them, and no delivery eval ran on such a project | skills author | — |
+| #14 | KEEP-ACTIVE | missing check: nothing screens a candidate against active control, hook or routing surfaces before a slot is assigned, and nothing ties a delivered skill body to the source language it routes | skills author | — |
+| #17 | KEEP-ACTIVE | missing check: no repository check inspects an agent's return payload against an outbound allowlist before it is forwarded; the rule exists as guidance only | tooling engineer | IMP-outbound-metadata-allowlist-1 |
+| #18 | KEEP-ACTIVE | missing check: the same outbound allowlist check is missing for reviewer handoffs; separating roles filters no payload | tooling engineer | IMP-outbound-metadata-allowlist-1 |
+| #24 | ENFORCED | recreated: see Enforcement evidence #24 — early rendering left a retired skill in the index; forced bridge pruning failed bridge retention; forced index pruning pruned four paths instead of three; pruning only on the third sync failed the no-op assertion (`cli/src/services/__tests__/SyncInstallLifecycle.spec.ts:301-369`); reviewed 2026-12-25 | tooling engineer | — |
+| #26 | KEEP-ACTIVE | missing check: nothing asserts that a test run leaves no `l3-*` scratch directory, and no CI job runs `scripts/evals/l3/**` tests (root `test:evals` matches only `scripts/evals/*.test.ts`); the heap, trust, zero-exit and scrubbing cases exist in `scripts/evals/l3/index.test.ts`, `scripts/evals/l3/cases/cases.test.ts` and `scripts/evals/l3/evidence.test.ts` | tooling engineer | IMP-l3-evals-lifecycle-001 |
+| #28 | KEEP-ACTIVE | missing check: no single regression pins one approval counted once in node totals, permission latency, waits, findings, and the Markdown and HTML views; the overlap cases in `mcp/test/retrospective-{ledger,run,views,report-html}.spec.ts` check one value per surface, and `mcp/test/retrospective-revision.spec.ts` snapshots the ledger only | tooling engineer | IMP-changed-entrypoint-consumer-proof-1 |
+| #29 | KEEP-ACTIVE | missing check: `scripts/release/changes.cli.ts check` validates the format of notes that already exist, no workflow runs it, and nothing fails a change under `mcp/src`, `cli/src` or `skills/` that has no note in `changes/`; nor does anything compare the published head with the independently reviewed release head before the main sync or a tag | tooling engineer | IMP-release-scope-gate-1 |
+| #30 | KEEP-ACTIVE | missing check: no repository check verifies which merge methods the repository allows; the rule is a host setting | repository maintainer | IMP-merge-method-guard-1 |
+| #31 | KEEP-ACTIVE | missing check: `mcp/test/retrospective-consent.spec.ts` validates the record's schema and file mode, not who wrote it; nothing rejects a consent record that an agent created to read real data | tooling engineer | IMP-real-data-consent-1 |
+| #32 | KEEP-ACTIVE | missing check: a held-out review-handling eval that measures answering a finding with a test instead of an argument; partial coverage only — recreated: with `storedMs > file.mtimeMs` a scratch copy made `mcp/test/retrospective-finished.spec.ts` "asks the engine again when the report is not at least two hours younger than the file" fail with `prepared: 0`, which catches the stale-report defect but not the second mistake | tooling engineer | IMP-finding-needs-a-test-1 |
+| #33 | KEEP-ACTIVE | missing check: cases 41 to 44 exist in `skills/common/common-decision-discipline/evals/evals.json`, but no recorded repeated-run comparison shows the new text waits at least as often as the old one; live runs stay `NOT RUN` | skills author | IMP-stop-rule-wording-1 |
+| #34 | KEEP-ACTIVE | missing check: a test that an existing stored report is re-prepared across revisions, plus count coverage beyond one synthetic session; a wrong count limited to single-agent sessions passed, and removing the revision from the cache keys passed; partial coverage — recreated: an added ledger count without a revision bump did fail the `retro-diagnostics-v6` snapshot | tooling engineer | IMP-evidence-revision-1 |
+| #35 | KEEP-ACTIVE | missing check: no release check runs the installed command in a clean login shell | tooling engineer | IMP-user-shell-check-1 |
+| #36 | KEEP-ACTIVE | missing check: no exhaustive interleaving and crash model is kept as a test; `mcp/test/retrospective-store.spec.ts` pins chosen orders of steps | tooling engineer | IMP-lock-model-1 |
+| #37 | KEEP-ACTIVE | missing check: nothing runs each check against the broken state before the fix; `scripts/test-assurance` and `audit:test-assurance` are in no workflow and do not prove rejection | tooling engineer | IMP-prove-the-check-1 |
+| #38 | KEEP-ACTIVE | missing check: no check confirms the live ruleset requires up-to-date checks (live ruleset state was not verified), and no check runs a combined change whose green checks predate another merge; the `docs/review-policy.md` runbook appends a non-strict rule only when no required-status-checks rule exists, and otherwise preserves the current strictness (docs/review-policy.md:114-152) | repository maintainer | IMP-outdated-checks-1 |
 
 ---
 
@@ -691,3 +736,30 @@ Inspect `process.execArgv` for declared old-space limits or allow a calibrated y
 
 ### Trigger Miss
 None established. The issues involved runtime V8 heap semantics, protocol boundary enforcement, and integration lifecycle rather than an unavailable skill.
+
+---
+
+## Agent Learning Log: Iteration #27
+
+**Date**: 2026-11-26 | **Task**: Verify normalized guidance routing through the changed MCP server entrypoint.
+**Signal**: Session retrospective
+**Skills**: common/common-tdd, common/common-session-retrospective, common/common-learning-log
+**Scope**: project
+**Candidate**: ags-changed-entrypoint-consumer-proof | **Status**: proposed
+**Improvement**: IMP-changed-entrypoint-consumer-proof-1 | **Prevention**: regression-test
+**Verification**: existing `mcp/test/http-transport.spec.ts`; parent observed server parse failure before any tests; corrected consumer verification pending
+**Provenance**: pilot base `c679e0032fbebf4eed90db0f2fc4f52541a3f23d`; `benchmarks/evals/outcome-driven-agent-guidance/t2-normalized-review-package.md`, `parent-verification.md`; initial `mcp/src/server.ts` SHA-256 `3493c3fdf675095fa08e9899c8d263d58a4eb0f6922c3ca556a424fe00287b9f`
+**Evaluation**: no held-out caller/model trial; registry passes do not qualify caller association
+**Review**: independent source reviewer confirmed the syntax blocker; prevention proposal has no maintainer adoption approval
+**Rollback**: pre-normalization bytes retained in the pilot `normalized-baseline/manifest.json`; no policy or registry-guidance promotion
+
+### Mistake Made
+The worker froze a five-file routing candidate after 92 SkillIndex tests passed, but that suite never loaded the changed MCP server description. Unescaped example backticks terminated its enclosing TypeScript template literal; the existing server consumer test failed during import.
+
+### Pattern to Avoid
+- **No leaf-suite pass as entrypoint proof**: Routing metadata tests cannot establish that a separately edited tool-registration module loads.
+
+### Better Approach
+Use the existing import/consumer test covering the changed server entrypoint alongside the routing suite; preserve the failing consumer receipt and require its post-correction pass before source acceptance. This correction uses an existing deterministic check, not another prompting rule or a new test that merely echoes source text. No trigger miss is established; the failure was verification selection. Correction dispatch preceded this log entry; the parent retry remains pending.
+
+**Verification update**: After the source correction, the parent ran the existing HTTP lifecycle test together with SkillIndex: 2 files and 93 tests passed (516ms). `benchmarks/evals/outcome-driven-agent-guidance/parent-verification.md` preserves both the initial parse failure and corrected run. Candidate/improvement adoption remains `proposed`; using this existing check is not approval to promote new instruction text.

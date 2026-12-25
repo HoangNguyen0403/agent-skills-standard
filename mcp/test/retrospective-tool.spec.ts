@@ -78,6 +78,7 @@ function createConsentRecord(
   return {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: new Date().toISOString(),
     storeRoot: storeDir,
     allowedSourceRoots: allowedRoots,
@@ -711,14 +712,12 @@ describe("retrospective MCP tools and nudge", () => {
     delete process.env.PI_SESSION_ID;
     delete process.env.PASEO_AGENT_ID;
     process.env.PI_SESSION_FILE = validSessionFile;
-    await fs.writeFile(
-      consentPath,
-      JSON.stringify({
-        ...createConsentRecord([allowed], store),
-        consentTextVersion: "6",
-      }),
-      { mode: 0o600 },
-    );
+    const earlier = {
+      ...createConsentRecord([allowed], store),
+      consentTextVersion: "6" as const,
+    };
+    delete (earlier as Partial<ConsentRecord>).grantId;
+    await fs.writeFile(consentPath, JSON.stringify(earlier), { mode: 0o600 });
     const consent6Res = await prepareRetrospective(validCtx);
     expect(consent6Res.content[0].text).toContain("Retrospective prepared");
     expect(consent6Res.content[0].text).not.toContain(promptSecret);
@@ -756,16 +755,17 @@ describe("retrospective MCP tools and nudge", () => {
     );
     expect(consent7LedgerPaths.length).toBeGreaterThan(1);
     const consent7Ledgers = await Promise.all(
-      consent7LedgerPaths.map(async (file) =>
-        JSON.parse(await fs.readFile(file, "utf8")) as {
-          signals: {
-            prompts: {
-              state: string;
-              typedPrompts: number | null;
-              goAheadPrompts: number | null;
+      consent7LedgerPaths.map(
+        async (file) =>
+          JSON.parse(await fs.readFile(file, "utf8")) as {
+            signals: {
+              prompts: {
+                state: string;
+                typedPrompts: number | null;
+                goAheadPrompts: number | null;
+              };
             };
-          };
-        },
+          },
       ),
     );
     const consent7Ledger = consent7Ledgers.find(
@@ -953,6 +953,78 @@ describe("retrospective MCP tools and nudge", () => {
       const entries = await fs.readdir(store);
       expect(entries).toEqual([]);
     }
+  });
+
+  it("says what is wrong when the settings disk cannot hold a lock, and shows no report path", async () => {
+    const root = await temporaryDirectory();
+    const projectRoot = path.join(root, "workspace");
+    const store = path.join(root, "store");
+    const allowed = path.join(root, "allowed");
+    const settings = path.join(root, "config");
+    const consentPath = path.join(settings, "retrospective-consent.json");
+    await fs.mkdir(allowed, { recursive: true });
+    await fs.mkdir(settings, { recursive: true, mode: 0o700 });
+    await writeConsent(createConsentRecord([allowed], store), consentPath);
+    const sessionFile = path.join(allowed, "settings-disk.jsonl");
+    await writeSessionFile(sessionFile, [
+      sessionHeader({ id: "settings-disk-1", cwd: projectRoot, sentinel: "s" }),
+      JSON.stringify({
+        type: "message",
+        id: "prompt",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "make it faster" }],
+        },
+      }),
+    ]);
+
+    const skillsDir = await createSkillsFixture(root);
+    const index = new SkillIndex(
+      skillsDir,
+      path.join(skillsDir, "metadata.json"),
+    );
+    await index.load();
+    const tracker = new SessionTracker();
+    tracker.record({
+      via: "load_skills_for_files",
+      input: ["src/file.ts"],
+      loaded: [],
+    });
+    const ctx: ToolContext = {
+      projectRoot,
+      index,
+      tracker,
+      setup: { kind: "ready" },
+      policy: loadPolicyView(projectRoot),
+      transport: "stdio",
+      retrospectiveMark: { preparedAtProgress: 0 },
+      consentPath,
+    };
+    process.env.PI_SESSION_FILE = sessionFile;
+    delete process.env.PI_SESSION_ID;
+    delete process.env.PASEO_AGENT_ID;
+
+    const realLink = fs.link.bind(fs);
+    const link = vi.spyOn(fs, "link").mockImplementation(async (a, b) => {
+      const touchesSettings = [String(a), String(b)].some((name) =>
+        name.startsWith(settings),
+      );
+      if (touchesSettings)
+        throw Object.assign(new Error("not supported"), { code: "ENOTSUP" });
+      await realLink(a, b);
+    });
+    let result;
+    try {
+      result = await prepareRetrospective(ctx);
+    } finally {
+      link.mockRestore();
+    }
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("hard links");
+    expect(result.content[0].text).toContain(settings);
+    expect(result.content[0].text).not.toContain(store);
+    expect(result.content[0].text).not.toContain("Retrospective prepared");
   });
 
   it("repeated get_session_cost calls after a prepared retrospective do not manufacture substantive progress", async () => {

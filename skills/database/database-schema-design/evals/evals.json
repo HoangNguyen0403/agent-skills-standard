@@ -24,6 +24,28 @@
           "description": "Explains schema boundaries using ownership or lifecycle"
         }
       ]
+    },
+    {
+      "id": 2,
+      "prompt": "Users can deactivate their accounts, but support may need to restore an account within 30 days, audit history must stay intact, and legal erasure requests must permanently remove personal data. How should we model deletion in the schema?",
+      "expected_output": "Separate lifecycle states and ownership: a soft-delete or deactivation timestamp for the 30-day restore window, audit history without personal data, and legal erasure that can permanently delete the profile; audit records contain only opaque IDs.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["lifecycle", "soft-delete", "soft delete", "deactivated", "timestamp", "restore window"],
+          "description": "Lexical diagnostic for reversible deactivation; semantic review must verify a lifecycle state or timestamp supports the 30-day restore, rejecting a schema that hard-deletes immediately."
+        },
+        {
+          "type": "contains_any",
+          "value": ["hard erasure", "hard delete", "anonymization", "anonymize", "pseudonym", "permanently delete", "permanently remove", "erasure"],
+          "description": "Lexical diagnostic for legal erasure; semantic review must verify personal data is permanently deleted or anonymized, rejecting a schema that keeps all PII in the audit table forever."
+        },
+        {
+          "type": "contains_any",
+          "value": ["without personal data", "only opaque IDs", "opaque IDs", "redact", "pseudonym", "no PII", "PII-free"],
+          "description": "Lexical diagnostic for retained audit content; semantic review must verify audit records keep only opaque IDs rather than personal data, rejecting an audit table that retains PII forever."
+        }
+      ]
     }
   ],
   "should_not_trigger": [

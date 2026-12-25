@@ -41,6 +41,25 @@ export function isAutomaticUpgrade(
 }
 
 /**
+ * @param refs tag names of the registry, without any `refs/tags/` prefix
+ * @param tagPrefix tag prefix published for the category (may be empty)
+ * @returns the newest stable release ref for that prefix, if the registry has one
+ */
+export function newestStableRef(
+  refs: readonly string[],
+  tagPrefix: string,
+): string | undefined {
+  let newest: string | undefined;
+  for (const ref of refs) {
+    if (!parseStableVersion(ref, tagPrefix)) continue;
+    if (newest === undefined || isAutomaticUpgrade(newest, ref, tagPrefix)) {
+      newest = ref;
+    }
+  }
+  return newest;
+}
+
+/**
  * Strips the category tag prefix and requires a canonical `MAJOR.MINOR.PATCH`
  * core. Numeric components are returned as digit strings so comparison stays
  * exact beyond `Number.MAX_SAFE_INTEGER`.

@@ -3,15 +3,41 @@ import { escapeTomlString } from './tomlEscape';
 export interface McpServerEntry {
   command: string;
   args: string[];
+  /** Extra environment for the spawned server (JSON configs). */
+  env?: Record<string, string>;
+  /** Names of variables the host passes through from its own environment (TOML). */
+  env_vars?: string[];
 }
 
-/** Structural equality for the server entry we generate and re-read. */
-export function sameMcpEntry(a: McpServerEntry, b: McpServerEntry): boolean {
+/** Structural equality for the launch line only, ignoring env additions. */
+export function sameMcpLaunch(a: McpServerEntry, b: McpServerEntry): boolean {
   return (
     a.command === b.command &&
     a.args.length === b.args.length &&
     a.args.every((arg, index) => arg === b.args[index])
   );
+}
+
+/**
+ * Whether `configured` carries every addition `expected` declares. Extra
+ * variables are fine: a person may add their own without breaking the entry.
+ */
+export function satisfiesMcpEntry(
+  configured: McpServerEntry,
+  expected: McpServerEntry,
+): boolean {
+  if (!sameMcpLaunch(configured, expected)) return false;
+  const expectedEnv = expected.env ?? {};
+  const configuredEnv = configured.env ?? {};
+  if (
+    !Object.keys(expectedEnv).every(
+      (key) => configuredEnv[key] === expectedEnv[key],
+    )
+  ) {
+    return false;
+  }
+  const configuredVars = new Set(configured.env_vars ?? []);
+  return (expected.env_vars ?? []).every((name) => configuredVars.has(name));
 }
 
 // Matches `[table]` and `[[array.of.tables]]` header lines.
@@ -67,7 +93,18 @@ export function renderTomlMcpServer(
   entry: McpServerEntry,
 ): string {
   const args = entry.args.map((a) => `"${escapeTomlString(a)}"`).join(', ');
-  return `[mcp_servers.${name}]\ncommand = "${escapeTomlString(entry.command)}"\nargs = [${args}]\n`;
+  const lines = [
+    `[mcp_servers.${name}]`,
+    `command = "${escapeTomlString(entry.command)}"`,
+    `args = [${args}]`,
+  ];
+  if (entry.env_vars && entry.env_vars.length > 0) {
+    const vars = entry.env_vars
+      .map((v) => `"${escapeTomlString(v)}"`)
+      .join(', ');
+    lines.push(`env_vars = [${vars}]`);
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 export function hasTomlMcpServer(content: string, name: string): boolean {
@@ -87,6 +124,62 @@ function parseTomlStringLiteral(raw: string): string | null {
 }
 
 const STRING_TOKEN_RE = /("(?:\\.|[^"\\])*"|'[^']*')/g;
+
+/** Parses the inside of a TOML array of string literals; null when malformed. */
+function parseStringArray(raw: string): string[] | null {
+  const tokens = raw.match(STRING_TOKEN_RE) ?? [];
+  const remainder = raw.replace(STRING_TOKEN_RE, '').replace(/[\s,]/g, '');
+  if (remainder.length > 0) return null;
+  const parsed: string[] = [];
+  for (const token of tokens) {
+    const value = parseTomlStringLiteral(token);
+    if (value === null) return null;
+    parsed.push(value);
+  }
+  return parsed;
+}
+
+/**
+ * Reads the names a TOML array of `env_vars` still states plainly. Codex also
+ * accepts `{ name = "...", source = "..." }` tables there; a table is passed
+ * over, so its presence never hides `command` and `args`.
+ */
+function parseEnvVarNames(raw: string): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let quote: '"' | "'" | null = null;
+  const take = (element: string): void => {
+    const trimmed = element.trim();
+    if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+      const value = parseTomlStringLiteral(trimmed);
+      if (value !== null) names.push(value);
+    }
+  };
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote !== null) {
+      if (ch === '\\' && quote === '"') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === ']') {
+      // The bracket that closes the list ends it; a comment may follow.
+      if (depth === 0) {
+        take(raw.slice(start, i));
+        return names;
+      }
+      depth -= 1;
+    } else if (ch === ',' && depth === 0) {
+      take(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  take(raw.slice(start));
+  return names;
+}
 
 /**
  * Reads the `[mcp_servers.<name>]` table emitted by `renderTomlMcpServer`.
@@ -112,6 +205,7 @@ export function readTomlMcpServer(
 
   let command: string | null = null;
   let args: string[] | null = null;
+  let envVars: string[] = [];
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i];
     if (HEADER_RE.test(line)) break;
@@ -125,23 +219,23 @@ export function readTomlMcpServer(
     }
     const argsMatch = /^\s*args\s*=\s*\[(.*)\]\s*(?:#.*)?$/.exec(line);
     if (argsMatch) {
-      const tokens = argsMatch[1].match(STRING_TOKEN_RE) ?? [];
-      const remainder = argsMatch[1]
-        .replace(STRING_TOKEN_RE, '')
-        .replace(/[\s,]/g, '');
-      if (remainder.length > 0) return null;
-      const parsed: string[] = [];
-      for (const token of tokens) {
-        const value = parseTomlStringLiteral(token);
-        if (value === null) return null;
-        parsed.push(value);
-      }
+      const parsed = parseStringArray(argsMatch[1]);
+      if (parsed === null) return null;
       args = parsed;
+      continue;
+    }
+    const envVarsMatch = /^\s*env_vars\s*=\s*\[(.*)\]\s*(?:#.*)?$/.exec(line);
+    if (envVarsMatch) {
+      envVars = parseEnvVarNames(envVarsMatch[1]);
     }
   }
 
   if (command === null || args === null) return null;
-  return { command, args };
+  return {
+    command,
+    args,
+    ...(envVars.length === 0 ? {} : { env_vars: envVars }),
+  };
 }
 
 export function removeTomlMcpServer(

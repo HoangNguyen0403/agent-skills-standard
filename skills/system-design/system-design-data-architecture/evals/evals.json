@@ -246,6 +246,28 @@
         { "type": "contains_any", "value": ["within the 12-hour end-to-end deadline", "within 12 hours end-to-end"], "description": "Lexical diagnostic for the required surviving-copy recovery drill completing within the 12-hour end-to-end deadline; semantic review must verify exact-version coverage and actual proof" },
         { "type": "contains_any", "value": ["prefix", "tag"], "description": "Scopes the inventory and rules by prefix or tag" }
       ]
+    },
+    {
+      "id": 18,
+      "prompt": "Our PostgreSQL primary is at 25% CPU, but 40 app instances opening 20 connections each are hitting max_connections and queuing new requests. What scaling step should we take next?",
+      "expected_output": "Add connection pooling: put PgBouncer in front of the primary, because apps exhaust max_connections while CPU has headroom and replicas won't fix that. Connections are the measured limit; keep read replicas and sharding for later.",
+      "assertions": [
+        {
+          "type": "contains_any",
+          "value": ["connection pooling", "pooler", "PgBouncer", "connection pool"],
+          "description": "Lexical diagnostic for the recommended step; semantic review must verify connection pooling is added in front of the primary, rejecting an answer that rejects pooling and adds replicas."
+        },
+        {
+          "type": "contains_any",
+          "value": ["max_connections", "measured limit", "connection exhaustion", "exhaust max_connections", "connections are the measured"],
+          "description": "Lexical diagnostic for the bottleneck evidence; semantic review must verify the case rests on connection exhaustion with CPU headroom, rejecting an answer that treats it as a read-scaling problem."
+        },
+        {
+          "type": "contains_any",
+          "value": ["replicas won't fix", "replicas will not fix", "read replicas later", "premature read replicas", "defer read replicas", "postpone", "premature", "won't fix"],
+          "description": "Lexical diagnostic for deferring replicas; semantic review must verify read replicas are postponed because they do not relieve connection limits, rejecting an answer that adds replicas next."
+        }
+      ]
     }
   ],
   "should_trigger": [

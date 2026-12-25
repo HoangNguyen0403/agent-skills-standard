@@ -434,6 +434,30 @@ export class GithubService {
   }
 
   /**
+   * Names of all tags of the repository, or null if the list cannot be read.
+   * @param owner Repository owner
+   * @param repo Repository name
+   */
+  async getTagNames(owner: string, repo: string): Promise<string[] | null> {
+    const key = `tags:${owner}/${repo}`;
+    const url = `${this.baseUrl}/repos/${owner}/${repo}/git/matching-refs/tags/`;
+
+    return this.sessionRequest(key, async () => {
+      try {
+        const res = await this.request(url, { headers: this.headers });
+        const refs = (await res.json()) as { ref: string }[];
+        return refs.map((entry) => entry.ref.slice('refs/tags/'.length));
+      } catch (error) {
+        if (GithubService.isActionable(error)) throw error;
+        if (process.env.DEBUG) {
+          console.warn(`[GithubService] Failed to fetch tags: ${error}`);
+        }
+        return null;
+      }
+    });
+  }
+
+  /**
    * Downloads multiple text files concurrently with a limit. Existing text
    * consumers retain UTF-8 strings; package sync uses the byte variant below.
    *

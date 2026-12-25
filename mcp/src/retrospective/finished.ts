@@ -2,11 +2,18 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_LIMITS } from "./contracts";
-import { CONSENT_TEXT_VERSION, type ConsentRecord } from "./consent";
+import {
+  consentCovers,
+  consentFilePath,
+  consentLinkFailed,
+  isSameEnable,
+  readConsent,
+  type ConsentRecord,
+} from "./consent";
 import { isPathInside } from "./discovery";
 import { NOFOLLOW_FLAG, StoreError } from "./platform-private";
 import { countPromptSignals } from "./prompt-signals";
-import { consentStillValid, runRetrospective, type RunResult } from "./run";
+import { runRetrospective, type RunResult } from "./run";
 import { SessionTracker } from "../services/SessionTracker";
 import { latestPublishedBySession, sessionToken } from "./store";
 
@@ -58,14 +65,9 @@ const STORE_FULL_CODES: Record<string, true> = Object.freeze({
   STORE_BYTE_LIMIT: true,
   INDEX_TOO_LARGE: true,
 });
-/**
- * Another run holds this session, was killed within the claim window, or
- * stopped answering while this run waited for its publication.
- */
+/** Another run holds this session, and this run must not open a second one. */
 const ACTIVE_CODES: Record<string, true> = Object.freeze({
   RUN_ACTIVE: true,
-  PREPARATION_WAIT_DEADLINE: true,
-  PREPARATION_WAIT_READ_LIMIT: true,
 });
 
 export const DISABLED_NOTICE =
@@ -76,6 +78,8 @@ export const BUSY_NOTICE =
   "Another process is writing to the report store. Run this command again later.";
 export const UNSUITABLE_DISK_NOTICE =
   "The report store needs a local disk that supports hard links, and this one doesn't. Choose another folder with `ags retrospective enable --store-root <folder>`.";
+export const consentLinkNotice = (folder: string): string =>
+  consentLinkFailed(folder).message;
 
 export type FinishedSkipReason =
   "active" | "worker" | "tooLarge" | "unreadable";
@@ -86,7 +90,10 @@ export type FinishedCounts = {
   /** Sessions whose stored report is still current. */
   alreadyPrepared: number;
   skipped: Record<FinishedSkipReason, number>;
-  /** Sessions in range this run did not reach, for the next run. */
+  /**
+   * Sessions for the next run: those this run did not reach, and those it put
+   * off because a choice changed while it worked.
+   */
   left: number;
 };
 
@@ -95,6 +102,7 @@ export type FinishedOutcome =
   | { state: "needs-consent" }
   | { state: "busy" }
   | { state: "unsuitable-disk" }
+  | { state: "consent-link-failed"; folder: string }
   | { state: "store-full"; storeRoot: string }
   | { state: "done"; counts: FinishedCounts };
 
@@ -354,6 +362,18 @@ function stoppedByConsent(
 }
 
 /**
+ * Re-reads the accepted choices. A withdrawn consent or a changed grant stops
+ * the sweep; a changed text choice does not, because it changes no count here.
+ */
+async function choicesStillHold(
+  consentPath: string,
+  original: ConsentRecord,
+): Promise<boolean> {
+  const current = await readConsent(consentPath);
+  return current.state === "enabled" && isSameEnable(original, current.record);
+}
+
+/**
  * Runs one session under its own deadline and under the sweep's signal, so a
  * single stuck session becomes one counted failure instead of a hung run.
  */
@@ -378,10 +398,10 @@ async function runWithDeadline(
 export async function prepareFinishedSessions(
   request: FinishedRequest,
 ): Promise<FinishedOutcome> {
-  // Reading a first prompt is only covered by the current consent text. An
-  // older record allows the engine but not this sweep, so nothing is listed
-  // or opened until the person accepts the text again.
-  if (request.consent.consentTextVersion !== CONSENT_TEXT_VERSION)
+  // Reading a first prompt is only covered by a text that covers prompt
+  // signals. An older record allows the engine but not this sweep, so nothing
+  // is listed or opened until the person accepts the text again.
+  if (!consentCovers(request.consent).promptSignals)
     return { state: "needs-consent" };
   const deps = request.deps ?? {};
   const clock = deps.clock ?? (() => new Date());
@@ -404,6 +424,7 @@ export async function prepareFinishedSessions(
           workspace,
           ...(consentPath === undefined ? {} : { consentPath }),
           sessionPath,
+          onlyNewEvidence: true,
         },
         signal,
       ));
@@ -426,6 +447,9 @@ export async function prepareFinishedSessions(
   const grantedAtMs = Date.parse(request.consent.grantedAt);
   const counts = emptyCounts();
   const signal = request.signal ?? new AbortController().signal;
+  const settingsFolder = path.dirname(consentPath ?? consentFilePath());
+  /** Sessions put off because a choice changed while this run worked. */
+  let putOff = 0;
   let reports = 0;
 
   // First pass: settle what the listing and the store already show, without
@@ -477,15 +501,15 @@ export async function prepareFinishedSessions(
     const file = work[index];
     if (file === undefined) break;
     if (reports >= maxReports || clock().getTime() - startedAt >= maxMillis) {
-      counts.left = work.length - index;
+      counts.left = work.length - index + putOff;
       return outcomeOf(counts);
     }
     signal.throwIfAborted();
     if (
       consentPath !== undefined &&
-      !(await consentStillValid(consentPath, request.consent))
+      !(await choicesStillHold(consentPath, request.consent))
     ) {
-      return stoppedByConsent(counts, work.length - index);
+      return stoppedByConsent(counts, work.length - index + putOff);
     }
     const probe = await probeFirstPrompt(
       file.filePath,
@@ -530,19 +554,29 @@ export async function prepareFinishedSessions(
     } else if (result.state === "child-session") {
       counts.skipped.worker += 1;
     } else if (result.state === "disabled") {
-      return stoppedByConsent(counts, work.length - index);
+      return stoppedByConsent(counts, work.length - index + putOff);
     } else {
-      // The first three concern the whole store, so every further session
-      // would only fail in the same way.
       const code = (result.state === "failed" && result.code) || "";
-      if (code === "STORE_BUSY") return { state: "busy" };
+      if (code === "CONSENT_CHANGED") {
+        // A choice changed while this session was being prepared, so nothing
+        // was saved for it: it waits for the next run, and the ones after it
+        // can still be saved.
+        putOff += 1;
+        continue;
+      }
+      // These concern the whole store or the settings, so every further
+      // session would only fail in the same way.
+      if (code === "STORE_BUSY" || code === "CONSENT_BUSY")
+        return { state: "busy" };
       if (code === "STORE_LINK_FAILED") return { state: "unsuitable-disk" };
+      if (code === "CONSENT_LINK_FAILED")
+        return { state: "consent-link-failed", folder: settingsFolder };
       if (Object.hasOwn(STORE_FULL_CODES, code))
         return { state: "store-full", storeRoot: request.consent.storeRoot };
       if (Object.hasOwn(ACTIVE_CODES, code)) counts.skipped.active += 1;
       else counts.skipped.unreadable += 1;
     }
   }
-  counts.left = 0;
+  counts.left = putOff;
   return outcomeOf(counts);
 }

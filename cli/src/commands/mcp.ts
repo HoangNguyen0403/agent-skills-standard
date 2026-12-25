@@ -10,8 +10,13 @@ import {
   McpConfigService,
   PACKAGE,
   defaultMcpConfig,
+  entryForAgent,
+  missingAgentIdMessage,
 } from '../services/McpConfigService';
-import { sameMcpEntry } from '../services/utils/codexTomlMcp';
+import {
+  sameMcpLaunch,
+  satisfiesMcpEntry,
+} from '../services/utils/codexTomlMcp';
 import { McpScope, McpVia, SkillConfig } from '../models/config';
 
 const VALID_SCOPES: McpScope[] = [
@@ -292,10 +297,14 @@ export class McpCommand {
     }
     console.log('\n  Per-agent installation state:');
     let installedAnywhere = false;
-    const drift: Array<{
+    const pinDrift: Array<{
       agent: Agent;
       scope: 'project' | 'user';
       configured: { command: string; args: string[] };
+    }> = [];
+    const missingAgentId: Array<{
+      agent: Agent;
+      scope: 'project' | 'user';
     }> = [];
     for (const row of rows) {
       const project =
@@ -307,43 +316,46 @@ export class McpCommand {
           ? '—'
           : `${row.user ? pc.green('✓') : pc.gray('✗')} ${formatEntry(row.userEntry)}`;
       if (row.project === true || row.user === true) installedAnywhere = true;
-      if (
-        row.project === true &&
-        row.projectEntry &&
-        !sameMcpEntry(row.projectEntry, entry)
-      ) {
-        drift.push({
-          agent: row.agent,
-          scope: 'project',
-          configured: row.projectEntry,
-        });
-      }
-      if (
-        row.user === true &&
-        row.userEntry &&
-        !sameMcpEntry(row.userEntry, entry)
-      ) {
-        drift.push({
-          agent: row.agent,
-          scope: 'user',
-          configured: row.userEntry,
-        });
-      }
+      // Only some runtimes need extra keys, so each row is compared with the
+      // entry for its own agent. Extra variables a person added are fine.
+      const expected = entryForAgent(entry, row.agent);
+      const compare = (
+        scope: 'project' | 'user',
+        configured: typeof row.projectEntry,
+      ): void => {
+        if (!configured || satisfiesMcpEntry(configured, expected)) return;
+        if (sameMcpLaunch(configured, expected)) {
+          missingAgentId.push({ agent: row.agent, scope });
+        } else {
+          pinDrift.push({ agent: row.agent, scope, configured });
+        }
+      };
+      if (row.project === true) compare('project', row.projectEntry);
+      if (row.user === true) compare('user', row.userEntry);
       console.log(
         `    ${row.agent.padEnd(12)} project: ${project}   user: ${user}`,
       );
     }
-    if (drift.length > 0) {
-      for (const item of drift) {
+    if (pinDrift.length > 0) {
+      for (const item of pinDrift) {
         console.log(
           pc.yellow(
             `\n⚠️  MCP pin drift: ${item.agent} ${item.scope} pins ${formatEntry(item.configured)} but this CLI expects ${launch}.`,
           ),
         );
       }
+    }
+    if (missingAgentId.length > 0) {
+      for (const item of missingAgentId) {
+        console.log(
+          pc.yellow(`\n⚠️  ${missingAgentIdMessage(item.agent, item.scope)}`),
+        );
+      }
+    }
+    if (pinDrift.length > 0 || missingAgentId.length > 0) {
       console.log(
         pc.gray(
-          '   Run `ags sync` (or `ags mcp install`) to refresh; existing agents pick it up on their next MCP start.',
+          '   Run `ags sync` (or `ags mcp install`) to refresh; existing agents pick it up on their next MCP start. This replaces the whole AGS entry.',
         ),
       );
     }

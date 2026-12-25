@@ -1118,9 +1118,7 @@ export class ConfigService {
 
     // Add main framework
     skills[framework] = {
-      ref: metadata.categories?.[framework]?.version
-        ? `${metadata.categories[framework].tag_prefix || ''}${metadata.categories[framework].version}`
-        : 'main',
+      ref: this.getCategoryRef(framework, metadata),
     };
 
     // Specialized Logic: Frontend React-based projects must inherently sync the React category natively.
@@ -1129,9 +1127,7 @@ export class ConfigService {
       metadata.categories?.['react']
     ) {
       skills['react'] = {
-        ref: metadata.categories['react'].version
-          ? `${metadata.categories['react'].tag_prefix || ''}${metadata.categories['react'].version}`
-          : 'main',
+        ref: this.getCategoryRef('react', metadata),
       };
     }
 
@@ -1139,7 +1135,7 @@ export class ConfigService {
     for (const lang of languages) {
       if (metadata.categories?.[lang]) {
         skills[lang] = {
-          ref: `${metadata.categories[lang].tag_prefix || ''}${metadata.categories[lang].version}`,
+          ref: this.getCategoryRef(lang, metadata),
         };
       }
     }
@@ -1152,7 +1148,7 @@ export class ConfigService {
         : [];
 
       skills['common'] = {
-        ref: `${metadata.categories['common'].tag_prefix || ''}${metadata.categories['common'].version}`,
+        ref: this.getCategoryRef('common', metadata),
         ...(commonExcludes.length > 0 && { exclude: commonExcludes }),
       };
     }
@@ -1183,9 +1179,7 @@ export class ConfigService {
       metadata.categories?.['database']
     ) {
       skills['database'] = {
-        ref: metadata.categories['database'].version
-          ? `${metadata.categories['database'].tag_prefix || ''}${metadata.categories['database'].version}`
-          : 'main',
+        ref: this.getCategoryRef('database', metadata),
       };
     }
 
