@@ -1,4 +1,4 @@
-// ags-hook-version: 2.12.1+omp-session.1
+// ags-hook-version: 2.12.1+omp-session.2
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -59,7 +59,7 @@ function isRuleLoaded(branch) {
     if (call.name === 'eval' && typeof call.args.code === 'string' && codeCallsLoader(call.args.code)) return true;
     if (call.name === 'bash') {
       const parts = commandParts(call.args.command) || [];
-      if (parts.some(words => !words.includes('--help') && (isLoaderName(words[0]) || words[0] === 'mcp-agent_skills_standard' && isLoaderName(words[1])))) return true;
+      if (parts.some(({ words }) => !words.includes('--help') && (isLoaderName(words[0]) || words[0] === 'mcp-agent_skills_standard' && isLoaderName(words[1])))) return true;
     }
     if (call.name !== 'read') return false;
     const target = call.args.path || call.args.file;
@@ -146,25 +146,115 @@ function commandParts(command) {
   if (/[\r\n]/.test(normalized)) return null;
   const chunks = normalized.split(/\s*&&\s*/);
   if (!chunks.length) return null;
-  const parts = chunks.map(normalizeWords);
-  return parts.some(part => !part) ? null : parts;
+  const parts = chunks.map(raw => ({ raw, words: normalizeWords(raw) }));
+  return parts.some(part => !part.words) ? null : parts;
 }
 function isProjectFolder(folder, root) {
   if (folder === root) return true;
   try { return fs.realpathSync(folder) === root; } catch { return false; }
 }
-// The declared command, word for word, in the project folder. Extra arguments are fine.
+const PREVIEW_LONG_ARGS = new Set(['--dry-run', '--help', '--version']);
+const MAKE_PREVIEW_LONG_NAMES = ['dry-run', 'just-print', 'recon', 'question', 'touch', 'help', 'version'];
+// GNU make accepts unambiguous long-option prefixes (--dry, --just-p) and -h/-v/-r aliases.
+const MAKE_PREVIEW_LONG_ALIASES = ['h', 'v', 'r'];
+const DEFAULT_RUNNER = { long: [], short: '', valueOptions: '', longValues: [] };
+const MAKE_RUNNER = {
+  long: ['--dry-run', '--just-print', '--recon', '--question', '--touch'],
+  short: 'nqthv',
+  valueOptions: 'CfIoWjlO',
+  longValues: ['--directory', '--file', '--makefile', '--include-dir', '--jobs', '--load-average', '--max-load', '--old-file', '--assume-old', '--output-sync', '--new-file', '--assume-new', '--eval', '--debug'],
+};
+const RUNNERS = {
+  make: MAKE_RUNNER,
+  gmake: MAKE_RUNNER,
+  pytest: {
+    long: ['--collect-only'],
+    short: '',
+    valueOptions: 'kmoncpW',
+    longValues: ['--deselect', '--ignore', '--ignore-glob', '--maxfail', '--tb', '--rootdir', '--confcutdir', '--junitxml', '--junit-prefix'],
+  },
+  cargo: {
+    long: ['--no-run'],
+    short: '',
+    valueOptions: 'pj',
+    longValues: ['--package', '--jobs', '--target', '--target-dir', '--features', '--config', '--manifest-path', '--profile', '--test', '--bench', '--bin', '--example'],
+  },
+  grep: {
+    long: [],
+    short: '',
+    valueOptions: 'efmABCD',
+    longValues: ['--regexp', '--file', '--max-count', '--after-context', '--before-context', '--context', '--include', '--exclude', '--exclude-dir', '--label'],
+  },
+};
+// An argument that only previews, prints, or skips execution: the check did not really run.
+function previewArgument(word, runner) {
+  if (typeof word !== 'string' || !word.startsWith('-') || word === '-') return false;
+  if (word.startsWith('--')) {
+    const flag = word.split('=', 1)[0], name = flag.slice(2);
+    if (PREVIEW_LONG_ARGS.has(flag) || runner.long.includes(flag)) return true;
+    if (runner === RUNNERS.pytest && name.length > 1 && runner.long.some(option => option.slice(2).startsWith(name))) return true;
+    return runner === MAKE_RUNNER && (MAKE_PREVIEW_LONG_NAMES.some(option => option === name || name.length > 1 && option.startsWith(name)) || MAKE_PREVIEW_LONG_ALIASES.includes(name));
+  }
+  for (const c of word.slice(1)) {
+    if (runner.short.includes(c)) return true;
+    if (runner.valueOptions.includes(c)) return false;
+  }
+  return false;
+}
+function takesValue(word, runner, nextWord) {
+  if (typeof word !== 'string' || !word.startsWith('-') || word === '-' || word === '--') return false;
+  if (word.startsWith('--')) return !word.includes('=') && runner.longValues.includes(word);
+  if (runner === MAKE_RUNNER && word.endsWith('j')) return /^\\d+$/.test(nextWord || '');
+  return runner.valueOptions.includes(word[word.length - 1]);
+}
+function extraPreview(words, runner) {
+  let literal = false, value = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (literal) {
+      if (runner === RUNNERS.cargo && word === '--list') return true;
+      continue;
+    }
+    if (value) { value = false; continue; }
+    if (word === '--') { literal = true; continue; }
+    if (previewArgument(word, runner)) return true;
+    value = takesValue(word, runner, words[i + 1]);
+  }
+  return false;
+}
+function makeEnvPreview(command) {
+  const words = tokenize(stripRedirects(command)) || [];
+  for (const word of words) {
+    if (RUNNERS[path.basename(word)] === MAKE_RUNNER) break;
+    const match = /^(?:GNUMAKEFLAGS|MAKEFLAGS)=(.*)$/.exec(word);
+    if (!match) continue;
+    let value = false;
+    for (const flag of match[1].split(/\\s+/)) {
+      if (!flag) continue;
+      if (value) { value = false; continue; }
+      const option = flag.startsWith('-') ? flag : '-' + flag;
+      if (previewArgument(option, MAKE_RUNNER)) return true;
+      value = takesValue(option, MAKE_RUNNER, '');
+    }
+  }
+  return false;
+}
+// The declared command, word for word, in the project folder. Extra arguments are fine unless they only preview the run.
 function commandMatches(declared, actual, root) {
   if (typeof actual !== 'string') return false;
   if (declared.trim() === actual.trim()) return true;
   const expected = normalizeWords(declared), parts = commandParts(actual);
   if (!expected || !parts) return false;
+  const runner = RUNNERS[path.basename(expected[0])] || DEFAULT_RUNNER, make = runner === MAKE_RUNNER;
+  const declaredPreview = expected.some(word => previewArgument(word, runner));
   let folder = root; // null: unknown
-  for (const words of parts) {
+  for (const { words, raw } of parts) {
     if (words[0] === 'cd') {
       const target = words.length === 2 && !/^[-~]/.test(words[1]) ? words[1] : '';
       folder = target && (folder || path.isAbsolute(target)) ? path.resolve(folder || root, target) : null;
-    } else if (isProjectFolder(folder, root) && expected.every((word, i) => words[i] === word)) return true;
+    } else if (isProjectFolder(folder, root) && expected.every((word, i) => words[i] === word)) {
+      if (!extraPreview(words.slice(expected.length), runner) && !(make && !declaredPreview && makeEnvPreview(raw))) return true;
+    }
   }
   return false;
 }
