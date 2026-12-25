@@ -1,6 +1,6 @@
 # Technical design: agents that finish the job (slices 1, 2, 3 and 5)
 
-**Status:** Approved for delivery, 2026-12-23 | **Source:** [approved plan](../prd/prd-agent-autonomy-and-learning.md), REQ-001, REQ-002, REQ-003, REQ-005 | **Last updated:** 2026-12-23
+**Status:** Approved for delivery, 2026-12-23; sentences of the finish check changed 2026-12-25 | **Source:** [approved plan](../prd/prd-agent-autonomy-and-learning.md), REQ-001, REQ-002, REQ-003, REQ-005 | **Last updated:** 2026-12-25
 
 ## Decision
 
@@ -40,7 +40,7 @@ A real OMP 19.8.9 process ran against a scripted stand-in model, so no tokens we
 
 ## SRS-002: finish check in OMP (AC-003 to AC-006)
 
-**Early hint.** The first change that a rule covers is answered with the rule's command and reason, once per rule and session, together with the edit's result. It costs no extra turn. The reason for it is a replay of 329 real sessions: agents finished 303 times after changing covered files, and in 106 of these they had run the check, but in another form or behind a pipe. Without the hint, each of them would be sent back only to learn the exact command.
+**Early hint.** The first change that a rule covers is answered with the rule's command and reason, and with how to run it: alone in one call, because a `;`, `|` or `&` after it can hide its result. This comes once per rule and session, together with the edit's result. It costs no extra turn. The reason for it is a replay of 329 real sessions: agents finished 303 times after changing covered files, and in 106 of these they had run the check, but in another form or behind a pipe. Without the hint, each of them would be sent back only to learn the exact command.
 
 When the agent is about to stop, the hook reads the session's own record and decides. It keeps no state of its own, so it also works after a restart.
 
@@ -59,10 +59,23 @@ When the agent is about to stop, the hook reads the session's own record and dec
 | Situation | What happens |
 | --- | --- |
 | No rule matches, no policy file, or the check passed | Nothing. No extra turn |
-| `block` rule, check missing or failed | The agent is sent back: "`<command>` has not passed since you changed `<file>`. Run it without a pipe. `<the rule's reason>` If you can't, end with `NOT VERIFIED: <command>`, because `<reason>`." At most twice until the next edit |
+| `block` rule, check missing or failed | The agent is sent back with one of the sentences below, the rule's reason, and "If you cannot, end with NOT VERIFIED: `<command>`, because `<reason>`." At most twice until the next edit |
 | The agent's last message already has that label | Accepted at once |
 | Still missing after two reminders, or a `warn` rule | The hook adds the "NOT VERIFIED" line itself |
 | The person interrupted, or the model call failed | Nothing |
+
+**What the reminder says.** It depends on the last call after the edit that runs the command:
+
+| Last call that runs the command | Sentence |
+| --- | --- |
+| None, or only another form of the command | "`<command>` has not passed since you changed `<file>`. Run exactly this command, alone in one call." |
+| It counts, but it did not pass | "`<command>` did not pass after you changed `<file>`." |
+| It counts, but the last result said that it was still running | "`<command>` has no result yet: it was still running. Wait for it before you finish." |
+| It does not count | "You ran `<command>` after you changed `<file>`, but that run does not count: AGS cannot tell from that call whether it passed. A `;`, `\|` or `&` after it can hide its result, and a `cd` its folder. Run exactly this command, alone in one call." |
+
+A call runs the command if one of its parts begins with the declared words. The parts are cut at `;`, `|`, `&` and line ends, but not inside quotes: a test filter can hold a `|`, and a commit message can hold the command on a line of its own. Comments and text after `<<` are left out for the same reason. Some rare forms are not seen, such as a loop, `( … )`, or a command that goes on after a backslash at the line end. The agent then reads the first sentence, which is also true.
+
+These sentences came later, on 2026-12-25. Until then every reminder said "has not passed … Run it without a pipe", also after a green run whose result was hidden. In 17 sessions of this repository, the hook had sent agents back 47 times. In 23 of these cases the agent had run the command after its edit, but a `;` (12 times, always before an `echo`) or a `|` (11 times) hid the result. In 3 cases the last run had not passed. In 21 cases the exact command had not run; in 16 of these the agent had used another form of it. One agent was sent back seven times and repeated a green suite of about four minutes.
 
 The hook never runs a command, so normal approvals still apply. It stores one small record in the session: the result and the names of the rules it is about, without paths or commands. A check that already has the label stays quiet until the next edit. Any other check that fails later is still reported, even one of the same rule.
 
@@ -140,3 +153,4 @@ Finish checks for Claude Code and Codex, automatic reports (slice 6), and any ch
 
 - **Scope:** SRS-001 to SRS-004, including the four differences above. It covers building them up to pull requests that are ready for review, not a merge or release.
 - **State:** approved (requesting maintainer, 2026-12-23): "approve", in reply to a request to approve this design with the four differences.
+- **What the reminder says:** approved (requesting maintainer, 2026-12-25): "Yes", in reply to a request to build four small fixes in one pull request, one of them that the finish check says why it did not count a run. The wording and the rule for "the last call" are decisions of the build.

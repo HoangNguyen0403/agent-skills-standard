@@ -1,6 +1,6 @@
 # Agents that finish the job and learn from it: implementation plan
 
-**Status:** Approved for design and delivery, 2026-12-22 | **Owner:** Requesting maintainer | **Delivery mode:** extended | **Last updated:** 2026-12-23
+**Status:** Approved for design and delivery, 2026-12-22 | **Owner:** Requesting maintainer | **Delivery mode:** extended | **Last updated:** 2026-12-25
 
 **Recommendation: let agents carry an approved plan through to a checked pull request, and let AGS test one improvement to its own rules each week.**
 
@@ -96,7 +96,7 @@ Each slice's owner delivers its criteria. An independent QA reviewer checks them
 | --- | --- | --- | --- | --- | --- |
 | AC-001 | REQ-001 | AGS is installed for OMP and no rules are loaded | an agent makes its first source edit | it is told which rules to load, without asking a person | Live OMP run |
 | AC-002 | REQ-001 | the hook fails, or its policy file is invalid or missing | the agent keeps working | edits aren't blocked. A failure or an invalid file shows one warning; a missing file shows none and is listed by `ags hooks status` | Unit |
-| AC-003 | REQ-002 | a check marked `block` hasn't passed since the last matching edit | the agent tries to finish | it is sent back with the exact command, and the hook runs nothing itself | Live OMP run |
+| AC-003 | REQ-002 | a check marked `block` hasn't passed since the last matching edit | the agent tries to finish | it is sent back with the exact command. If it ran the command after that edit, it is also told why this run does not count. The hook runs nothing itself | Live OMP run |
 | AC-004 | REQ-002 | the check passed after the last matching edit | the agent finishes | there is no extra turn | Integration |
 | AC-005 | REQ-002 | a `block` check is still missing or failing after two reminders, or a `warn` check hasn't passed | the agent finishes | the session shows "NOT VERIFIED" and names the check | Integration |
 | AC-006 | REQ-002 | no declared check matches the changed files | the agent finishes | the hook stays silent | Unit |
@@ -138,4 +138,5 @@ Each slice's owner delivers its criteria. An independent QA reviewer checks them
 Slices 1, 2, 3 and 5 are being built from the approved [technical design](../srs/srs-agent-autonomy-and-learning.md). Slice 4 is merged.
 
 - **Approval:** approved (requesting maintainer, 2026-12-22): "Yes approve and do the suggestion you provide", in reply to a request to approve this plan with the defaults above.
+- **Change of AC-003:** approved (requesting maintainer, 2026-12-25): the reminder says why a run did not count. The details are in the technical design.
 - **Difficulty estimate:** spread 2, novelty 1, centrality 2, total 5 (high). This is an inference, not a scouted score.

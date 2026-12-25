@@ -153,6 +153,37 @@ function commandParts(command) {
   const parts = chunks.map(raw => ({ raw, words: normalizeWords(raw) }));
   return parts.some(part => !part.words) ? null : parts;
 }
+// Cuts a call into its parts at ; | & and line ends, but not inside quotes: a filter can hold a |, and a commit message the command.
+// Comments and text after << are left out, because they can hold the command, too.
+function callParts(command) {
+  const parts = [''];
+  let quote = '';
+  for (let i = 0; i < command.length; i++) {
+    let c = command[i];
+    if (c === '\\' && quote !== "'") c += command[++i] || '';
+    else if (quote) { if (c === quote) quote = ''; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === '<' && command[i + 1] === '<') break;
+    else if (c === '#' && (i === 0 || /[\s;|&]/.test(command[i - 1]))) {
+      const lineEnd = command.indexOf('\n', i);
+      if (lineEnd === -1) break;
+      i = lineEnd - 1;
+      continue;
+    } else if (';|&\r\n'.includes(c)) { parts.push(''); continue; }
+    parts[parts.length - 1] += c;
+  }
+  return parts;
+}
+function runsCommand(declared, actual, root) {
+  if (commandMatches(declared, actual, root)) return true;
+  const expected = normalizeWords(declared);
+  if (!expected || typeof actual !== 'string') return false;
+  return callParts(actual).some(part => {
+    if (!part.includes(expected[0])) return false;
+    const words = normalizeWords(part);
+    return !!words && expected.every((word, i) => words[i] === word);
+  });
+}
 function isProjectFolder(folder, root) {
   if (folder === root) return true;
   try { return fs.realpathSync(folder) === root; } catch { return false; }
@@ -354,9 +385,11 @@ function matchingRules(doc, edits) {
 function lastEditAt(rules, edits) {
   return edits.findLast(edit => rules.some(rule => covers(rule, edit.path)))?.at ?? -1;
 }
+function lastRunAfter(editAt, runs, predicate) {
+  return runs.filter(run => run.at > editAt && predicate(run.command)).reduce((found, run) => !found || run.at >= found.at ? run : found, null);
+}
 function checkPassedAfter(rule, command, edits, runs, root) {
-  const editAt = lastEditAt([rule], edits);
-  const latest = runs.filter(run => run.at > editAt && commandMatches(command, run.command, root)).reduce((found, run) => !found || run.at >= found.at ? run : found, null);
+  const latest = lastRunAfter(lastEditAt([rule], edits), runs, text => commandMatches(command, text, root));
   return !!latest && checkPassed(command, { ...latest.result, command: latest.command }, root);
 }
 // How things stand after this finish. Nothing new since the last record: no new record.
@@ -412,7 +445,7 @@ function hook(pi) {
           if (fresh.length) {
             pi.appendEntry('ags-check-hint', { v: 1, rules: fresh.map(rule => rule.id) });
             for (const rule of fresh) for (const command of rule.checks) {
-              context.push('When you are done, run ' + '\x60' + command + '\x60' + ' without a pipe before you finish.' + reasonOf(rule));
+              context.push('When you are done, run ' + '\x60' + command + '\x60' + ' alone in one call before you finish: a \x60;\x60, \x60|\x60 or \x60&\x60 after it can hide its result, and then the run does not count.' + reasonOf(rule));
             }
           }
         } catch (error) { await warn(pi, error); }
@@ -448,8 +481,15 @@ function hook(pi) {
       const reminders = branch.slice(missingEditAt + 1).filter(e => e.customType === 'ags-finish-check' && e.data?.result === 'reminded').length;
       if (blocked.length && reminders < 2) {
         const lines = blocked.map(({ rule, command }) => {
+          const ruleEditAt = lastEditAt([rule], edits);
           const file = edits.findLast(edit => covers(rule, edit.path)).path;
-          return command + ' has not passed since you changed ' + file + '. Run it without a pipe.' + reasonOf(rule) + ' If you cannot, end with NOT VERIFIED: ' + command + ', because <reason>.';
+          const last = lastRunAfter(ruleEditAt, runs, text => runsCommand(command, text, root));
+          let line;
+          if (!last) line = command + ' has not passed since you changed ' + file + '. Run exactly this command, alone in one call.';
+          else if (!commandMatches(command, last.command, root)) line = 'You ran ' + command + ' after you changed ' + file + ', but that run does not count: AGS cannot tell from that call whether it passed. A \x60;\x60, \x60|\x60 or \x60&\x60 after it can hide its result, and a \x60cd\x60 its folder. Run exactly this command, alone in one call.';
+          else if (last.result?.status === 'running') line = command + ' has no result yet: it was still running. Wait for it before you finish.';
+          else line = command + ' did not pass after you changed ' + file + '.';
+          return line + reasonOf(rule) + ' If you cannot, end with NOT VERIFIED: ' + command + ', because <reason>.';
         });
         appendRecord(pi, branch, editAt, 'reminded', blocked.map(({ rule }) => rule));
         return { continue: true, additionalContext: lines.join('\n') };
