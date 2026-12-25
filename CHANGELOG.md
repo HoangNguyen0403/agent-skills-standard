@@ -41,6 +41,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.13.0] - 2026-12-25
+
+**Category**: CLI Tool
+
+### Added
+- `ags retrospective text-on` and `ags retrospective text-off` switch question text on and off per project.
+
+  `ags retrospective prepare` now takes several `--session` files, so earlier sessions can be prepared in one command.
+
+### Fixed
+- A declared check such as `make verify-x` no longer counts as passed when it was only previewed by an extra flag: make `-n`/`-h`/`-v`, long preview options and their GNU abbreviations, `MAKEFLAGS`/`GNUMAKEFLAGS`, `pytest --collect-only`, `cargo test --no-run`, or `--dry-run`/`--help`/`--version` on other commands. Ordinary extra arguments still count. The list covers the usual forms, not every possible one.
+- `ags init` writes only skill versions that are published. Before, it could name a version whose tag did not exist yet, and `ags sync` then stopped with "Failed to fetch" and installed no skill. The same applies to the versions of workflows and specialists that the first `ags sync` writes into `.skillsrc`. If the list of tags cannot be read from GitHub, the versions stay as the registry names them.
+- The entries that `ags` writes for the AGS server now name the Paseo agent, so
+  each agent in a shared folder gets its own server, with its own report and its
+  own list of loaded skills. This includes OMP's own config, `.omp/mcp.json`,
+  which `ags` writes when MCP is enabled at project scope and `omp` is in
+  `agents`. After the update, run `ags sync` once in each project that has MCP
+  enabled, so that existing entries name the agent, too.
+
 ## [mcp-v0.14.0] - 2026-12-25
 
 **Category**: MCP Server
