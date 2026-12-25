@@ -905,6 +905,18 @@ describe("findQuestionRepeats: answers", () => {
     ["１０：３０", "10:30", 2],
     ["Ships today", "Ships tomorrow", 1],
     ["Merge, not rebase", "Rebase, not merge", 1],
+    ["Merge the docs, not later", "Rebase, merge the docs", 1],
+    ["Merge: yes", "Merge: no", 2], // a known limit: the short name alone decides (SRS-012)
+    ["Merge", "Merge: no squash", 2],
+    ["Merge", "Merge (recommended): one commit, no squash", 2],
+    ["Merge", "Merge now, without tests", 2],
+    ["Merge: no squash", "Merge: do not wait", 2],
+    ["Merge", "Merge, but not today", 2],
+    ["Merge", "Do not merge", 1],
+    ["Do not merge", "Merge, not rebase", 1],
+    ["Merge", "Rebase: do not merge", 1],
+    ["Merge", "Stop. Do not merge", 1],
+    ["Merge", "Stop; don't merge", 1],
     ["Keep it, do not delete", "Delete, do not keep it", 1],
     ["Dont merge", "Merge", 1],
     ["Don‘t merge", "Merge", 1],
@@ -972,13 +984,19 @@ describe("findQuestionRepeats: answers", () => {
     ["5 (default)", "5 (default, recommended)", 2],
     ["Step by step", "Step by hand", 1],
   ])("compares the answers %s and %s", (first, second, count) => {
-    const forms = formsOf([
-      { question: "Which way?", chosen: [first] },
-      { question: "Which way?", chosen: [second] },
-    ]);
-    const result = findQuestionRepeats(forms);
-    expect(result.groups[0].answers).toBe(2);
-    expect(result.groups[0].similarAnswers).toBe(count);
+    // Both directions: a rule may look at one answer differently from the other.
+    for (const [a, b] of [
+      [first, second],
+      [second, first],
+    ]) {
+      const forms = formsOf([
+        { question: "Which way?", chosen: [a] },
+        { question: "Which way?", chosen: [b] },
+      ]);
+      const result = findQuestionRepeats(forms);
+      expect(result.groups[0].answers).toBe(2);
+      expect(result.groups[0].similarAnswers, `${a} then ${b}`).toBe(count);
+    }
   });
 
   it("takes a typed text as one text more than twelve options", () => {
@@ -1216,6 +1234,33 @@ describe("findQuestionRepeats: joined groups", () => {
     expect(group.sessions).toBe(3);
     expect(group.questions).toHaveLength(4);
     expect(group.usualAnswer).toBe(answer);
+  });
+
+  it("joins two groups whose usual answers differ only in the explanation (C-23)", () => {
+    const forms = formsOf([
+      { question: "Review parser release", chosen: [answer] },
+      { question: "Review parser release code", chosen: [answer] },
+      { question: "Check parser deployment", chosen: [`${answer}: no squash`] },
+      {
+        question: "Check parser deployment script",
+        chosen: [`${answer}: no squash`],
+      },
+    ]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0].answers).toBe(4);
+    expect(result.groups[0].similarAnswers).toBe(4);
+    expect(result.groups[0].usualAnswer).toBe(answer);
+  });
+
+  it("keeps the groups of an answer apart whose short name says no", () => {
+    const forms = twoGroups([`Do not ${answer}`]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((one) => one.usualAnswer)).toEqual([
+      `Do not ${answer}`,
+      `Do not ${answer}`,
+    ]);
   });
 
   it("keeps two groups apart without a shared word", () => {

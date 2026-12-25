@@ -4,6 +4,7 @@ import {
   LEFT_OUT,
   nobodyWasAsked,
   type IndexedRecord,
+  type IndexQuestions,
   type StoredForms,
 } from "../src/retrospective/question-index";
 import type { TextChoice } from "../src/retrospective/consent";
@@ -486,7 +487,7 @@ describe("collectIndexQuestions: one session file in two records", () => {
         record(
           stored({
             counts: { total: 2 },
-            items: [form(0), form(0, "2026-12-20T11:00:00Z")],
+            items: [form(1), form(1, "2026-12-20T11:00:00Z")],
           }),
           { to: "2026-12-19T00:00:00Z" },
         ),
@@ -500,14 +501,17 @@ describe("collectIndexQuestions: one session file in two records", () => {
   });
 
   it("counts the answer of the copy that holds more text", () => {
+    // The manifest copy lists the session as a helper, not as its main.
     const cancelled = item({
       at,
+      node: 1,
       status: "cancelled",
       text: "included",
       questions: [{ key: "deploy", question: text }],
     });
     const answered = item({
       at: "2026-12-20T11:00:00Z",
+      node: 1,
       text: "included",
       questions: [{ key: "deploy", question: text }],
     });
@@ -537,8 +541,10 @@ describe("collectIndexQuestions: one session file in two records", () => {
       text: "included",
       questions: [{ key: "deploy", question: text }],
     });
+    // The manifest copy lists the session as a helper, not as its main.
     const answered = item({
       at,
+      node: 1,
       text: "included",
       questions: [{ key: "deploy", question: text }],
     });
@@ -644,6 +650,129 @@ describe("collectIndexQuestions: one session file in two records", () => {
     const result = collectIndexQuestions([record(noTime), record(noTime)], ON);
     expect(result?.projects[0]?.folded[0]?.sessions).toBe(2);
     expect(result?.projects[0]?.forms).toHaveLength(2);
+  });
+
+  /**
+   * One main session: a question at its first time and a form without text.
+   * Two of these at the same first time are two sessions (C-24).
+   */
+  const mainRecord = (wording: string, moment: string) =>
+    record(
+      stored({
+        counts: { total: 2 },
+        items: [
+          item({
+            at: moment,
+            text: "included",
+            questions: [{ key: "ask", question: wording }],
+          }),
+          item({ at: moment, text: "text-off" }),
+        ],
+      }),
+    );
+  /** A second session of the same question, so the page can show it. */
+  const secondSession = (wording: string, moment: string) =>
+    record(
+      stored({
+        items: [
+          item({
+            at: moment,
+            text: "included",
+            questions: [{ key: "ask", question: wording }],
+          }),
+        ],
+      }),
+    );
+  const DEPLOY = "Deploy the database today?";
+  const REVIEW = "Review the parser release?";
+
+  /** The wording of every question on the page, shown and folded, sorted. */
+  const pageWordings = (result: IndexQuestions | null) => {
+    const project = result?.projects[0];
+    if (project === undefined) return [];
+    return [...project.groups, ...project.folded]
+      .flatMap((group) => group.questions)
+      .map(
+        (asked) =>
+          project.forms[asked.last.form].questions[asked.last.question]
+            .question,
+      )
+      .sort();
+  };
+
+  it("keeps two main sessions that begin at the same time", () => {
+    const result = collectIndexQuestions(
+      [
+        mainRecord(DEPLOY, at),
+        mainRecord(REVIEW, at),
+        secondSession(DEPLOY, "2026-12-21T10:00:00Z"),
+        secondSession(REVIEW, "2026-12-21T10:00:00Z"),
+      ],
+      ON,
+    );
+    // Both sessions keep their questions and their forms without text.
+    expect(result?.formsWithoutText).toBe(2);
+    expect(new Set(pageWordings(result))).toEqual(new Set([DEPLOY, REVIEW]));
+    expect(result?.projects[0]?.folded.map((group) => group.sessions)).toEqual([
+      2, 2,
+    ]);
+  });
+
+  /** Every order of a few records. */
+  const orders = <T>(items: readonly T[]): T[][] =>
+    items.length <= 1
+      ? [[...items]]
+      : items.flatMap((one, at) =>
+          orders([...items.slice(0, at), ...items.slice(at + 1)]).map(
+            (rest) => [one, ...rest],
+          ),
+        );
+
+  it("keeps two main sessions in every order, and the same numbers", () => {
+    // A helper copy of A with more forms than A: it must not take the place of B.
+    const helper = record(
+      stored({
+        counts: { total: 2 },
+        items: [
+          item({
+            at,
+            node: 1,
+            text: "included",
+            questions: [{ key: "ask", question: DEPLOY }],
+          }),
+          item({
+            at: "2026-12-20T11:00:00Z",
+            node: 1,
+            text: "included",
+            questions: [{ key: "ask", question: DEPLOY }],
+          }),
+        ],
+      }),
+    );
+    const rest = [
+      secondSession(DEPLOY, "2026-12-21T10:00:00Z"),
+      secondSession(REVIEW, "2026-12-21T10:00:00Z"),
+    ];
+    const seen = orders([
+      mainRecord(DEPLOY, at),
+      mainRecord(REVIEW, at),
+      helper,
+    ]).map((three) => {
+      const result = collectIndexQuestions([...three, ...rest], ON);
+      return {
+        wordings: pageWordings(result),
+        formsWithoutText: result?.formsWithoutText,
+        forms: result?.projects[0]?.forms.length,
+      };
+    });
+    expect(seen).toHaveLength(6);
+    for (const numbers of seen) {
+      // Both main sessions keep their questions, one per session; the helper copy
+      // is left out, so the group has two sessions, not three.
+      expect(numbers.wordings).toEqual([DEPLOY, DEPLOY, REVIEW, REVIEW]);
+      expect(numbers).toEqual(seen[0]);
+      expect(numbers.formsWithoutText).toBe(2);
+    }
   });
 
   it("keeps pairs of two projects apart", () => {

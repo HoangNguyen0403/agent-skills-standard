@@ -16,6 +16,17 @@ import {
 import { DEFAULT_LIMITS } from "../retrospective/contracts";
 import type { CompletionReadiness } from "../services/WorkflowTelemetry";
 import { sessionSelectionEnv } from "../services/ClientIdentity";
+import { reportScopeNote } from "../services/SessionScope";
+
+/** Results that are about a session, so they can name the agent whose it is. */
+const ABOUT_A_SESSION: ReadonlySet<RunResult["state"]> = new Set([
+  "prepared",
+  "already-prepared",
+  "not-substantive",
+  "ambiguous-session",
+  "child-session",
+  "unavailable-session",
+]);
 
 export const prepareRetrospectiveSchema = z.object({
   title: z
@@ -301,9 +312,18 @@ export async function prepareRetrospective(
       markPrepared(ctx);
     }
 
+    const note = ABOUT_A_SESSION.has(result.state)
+      ? reportScopeNote({
+          transport: ctx.transport,
+          clientName: ctx.clientNameOf?.(requestContext),
+          env: ctx.hostEnv ?? process.env,
+        })
+      : null;
     const text = renderRunResultText(result, ctx.consentPath);
     return {
-      content: [{ type: "text", text }],
+      content: [
+        { type: "text", text: note === null ? text : `${note}\n\n${text}` },
+      ],
       ...(result.state === "failed" ? { isError: true } : {}),
     };
   } catch {

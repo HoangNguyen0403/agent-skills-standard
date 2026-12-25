@@ -1,4 +1,7 @@
-import { HOST_AGENT_ID_ENV } from "../retrospective/discovery";
+import {
+  HOST_AGENT_ID_ENV,
+  hostSessionSelection,
+} from "../retrospective/discovery";
 
 /**
  * Clients that reuse one stdio server process across sessions in the same
@@ -45,4 +48,29 @@ export function recordScopeNote(options: {
     return NO_AGENT_ID_NOTE;
   }
   return `This server process was started for Paseo agent \`${agentId}\`. Other agents in this folder can use it too, unless the MCP entry names \`PASEO_AGENT_ID\`.`;
+}
+
+/**
+ * Names the Paseo agent whose session a report is about, or returns `null` when it
+ * was not the agent ID alone that selected the session. AGS cannot see whether the
+ * caller is that agent, so the sentence says both.
+ */
+export function reportScopeNote(options: {
+  transport: "stdio" | "sse" | undefined;
+  clientName: string | null | undefined;
+  env: NodeJS.ProcessEnv;
+}): string | null {
+  if (options.transport !== "stdio") return null;
+  if (!isProcessSharingClient(options.clientName)) return null;
+  const selection = hostSessionSelection(options.env);
+  if (selection === null || selection.kind !== "host") return null;
+  const { agentId, sessionFile, sessionId } = selection;
+  if (
+    agentId === undefined ||
+    sessionFile !== undefined ||
+    sessionId !== undefined
+  ) {
+    return null;
+  }
+  return `**This is about the session of Paseo agent \`${agentId}\`**, because this server was started for it. If you are another agent, this is not your session: the agents in this folder share one server. Run \`ags sync\` and start a new session; then each agent gets its own server.`;
 }

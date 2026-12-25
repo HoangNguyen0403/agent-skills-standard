@@ -87,9 +87,12 @@ test(
       );
       assert.match(
         JSON.stringify(run.turns[1]),
-        /When you are done, run `node --test` without a pipe before you finish\. smoke/,
+        /When you are done, run `node --test` alone in one call before you finish: a `;`, `\|` or `&` after it can hide its result, and then the run does not count\. smoke/,
       );
-      assert.match(JSON.stringify(run.turns[2]), /node --test has not passed/);
+      assert.match(
+        JSON.stringify(run.turns[2]),
+        /node --test has not passed since you changed src\/[ab]\.ts\. Run exactly this command, alone in one call\./,
+      );
       assert.match(JSON.stringify(run.turns[3]), /NOT VERIFIED: node --test/);
       assert.match(
         readFileSync(path.join(project, "src/a.ts"), "utf8"),

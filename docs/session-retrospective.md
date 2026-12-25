@@ -185,16 +185,17 @@ of the answers were similar, and lists each question with its answer and a link 
 that the timer sent, an answer with a removed secret and a question without an answer are listed, but
 not counted. Fixed rules make the groups on this machine, without a model. A group can miss a question
 or hold a wrong one. Of an answer, mostly the beginning counts, up to the first comma, colon, bracket,
-dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar. Similar answers can even
-be opposites: "Merge" and "Stop the merge" share a word. The rules know English words: in other
-languages they find less, and they do not notice a "no".
+dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar, and so do "Merge: yes"
+and "Merge: no". Similar answers can even be opposites: "Merge" and "Stop the merge" share a word.
+The rules know English words: in other languages they find less, and they do not notice a "no".
 
 A group has a usual answer when at least two answers are similar, and they make up at least two
 thirds of all readable answers. The page shows it. Words that only ask for a permission, such as
 "allow", "approve" or "authorize", say nothing about the topic of a question. When two groups have the
 same usual answer and their questions share another word, they become one group. Such a group can hold
 two kinds of question. An answer that says too little about the question never brings groups together:
-"Yes", "Approve", one that says no, one with a sign such as ✅ or +, and several chosen options.
+"Yes", "Approve", one that begins with a no, one with a sign such as ✅ or +, and several chosen
+options.
 
 Attempts and groups are worked out when the page is made, only from the text that the record keeps.
 They are not stored in `ledger.json`.
@@ -264,7 +265,7 @@ OMP runs MCP servers in one background service and gives a session in the same f
 "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
 ```
 
-Each agent then gets its own server process, and OMP keeps it until the session ends. While OMP uses the MCP revision 2026-07-28 with it (mcp 0.13.1, or an upgrade behind the same entry), it can stop it after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder.
+Each agent then gets its own server process, and OMP keeps it until the session ends. While OMP uses the MCP revision 2026-07-28 with it (mcp 0.13.1, or an upgrade behind the same entry), it can stop it after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder. The answer of `prepare_retrospective` also names the agent whose session it is about.
 
 The ID selects a session for OMP agents only. Codex and Claude Code ignore it, because AGS cannot
 read their session files; a record there holds counts only, also when a `codex` started in an OMP
