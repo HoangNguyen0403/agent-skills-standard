@@ -281,7 +281,7 @@ describe('UserService', () => {
 2. **Test Naming**: Describe behavior, not implementation
 3. **Cleanup**: Always use `afterEach` to clear mocks
 4. **Isolation**: Each test should run independently
-5. **Fast Unit Tests**: Run in parallel with `--maxWorkers=4`
+5. **Bounded Local Runs**: Follow [Local Verification](../SKILL.md#local-verification) instead of fixed higher worker counts.
 6. **Real E2E**: Use actual DB (Docker/in-memory SQLite)
 
 ## Common Mistakes

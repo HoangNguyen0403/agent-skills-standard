@@ -58,6 +58,12 @@ test/**/*.e2e-spec.ts # E2E tests (full app flows)
 - **Guards**: `.overrideGuard(X).useValue({ canActivate: () => true })` only for isolated business tests where authorization is
   out of scope; dynamic security tests exercise real guards (`[BE-TEST-06]`).
 
+## Local Verification
+
+- **Scoped First**: Run exact affected specs first using the repository's local runner.
+- **Bounded Workers**: For a full local run, use at most two Jest workers (`--maxWorkers=2`; never CPU percentages); use `--runInBand` when memory is constrained.
+- **Broad Coverage & Serialization**: Use CI for broad coverage unless a scoped local gate requires it. Serialize broad local runs across worktrees via an existing shared launcher when available; otherwise coordinate or use CI.
+
 ## Strict TypeScript (MANDATORY)
 
 - **No any**: Use typed DTOs, `jest.Mocked<T>`, or `as unknown as T`. Never `as any`.
