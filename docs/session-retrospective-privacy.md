@@ -62,7 +62,7 @@ The reader accepts only documented structural fields. New retrospective fields a
 | Finish-check records | OMP `custom` rows with `customType: "ags-finish-check"` | count fixed results and retain the last result | fixed result counts only; rules are ignored |
 | First prompt of a finished session | OMP user-role row, only with `prepare --finished` and consent version 7 or later | leave out sessions that another agent started | nothing |
 | Outcome records | this server's own `record_outcome` calls and private outcome store | link attempts to declared outcomes | host-and-session-bound hashed actor refs, hashed check and attempt refs; passed/failed; explicit retry/verification references; no raw id, command, message, output, label or path |
-| Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]` |
+| Paseo agent records | optionally consented agent-record roots | link sessions to agents | only `id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]`; the session ID is dropped when it is not a plain ID and the record names another provider |
 | Provider name on an assistant turn | assistant `provider` field | group error and aborted stops by provider | a key from the closed public list (`anthropic`, `openai`, `openai-codex`, `google`, `google-antigravity`, `antigravity`, `xai`, `openrouter`, `deepseek`, `mistral`, `groq`, `amazon-bedrock`, `azure`, `ollama`), lowercased; anything else becomes `other`; the recorded value is never stored |
 | Permission approver channel | `tool_approval_resolved` `by` field | report who answered a request | `local`, `extension` or `unknown` only |
 | Smaller cuts of the context | OMP `custom` rows with `customType: "shake-delta-v1"` | count them apart from compactions and know that skills loaded before are gone | a count only |
@@ -303,13 +303,13 @@ question text is off. The timer mark holds no text and is never taken from the r
 reading stopped early or skipped lines.
 
 The cross-session page can show questions that came back in two or more sessions of one project: the
-wording of the newest question as a group title, and each question with its answer, its session and a
-link to its form. It is built from stored records only, and only for projects where text is on at that
-moment; consent version 8 covers this. The numbers come from the newest record of a session; the
-questions come from the last record that the session's agent or a person made, so a record of
-`prepare --finished`, which asks nobody, gives no text and does not hide the earlier questions. The
-text appears only in `<storeRoot>/index.html`, which is owner-only. The tool and the command still
-return only counts and the path.
+wording of the newest question as a group title, the usual answer of the group beside it, and each
+question with its answer, its session and a link to its form. It is built from stored records only,
+and only for projects where text is on at that moment; consent version 8 covers this. The numbers
+come from the newest record of a session; the questions come from the last record that the session's
+agent or a person made, so a record of `prepare --finished`, which asks nobody, gives no text and does
+not hide the earlier questions. The text appears only in `<storeRoot>/index.html`, which is
+owner-only. The tool and the command still return only counts and the path.
 
 **Missing measurement is never zero.** Unsupported sources, absent timestamps, tracker-only runs,
 older ledgers without a field, and truncated inputs remain explicitly not measured or partial.

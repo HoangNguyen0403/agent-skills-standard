@@ -80,6 +80,7 @@ function group(
     sessions: questions.length,
     answers: questions.length,
     similarAnswers: questions.length,
+    usualAnswer: null,
     ...extra,
   };
 }
@@ -89,8 +90,9 @@ function project(
   name: string,
   forms: IndexedForm[],
   groups: QuestionGroup[],
+  folded: QuestionGroup[] = [],
 ): ProjectGroups {
-  return { id, name, forms, groups };
+  return { id, name, forms, groups, folded };
 }
 
 function record(
@@ -525,6 +527,130 @@ describe("renderIndexQuestions", () => {
     expect(firstAt).toBeGreaterThan(0);
     expect(secondAt).toBeGreaterThan(firstAt);
     expect((html.match(/<details class="qa">/g) ?? []).length).toBe(2);
+  });
+
+  /** One project whose groups ask one question each, in their own forms. */
+  function pageOf(
+    specs: {
+      title: string;
+      sessions: number;
+      usual: string | null;
+      folded?: boolean;
+    }[],
+  ): { data: IndexQuestions; records: IndexedRecord[] } {
+    const forms: IndexedForm[] = [];
+    const shown: QuestionGroup[] = [];
+    const folded: QuestionGroup[] = [];
+    specs.forEach((spec, at) => {
+      const formItem = item(`2026-12-2${at + 1}T10:00:00.000Z`, [
+        question(spec.title),
+      ]);
+      forms.push(indexedForm(at, at + 1, formItem, [question(spec.title)]));
+      const one = group([askedOnce(at)], {
+        sessions: spec.sessions,
+        answers: spec.sessions,
+        similarAnswers: spec.sessions,
+        usualAnswer: spec.usual,
+      });
+      (spec.folded === true ? folded : shown).push(one);
+    });
+    return {
+      data: questions([project("a".repeat(64), "alpha", forms, shown, folded)]),
+      records: specs.map((_, at) => record(`s${at}`)),
+    };
+  }
+
+  it("shows a usual answer from three sessions and folds the rest (AC-054)", () => {
+    const { data, records } = pageOf([
+      { title: "Shown question", sessions: 3, usual: "Merge the docs" },
+      {
+        title: "Two sessions",
+        sessions: 2,
+        usual: "Merge the docs",
+        folded: true,
+      },
+      { title: "No usual answer", sessions: 3, usual: null, folded: true },
+    ]);
+    const html = render(data, records);
+    expect(html).toContain(
+      '<details class="qa"><summary><span class="hint mark">2 more groups</span> <span class="hint">from only two sessions, or without a usual answer</span></summary>',
+    );
+    expect(html).not.toContain('<details class="qa" open>');
+    expect(html.indexOf("Shown question")).toBeLessThan(
+      html.indexOf("2 more groups"),
+    );
+    // No group is missing or doubled: one title and one listed question each.
+    for (const title of ["Shown question", "Two sessions", "No usual answer"])
+      expect((html.match(new RegExp(title, "g")) ?? []).length).toBe(2);
+    expect((html.match(/class="qa"/g) ?? []).length).toBe(4);
+  });
+
+  it("opens the folded part, without more, when no group is shown", () => {
+    const { data, records } = pageOf([
+      {
+        title: "First group",
+        sessions: 2,
+        usual: "Merge the docs",
+        folded: true,
+      },
+      { title: "Second group", sessions: 3, usual: null, folded: true },
+    ]);
+    const html = render(data, records);
+    expect(html).toContain(
+      '<details class="qa" open><summary><span class="hint mark">2 groups</span> <span class="hint">from only two sessions, or without a usual answer</span></summary>',
+    );
+    expect(html).not.toContain("more groups");
+  });
+
+  it("says one more group for a single folded group", () => {
+    const { data, records } = pageOf([
+      { title: "Shown group", sessions: 3, usual: "Merge the docs" },
+      {
+        title: "Folded group",
+        sessions: 2,
+        usual: "Merge the docs",
+        folded: true,
+      },
+    ]);
+    const html = render(data, records);
+    expect(html).toContain('<span class="hint mark">1 more group</span>');
+    expect(html).not.toContain("1 more groups");
+  });
+
+  it("writes no empty part without folded groups", () => {
+    const { data, records } = pageOf([
+      { title: "Shown group", sessions: 3, usual: "Merge the docs" },
+    ]);
+    const html = render(data, records);
+    expect(html).not.toContain("from only two sessions");
+    expect(html).not.toContain("0 more groups");
+    expect((html.match(/class="qa"/g) ?? []).length).toBe(1);
+  });
+
+  it("writes the usual answer escaped, on one line, cut after 80 code points", () => {
+    const usual = (text: string) => {
+      const { data, records } = pageOf([
+        { title: "Group", sessions: 3, usual: text },
+      ]);
+      return render(data, records);
+    };
+    const hostile = usual('<img src=x onerror=alert(1)> "quoted"');
+    expect(hostile).toContain(
+      "usual answer: “&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;”",
+    );
+    expect(hostile).not.toContain("<img src=x");
+    expect(usual("Merge\n\t the   docs")).toContain(
+      "usual answer: “Merge the docs”",
+    );
+    expect(usual("x".repeat(81))).toContain(
+      `usual answer: “${"x".repeat(80)}…”`,
+    );
+    expect(usual("x".repeat(81))).not.toContain(
+      `usual answer: “${"x".repeat(81)}`,
+    );
+    expect(usual("😀".repeat(81))).toContain(
+      `usual answer: “${"😀".repeat(80)}…”`,
+    );
   });
 
   it("escapes the session of a record without a page", () => {

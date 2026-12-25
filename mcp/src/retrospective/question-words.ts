@@ -21,6 +21,10 @@ export type WordFacts = {
 };
 export type Reader = (text: string) => WordFacts;
 
+/**
+ * Words that say nothing about the topic. The list loses its endings before use,
+ * so base forms are enough. "Allow" and "approve" only ask for a permission.
+ */
 const COMMON_WORDS = `a an the and or of to for by as at it its is are was were be been
 being this that these those i me my we us our ours you your yours he him his she her
 they them their do does did doing done have has had having will would shall should can
@@ -29,7 +33,8 @@ out over per up via with within about after again all also any before between
 both during each either every here how just least less like more most much need
 now once one only other same some still such there through too under until
 very want what when where which while who whom whose why yes yet answer choice choose
-option pick question recommended select`;
+option pick question recommended select
+allow approval approve authorisation authorise authorization authorize grant permit`;
 /** "No" words, written as they are: a word with an ending is another word ("notes"). */
 const NO_WORDS: WordSet = new Set(
   `no non not nothing never none neither nor cannot without dont doesnt didnt

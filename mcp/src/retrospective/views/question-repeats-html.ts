@@ -172,13 +172,25 @@ function renderGroup(
 <ul>${items}</ul></section>`;
 }
 
-/** "3 of 4 answers similar", "all 4 …", "no two …", or "not measured". */
+/** White space becomes one space, trimmed; at most `max` code points, then "…". */
+export function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  const points = Array.from(line);
+  return points.length <= max ? line : `${points.slice(0, max).join("")}…`;
+}
+
+/** "3 of 4 answers similar", "all 4 …", "no two …", "not measured", and the usual answer. */
 export function similarAnswerText(group: QuestionGroup): string {
-  if (group.similarAnswers === null) return "similar answers: not measured";
-  if (group.similarAnswers === group.answers)
-    return `all ${group.answers} answers similar`;
-  if (group.similarAnswers === 1) return "no two answers similar";
-  return `${group.similarAnswers} of ${group.answers} answers similar`;
+  let text: string;
+  if (group.similarAnswers === null) text = "similar answers: not measured";
+  else if (group.similarAnswers === group.answers)
+    text = `all ${group.answers} answers similar`;
+  else if (group.similarAnswers === 1) text = "no two answers similar";
+  else text = `${group.similarAnswers} of ${group.answers} answers similar`;
+  if (group.usualAnswer === null) return text;
+  // The answer is what a person typed: it is escaped here, where it joins the page.
+  const usual = escapeHtml(oneLine(group.usualAnswer, 80));
+  return `${text} · usual answer: “${usual}”`;
 }
 
 function renderGroupItem(

@@ -13,6 +13,10 @@ import {
   type ReadGuard,
   type ReadSource,
 } from "./read-source";
+
+/** The host whose sessions AGS reads; other providers' sessions are not read. */
+export const SUPPORTED_HOST_SESSION_PROVIDER = "omp";
+
 export type AgentRecord = {
   readonly id: string;
   readonly provider: string;
@@ -20,8 +24,20 @@ export type AgentRecord = {
   readonly parentAgentId: string | null;
 };
 
+/**
+ * An agent of another host whose session AGS cannot read; its session name is
+ * dropped, because AGS never opens that session.
+ */
+export type UnreadableAgentRecord = Omit<AgentRecord, "sessionId">;
+
+/** A record while reading; a null session ID means AGS cannot read it. */
+type ReadAgentRecord = Omit<AgentRecord, "sessionId"> & {
+  readonly sessionId: string | null;
+};
+
 export type AgentRecordRead = {
   readonly records: readonly AgentRecord[];
+  readonly unreadable: readonly UnreadableAgentRecord[];
   readonly directoriesRead: number;
   readonly recordsRead: number;
   readonly entriesVisited: number;
@@ -48,11 +64,20 @@ const DIRECTORY_BATCH_SIZE = 64;
 const agentRecordSchema = z.object({
   id: z.string().regex(AGENT_ID),
   provider: z.string().regex(PROVIDER),
-  persistence: z.object({ sessionId: z.string().regex(AGENT_ID) }),
+  persistence: z.unknown().optional(),
   labels: z.record(z.string(), z.unknown()),
 });
 
-function parseRecord(raw: string, expectedId: string): AgentRecord | null {
+/** The session ID only when the record names it in a form AGS can open. */
+function usableSessionId(persistence: unknown): string | null {
+  if (typeof persistence !== "object" || persistence === null) return null;
+  const sessionId = (persistence as Record<string, unknown>)["sessionId"];
+  return typeof sessionId === "string" && AGENT_ID.test(sessionId)
+    ? sessionId
+    : null;
+}
+
+function parseRecord(raw: string, expectedId: string): ReadAgentRecord | null {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -65,12 +90,16 @@ function parseRecord(raw: string, expectedId: string): AgentRecord | null {
   if (parent !== undefined && (typeof parent !== "string" || !AGENT_ID.test(parent))) {
     return null;
   }
-  return {
-    id: parsed.data.id,
-    provider: parsed.data.provider,
-    sessionId: parsed.data.persistence.sessionId,
-    parentAgentId: typeof parent === "string" ? parent : null,
-  };
+  const id = parsed.data.id;
+  const provider = parsed.data.provider;
+  const parentAgentId = typeof parent === "string" ? parent : null;
+  const sessionId = usableSessionId(parsed.data.persistence);
+  // A session of another host is never read, so any other name is no gap.
+  // An OMP record without a usable session may belong to this session instead.
+  if (sessionId === null && provider === SUPPORTED_HOST_SESSION_PROVIDER) {
+    return null;
+  }
+  return { id, provider, sessionId, parentAgentId };
 }
 
 
@@ -105,7 +134,7 @@ async function readRecord(
   maxBytes: number,
   signal: AbortSignal | undefined,
   guard: ReadGuard | undefined,
-): Promise<AgentRecord | null> {
+): Promise<ReadAgentRecord | null> {
   let source: ReadSource | undefined;
   try {
     const fd = await api.openRegularFile(parent, entryName);
@@ -145,7 +174,11 @@ async function readRecord(
   }
 }
 
-/** Reads only <root>/<directory>/<identifier>.json files and retains four fields. */
+/**
+ * Reads only <root>/<directory>/<identifier>.json files. A normal record keeps
+ * four fields; an agent of another host keeps three, because its session is
+ * never read.
+ */
 export async function readAgentRecords(
   roots: readonly string[],
   options: AgentRecordReadOptions = {},
@@ -154,7 +187,7 @@ export async function readAgentRecords(
   const maxRecords = options.maxRecords ?? DEFAULT_MAX_RECORDS;
   const maxRecordBytes = options.maxRecordBytes ?? DEFAULT_MAX_RECORD_BYTES;
   const maxEntries = options.maxEntries ?? maxDirectories + maxRecords;
-  const recordsById = new Map<string, AgentRecord>();
+  const recordsById = new Map<string, ReadAgentRecord>();
   let directoriesRead = 0;
   let recordsRead = 0;
   let entriesVisited = 0;
@@ -165,6 +198,7 @@ export async function readAgentRecords(
   if (roots.length === 0) {
     return {
       records: [],
+      unreadable: [],
       directoriesRead,
       recordsRead,
       entriesVisited,
@@ -384,8 +418,16 @@ export async function readAgentRecords(
     }
     if (truncated) break;
   }
+  const records: AgentRecord[] = [];
+  const unreadable: UnreadableAgentRecord[] = [];
+  for (const record of recordsById.values()) {
+    const { id, provider, parentAgentId, sessionId } = record;
+    if (sessionId === null) unreadable.push({ id, provider, parentAgentId });
+    else records.push({ id, provider, parentAgentId, sessionId });
+  }
   return {
-    records: [...recordsById.values()],
+    records,
+    unreadable,
     directoriesRead,
     recordsRead,
     entriesVisited,

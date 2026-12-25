@@ -173,7 +173,9 @@ tools, and an empty nudge leaves the output byte-identical to the output without
 - Whether a deployed stdio server inherits host metadata from its launcher is environment-dependent; absent metadata means no native binding, but a manual call may still use the explicitly labelled tracker-only fallback above.
 - Codex gets structural counts only; Claude Code and Gemini have no reader in the engine yet.
 - Paseo host-agent linkage uses the optional, separately consented agent-record roots; only four
-  record fields are read. Missing or ambiguous links remain gaps and keep tree coverage partial.
+  record fields are read. An agent of another host is no gap, because AGS never reads its session.
+  If the session started it, the report counts it as a helper that cannot be read. Missing or
+  ambiguous links remain gaps and keep tree coverage partial.
 - Consent text is version 8. Versions 7 and 6 stay valid for what they say: version 7 counts prompts
   but not question forms, version 6 counts neither. Older records fail closed with reason `version`
   and require a person to run `ags retrospective enable` again. Version 8 keeps version 6's optional

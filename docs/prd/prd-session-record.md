@@ -1,6 +1,6 @@
 # Feature Plan: Session record, slice 1 (decisions and repeated questions)
 
-**Status**: Approved, with the changes from the design; steps 1 to 5, the corrections C-7 and C-13 and the additions C-11 and C-12 and the changes of `develop` (C-14 to C-19) built and checked | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-24
+**Status**: Approved, with the changes from the design; steps 1 to 5, the corrections C-7 and C-13 and the additions C-11 and C-12 and the changes of `develop` (C-14 to C-19) built, checked and merged (#452); the corrections C-20 to C-22 after the trial with real sessions built and checked | **Owner**: requesting maintainer | **Delivery mode**: extended | **Last Updated**: 2026-12-25
 
 Slug: `session-record` | SNC: S=2 N=2 C=2 total=6 tier=high | Profile: hybrid | Lane: both
 
@@ -167,7 +167,7 @@ Otherwise the record holds counts only and says why: "text off", "started before
 | AC-031 | REQ-004 | The maintainer's own machine | They prepare the #334 session | It shows 39 forms, 23 answered and 16 cancelled, and one question with 6 attempts. Only counts are reported back | Requesting maintainer | Manual |
 | AC-032 | REQ-004 | The #334 record and the maintainer's private list of its questions | The maintainer compares its groups with the list | There is at least one group, and no group holds a question of another kind | Requesting maintainer | Manual |
 | AC-033 | REQ-005 | Records of one project in which a question repeats | The cross-session page is built | The group shows how many sessions and questions were found and how many answers are similar, lists the questions and answers behind it with a link to each record, and carries the same warning as AC-030 | QA / Reviewer | Integration |
-| AC-034 | REQ-005 | Groups where every readable answer is similar, and groups with mixed answers | The page is shown | Groups where every readable answer is similar come first | QA / Reviewer | Unit |
+| AC-034 | REQ-005 | Groups where every readable answer is similar, and groups with mixed answers | The page is shown | Groups where every readable answer is similar come first, among the shown groups and among the folded ones (C-21) | QA / Reviewer | Unit |
 | AC-035 | REQ-005 | Two projects with identical questions | The page is built | No group mixes the two projects | Security reviewer | Integration |
 | AC-036 | REQ-005 | A session with several records, two of them from the same evidence | The page is built | The session counts once, using the record with the latest evidence and, if that is equal, the one stored last | QA / Reviewer | Integration |
 | AC-037 | REQ-005 | Stored records and session files | The page is built | No session file is opened and no Git command runs | Security reviewer | Integration |
@@ -186,6 +186,9 @@ Otherwise the record holds counts only and says why: "text off", "started before
 | AC-050 | REQ-006 | The same session after new work in it | `prepare --finished` runs, and later a person prepares the session again and confirms it | The first new record has the newest numbers and no text. The page shows its numbers, still shows the questions of the record before, and says that newer questions can be missing. After the second one, the page shows the newer questions, too (OD-6, C-18) | QA / Reviewer | Integration |
 | AC-051 | REQ-002 | A project with text on, and a disk that got another number at a restart | A session is prepared | The project is recognised and text is still on (C-15) | QA / Reviewer | Integration |
 | AC-052 | REQ-002 | A lock file left behind by a process that has ended, and one of a process that still runs | A record is prepared, or text is turned off | The first lock is removed and the command works. The second one stays, and the command says that AGS is busy and names the file (C-17) | Security reviewer | Integration |
+| AC-053 | REQ-005 | Two groups of differently worded questions that share a word and usually get the same answer, and two groups whose usual answer is only "Yes" | The page is built | The first two are one group with all their questions, and it shows the usual answer. The other two stay apart (C-20) | QA / Reviewer | Unit |
+| AC-054 | REQ-005 | Groups from two and from three sessions, with and without a usual answer | The cross-session page is shown | Only the groups from three sessions with a usual answer are shown. The others are in one folded part that says how many there are (C-21) | QA / Reviewer | Unit |
+| AC-055 | REQ-001 | Agent records of another host that name their session in a form AGS does not know: one of an agent that this session did not start, and one of an agent that it started | The session is prepared | The first one changes nothing in the report. With the second one, the report says that the count may be incomplete (C-22) | QA / Reviewer | Integration |
 
 ## Open Consequential Decisions
 
@@ -243,11 +246,11 @@ Each step runs from a real entry point to something a person can see. The steps 
 
 | Step | Entry point, and what you can see when it is done | Covers | Main files | Depends on | Size, confidence | SNC, tier hint |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1. Count the forms | Call `prepare_retrospective` and open the report: "39 question forms: 23 answered, 16 cancelled", with times | REQ-001, REQ-007; AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007; the rule of AC-036 for equal evidence; AC-045 (correction C-7) | `aggregate.ts`, `ledger.ts`, `ledger-v2.ts`, `views/`, `index-report.ts` | Design approved, OD-3 | M, medium | S=1 N=1 C=2 high, `strong` |
+| 1. Count the forms | Call `prepare_retrospective` and open the report: "39 question forms: 23 answered, 16 cancelled", with times | REQ-001, REQ-007; AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007; the rule of AC-036 for equal evidence; AC-045 (correction C-7); after the trial AC-055 (correction C-22) | `aggregate.ts`, `ledger.ts`, `ledger-v2.ts`, `views/`, `index-report.ts` | Design approved, OD-3 | M, medium | S=1 N=1 C=2 high, `strong` |
 | 2. Questions and answers for one project | Turn text on with a new command, prepare, and read the questions. Turn it off, and the next record has none | REQ-002, REQ-003, REQ-008; AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022, AC-023, AC-044, AC-046; later AC-047 and AC-048 (additions C-11 and C-12); with the merge AC-049, AC-050, AC-051 and AC-052 | `consent.ts`, `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts`, `prepare.ts`, a new form reader, `ledger.ts`, `views/`, privacy documents | Step 1, OD-1, OD-2 | L, medium | S=2 N=2 C=2 high, `strong` |
 | 3. Older sessions | Run `prepare --session` for sessions from last month, confirm their project once, and open their reports | REQ-006; AC-024, AC-025, AC-026 | `retrospective-cli.ts`, `cli/src/commands/retrospective.ts`, `run.ts` | Step 2 | M, medium | S=1 N=1 C=2 high, `strong` |
 | 4. Repeats inside one session | Prepare a session and see one question with 6 attempts, and groups of similar questions | REQ-004; AC-027, AC-028, AC-029, AC-030, AC-031, AC-032 | A new grouping module, `views/` | Step 3, because AC-031 needs an older session | M, medium | S=1 N=2 C=1 medium, `standard` |
-| 5. Repeats across sessions | Run `ags retrospective index` and see the questions that keep getting a similar answer | REQ-005; AC-033, AC-034, AC-035, AC-036, AC-037, AC-038, AC-039, AC-040, AC-041, AC-042, AC-043; AC-023 again | `index-report.ts`, the grouping module, privacy documents | Step 4 | M, medium | S=1 N=2 C=2 high, `strong` |
+| 5. Repeats across sessions | Run `ags retrospective index` and see the questions that keep getting a similar answer | REQ-005; AC-033, AC-034, AC-035, AC-036, AC-037, AC-038, AC-039, AC-040, AC-041, AC-042, AC-043; AC-023 again; after the trial AC-053 and AC-054 (corrections C-20 and C-21) | `index-report.ts`, the grouping module, privacy documents | Step 4 | M, medium | S=1 N=2 C=2 high, `strong` |
 
 All files are under `mcp/src/retrospective/` unless another path is shown, except `retrospective-cli.ts`, which is in `mcp/src/`.
 
@@ -259,7 +262,7 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 | 4 | The text choice | Groups use only text the rule allows | Turn text off; gated. Groups are not stored; a record page that was already made keeps them |
 | 5 | The text choice, checked when the page is built | The page is built from stored records only | Turn text off and rebuild; gated. Nothing stays on the page |
 
-**Verification.** Points 1 to 5 were run for all steps; the results are in the design. Point 6 is open.
+**Verification.** All six points were run; the results are in the design.
 
 1. Per step: `rtk pnpm --filter agent-skills-standard-mcp exec vitest run test/retrospective-<area>.spec.ts`, then the TypeScript check and the linter, with no new errors. The source folder had 155 old lint errors before step 1.
 2. Per step, one end-to-end check with a made-up session, from the entry point in the table to the opened page.
@@ -286,7 +289,8 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 - Eleventh approval: approved(requesting maintainer, 2026-12-24); scope: the whole consent text version 8 (in the design), and one local commit of the merge on this branch; never push, pull request, merge into `develop`, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `e37721af9f531d87b21e421225f50afcf704efd93c1772a8187b8b88bdfb4fa4`
 - Twelfth approval: approved(requesting maintainer, 2026-12-24); scope: taking 11 more commits of `develop`, up to `cb69a0df2` (mcp 0.13.1), into this branch in the same way: only on this machine, with all tests and a new independent review, built by sub-agents; one local commit; never push, pull request, merge into `develop`, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `58f3c59d6c220a2d3592229ea07582f700b46cf3d18c5562f1ee182b002a9b94`
 - Thirteenth approval: approved(requesting maintainer, 2026-12-24); scope: a push of this branch and a pull request into `develop`, ready for review and not a draft; never merge into `develop`, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `f16cacef352ed5ed52dd664cca7c2e6674586205a3a6d7213d225ba02c3d80bc`
-- `feature_status`: `implemented` (steps 1 to 5 with C-7, C-11, C-12 and C-13, and the changes of `develop` with C-14 to C-19; not merged into `develop`; the maintainer's own checks AC-031, AC-032 and AC-041 are open).
+- Fourteenth approval: approved(requesting maintainer, 2026-12-25); scope: the corrections C-20 to C-22 in the design (here AC-034 and AC-053 to AC-055) and the results of the trial in one small pull request into `develop`, before the next release; never merge into `develop`, release, spend, or a consent change on any machine. Revision of this file before the approval was recorded (SHA-256): `8b6dea41fcece5f2d28eb214cb1685633f3c024a8c43337bc51fa86e44946176`
+- `feature_status`: `implemented` (steps 1 to 5 with C-7, C-11, C-12 and C-13, and the changes of `develop` with C-14 to C-19, merged into `develop` on 2026-12-24 with #452; C-20 to C-22 after the trial with real sessions; not released; the maintainer's own checks AC-031, AC-032 and AC-041 are done, see the design).
 - Independent plan review, round 1 (2026-12-22): changes requested, with 2 blockers, 4 major findings and 1 minor. All seven led to changes in this version.
 - Independent plan review, round 2 (2026-12-22): two of the seven closed. Per-session confirmation, repeated results, turning text on again, the cross-session page exception, one evidence row and the scope of older sessions are changed in this version.
 - Independent plan review, round 3 (2026-12-22): changes requested on two points; the other five were closed. Both are fixed in this version: when AC-042 applies, and AC-021 split so that steps 2 and 5 can each finish their own check (AC-043).
@@ -301,4 +305,4 @@ All files are under `mcp/src/retrospective/` unless another path is shown, excep
 
 ## Next Workflow
 
-Steps 1 to 5 with C-7, C-11, C-12 and C-13 are on the branch `feat/session-record`, with the pull request #452 into `develop`. The changes of `develop` up to mcp 0.13.1 are taken over, with C-14 to C-19 (see the design). The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are open. The merge and a release each need their own approval.
+Steps 1 to 5 with C-7 and C-11 to C-19 are in `develop` (#452). The maintainer's own checks with real sessions (AC-031, AC-032, AC-041) are done; the results are in the design. They led to the corrections C-20 to C-22, which follow in a small pull request. Its merge and a release each need their own approval.

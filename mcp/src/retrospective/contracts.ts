@@ -102,7 +102,7 @@ export type CoverageInventory = {
  * when a record's page shows something new from the same evidence; otherwise
  * an unchanged session that is prepared again would get its old page.
  */
-export const EVIDENCE_SEMANTICS_REVISION = "retro-diagnostics-v11";
+export const EVIDENCE_SEMANTICS_REVISION = "retro-diagnostics-v12";
 
 export type EvidenceLimits = {
   sourceBytes: number;
