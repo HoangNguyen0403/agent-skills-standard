@@ -1,6 +1,4 @@
-import path from "node:path";
 import {
-  DEFAULT_LIMITS,
   artifactReceiptSchema,
   type ArtifactReceipt,
   type NodeKey,
@@ -9,7 +7,8 @@ import {
   acquirePreparation,
   cancelRun,
   publishRun,
-  waitForPublishedPreparation,
+  resolvePublishedPreparation,
+  StoreError,
   type PublishArtifact,
   type RunClaim,
 } from "./store";
@@ -20,16 +19,6 @@ function artifactIdFor(runId: string, kind: string): string {
   return `${runId}.${kind}`;
 }
 
-/**
- * In-process single-flight per root + session + checkpoint. Concurrent callers
- * with the same checkpoint join the original in-flight run and receive its
- * receipt; none of them collects or analyzes twice.
- *
- * The store-side owner/join primitive supplies cross-process exclusion. This
- * local map only avoids duplicate waiters within this process.
- */
-const inFlightPrepares = new Map<string, Promise<ArtifactReceipt>>();
-
 export type V2Content = {
   summary: string;
   ledger: string;
@@ -37,6 +26,7 @@ export type V2Content = {
   status: ReportStatus;
 };
 
+/** Callers hold the consent lock; an unfinished claim is from a crash or older version, and nobody waits for it. */
 export async function prepareV2(
   request: { root: string; main: NodeKey; checkpointId: string },
   content: V2Content,
@@ -47,97 +37,57 @@ export async function prepareV2(
   },
 ): Promise<{ receipt: ArtifactReceipt; joined: boolean }> {
   signal.throwIfAborted();
-  const key = [
-    path.resolve(request.root),
-    request.main.hostId,
-    request.main.sessionId,
+  const access = await acquirePreparation(
+    request.root,
+    request.main,
     request.checkpointId,
-    "v2",
-  ].join("\u0000");
-  const joined = inFlightPrepares.get(key);
-  if (joined) {
-    if (signal.aborted) throw signal.reason;
-    const receipt = await new Promise<ArtifactReceipt>((resolve, reject) => {
-      const onAbort = (): void => reject(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      joined.then(
-        (value) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        },
-        (error) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(error);
-        },
-      );
-    });
-    return { receipt, joined: true };
-  }
-
-  let joinedRole = false;
-  const run = (async (): Promise<ArtifactReceipt> => {
-    const access = await acquirePreparation(
+    { layout: "v2" },
+  );
+  if (access.role === "join") {
+    const resolution = await resolvePublishedPreparation(
       request.root,
       request.main,
       request.checkpointId,
       { layout: "v2" },
     );
-    if (access.role === "join") {
-      joinedRole = true;
-      try {
-        return await waitForPublishedPreparation(
-          request.root,
-          request.main,
-          request.checkpointId,
-          {
-            signal,
-            deadline: performance.now() + DEFAULT_LIMITS.elapsedMs,
-            expectedRunId: access.runId,
-            layout: "v2",
-          },
-        );
-      } catch (error) {
-        if (signal.aborted) throw signal.reason;
-        throw error;
-      }
-    }
-    const claim: RunClaim = access.claim;
-    let published = false;
-    try {
-      const summaryId = artifactIdFor(claim.runId, "summary");
-      const ledgerId = artifactIdFor(claim.runId, "ledger");
-      const htmlId = artifactIdFor(claim.runId, "html");
-      const artifacts: PublishArtifact[] = [
-        { artifactId: summaryId, kind: "summary", content: content.summary },
-        { artifactId: ledgerId, kind: "ledger", content: content.ledger },
-        { artifactId: htmlId, kind: "html", content: content.reportHtml },
-      ];
-      const result = await publishRun(claim, artifacts, {
-        status: content.status,
-        layout: "v2",
-        schemaVersion: 2,
-        ...(options?.labels === undefined ? {} : { labels: options.labels }),
-        ...(options?.guard === undefined ? {} : { guard: options.guard }),
-      });
-      published = true;
-      return artifactReceiptSchema.parse({
+    if (resolution.status !== "published") throw new StoreError("RUN_ACTIVE");
+    return { receipt: resolution.receipt, joined: true };
+  }
+
+  const claim: RunClaim = access.claim;
+  let published = false;
+  try {
+    const summaryId = artifactIdFor(claim.runId, "summary");
+    const ledgerId = artifactIdFor(claim.runId, "ledger");
+    const htmlId = artifactIdFor(claim.runId, "html");
+    const artifacts: PublishArtifact[] = [
+      { artifactId: summaryId, kind: "summary", content: content.summary },
+      { artifactId: ledgerId, kind: "ledger", content: content.ledger },
+      { artifactId: htmlId, kind: "html", content: content.reportHtml },
+    ];
+    // The choices are compared once more under the store lock, directly
+    // before anything is written: a consent that changed while this run was
+    // reading stops here instead of saving a report it no longer covers.
+    const result = await publishRun(claim, artifacts, {
+      status: content.status,
+      layout: "v2",
+      schemaVersion: 2,
+      ...(options?.labels === undefined ? {} : { labels: options.labels }),
+      ...(options?.guard === undefined ? {} : { guard: options.guard }),
+    });
+    published = true;
+    return {
+      receipt: artifactReceiptSchema.parse({
         schemaVersion: 1,
         artifactId: summaryId,
         runId: claim.runId,
         status: result.status,
         modelCalls: 0,
         outboundRequests: 0,
-      });
-    } finally {
-      if (!published) await cancelRun(claim).catch(() => undefined);
-    }
-  })();
-
-  inFlightPrepares.set(key, run);
-  try {
-    const receipt = await run;
-    return { receipt, joined: joinedRole };
+      }),
+      joined: false,
+    };
   } finally {
-    if (inFlightPrepares.get(key) === run) inFlightPrepares.delete(key);
+    if (!published) await cancelRun(claim).catch(() => undefined);
   }
 }

@@ -23,8 +23,10 @@ import {
   type PermissionRequestTally,
 } from "../src/retrospective/ledger";
 import { MAX_COMMAND_CHARS } from "../src/retrospective/permission-requests";
+import { buildStorableLedger } from "../src/retrospective/run";
 import type { CoverageInventory } from "../src/retrospective/contracts";
 import { storedLedgerV2FieldsSchema } from "../src/retrospective/ledger-v2";
+import { uncountedQuestionForms } from "../src/retrospective/question-forms";
 import type { OutcomeEvidence } from "../src/retrospective/outcome-evidence";
 import type { SkillUsageSnapshot } from "../src/services/SessionTracker";
 import { renderSummary } from "../src/retrospective/views/summary";
@@ -410,8 +412,19 @@ function skillUsageFixture(
 describe("retrospective ledger", () => {
   it("stores and renders prompt and finish counts without prompt text", () => {
     const promptSignals: PromptSignals = {
-      prompts: { state: "measured", typedPrompts: 2, goAheadPrompts: 1, corrections: 0 },
-      finishChecks: { state: "measured", passed: 1, reminded: 0, notVerified: 0, last: "passed" },
+      prompts: {
+        state: "measured",
+        typedPrompts: 2,
+        goAheadPrompts: 1,
+        corrections: 0,
+      },
+      finishChecks: {
+        state: "measured",
+        passed: 1,
+        reminded: 0,
+        notVerified: 0,
+        last: "passed",
+      },
     };
     const input = { ...DEFAULT_INPUT, promptSignals };
     const ledger = buildLedger(input);
@@ -6172,6 +6185,925 @@ describe("retrospective ledger", () => {
       };
       expect(checkClaimRules(tooManyCmds)).toContain("UNSAFE_VALUE");
     });
+  });
+});
+
+describe("questionForms in the ledger", () => {
+  const measuredForms = {
+    state: "measured" as const,
+    sessionsNotMeasured: 2,
+    counts: { total: 3, answered: 2, cancelled: 1, unreadable: 0 },
+    items: [
+      {
+        at: "2026-10-01T10:00:00.000Z",
+        status: "answered" as const,
+        openSeconds: 5,
+        node: 0,
+      },
+      {
+        at: "2026-10-01T10:10:00.000Z",
+        status: "cancelled" as const,
+        openSeconds: 12,
+        node: 0,
+      },
+      { at: null, status: "answered" as const, openSeconds: null, node: 1 },
+    ],
+    itemsOmitted: 0,
+  };
+
+  function inputWith(overrides: Partial<LedgerInput> = {}): LedgerInput {
+    return {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ questionForms: measuredForms }),
+      ...overrides,
+    };
+  }
+
+  it("stores the measured part and leaves every other part unchanged", () => {
+    const withForms = buildLedger(inputWith());
+    expect(withForms.questionForms).toEqual(measuredForms);
+
+    const withoutFormsTree = buildLedger({
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture(),
+    });
+    const { questionForms, ...rest } = withForms;
+    const { questionForms: baseline, ...baselineRest } = withoutFormsTree;
+    expect(questionForms).toEqual(measuredForms);
+    expect(baseline).toEqual({
+      state: "not-measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    // Only the new part may differ for the same tree.
+    expect(JSON.stringify(rest)).toBe(JSON.stringify(baselineRest));
+  });
+
+  it("stores and verifies who sent the answer, and still reads older records", () => {
+    const measured = {
+      ...measuredForms,
+      items: [
+        { ...measuredForms.items[0], sentByTimer: true as const },
+        measuredForms.items[1],
+        measuredForms.items[2],
+      ],
+    };
+    const input = {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ questionForms: measured }),
+    };
+    const ledger = buildLedger(input);
+    expect(ledger.questionForms?.items[0]?.sentByTimer).toBe(true);
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        questionForms: ledger.questionForms,
+        treeCoverage: ledger.treeCoverage,
+        activity: ledger.activity,
+        failureRuns: ledger.failureRuns,
+        time: ledger.time,
+        decisions: ledger.decisions,
+      }).success,
+    ).toBe(true);
+
+    const olderInput = inputWith();
+    const older = buildLedger(olderInput);
+    expect(older.questionForms?.items[0]).not.toHaveProperty("sentByTimer");
+    expect(verifyLedger(older, olderInput).ok).toBe(true);
+
+    const changed = structuredClone(ledger);
+    if (changed.questionForms !== undefined) {
+      changed.questionForms.items[0].sentByTimer = false;
+    }
+    expect(verifyLedger(changed, input)).toEqual({
+      ok: false,
+      problems: ["NUMBER_MISMATCH"],
+    });
+  });
+
+  it("does not copy unknown in-memory form fields into the stored record", () => {
+    const forms = {
+      ...measuredForms,
+      items: [
+        {
+          ...measuredForms.items[0],
+          text: "included" as const,
+          questions: [
+            {
+              key: "field",
+              question: "Visible",
+              options: [
+                {
+                  label: "yes",
+                  preselected: true,
+                  recommended: false,
+                  chosen: true,
+                },
+              ],
+              typed: null,
+              shortened: false,
+            },
+          ],
+          secret: "MARKER",
+        },
+      ],
+      project: { id: "a".repeat(64), name: "Made up" },
+    };
+    const input = {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ questionForms: forms }),
+    };
+    const stored = buildLedger(input);
+    expect(JSON.stringify(stored.questionForms)).not.toContain("MARKER");
+  });
+
+  it("refuses changed question text, option data and project name", () => {
+    const input = inputWith();
+    const ledger = buildLedger(input);
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+
+    const changedQuestion = structuredClone(ledger);
+    if (changedQuestion.questionForms !== undefined) {
+      changedQuestion.questionForms.items[0].text = "included";
+      changedQuestion.questionForms.items[0].questions = [
+        {
+          key: "choice",
+          question: "Original question",
+          options: [
+            {
+              label: "Original option",
+              preselected: true,
+              recommended: false,
+              chosen: true,
+            },
+          ],
+          typed: null,
+          shortened: false,
+        },
+      ];
+    }
+    expect(verifyLedger(changedQuestion, input).ok).toBe(false);
+
+    const changedOption = structuredClone(ledger);
+    if (changedOption.questionForms !== undefined) {
+      changedOption.questionForms.items[0].text = "included";
+      changedOption.questionForms.items[0].questions = [
+        {
+          key: "choice",
+          question: "Original question",
+          options: [
+            {
+              label: "Changed option",
+              preselected: true,
+              recommended: false,
+              chosen: true,
+            },
+          ],
+          typed: null,
+          shortened: false,
+        },
+      ];
+    }
+    expect(verifyLedger(changedOption, input).ok).toBe(false);
+
+    const changedProject = structuredClone(ledger);
+    if (changedProject.questionForms !== undefined) {
+      changedProject.questionForms.project = {
+        id: "a".repeat(64),
+        name: "Changed project",
+      };
+    }
+    expect(verifyLedger(changedProject, input).ok).toBe(false);
+  });
+
+  it("stores, strictly reads and verifies each text decision", () => {
+    const reasons = [
+      "included",
+      "text-off",
+      "started-earlier",
+      "project-unknown",
+      "another-project",
+      "folder-changed",
+      "moved",
+      "unreadable",
+      "limit",
+    ] as const;
+    const input = {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({
+        questionForms: {
+          state: "measured" as const,
+          sessionsNotMeasured: 0,
+          counts: {
+            total: reasons.length,
+            answered: reasons.length,
+            cancelled: 0,
+            unreadable: 0,
+          },
+          items: reasons.map((text, index) => ({
+            at: `2026-10-01T10:0${index}:00.000Z`,
+            status: "answered" as const,
+            openSeconds: index,
+            node: 0,
+            text,
+            ...(text === "included"
+              ? {
+                  questions: [
+                    {
+                      key: "field",
+                      question: "Made-up question",
+                      options: [
+                        {
+                          label: "Yes",
+                          preselected: true,
+                          recommended: false,
+                          chosen: true,
+                        },
+                      ],
+                      typed: null,
+                      shortened: false,
+                    },
+                  ],
+                }
+              : {}),
+          })),
+          itemsOmitted: 0,
+          project: { id: "a".repeat(64), name: "Made-up project" },
+        },
+      }),
+    };
+    const ledger = buildLedger(input);
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        questionForms: ledger.questionForms,
+        treeCoverage: ledger.treeCoverage,
+        activity: ledger.activity,
+        failureRuns: ledger.failureRuns,
+        time: ledger.time,
+        decisions: ledger.decisions,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("refuses a changed count and a changed listed form", () => {
+    const input = inputWith();
+    const ledger = buildLedger(input);
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+
+    const changedCount = structuredClone(ledger);
+    if (changedCount.questionForms !== undefined) {
+      changedCount.questionForms.counts.cancelled += 1;
+    }
+    expect(verifyLedger(changedCount, input)).toEqual({
+      ok: false,
+      problems: ["NUMBER_MISMATCH"],
+    });
+
+    const changedItem = structuredClone(ledger);
+    if (changedItem.questionForms !== undefined) {
+      changedItem.questionForms.items[0].status = "unreadable";
+    }
+    expect(verifyLedger(changedItem, input)).toEqual({
+      ok: false,
+      problems: ["NUMBER_MISMATCH"],
+    });
+
+    const dropped = structuredClone(ledger);
+    if (dropped.questionForms !== undefined) {
+      dropped.questionForms.items = [];
+      dropped.questionForms.itemsOmitted = 3;
+    }
+    expect(verifyLedger(dropped, input)).toEqual({
+      ok: false,
+      problems: ["NUMBER_MISMATCH"],
+    });
+  });
+
+  it("stores only allowlisted question fields and keeps all three size fallbacks", () => {
+    const form = {
+      at: "2026-10-01T10:00:00.000Z",
+      status: "answered" as const,
+      openSeconds: 5,
+      node: 0,
+      text: "included" as const,
+      questions: [
+        {
+          key: "choice",
+          question: "x".repeat(10_000),
+          options: [
+            {
+              label: "yes",
+              preselected: true,
+              recommended: false,
+              chosen: true,
+            },
+          ],
+          typed: null,
+          shortened: false,
+        },
+      ],
+      secret: "MARKER",
+    };
+    const tree = createTreeFixture({
+      questionForms: {
+        state: "measured",
+        sessionsNotMeasured: 0,
+        counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+        items: [form],
+        itemsOmitted: 0,
+        project: { id: "a".repeat(64), name: "Project" },
+        nobodyAsked: true,
+      },
+    });
+    const input = { ...DEFAULT_INPUT, tree };
+    const questionFormDetail = "without-text" as const;
+    const withoutTextMaxBytes = Buffer.byteLength(
+      `${JSON.stringify(buildLedger({ ...input, questionFormDetail }))}\n`,
+      "utf8",
+    );
+    const countsOnlyMaxBytes = Buffer.byteLength(
+      `${JSON.stringify(
+        buildLedger({ ...input, questionFormDetail: "counts" }),
+      )}\n`,
+      "utf8",
+    );
+    const withoutText = buildStorableLedger(input, {
+      maxBytes: withoutTextMaxBytes,
+    });
+    expect(withoutText.ledger.questionForms?.items[0].text).toBe("limit");
+    expect(
+      withoutText.ledger.questionForms?.items[0].questions,
+    ).toBeUndefined();
+    expect(withoutText.ledger.questionForms?.counts.total).toBe(1);
+    // The mark of the nightly command survives the text drop and the list drop.
+    expect(withoutText.ledger.questionForms?.nobodyAsked).toBe(true);
+    expect(withoutText.ledger.questionForms?.items[0]).not.toHaveProperty(
+      "secret",
+    );
+    expect(withoutText.text).not.toContain("MARKER");
+    const parsedRecord = JSON.parse(withoutText.text) as Record<
+      string,
+      unknown
+    >;
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        questionForms: parsedRecord.questionForms,
+        treeCoverage: parsedRecord.treeCoverage,
+        activity: parsedRecord.activity,
+        failureRuns: parsedRecord.failureRuns,
+        time: parsedRecord.time,
+        decisions: parsedRecord.decisions,
+      }).success,
+    ).toBe(true);
+
+    const withoutList = buildStorableLedger(input, {
+      maxBytes: countsOnlyMaxBytes,
+    });
+    expect(withoutList.ledger.questionForms?.items).toEqual([]);
+    expect(withoutList.ledger.questionForms?.itemsOmitted).toBe(1);
+    expect(withoutList.ledger.questionForms?.nobodyAsked).toBe(true);
+    expect(withoutList.ledger.questionForms?.project).toEqual({
+      id: "a".repeat(64),
+      name: "Project",
+    });
+
+    expect(() => buildStorableLedger(input, { maxBytes: 100 })).toThrowError(
+      expect.objectContaining({ code: "LEDGER_TOO_LARGE" }),
+    );
+  });
+
+  it("keeps the provider, decision, permission and agent fields of develop through the size fallback", () => {
+    const form = {
+      at: "2026-10-01T10:00:00.000Z",
+      status: "answered" as const,
+      openSeconds: 5,
+      node: 0,
+      text: "included" as const,
+      questions: [
+        {
+          key: "choice",
+          // Just under the stored limit: the size fallback is what shortens it.
+          question: "x".repeat(2_000),
+          options: [
+            {
+              label: "yes",
+              preselected: true,
+              recommended: false,
+              chosen: true,
+            },
+          ],
+          typed: null,
+          shortened: false,
+        },
+      ],
+    };
+    const tree = createTreeFixture({
+      questionForms: {
+        state: "measured",
+        sessionsNotMeasured: 0,
+        counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+        items: [form],
+        itemsOmitted: 0,
+      },
+      providerErrors: {
+        openai: { turns: 4, errorStops: 2, abortedStops: 0 },
+        anthropic: { turns: 2, errorStops: 0, abortedStops: 1 },
+      },
+      providerErrorsTruncated: true,
+      providerUnattributedTurns: 2,
+      nodes: [
+        createNodeUsage(0, {
+          contextReductions: 2,
+          permissionRequests: {
+            asked: 3,
+            answered: 2,
+            answeredWithoutRequest: 0,
+            agentsAsked: 2,
+            tools: {},
+            programs: {},
+            commands: {},
+            commandsOmitted: 0,
+            sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+            approvers: { local: 1, extension: 0, unknown: 1 },
+            overlapUnresolved: true,
+          },
+        }),
+        createNodeUsage(1, { format: "codex" }),
+      ],
+    });
+    const signals = {
+      prompts: {
+        state: "measured" as const,
+        typedPrompts: 3,
+        goAheadPrompts: 1,
+        corrections: 0,
+      },
+      finishChecks: {
+        state: "measured" as const,
+        passed: 1,
+        reminded: 0,
+        notVerified: 0,
+        last: "passed" as const,
+      },
+    };
+    const input = { ...DEFAULT_INPUT, tree, promptSignals: signals };
+    // One session's eval cell ran a decision without a payload, which is only
+    // ever counted, never stored.
+    tree.decisions = {
+      accepted: [],
+      total: 0,
+      byBasis: { rule: 0, defaultPendingReview: 0 },
+      byImpact: {
+        high: { rule: 0, defaultPendingReview: 0 },
+        medium: { rule: 0, defaultPendingReview: 0 },
+        low: { rule: 0, defaultPendingReview: 0 },
+      },
+      irreversible: 0,
+      ruleRefs: {},
+      otherRuleRefs: 0,
+      rejected: 0,
+      unconfirmed: 0,
+      unmeasuredEvalDecisions: 2,
+    };
+
+    const full = buildStorableLedger(input);
+    expect(verifyLedger(full.ledger, input).ok).toBe(true);
+    expect(full.ledger.signals).toEqual(signals);
+    expect(full.ledger.providerFailures).toEqual([
+      { provider: "openai", turns: 4, errorStops: 2, abortedStops: 0 },
+      { provider: "anthropic", turns: 2, errorStops: 0, abortedStops: 1 },
+    ]);
+    expect(full.ledger.providerFailuresTruncated).toBe(true);
+    expect(full.ledger.providerFailuresUnattributedTurns).toBe(2);
+    expect(full.ledger.decisions.unmeasuredEvalDecisions).toBe(2);
+    expect(full.ledger.permissionRequests).toMatchObject({
+      sources: { notifications: 1, toolApprovals: 1, joined: 0 },
+      approvers: { local: 1, extension: 0, unknown: 1 },
+      overlapUnresolved: true,
+    });
+    expect(full.ledger.agents[1]).toMatchObject({
+      editsMeasured: false,
+    });
+    expect(full.ledger.agents[0]).toMatchObject({ contextReductions: 2 });
+
+    // Read back through the stored schema, and equal to what was built.
+    const parsedFull = JSON.parse(full.text) as Record<string, unknown>;
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        questionForms: parsedFull.questionForms,
+        treeCoverage: parsedFull.treeCoverage,
+        activity: parsedFull.activity,
+        failureRuns: parsedFull.failureRuns,
+        time: parsedFull.time,
+        decisions: parsedFull.decisions,
+        signals: parsedFull.signals,
+        providerFailures: parsedFull.providerFailures,
+        providerFailuresTruncated: parsedFull.providerFailuresTruncated,
+        providerFailuresUnattributedTurns:
+          parsedFull.providerFailuresUnattributedTurns,
+      }).success,
+    ).toBe(true);
+    expect(parsedFull).toEqual(JSON.parse(JSON.stringify(full.ledger)));
+
+    // A limit that fits only without the form text shortens the forms and
+    // nothing else.
+    const withoutTextBytes = Buffer.byteLength(
+      `${JSON.stringify(buildLedger({ ...input, questionFormDetail: "without-text" }))}\n`,
+      "utf8",
+    );
+    const shortened = buildStorableLedger(input, { maxBytes: withoutTextBytes });
+    expect(shortened.ledger.questionForms?.items[0].text).toBe("limit");
+    expect(shortened.ledger.questionForms?.items[0].questions).toBeUndefined();
+    expect(shortened.ledger.signals).toEqual(signals);
+    expect(shortened.ledger.providerFailures).toEqual(
+      full.ledger.providerFailures,
+    );
+    expect(shortened.ledger.providerFailuresTruncated).toBe(true);
+    expect(shortened.ledger.providerFailuresUnattributedTurns).toBe(2);
+    expect(shortened.ledger.decisions.unmeasuredEvalDecisions).toBe(2);
+    expect(shortened.ledger.permissionRequests).toEqual(
+      full.ledger.permissionRequests,
+    );
+    expect(shortened.ledger.agents).toEqual(full.ledger.agents);
+    expect(
+      verifyLedger(shortened.ledger, { ...input, questionFormDetail: "without-text" })
+        .ok,
+    ).toBe(true);
+  });
+
+  it("keeps true counts and omits the list in counts mode", () => {
+    const input = inputWith({ questionFormDetail: "counts" });
+    const ledger = buildLedger(input);
+    expect(ledger.questionForms).toEqual({
+      ...measuredForms,
+      items: [],
+      itemsOmitted: 3,
+    });
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+  });
+
+  it("accepts bounded text details and rejects invalid text status pairing", () => {
+    const storedPart = {
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: [
+        {
+          at: "2026-10-01T10:00:00.000Z",
+          node: 0,
+          status: "answered",
+          openSeconds: 5,
+          text: "included",
+          questions: [
+            {
+              key: "field",
+              question: "Question?",
+              options: [
+                {
+                  label: "yes",
+                  preselected: true,
+                  recommended: false,
+                  chosen: true,
+                },
+              ],
+              typed: null,
+              shortened: false,
+            },
+          ],
+        },
+      ],
+      itemsOmitted: 0,
+      project: { id: "a".repeat(64), name: "Project" },
+    };
+    const valid = {
+      treeCoverage: {
+        state: "complete",
+        agentsCreated: 1,
+        agentsRead: 1,
+        unlinked: 0,
+        task: { created: 1, read: 1 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+      activity: null,
+      failureRuns: null,
+      time: null,
+      decisions: null,
+      questionForms: storedPart,
+    };
+    expect(storedLedgerV2FieldsSchema.safeParse(valid).success).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: {
+          ...storedPart,
+          items: [
+            { ...storedPart.items[0], text: "included", questions: undefined },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: {
+          ...storedPart,
+          items: [
+            {
+              ...storedPart.items[0],
+              text: "text-off",
+              questions: storedPart.items[0].questions,
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: {
+          ...storedPart,
+          items: [{ ...storedPart.items[0], questions: undefined }],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects question-detail and project fields beyond their storage bounds", () => {
+    const question = {
+      key: "field",
+      question: "Q",
+      options: [
+        { label: "yes", preselected: true, recommended: false, chosen: true },
+      ],
+      typed: null,
+      shortened: false,
+    };
+    const item = {
+      at: null,
+      node: 0,
+      status: "answered",
+      openSeconds: null,
+      text: "included",
+      questions: [question],
+    };
+    const part = {
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: [item],
+      itemsOmitted: 0,
+      project: { id: "a".repeat(64), name: "Project" },
+    };
+    const valid = {
+      treeCoverage: {
+        state: "complete",
+        agentsCreated: 1,
+        agentsRead: 1,
+        unlinked: 0,
+        task: { created: 1, read: 1 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+      activity: null,
+      failureRuns: null,
+      time: null,
+      decisions: null,
+      questionForms: part,
+    };
+    const rejectsPart = (questionForms: unknown) =>
+      storedLedgerV2FieldsSchema.safeParse({ ...valid, questionForms }).success;
+    expect(
+      rejectsPart({
+        ...part,
+        items: [
+          { ...item, questions: Array.from({ length: 21 }, () => question) },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        items: [
+          {
+            ...item,
+            questions: [
+              {
+                ...question,
+                options: Array.from({ length: 13 }, () => question.options[0]),
+              },
+            ],
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        items: [
+          {
+            ...item,
+            questions: [{ ...question, question: "q".repeat(2_002) }],
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        items: [
+          { ...item, questions: [{ ...question, typed: "a".repeat(2_002) }] },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        items: [
+          {
+            ...item,
+            questions: [
+              {
+                ...question,
+                options: [{ ...question.options[0], label: "l".repeat(302) }],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        items: [{ ...item, questions: [{ ...question, key: "k".repeat(41) }] }],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        project: { id: "g".repeat(64), name: "Project" },
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        project: { id: "A".repeat(64), name: "Project" },
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        items: [{ ...item, text: "not-a-reason" }],
+      }),
+    ).toBe(false);
+    expect(
+      rejectsPart({
+        ...part,
+        project: { id: "a".repeat(64), name: "p".repeat(201) },
+      }),
+    ).toBe(false);
+  });
+
+  it("accepts the stored part and rejects negative counts or more than 1,000 items", () => {
+    const storedPart = {
+      state: "measured",
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: [
+        {
+          at: "2026-10-01T10:00:00.000Z",
+          node: 0,
+          status: "answered",
+          openSeconds: 5,
+        },
+      ],
+      itemsOmitted: 0,
+    };
+    const valid = {
+      treeCoverage: {
+        state: "complete",
+        agentsCreated: 1,
+        agentsRead: 1,
+        unlinked: 0,
+        task: { created: 1, read: 1 },
+        hostAgents: {
+          created: 0,
+          read: 0,
+          source: "call-count",
+          truncated: false,
+        },
+      },
+      activity: null,
+      failureRuns: null,
+      time: null,
+      decisions: null,
+      questionForms: storedPart,
+    };
+    expect(storedLedgerV2FieldsSchema.safeParse(valid).success).toBe(true);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: {
+          ...storedPart,
+          counts: { ...storedPart.counts, answered: -1 },
+        },
+      }).success,
+    ).toBe(false);
+    const { sessionsNotMeasured: _sessionsNotMeasured, ...missingSessions } =
+      storedPart;
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: missingSessions,
+      }).success,
+    ).toBe(false);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: { ...storedPart, sessionsNotMeasured: -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: {
+          ...storedPart,
+          counts: {
+            total: 1_001,
+            answered: 1_001,
+            cancelled: 0,
+            unreadable: 0,
+          },
+          items: Array.from({ length: 1_001 }, () => storedPart.items[0]),
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...valid,
+        questionForms: {
+          ...storedPart,
+          items: [{ ...storedPart.items[0], status: "pending" }],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("stores, verifies and reads back a part that names the consent gap alone", () => {
+    const uncounted = uncountedQuestionForms(3);
+    const input = {
+      ...DEFAULT_INPUT,
+      tree: createTreeFixture({ questionForms: uncounted }),
+    };
+    const ledger = buildLedger(input);
+
+    expect(ledger.questionForms).toEqual({
+      state: "not-measured",
+      reason: "needs-consent",
+      sessionsNotMeasured: 3,
+      counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+      items: [],
+      itemsOmitted: 0,
+    });
+    expect(verifyLedger(ledger, input).ok).toBe(true);
+
+    const storedValid = {
+      treeCoverage: ledger.treeCoverage,
+      activity: ledger.activity,
+      failureRuns: ledger.failureRuns,
+      time: ledger.time,
+      decisions: ledger.decisions,
+      questionForms: ledger.questionForms,
+    };
+    expect(storedLedgerV2FieldsSchema.safeParse(storedValid).success).toBe(
+      true,
+    );
+    // Another reason is not a value this store accepts.
+    expect(
+      storedLedgerV2FieldsSchema.safeParse({
+        ...storedValid,
+        questionForms: { ...uncounted, reason: "unknown-notice" },
+      }).success,
+    ).toBe(false);
+
+    // The size fallbacks keep the reason and drop only the list.
+    const countsOnly = buildLedger({
+      ...input,
+      questionFormDetail: "counts",
+    });
+    expect(countsOnly.questionForms).toEqual(uncounted);
+    expect(verifyLedger(countsOnly, input).ok).toBe(true);
   });
 });
 

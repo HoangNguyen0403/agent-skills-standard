@@ -53,6 +53,7 @@ function createConsent(
   return {
     schemaVersion: 1,
     consentTextVersion: CONSENT_TEXT_VERSION,
+    grantId: "a".repeat(32),
     grantedAt: "2026-11-01T12:00:00.000Z",
     storeRoot: storeDir,
     allowedSourceRoots: allowedRoots,
@@ -86,7 +87,8 @@ async function writeAgentRecord(
   filePath: string,
   options: {
     id: string;
-    sessionId: string;
+    sessionId?: string;
+    persistence?: unknown;
     parentAgentId?: string;
     provider?: string;
   },
@@ -97,7 +99,10 @@ async function writeAgentRecord(
     JSON.stringify({
       id: options.id,
       provider: options.provider ?? "omp",
-      persistence: { sessionId: options.sessionId },
+      persistence:
+        options.persistence === undefined
+          ? { sessionId: options.sessionId }
+          : options.persistence,
       labels: options.parentAgentId
         ? { "paseo.parent-agent-id": options.parentAgentId }
         : {},
@@ -219,6 +224,19 @@ describe("retrospective tree collection", () => {
     expect(hostSessionSelection({})).toBeNull();
   });
 
+  it("treats an unfilled environment placeholder as missing", () => {
+    expect(
+      hostSessionSelection({ PASEO_AGENT_ID: "${PASEO_AGENT_ID:-}" }),
+    ).toBeNull();
+    expect(
+      hostSessionSelection({ PASEO_AGENT_ID: "${PASEO_AGENT_ID}" }),
+    ).toBeNull();
+    expect(hostSessionSelection({ PASEO_AGENT_ID: "agent-0001" })).toEqual({
+      kind: "host",
+      agentId: "agent-0001",
+    });
+  });
+
   it("follows agent-record edges recursively and deduplicates repeated children", async () => {
     const root = await temporaryDirectory();
     const sessions = path.join(root, "sessions");
@@ -301,6 +319,20 @@ describe("retrospective tree collection", () => {
     ).toBe("reviewer-0001");
     expect(discovery.coverage.source).toBe("agent-records");
     expect(discovery.coverage.enumeration).toBe("complete");
+    expect(discovery.mainOrigin).toEqual({
+      folder: workspace,
+      startedMs: Date.parse("2026-11-01T12:00:00.000Z"),
+      moved: false,
+    });
+    expect(
+      discovery.childSessions.find(
+        (child) => child.sessionId === "reviewer-0001",
+      )?.origin,
+    ).toEqual({
+      folder: workspace,
+      startedMs: Date.parse("2026-11-01T12:00:00.000Z"),
+      moved: false,
+    });
     expect(discovery.hostAgentsReadCount).toBe(2);
   });
 
@@ -433,6 +465,263 @@ describe("retrospective tree collection", () => {
     expect(discovery.coverage.readable).toBe(1);
     expect(discovery.coverage.enumeration).toBe("partial");
     expect(discovery.coverage.truncatedBranches).toBeGreaterThan(0);
+  });
+
+  it("ignores an agent of another host that this session did not start", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const bucket = path.join(recordRoot, "bucket");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0013.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0013", cwd: workspace }),
+      assistantTurn("turn-main"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-unrelated-13.json"), {
+      id: "agent-unrelated-13",
+      provider: "other-host",
+      persistence: { sessionId: '{"conversationId":"formtext-0013"}' },
+    });
+
+    const discovery = await discoverSession(
+      createConsent([sessions], path.join(root, "store"), [recordRoot]),
+      observation(workspace, { kind: "host", sessionFile: mainFile }),
+    );
+
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.nodes).toHaveLength(1);
+    expect(discovery.coverage.enumeration).toBe("complete");
+    expect(discovery.coverage.expected).toBe(1);
+    expect(discovery.coverage.unavailable).toBe(0);
+    expect(discovery.coverage.truncatedBranches).toBe(0);
+    expect(JSON.stringify(discovery)).not.toContain("formtext-0013");
+  });
+
+  it("counts an agent of another host that the session started as unavailable", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const bucket = path.join(recordRoot, "bucket");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0014.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0014", cwd: workspace }),
+      assistantTurn("turn-main"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-root-0014.json"), {
+      id: "agent-root-0014",
+      sessionId: "main-0014",
+    });
+    await writeAgentRecord(path.join(bucket, "agent-other-0014.json"), {
+      id: "agent-other-0014",
+      provider: "other-host",
+      persistence: null,
+      parentAgentId: "agent-root-0014",
+    });
+
+    const discovery = await discoverSession(
+      createConsent([sessions], path.join(root, "store"), [recordRoot]),
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        agentId: "agent-root-0014",
+      }),
+    );
+
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.nodes).toHaveLength(2);
+    expect(
+      discovery.nodes.find((node) => node.key.sessionId === "agent-other-0014")
+        ?.state,
+    ).toBe("unavailable");
+    expect(discovery.coverage.enumeration).toBe("complete");
+    expect(discovery.coverage.expected).toBe(2);
+    expect(discovery.coverage.readable).toBe(1);
+    expect(discovery.coverage.unavailable).toBe(1);
+  });
+
+  it("does not follow an agent that an agent of another host started", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const bucket = path.join(recordRoot, "bucket");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0015.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0015", cwd: workspace }),
+      assistantTurn("turn-main"),
+    ]);
+    await writeSession(path.join(sessions, "helper-0015.jsonl"), [
+      sessionHeader({ id: "helper-0015", cwd: workspace }),
+      assistantTurn("turn-helper"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-root-0015.json"), {
+      id: "agent-root-0015",
+      sessionId: "main-0015",
+    });
+    await writeAgentRecord(path.join(bucket, "agent-other-0015.json"), {
+      id: "agent-other-0015",
+      provider: "other-host",
+      persistence: { sessionId: '{"conversationId":"formtext-0015"}' },
+      parentAgentId: "agent-root-0015",
+    });
+    await writeAgentRecord(path.join(bucket, "agent-below-0015.json"), {
+      id: "agent-below-0015",
+      sessionId: "helper-0015",
+      parentAgentId: "agent-other-0015",
+    });
+
+    const discovery = await discoverSession(
+      createConsent([sessions], path.join(root, "store"), [recordRoot]),
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        agentId: "agent-root-0015",
+      }),
+    );
+
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.coverage.enumeration).toBe("partial");
+    expect(discovery.coverage.truncatedBranches).toBe(2);
+    expect(discovery.coverage.expected).toBe(3);
+    expect(discovery.coverage.unavailable).toBe(2);
+    expect(
+      discovery.nodes
+        .filter((node) => node.state === "readable")
+        .map((node) => node.key.sessionId),
+    ).toEqual(["main-0015"]);
+    expect(JSON.stringify(discovery)).not.toContain("formtext-0015");
+  });
+
+  it("binds the session file when the host names an agent of another host", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const bucket = path.join(recordRoot, "bucket");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0016.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0016", cwd: workspace }),
+      assistantTurn("turn-main"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-other-0016.json"), {
+      id: "agent-other-0016",
+      provider: "other-host",
+      persistence: { sessionId: '{"conversationId":"formtext-0016"}' },
+    });
+    const selection = hostSessionSelection({
+      PI_SESSION_FILE: mainFile,
+      PASEO_AGENT_ID: "agent-other-0016",
+    });
+    if (selection === null) throw new Error("Selection expected");
+
+    const discovery = await discoverSession(
+      createConsent([sessions], path.join(root, "store"), [recordRoot]),
+      observation(workspace, selection),
+    );
+
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.manifest.main.sessionId).toBe("main-0016");
+    expect(discovery.coverage.enumeration).toBe("complete");
+    expect(discovery.coverage.expected).toBe(1);
+  });
+
+  it("counts a helper of a host-named agent whose session is not read", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const bucket = path.join(recordRoot, "bucket");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0017.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0017", cwd: workspace }),
+      assistantTurn("turn-main"),
+    ]);
+    await writeSession(path.join(sessions, "helper-0017.jsonl"), [
+      sessionHeader({ id: "helper-0017", cwd: workspace }),
+      assistantTurn("turn-helper"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-other-0017.json"), {
+      id: "agent-other-0017",
+      provider: "other-host",
+      persistence: { sessionId: '{"conversationId":"formtext-0017"}' },
+    });
+    await writeAgentRecord(path.join(bucket, "agent-below-0017.json"), {
+      id: "agent-below-0017",
+      sessionId: "helper-0017",
+      parentAgentId: "agent-other-0017",
+    });
+
+    const discovery = await discoverSession(
+      createConsent([sessions], path.join(root, "store"), [recordRoot]),
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        agentId: "agent-other-0017",
+      }),
+    );
+
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.nodes).toHaveLength(1);
+    expect(discovery.coverage.enumeration).toBe("partial");
+    expect(discovery.coverage.truncatedBranches).toBe(1);
+  });
+
+  it("counts helpers of a host-named agent without a record, and leaves an explicit file alone", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const recordRoot = path.join(root, "agents");
+    const bucket = path.join(recordRoot, "bucket");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0018.jsonl");
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0018", cwd: workspace }),
+      assistantTurn("turn-main"),
+    ]);
+    await writeSession(path.join(sessions, "helper-0018.jsonl"), [
+      sessionHeader({ id: "helper-0018", cwd: workspace }),
+      assistantTurn("turn-helper"),
+    ]);
+    await writeAgentRecord(path.join(bucket, "agent-below-0018.json"), {
+      id: "agent-below-0018",
+      sessionId: "helper-0018",
+      parentAgentId: "agent-ghost-0018",
+    });
+    const consent = createConsent([sessions], path.join(root, "store"), [
+      recordRoot,
+    ]);
+
+    const fromHost = await discoverSession(
+      consent,
+      observation(workspace, {
+        kind: "host",
+        sessionFile: mainFile,
+        agentId: "agent-ghost-0018",
+      }),
+    );
+
+    expect(fromHost.state).toBe("bound");
+    if (fromHost.state !== "bound") return;
+    expect(fromHost.nodes).toHaveLength(1);
+    expect(fromHost.coverage.enumeration).toBe("partial");
+    expect(fromHost.coverage.truncatedBranches).toBe(1);
+
+    const fromFile = await discoverSession(
+      consent,
+      observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+    );
+
+    expect(fromFile.state).toBe("bound");
+    if (fromFile.state !== "bound") return;
+    expect(fromFile.nodes).toHaveLength(1);
+    expect(fromFile.coverage.enumeration).toBe("complete");
+    expect(fromFile.coverage.truncatedBranches).toBe(0);
   });
 
   it("refuses a worker-selected root instead of promoting it to main", async () => {
@@ -1134,6 +1423,133 @@ describe("retrospective tree collection", () => {
   });
 });
 
+describe("retrospective tree collection: copied rows", () => {
+  it("counts a launch copied into a linked fork only once", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const mainFile = path.join(sessions, "main-0030.jsonl");
+    const forkFile = path.join(sessions, "fork-0030.jsonl");
+    const launch = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id,
+        timestamp,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: `call-${id}`,
+              name: "create_agent",
+              arguments: { title: "made-up worker" },
+            },
+          ],
+        },
+      });
+    await writeSession(mainFile, [
+      sessionHeader({ id: "main-0030", cwd: workspace }),
+      launch("launch-old", "2026-11-01T12:01:00.000Z"),
+    ]);
+    await writeSession(forkFile, [
+      sessionHeader({
+        id: "fork-0030",
+        cwd: workspace,
+        timestamp: "2026-11-01T12:30:00.000Z",
+        parentSession: "main-0030",
+      }),
+      launch("launch-old", "2026-11-01T12:01:00.000Z"),
+      launch("launch-new", "2026-11-01T12:40:00.000Z"),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    expect(discovery.nodes.map((node) => node.key.sessionId).sort()).toEqual([
+      "fork-0030",
+      "main-0030",
+    ]);
+    expect(discovery.hostAgentsCreatedCount).toBe(2);
+    expect(discovery.taskAgentsCreatedCount).toBe(0);
+    expect(discovery.createdAgentsCount).toBe(2);
+  });
+
+  it("uses a reused call's result as the last substantive event", async () => {
+    const copiedCall = JSON.stringify({
+      type: "message",
+      id: "copied-call-row",
+      timestamp: "2026-11-01T11:58:00.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "same", name: "bash", arguments: {} },
+        ],
+      },
+    });
+    const copiedResult = JSON.stringify({
+      type: "message",
+      id: "copied-result-row",
+      timestamp: "2026-11-01T11:59:00.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "same",
+        toolName: "bash",
+        isError: false,
+      },
+    });
+    const newCall = JSON.stringify({
+      type: "message",
+      id: "new-call-row",
+      timestamp: "2026-11-01T12:01:00.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "same", name: "bash", arguments: {} },
+        ],
+      },
+    });
+    const checkpointIds: string[] = [];
+
+    for (const [index, resultId] of ["result-one", "result-two"].entries()) {
+      const root = await temporaryDirectory();
+      const sessions = path.join(root, "sessions");
+      const workspace = path.join(root, "workspace");
+      const consent = createConsent([sessions], path.join(root, "store"));
+      const mainFile = path.join(sessions, `main-result-${index}.jsonl`);
+      await writeSession(mainFile, [
+        sessionHeader({ id: "main-checkpoint", cwd: workspace }),
+        copiedCall,
+        copiedResult,
+        newCall,
+        JSON.stringify({
+          type: "message",
+          id: resultId,
+          timestamp: "2026-11-01T12:02:00.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "same",
+            toolName: "bash",
+            isError: false,
+          },
+        }),
+      ]);
+      const discovery = await discoverSession(
+        consent,
+        observation(workspace, { kind: "explicit", absolutePath: mainFile }),
+      );
+      expect(discovery.state).toBe("bound");
+      if (discovery.state !== "bound") return;
+      checkpointIds.push(discovery.manifest.checkpointId);
+    }
+
+    expect(checkpointIds[0]).not.toBe(checkpointIds[1]);
+  });
+});
+
 describe("retrospective spawn evidence", () => {
   it("does not count a create_agent or task call whose result is an error", async () => {
     const root = await temporaryDirectory();
@@ -1373,5 +1789,68 @@ describe("retrospective embedded spawn linking", () => {
     expect(discovery.hostAgentsReadCount).toBe(1);
     expect(discovery.unlinkedAgents).toBe(0);
     expect(discovery.coverage.enumeration).toBe("complete");
+  });
+});
+
+describe("retrospective tree collection: a copied launch's late error result", () => {
+  it("does not count the copied launch and does not lower a count for its error result", async () => {
+    const root = await temporaryDirectory();
+    const sessions = path.join(root, "sessions");
+    const workspace = path.join(root, "workspace");
+    const file = path.join(sessions, "fork-launch.jsonl");
+    const launch = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id,
+        timestamp,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: `call-${id}`,
+              name: "create_agent",
+              arguments: { title: "made-up worker" },
+            },
+          ],
+        },
+      });
+    const errorResult = (id: string, timestamp: string): string =>
+      JSON.stringify({
+        type: "message",
+        id: `result-${id}`,
+        timestamp,
+        message: {
+          role: "toolResult",
+          toolCallId: `call-${id}`,
+          toolName: "create_agent",
+          isError: true,
+        },
+      });
+    await writeSession(file, [
+      sessionHeader({
+        id: "fork-launch",
+        cwd: workspace,
+        timestamp: "2026-11-01T12:30:00.000Z",
+      }),
+      launch("copied-one", "2026-11-01T12:01:00.000Z"),
+      launch("copied-two", "2026-11-01T12:02:00.000Z"),
+      launch("new-launch", "2026-11-01T12:40:00.000Z"),
+      errorResult("new-launch", "2026-11-01T12:50:00.000Z"),
+      errorResult("copied-one", "2026-11-01T12:55:00.000Z"),
+    ]);
+    const consent = createConsent([sessions], path.join(root, "store"));
+
+    const discovery = await discoverSession(
+      consent,
+      observation(workspace, { kind: "explicit", absolutePath: file }),
+    );
+    expect(discovery.state).toBe("bound");
+    if (discovery.state !== "bound") return;
+    // Two copied launches counted as none; the error of one must not go below
+    // zero when its own launch was never counted.
+    expect(discovery.hostAgentsCreatedCount).toBe(0);
+    expect(discovery.taskAgentsCreatedCount).toBe(0);
+    expect(discovery.createdAgentsCount).toBe(0);
   });
 });

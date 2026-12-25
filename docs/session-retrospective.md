@@ -25,8 +25,9 @@ calls (a direct `read` of an installed `SKILL.md` keeps only a hash of its skill
 request id, tool, kind, command text with linear-time best-effort secret redaction bounded at 2000
 chars, joined to `respond_to_permission` verdicts). It also reads folder labels `{name, parent}` from
 the session header `cwd` (no raw path stored or shown), and executes safe, bounded `execFile` git calls
-in the session's working folder to read commit and file counts (which reads outside the listed source
-roots; commit messages, file names, and hashes are never stored); the full table is in
+in the session's working folder to read commit, file and line counts and the current branch name
+(which reads outside the listed source roots; commit messages, file names, and hashes are never
+stored); the full table is in
 [`session-retrospective-privacy.md`](./session-retrospective-privacy.md).
 
 > **Status: capability release boundary.** The three manual MCP retrospective tools and the
@@ -68,8 +69,8 @@ When no agent-record root is supplied, `~/.paseo/agents` is proposed only when a
 finds a real directory. `--no-agent-records` opts out. The prompt discloses agent-record roots
 separately from transcript roots, and records only the roots that the human approved.
 
-- An interactive terminal is required. Without one the command refuses with `TTY_REQUIRED` and
-  writes nothing.
+- An interactive terminal is required for input, output and stderr. Without one the command refuses
+  with `TTY_REQUIRED` and writes nothing.
 - It prints fixed consent text plus the store root and the exact source roots that will be read on
   stderr, and accepts only the exact word `yes`. Anything else refuses with `CONSENT_DECLINED` and
   writes nothing.
@@ -92,29 +93,132 @@ separately from transcript roots, and records only the roots that the human appr
 - The prompt names only the roots recorded in the consent file; nothing outside them is scanned.
 - stdout is exactly `{"schemaVersion":1,"enabled":true}`.
 
-**An agent can never enable this.** There is no tool, no flag and no non-interactive route, so a
-model cannot turn collection on for itself.
+**Enabling requires a terminal.** There is no tool, flag or non-interactive route to turn collection
+on. `ags retrospective enable` requires a person to type the exact word `yes` in an interactive
+terminal. AGS cannot tell who typed it; a program controlling that terminal could do so.
 
 `ags retrospective disable` needs no terminal and prints
-`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`.
+`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, it waits
+for the consent lock before checking for the settings file. If another AGS process holds the lock,
+the answer is `CONSENT_BUSY`, also when the settings file is absent; a lock that a stopped process left
+behind is removed by the next command. With no settings folder, it returns `removed:false` at once.
 
 `ags retrospective status` prints `{"schemaVersion":1,"state":"enabled"}` with `storeRoot`
 and `allowedSourceRoots` when enabled, or `{"schemaVersion":1,"state":"disabled"}` with an optional
 `reason` otherwise (forwarded as `consent-status` in the underlying package). A missing record is a normal `disabled`.
+When reports are off, it also writes the command to turn them on: `ags retrospective enable`. When
+reports are on under consent text 6 or 7, it adds a `notice` that names what the newer text adds:
+prompt counts, finish checks and question forms under version 6, question forms under version 7.
 
 The record is `retrospective-consent.json`: POSIX
 `$XDG_CONFIG_HOME/agent-skills-standard/retrospective-consent.json` when `XDG_CONFIG_HOME` is set
 and absolute, else `~/.config/agent-skills-standard/retrospective-consent.json`; on Windows
 `%APPDATA%\agent-skills-standard\retrospective-consent.json`.
 
-Consent text version 7 adds prompt-signal counting to version 6. Version 6 remains valid for existing collection but shows prompt and finish signals as not measured; run `ags retrospective enable` to accept the new text. Version 7 permits optional Paseo agent-record roots, records four
-agent fields only (`id`, `provider`, `persistence.sessionId`, and
-`labels["paseo.parent-agent-id"]`), and permits local agent-declared outcome records written through
-`record_outcome`. Outcome records keep hashed session, check and attempt references plus a
-passed/failed declaration and optional explicit retry/verification references; no command, message,
-output, label, path or raw identifier is stored. Existing version 1–5 records are disabled with
-reason `version`; the human must run `ags retrospective enable` again. Consent is not upgraded
-automatically.
+Consent text is version `8`. Versions 7 and 6 stay valid: version 7 counts the prompts you typed but
+not question forms; with version 6 the prompts and the question forms read "not measured". `text-on`
+is refused with version 7 and with version 6. Version 8 adds the counting of question forms and the
+choice of question text per project. Run `ags retrospective enable` once to accept version 8; after
+that, `prepare --finished` makes one new report for each session of the last seven days, because
+question forms can be counted now. Version 8 keeps version 6's optional Paseo agent-record roots, four agent
+fields (`id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]`), and local
+agent-declared outcome records written through `record_outcome`. Outcome records keep hashed session,
+check and attempt references plus a passed/failed declaration and optional explicit retry/verification
+references; no command, message, output, label, path or raw identifier is stored. Older consent
+records are disabled with reason `version`; run `ags retrospective enable` again. Consent is not
+upgraded automatically.
+
+### Question text (off by default)
+
+Question text is optional and off by default. It lets a person read the questions, options and answers
+in prepared reports. It does not include chat messages or explanations around a question.
+
+Use `ags retrospective text-on [--project <folder>]` to turn it on for one project. It needs an
+interactive terminal and the typed word `yes`. AGS cannot tell who typed it; a program controlling
+that terminal could do so. A project is one Git clone and its registered worktrees. Use
+`ags retrospective text-off [--project <folder> | --id <id> | --all]` to turn it off.
+`status` shows each project name, short ID, whether text is on or off, and since when.
+
+`text-on` asks before changing the setting and prints JSON with `questionText`, `changed`, the project name
+and short ID, and `since`. If it is already on, it asks nothing and reports `changed: false`. `text-off`
+prints JSON with `questionText: "off"`, `changed`, and the projects changed. `status` prints the consent
+state and a `questionText` list with each project's name, short ID, setting and start time. Successful
+command results are JSON on stdout; errors print a stable code on stderr.
+
+Only eligible sessions that start after text was last turned on can contribute text. A record can keep each question, its
+options, which options were preselected or recommended, which options were chosen, an answer in the
+person's own words, and the short field name. It does not keep chat messages or explanations around a
+question. Question text is stored in owner-only `ledger.json` and `report.html`, and copied to
+`index.html` when the cross-session page is built; see the
+[privacy guide](./session-retrospective-privacy.md) for who can read it there.
+
+| Why text is missing | What the page says | What to do |
+| --- | --- | --- |
+| Text is off | Off: question text is not turned on for this project. | Turn it on with `text-on`. Only eligible sessions that start after the setting was last turned on can keep text. |
+| The session started before text was last turned on | Started earlier: the session started before question text was last turned on for this project. | Choose the session with `ags retrospective prepare --session <file>` and confirm it. The next record adds the text. |
+| The project is unknown | Project unknown: AGS could not tell which project the session belongs to. | Choose the session with `prepare` and confirm it; AGS asks which project it belongs to. A session chosen without a confirmation keeps this reason. |
+| Nobody was asked | Nobody asked: "prepare --finished" made this report without asking anybody, so it keeps no text. To keep the text, prepare the session with: `ags retrospective prepare --session <file>` | Prepare the session with `--session` and confirm it. The cross-session page already shows the questions of the last report somebody made. |
+| The session belongs to another project | Another project: this helper worked in another project than the main session. | Nothing. A record keeps only text of the main session's project, also when text is on for the other one. |
+| The folder changed | Folder changed: the folder of the session was replaced after it started, or AGS was not started in it. | For the next sessions, start the agent, and with it AGS, in the folder of the project. For this one, choose it with `prepare` and confirm it. |
+| The session was moved | Session moved: the session was moved here from another folder. | Choose it with `prepare` and confirm it; questions from the earlier folder come too. |
+| Text could not be read | Not readable: AGS could not read this question or its answer. | Nothing. The question is still counted. |
+| Text exceeded a limit | Too long: the text was left out because of its size. | Nothing. The question is still counted. |
+| The record predates question text | Not recorded. | Prepare the session again with `prepare` and confirm it: the counts and the text are added. |
+
+A record shows "answered by the timer" when the host's timer sent the form, and says how many of the
+listed answers the timer sent. A typed value in such a form reads "Text in the field", not "Own answer".
+The line "may have been sent automatically" appears only when the host does not say who sent the answer;
+for an older layout it says "Preselected: not recorded". Truncated fields say "Shortened".
+
+**Questions that came back.** A question that was cancelled and asked again in the same session counts
+once. The page shows it in its last form, with the number of attempts and links to the earlier forms.
+AGS links two forms when the field name is the same and enough words of the question and its options
+are the same. Some forms have no label or legend for a field, for example when the question stands in a
+paragraph above it. The record then holds only the field name. AGS compares only the options of such a
+question, and it is in no group. So two different questions with the same field name and the same
+options can count as one, and a question that offers only "Yes" and "No" is not recognised when it
+comes back. The same holds for a question that only asks for a permission, such as "Authorize?": in
+other words it is not recognised either.
+
+**Similar questions.** Questions with similar words stand together in a group. The page says how many
+of the answers were similar, and lists each question with its answer and a link to its form. An answer
+that the timer sent, an answer with a removed secret and a question without an answer are listed, but
+not counted. Fixed rules make the groups on this machine, without a model. A group can miss a question
+or hold a wrong one. Of an answer, mostly the beginning counts, up to the first comma, colon, bracket,
+dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar. Similar answers can even
+be opposites: "Merge" and "Stop the merge" share a word. The rules know English words: in other
+languages they find less, and they do not notice a "no".
+
+A group has a usual answer when at least two answers are similar, and they make up at least two
+thirds of all readable answers. The page shows it. Words that only ask for a permission, such as
+"allow", "approve" or "authorize", say nothing about the topic of a question. When two groups have the
+same usual answer and their questions share another word, they become one group. Such a group can hold
+two kinds of question. An answer that says too little about the question never brings groups together:
+"Yes", "Approve", one that says no, one with a sign such as ✅ or +, and several chosen options.
+
+Attempts and groups are worked out when the page is made, only from the text that the record keeps.
+They are not stored in `ledger.json`.
+
+Limits: 20 questions per form, 12 options per question, 2,000 characters per question or answer,
+300 characters per option, and 256 KiB of question text per record. Longer or unreadable text is
+left out or marked as shortened. Counts can cover more forms than the listed form limit of 1,000.
+
+After `text-off` reports success, no new copies of question or answer text are made under that setting.
+Existing records keep their text until a person deletes them. The cross-session page holds a copy too:
+after you delete a record, build the page again or delete `index.html` in the store folder, or the text
+stays on the page.
+
+If another AGS process holds the lock, the command answers `CONSENT_BUSY`, also when the settings file
+is absent. A lock that a stopped process left behind is removed by the next command. Two computers or
+containers with the same settings folder are not supported.
+Do not move, replace or restore the settings folder while AGS is running. The lock stands in that
+folder, so it would be lost.
+
+### What a record can miss
+
+Two limits can make session evidence incomplete without saying so in the record: a linked session
+moved to another folder, and a fork of a fork whose folder lists it before its parent. Questions,
+turns and cost from that session are missing.
 
 ### The nudge
 
@@ -150,6 +254,104 @@ builds a claim ledger of fixed-template observations, and runs a deterministic v
 pass before publication. Zero model calls, zero network requests. Revoking consent mid-run stops
 reads and publication.
 
+### Several agents in one folder
+
+OMP runs MCP servers in one background service and gives a session in the same folder the existing process when the command, arguments, folder and named variables all match. Two agents in one folder would share one AGS process, and the second agent's record would name the first agent's session.
+
+`ags sync` prevents that by naming the Paseo agent ID in the entry it writes: `env` in `.omp/mcp.json` (OMP) and `.mcp.json` (Claude Code), `env_vars` in `.codex/config.toml` (Codex). When you configure OMP by hand in `.omp/mcp.json` or `~/.omp/agent/mcp.json`, add the same line to the entry:
+
+```json
+"env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
+```
+
+Each agent then gets its own server process, and OMP keeps it until the session ends. While OMP uses the MCP revision 2026-07-28 with it (mcp 0.13.1, or an upgrade behind the same entry), it can stop it after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder.
+
+The ID selects a session for OMP agents only. Codex and Claude Code ignore it, because AGS cannot
+read their session files; a record there holds counts only, also when a `codex` started in an OMP
+agent's shell carries that agent's ID.
+
+### Records of earlier sessions (`ags retrospective prepare`)
+
+Use this for a session that is already over and whose record has no question text yet: it started
+before text was turned on, its folder moved, or AGS could not tell its project. A file is confirmed
+only by an answer at a terminal, and only that run keeps the text; AGS cannot tell who typed it.
+
+OMP keeps sessions under `~/.omp/agent/sessions`, one folder per project and one `.jsonl` file per
+session; the file name starts with the date. Name one or more files:
+
+```bash
+ags retrospective prepare --session ~/.omp/agent/sessions/<folder>/<file>.jsonl
+ags retrospective prepare --session <file> --session <other-file>
+```
+
+Relative paths are resolved from the current folder. At most 50 files, and the same file twice counts
+once.
+
+At a terminal AGS lists what it found and asks (made-up example):
+
+```text
+Question text is on for "alpha" (840ee1611090). You chose 3 sessions:
+    1  2026-12-20 09:14  ~/code/alpha
+    2  2026-12-21 16:02  ~/code/alpha-gone   the folder is gone
+  * 3  2026-12-22 11:26  ~/code/beta   its folder belongs to another project: beta
+
+Which of them belong to "alpha"? Their questions, options and your answers are then copied into private files on this machine. Secret removal can miss things.
+Type the numbers (for example: 1 3), "all" for every session without a star, or "none":
+```
+
+- The number is the position on the command line, or among the readable files of a manifest. Time is
+  local; the folder is shown with `~` for your home folder, and a path over 100 characters keeps only
+  its end (`…/worktrees/a1b2/alpha`).
+- Lines that would look the same also show `session <ID>` on both, and so do two files whose start
+  time is unknown. A manifest line always shows the ID, and the label in quotes when the manifest has
+  one: `session 0a1b…, "worker 2"`. A label is only what the manifest says and changes nothing else.
+- A star means `all` leaves the file out. What puts one on a line:
+  - its folder is unknown (the file names none, or no usable path);
+  - its start time is unknown;
+  - its folder cannot be read, or a folder above it cannot;
+  - it came from another session: a worker, a fork, or a Paseo sub-agent;
+  - it was moved, so questions from the earlier folder come too;
+  - its folder is in no Git clone, or belongs to another project;
+  - its folder is gone and sits in no known project, but inside some Git folder — including one that
+    is damaged, or whose clone was moved or deleted — so AGS cannot tell which project was around
+    it;
+  - its folder was made after the session started.
+- A deleted folder gets no star in two cases: the nearest parent that still exists belongs to the
+  chosen project and is older than the session, or that parent is in no Git folder at all, as after
+  removing a worktree next to its clone. In every other case it gets a star, and the note says why.
+- When every readable file came from another session, AGS asks nothing.
+- `all` takes every file without a star. You can still name a marked file by its number.
+- Closing the question (Ctrl-D) prepares nothing. To keep counts without text, answer `none`.
+- `none` keeps no text for any file. An empty answer or anything else AGS does not understand does
+  the same, and AGS says so: `This answer was not understood, so no question text is kept.`
+- With more than one project that has text on, AGS first asks which project the sessions belong to.
+- Without a terminal nothing is asked, and every file gets counts only with the reason
+  `project unknown`. A closed or redirected stderr counts as none (`2>/dev/null`, `2>file`): the
+  questions are written there, so AGS cannot show them.
+
+Each confirmed file gets its own record. With several files, AGS prints one line per file, only at a
+terminal: `2 of 6: prepared`, `3 of 6: already prepared`, or `4 of 6: not prepared, <reason>`. The
+JSON on stdout covers every file, and the exit code is 1 when at least one file failed.
+
+**Confirm a session after it has ended.** A confirmation holds only for that run. If such a session
+is still open and prepares itself again later, that newer record has no text, and the pages show the
+newest record. So prepare the session once it is over. The last preparation counts: prepare the same
+unchanged session again, and the pages show the record of that last run. A run without a terminal
+keeps counts only, so after it the pages show no question text for this session, until a person
+confirms it again.
+
+A confirmation decides which project the files belong to and which of them may keep text. In
+practice a person can hand the terminal to an agent, and an agent that controls the terminal can
+answer, as with `enable`.
+
+A sub-agent's file is a child session: its questions give counts only. To keep their text, list the
+sub-agent files in a manifest and confirm them there.
+
+With `--session`, these files cannot be chosen: a worker's file or a fork, which the list marks
+`came from another session (a worker or a fork); it cannot be prepared on its own` (prepare the
+session it came from instead); a file over 128 MiB; and a file outside the folders you allowed with
+`enable`. A manifest can name a worker's file, and does not mark it.
+
 ### Explicit manifest preparation (`ags retrospective prepare`)
 
 For a session that is already over, or for a declared multi-agent tree that native discovery cannot
@@ -166,6 +368,9 @@ declared `label` (a report alias, max 24 safe characters), and for `local-allowe
 
 - The file must declare `provenance: "user-supplied"`. A manifest claiming `host-local` is refused:
   a provenance string never proves trusted host origin.
+- The manifest file itself must lie in a folder you allowed with `enable`, also after symlinks are
+  followed, and it must be a regular file. A link or a path that leads out of those folders is refused
+  with `UNSAFE_MANIFEST_PATH`.
 - Every `local-allowed` source must resolve (lexically **and** after symlink canonicalization) inside
   a consented source root. Outside paths, symlink aliases and duplicate sources are refused before
   any read.
@@ -179,6 +384,10 @@ declared `label` (a report alias, max 24 safe characters), and for `local-allowe
   one.
 - `cutoff` is an evidence boundary, not report metadata: rows after it are excluded from every
   count. A file that has grown since the run therefore does not inflate the historical baseline.
+
+At a terminal, `prepare --manifest` asks the same question for the files the manifest marks readable,
+and the confirmation covers all of them. A `label` is only a report alias: it never confirms a file,
+and a file you did not confirm keeps counts only.
 
 The manifest is a declaration of scope, not inventory authenticated by the host. The report names
 the declaration provenance and does not claim complete delegation unless every declared actor was
@@ -195,18 +404,21 @@ An explicit or host-selected source that is absent or cannot be opened returns
 exceed their candidate or remaining source-byte limits remain partial gaps; conflicting identities,
 multiple matches or a truncated ID search return
 `ambiguous-session`. Automatic preparation with no selector evidence returns `no-native-evidence`; failed explicit
-or host selection keeps its selector result. Version 6 remains valid for existing collection but prompt signals require version 7; older consent versions fail closed and require interactive re-consent.
+or host selection keeps its selector result. Prompt signals need consent text version 7 or 8; question
+forms need version 8. Version 6 marks both as "not measured", and older versions fail closed with
+reason `version` and need interactive `ags retrospective enable`.
+
 
 | State | What it tells the operator |
 | --- | --- |
 | `prepared` | A new generation was published; the result carries coverage, counts, artifact id, and paths. Manual preparation without native selection may be explicitly labelled `tracker-only` when tracker activity is substantive. |
 | `already-prepared` | A committed ledger already existed for this session; the result reports those published numbers instead of publishing again. |
-| `disabled` | Consent is missing, unsupported or unreadable (fail-closed). Version-6 consent remains enabled for existing collection and marks prompt signals not measured. |
-| `unavailable-session` | The selected source was absent, could not be opened, or failed candidate validation; manual preparation also returns this when there is no selector and no substantive tracker activity. Nothing is published. |
+| `disabled` | Consent is missing, unreadable, or older than version 6 (fail-closed); enabling again with `ags retrospective enable` is interactive. |
+| `unavailable-session` | The source was absent, could not be opened, or failed candidate validation; manual preparation also returns this without a source and without substantive tracker activity. Nothing is published. |
 | `ambiguous-session` | Conflicting identities, multiple matches, or a truncated ID search prevented unique selection. Nothing is published. |
 | `child-session` | The caller's session file belongs to a nested worker; nothing is published, because this tool is orchestrator-only. |
 | `no-native-evidence` | Automatic preparation had no selector evidence to bind a native main; it does not fall back to tracker-only. Failed explicit or host selection returns its selector result instead. |
-| `failed` | The run aborted with a stable code; nothing is published. `SOURCE_TOO_LARGE` means the selected main source exceeds the 128 MiB native discovery byte budget; CLI and MCP surfaces state the limit without exposing a path or content. |
+| `failed` | The run aborted; nothing was published. `SOURCE_TOO_LARGE`: the selected main source exceeds the 128 MiB discovery byte budget. `CONSENT_CHANGED`: settings changed while preparing; prepare again. `CONSENT_BUSY`: another process is using settings; try again once it has stopped. `RUN_ACTIVE`: a preparation is still running or was interrupted; retry when no AGS process is preparing it. |
 
 A published result contains only numbers, fixed words, the artifact id and the three file paths. It
 never carries transcript text, claim sentences or the report body. One honest limitation: the tool
@@ -252,7 +464,7 @@ The report shows four numbers for the main OMP session:
 
 Go-ahead prompts and corrections are estimates based on English word lists. The prompts are read on your machine to count them, and only the numbers are stored.
 
-These numbers need consent text version 7. To accept it, run `ags retrospective enable`; the next report of a session then includes them. With version 6, they show "not measured" and `prepare --finished` refuses to run; everything else works as before. Sessions that started before 30 November 2026 also show "not measured", because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
+These numbers need consent text version 7 or 8. With version 6 they show "not measured"; run `ags retrospective enable` once to accept the newer text, and the next report of a session includes them. Sessions that started before 30 November 2026 also show "not measured", because older sessions don't show who wrote a message. To stop, run `ags retrospective disable`.
 
 #### How to read the counts
 
@@ -260,6 +472,16 @@ These distinctions hold across `summary.md`, `report.html` and `ledger.json`. Th
 presentation of the committed ledger; additive metadata does not change the meaning of existing
 ledger fields.
 
+- **Copied rows.** When you fork an OMP session or go back in it, OMP can write a new session file
+  that starts with copies of the old rows. AGS treats every row that is older than the start time in
+  the file's first row as such a copy and skips it. So turns, cost, tool calls, decisions, lookups,
+  question forms, permission answers, provider stops and times are not counted twice. The original
+  session still counts them, if it is part of the report. Two things carry over from the copies: the
+  model in use, and whether skills were loaded, including by a call inside `eval` or `bash`.
+  Limits: copies without a time, or with exactly the start time, are not recognised. If the
+  computer's clock is set back below the start time during a session, the next rows look like
+  copies and are skipped. A permission that was requested in the copied part and answered later can
+  lose its match.
 - **Files read versus worker inventory.** Header evidence coverage and tree coverage describe distinct
   evidence: observed task calls and host-agent records, or create_agent call attempts, do not prove
   successful worker creation. Delegation coverage uses declared worker inventory when known and
@@ -333,6 +555,16 @@ ledger fields.
   remain distinct in summaries and tables. Zero means "none recorded in what was read," not "none
   occurred"; partial reads may omit events or actors, and missing data proves neither global absence
   nor successful enforcement.
+- **Question forms.** One form is one call to the host question tool (`ask`), however many questions
+  it holds. Each form gets exactly one status from the call and its results: *answered* (at least one
+  result, none with an error), *cancelled* (at least one result, all with an error), or *not readable*
+  (no result, or results that disagree). If a run also has sessions that AGS cannot count, for
+  example a Codex main session, the record stores how many (`sessionsNotMeasured`), and every page
+  says that the count may be incomplete. Open time runs from the call to its first result and reads
+  `not measured` when a time is missing or the result precedes the call; a time the stored record
+  cannot name (after year 9999) counts as missing. A record stored before forms were counted shows
+  `not recorded`; a Codex session or a run without a session file shows `not measured`. When reading
+  stopped early or skipped lines, every page says the count may be incomplete.
 
 #### `summary.md` structure
 
@@ -367,11 +599,19 @@ Then fixed second-level sections:
 - `## Summary` — evidence coverage state with named gaps, session signals (not product or test
   failures), unassessed impact, and up to three manager actions.
 - `## Do next` — prioritized, actionable next steps for the operator or manager.
-- `## Bottom line` — observed worker count and main cost, recorded response attempts, and AGS lookups.
+- `## Bottom line` — observed worker count and main cost, successful permission responses, and AGS lookups.
 - `## For the maintainer` — declared inventory gaps or worker-linkage lower bounds when inventory is
   known; estimated linkage and tracker-binding limitations otherwise, if present.
-- `## Limits` — fixed caveats: counts show where to look, not why; cost is an estimate from a price
-  table.
+- `## Limits` — fixed caveats: counts show where to look, not why; question-form counts leave out
+  sessions nobody prepared, approvals typed in chat, hosts other than OMP, older records, and forms
+  that could not be read; question and answer text appears only when a person enabled it and the
+  session passes the text checks; cost is an estimate from a price table.
+
+`## Scorecards` carries one `Question forms` line after `Decisions`: `39 question forms: 23 answered,
+16 cancelled`, plus `, 2 not readable` when above zero and the incomplete sentence when the count
+may be incomplete. Without measurement it reads `Question forms: not measured.`; for a record stored
+before forms were counted it reads `Question forms: not recorded.`
+
 `time.main` is not measured when main-session timestamps are absent, even if worker timestamps
 establish tree `time.wallSeconds`. If a bounded failure-state cap sets `failureRuns.truncated`,
 reported runs and longest streaks are observed lower bounds; this warning does not by itself make
@@ -392,11 +632,11 @@ external URLs, and full HTML escaping:
     allowing only safe relative store paths with no scheme, query/fragment, control characters, or
     arbitrary `..` traversal). Omitted when rendered standalone without a valid `indexHref`.
   - *Section jump pills* — `#sec-*` anchor links for every rendered section with status badges/counts
-    (`Roster`, `Permissions`, `Friction`, `Outcome`, `Timeline`, `Cost`, `Tool failures`, `Error stops`,
-    `Lookups`, `Trend`, `Agents`, `Provider stops`, `Limits`, `Maintainer`); flagged `Roster`, `Permissions`,
-    `Tool failures`, `Error stops`, and unresolved-friction pills carry alert styling. Clicking a pill
-    jumps to a fragment target inside the matching `<details>` body; browsers open a
-  collapsed section when its content is targeted.
+    (`Roster`, `Permissions`, `Friction`, `Questions`, `Outcome`, `Timeline`, `Cost`, `Tool failures`,
+    `Error stops`, `Lookups`, `Trend`, `Agents`, `Provider stops`, `Limits`, `Maintainer`); flagged
+    `Roster`, `Permissions`, `Tool failures`, `Error stops`, and unresolved-friction pills carry alert
+    styling. Clicking a pill jumps to a fragment target inside the matching `<details>` body;
+    browsers open a collapsed section when its content is targeted.
 - **Header, Summary, and detailed metadata** — the title and coverage warning precede Summary so the
   coverage state and first action appear before navigation and verbose metadata. Detailed metadata follows
   the navigation: folder label `{name, parent}` (taken from the session header `cwd`; no raw absolute
@@ -492,6 +732,14 @@ external URLs, and full HTML escaping:
     attempts. Kind is labelled by what was observed: explicit edit/write calls, shell calls without
     edit calls, or neither. For formats without an edit counter (Codex) the kind says edits are
     unknown rather than implying zero edits; shell writes can only be described as shell calls.
+  - *Question forms* (`#sec-questions`; headline: e.g. `39 question forms`) — **collapsed by
+    default**. Counts, one sentence per status, a table with the number, time asked, session
+    (`main` or `worker-N`), status and time open of each listed form, the number of forms counted
+    but not listed above the cap, the incomplete sentence when the count may be incomplete, and
+    the fixed limits sentence. The question, its options and your answer appear for each form whose
+    text the record kept; other forms show only their reason. Only the first 1,000 forms by time are
+    listed; when the record would otherwise pass the size limit, the question text is left out first,
+    then the whole list, and the counts stay.
   - *Provider stops* (`#sec-provider-failures`; headline: provider count) — rendered only when the
     session recorded error or aborted assistant turns. Groups observed error and aborted stops by
     provider into a separate section stated as not agent performance. Aborted turns are stops, not
@@ -517,8 +765,10 @@ external URLs, and full HTML escaping:
 `ledger.json` holds verified facts, claims, day-model cells (up to 50 plus named cells), and committed
 counts. It also carries additive v2 metadata: `evidenceCoverage` (root/descendant enumeration and
 separate capture gaps), `versions` (allowlisted version snapshot or `not-measured`),
-`outcomeEvidence` (counts-only typed outcome projection), and `candidates` (redacted, proposed,
-never adopted). These fields are optional when reading older ledgers.
+`outcomeEvidence` (counts-only typed outcome projection), `candidates` (redacted, proposed,
+never adopted), and `questionForms` (form counts and the first 1,000 listed forms). These fields are
+optional when reading older ledgers, and `questionForms` can also have an empty list when the record
+would otherwise pass the stored-size limit.
 Every numeric claim value is backed by an evidence entry:
 
 - Fixed-template claims: `coverage`, `error-stop-exposure`, `skill-usage`, `skill-trigger-timing`,
@@ -589,14 +839,18 @@ Filtering is applied when the page is built (the generated HTML contains no clie
 - **Reads only stored ledgers:** reads only existing `v2` ledgers in the consented store root (the
   same read-only enumeration used by the trend comparison). It never opens session files, runs no
   git commands, and stores no command text.
-- **No new consent text required:** reads stay strictly within the already-consented store root;
-  index generation reads neither session files nor the new presence-only disclosure.
+- **Consent:** reads stay strictly within the already-consented store root. Text appears only from
+  stored records of projects where text is on when the page is built; consent version 8 covers it.
+  Index generation reads no session files.
 - **Atomic publication:** output is written to `<storeRoot>/index.html` with owner-only permissions
   (mode 0600) via atomic write. It is replaced on every call (no incremental state). The store does
-  not list it and does not count it as a generation; its size (a few KB) does count toward the
-  store byte cap, because the cap measures the whole store root.
-- **One row per session:** shows the generation with the latest end time (ties broken by greatest
-  artifact id). A session with multiple reports displays a `+N earlier` note.
+  not list it and does not count it as a generation; its size does count toward the store byte cap,
+  because the cap measures the whole store root. With question text it can be large, but the newest
+  forms are limited before the groups are made, so the page has a fixed bound.
+- **One row per session:** shows the generation with the latest end time; if two are equal, the one
+  saved last. A session is recognised by its full identity, not by the short ID on the page: two
+  sessions that started within the same minute can show the same short ID. A session with multiple
+  reports displays a `+N earlier` note.
 - **Unreadable reports:** ledgers that cannot be read or lack a usable end date (older formats,
   damaged, oversized > 2 MiB, missing date) are counted as `unreadable` and noted on the page;
   they are never shown as sessions.
@@ -622,7 +876,15 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
    - *Agents ending in errors* -> provider route monitoring
    - *Delegation not observable* -> session linkage
    - *Tracker numbers not measured* -> tracker binding
-3. **Pure-CSS ACT filter & Native `<details>` monthly sections:**
+3. **Questions across sessions:** groups of similar questions per project, from two or more sessions
+   of that project. The newest question is the title; open a group to see every question with its
+   answer and a link to its form on the record page. A group is shown when it has a usual answer and
+   questions from at least three sessions; the other groups stand in one folded part below. A helper
+   session counts as a session of its own, and a session that is in two records counts once, from the
+   record that shows text of more of its forms. Only the newest forms are compared, up to 2,000
+   questions and 1 MiB of text. The page carries the same warning and the same limits as for one
+   record. See *Questions across sessions* below.
+4. **Pure-CSS ACT filter & Native `<details>` monthly sections:**
    - *Show ACT sessions only toggle:* a zero-JS checkbox filter (`#act-only`) immediately before the
      monthly sections hides non-ACT rows (`tr.no-act`) via `#act-only:checked ~ details.sec tr.no-act`
      without any script.
@@ -631,13 +893,52 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
    - *Overflow-safe tables & badges:* wrapped in `.table-wrap`, keeping `Date`, `Outcome`, `Cost`,
      `ACT`, `WATCH`, `Denied`, and `Report` cells non-wrapping (`white-space: nowrap`) while
      `Session (agent-supplied)` (title or short id, with `+N earlier` note), `Folder` (`parent/name`
-     or `name`), and `Branch` wrap cleanly inside bounded column widths. Numeric cells display
-     color-coded `ACT`, `WATCH`, and `Denied` badges (`0` muted), and `Report` shows an `Open report`
-     button linking via safe relative path to `report.html` (or a muted `missing` badge when absent).
-4. **Hints & Range controls:** if no reports match, displays `No reports in this range.` along with
+     or `name`), `Branch` and `Question forms` wrap cleanly inside bounded column widths. The
+     `Question forms` column sits after `Cost`, is about 120–170 px wide and wraps between words, and
+     reads e.g. `23 answered, 16 cancelled`, adding `, 2 not readable` when above zero and
+     ` (may be incomplete)` when the count may be incomplete, or `not measured` / `not recorded`
+     for unknown counts; the fixed limits sentence is shown once, in the notes under the tables,
+     also when there are no rows. Numeric cells display color-coded `ACT`, `WATCH`, and
+     `Denied` badges (`0` muted), and `Report` shows an `Open report` button linking via safe relative
+     path to `report.html` (or a muted `missing` badge when absent).
+5. **Hints & Range controls:** if no reports match, displays `No reports in this range.` along with
    total store sessions and the newest report date. Shows count of unreadable or omitted reports,
    and the exact CLI command (`ags retrospective index --since YYYY-MM-DD --until YYYY-MM-DD --folder NAME`)
    to narrow or widen the window.
+
+#### Questions across sessions
+
+The part is there only when text is on for at least one project. It shows similar questions per
+project, only those from two or more sessions, ordered like the record page. A group that has a usual
+answer and questions from at least three sessions is shown. All other groups are in one folded part
+below, which says how many there are; if no group is shown, this part is open. The order is the same
+in both parts. Only the newest forms are compared, up to 2,000 questions and 1 MiB of text; the rest
+are counted as not compared. Each group is folded and shows its newest wording, the number of
+questions, sessions and similar answers, its usual answer if it has one, and the newest date. Open it
+to see every question with its time, session and form, and a link to that form. A group can hold two
+kinds of question when their usual answer is the same.
+
+One line says what the page used and what it left out: sessions that give text, sessions without
+question forms, each reason for a record that gives no text, question forms in the used sessions that
+have no text, and sessions whose newest report counted more forms than the one that gives their
+questions. For those, the line also says how to add the missing questions.
+
+The numbers on the page come from the newest report of each session. The questions come from the last
+report that the session's agent or a person made; a report of `prepare --finished` asked nobody, so it
+gives no text, and its sessions keep the questions of the earlier report. A record in which text was
+off, or for which a person answered `none`, still hides older text.
+
+When a session is left out, the reasons are the same as on the record page; the table under *Question
+text (off by default)* says what helps for each. After that, build the page again. One reason is new
+here: "Text is off for the project". The record holds text, but text is off for its project now;
+`text-on` and a new page show it. A session can be left out and still appear: when the record of
+another session (a manifest) holds its text, the page shows that text.
+
+"Not measured" is on the page, but not in the table: the record was made without a session file.
+Prepare the session with its file (`ags retrospective prepare --session <file>`) to measure it.
+
+After `ags retrospective text-off`, build the page again: only then is the text gone from it. Turning
+text on again shows the stored text again.
 
 #### Verification on real data
 
@@ -668,13 +969,25 @@ Chrome screenshots cropped against macOS minimum window width).
   again.
 ### Disabling and storage
 
-`ags retrospective disable` turns collection off. If a report is just being saved, the command first
-waits for it, at most 5 seconds, so that nothing new appears afterwards. It prints
-`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
+`ags retrospective disable` turns collection off. It waits up to 5 seconds for each of two things:
+another AGS process that holds the settings, and a report that is just being saved, so that nothing new
+appears afterwards.
+
+If the settings stay busy, the command answers `CONSENT_BUSY`, and reports stay on: run it again. If
+only the store stays busy (an older server), reports are turned off, and the command says that a report
+that was just being saved can still appear.
+
+It prints `{"schemaVersion":1,"enabled":false,"removed":<boolean>}`, where `removed` reports whether a
 consent record existed to delete. It needs no terminal, but a human runs it; no agent tool can.
 
 Nothing is deleted automatically. Earlier reports remain in the store unless you delete them;
-deleting the store directory removes stored reports.
+deleting the store directory removes stored reports. A deleted record also stays on the cross-session
+page, which is a copy: build the page again, or delete `index.html` in the store folder (see
+*Question text (off by default)*).
+
+After `disable` the page cannot be built again, so build it once after `text-off --all` and before
+`disable`, or delete `index.html` in the store folder. The same holds for an old folder after `enable`
+with a new store folder: the page there is not built again, so delete it.
 
 The store needs a local disk that supports hard links, as APFS, NTFS and the usual Linux file systems
 do. On any other disk, no report is written (`STORE_LINK_FAILED`), and `prepare --finished` says so.
@@ -691,8 +1004,8 @@ never rewrites or deletes an existing generation.
 ### Every night, automatically
 
 Your own scheduler can prepare a report for every finished session. AGS never starts this by itself,
-and without your consent the command reads nothing. It needs the current consent text: if you accepted
-an older one, run `ags retrospective enable` again.
+and without your consent the command reads nothing. It needs consent text version 7 or later; only if
+you accepted version 6 or older, run `ags retrospective enable` once first.
 
 **1. Catch up once.** Run this in a terminal, and repeat it until the answer shows `"left":0` or
 `"prepared":0`:
@@ -703,6 +1016,21 @@ ags retrospective prepare --finished --since 2026-11-30
 
 One run stops after 50 new reports or 10 minutes, and the next one goes on from there. An earlier
 date isn't possible, because older sessions don't show who wrote a message.
+
+`prepare --finished` keeps no question text, because nobody confirms anything. It makes a new report
+only when something new happened in a session: another prompt, another tool call, a changed helper, or
+the closing check of `ags hooks`. The answer of the tool and the last message of the agent do not count.
+
+So, with `ags hooks` installed, nearly every session that its agent reported gets a new report at
+night; without it, only the sessions that went on. An answer of the agent without a tool call, after
+the report, is not new: its turn and its cost appear in the numbers only when something else follows.
+
+The cross-session page takes the numbers from the newest report and the questions from the last report
+that the session's agent or a person made. So the old questions stay on the page. Questions asked after
+that report are missing until the session is prepared with `--session` and confirmed; the page says
+so, for each session whose newest report counted more forms.
+
+If nothing new happened in a session, the command leaves its report alone.
 
 **2. Set up the nightly run.** Without `--since`, the command looks at the last 7 days, so a few
 missed nights don't matter.
@@ -759,7 +1087,7 @@ says `command not found`, use `-ilc` instead of `-lc`.
 | `worker` | that another agent started |
 | `tooLarge` | that are larger than 128 MiB |
 | `unreadable` | that are damaged or aren't session files |
-| `left` | that this run didn't get to |
+| `left` | that this run didn't get to, or put off because a setting changed meanwhile |
 
 **Good to know:**
 
@@ -792,6 +1120,8 @@ Retrospective collection and storage are bounded as follows:
 | Remote requests / automatic retries | 0 / 0 |
 | Concurrent runs per session | 1 |
 | Store size / published generations | 268,435,456 bytes / 2,048 |
+| Question forms listed per record | 1,000 (the rest are counted, not listed) |
+| Stored record | 1,048,576 bytes; a larger record drops its listed forms first, then fails with `LEDGER_TOO_LARGE` and stores nothing |
 
 Native discovery byte bounds count invalid and discarded input too. Exhausting a discovery bound
 normally yields a labelled partial result plus a continuation choice — never a silent budget
@@ -809,10 +1139,25 @@ When running `ags retrospective`:
 | --- | --- |
 | `0` | complete, or successful index publication; also `--help` |
 | `1` | refusal or failure (absent consent, unsafe root, invalid date/range/folder on index) |
-| `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte) |
+| `2` | usage error (unknown action or option, missing option value, relative `--store-root`, argument over 4096 characters, NUL byte; `prepare` without exactly one of `--finished`, `--session` and `--manifest`; `--since` without `--finished`) |
 
-Failure output never echoes a filesystem or runtime message, a stack trace or file content. It
-uses a stable error code, with a fixed safe limit diagnostic for `SOURCE_TOO_LARGE`.
+Failure output never echoes a filesystem or runtime message, a stack trace or file content — only a stable error code, with a fixed, safe limit sentence for `SOURCE_TOO_LARGE`. `PROJECT_UNKNOWN`: AGS could not identify the project; use a normal Git clone or registered worktree. `PROJECT_ID_AMBIGUOUS`: the short ID matches more than one project; pass a longer unique ID. `TEXT_CHOICES_FULL`: the project-choice limit is reached; disable and enable consent to start a fresh list. `CONSENT_OUTDATED`: `text-on` needs the newer consent text; run `ags retrospective enable`. `CONSENT_LINK_FAILED`: the settings folder is on a disk without hard links; put it on a local disk, for example with `XDG_CONFIG_HOME` on macOS and Linux. `disable` still works there, without the lock.
+
+`ags retrospective prepare` names its reason, also for one file:
+
+| Code | Sentence |
+| --- | --- |
+| `CHILD_SESSION` | This session came from another one: a worker or a fork. Prepare the session it came from. |
+| `UNAVAILABLE_SESSION` | AGS cannot read this file. It must be an OMP session file inside a folder that you allowed with "enable". |
+| `SOURCE_TOO_LARGE` | Selected native session source exceeds the 134,217,728-byte (128 MiB) limit. |
+| `AMBIGUOUS_SESSION` | More than one session fits this file, so AGS did not choose one. |
+| `SOURCE_CHANGED` | The file changed while AGS was working. Please try again. |
+
+- Reports off gives `CONSENT_REQUIRED` and exit 1; run `ags retrospective enable` first.
+- A file that was already prepared with the same answer reports `already prepared` and gets no second record; the pages then show this record.
+- Closing the question with Ctrl-D gives `CONSENT_DECLINED` and exit 1, and nothing is prepared.
+- When another AGS process uses the retrospective settings, the command answers `CONSENT_BUSY`, also when the settings file is absent; try again once it has stopped. A lock that a stopped process left behind is removed by the next command.
+- Several files: the JSON lists one entry per file and the exit code is 1 when at least one failed. One failure does not stop the others.
 
 ## Triggering a retrospective
 

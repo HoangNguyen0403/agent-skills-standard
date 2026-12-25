@@ -2,7 +2,10 @@
   "mcpServers": {
     "agent-skills-standard": {
       "command": "ags-mcp",
-      "args": []
+      "args": [],
+      "env": {
+        "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}"
+      }
     }
   }
 }

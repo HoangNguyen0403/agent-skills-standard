@@ -41,6 +41,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.13.0] - 2026-12-25
+
+**Category**: CLI Tool
+
+### Added
+- `ags retrospective text-on` and `ags retrospective text-off` switch question text on and off per project.
+
+  `ags retrospective prepare` now takes several `--session` files, so earlier sessions can be prepared in one command.
+
+### Fixed
+- A declared check such as `make verify-x` no longer counts as passed when it was only previewed by an extra flag: make `-n`/`-h`/`-v`, long preview options and their GNU abbreviations, `MAKEFLAGS`/`GNUMAKEFLAGS`, `pytest --collect-only`, `cargo test --no-run`, or `--dry-run`/`--help`/`--version` on other commands. Ordinary extra arguments still count. The list covers the usual forms, not every possible one.
+- `ags init` writes only skill versions that are published. Before, it could name a version whose tag did not exist yet, and `ags sync` then stopped with "Failed to fetch" and installed no skill. The same applies to the versions of workflows and specialists that the first `ags sync` writes into `.skillsrc`. If the list of tags cannot be read from GitHub, the versions stay as the registry names them.
+- The entries that `ags` writes for the AGS server now name the Paseo agent, so
+  each agent in a shared folder gets its own server, with its own report and its
+  own list of loaded skills. This includes OMP's own config, `.omp/mcp.json`,
+  which `ags` writes when MCP is enabled at project scope and `omp` is in
+  `agents`. After the update, run `ags sync` once in each project that has MCP
+  enabled, so that existing entries name the agent, too.
+
+## [mcp-v0.14.0] - 2026-12-25
+
+**Category**: MCP Server
+
+### Added
+- Retrospective reports now count the question forms that host agents show you, including how long each stayed open and whether the host's timer sent the answer.
+
+  Question text is off by default. `ags retrospective text-on` keeps the wording, options and your answers for one project, in sessions that start afterwards. `ags retrospective text-off` stops it. Reports that have the text keep it until you delete them, and the cross-session page until you build it again. To keep the text of earlier sessions, you choose the files, AGS lists them, and only those that you confirm keep their question text.
+
+  The cross-session page takes the numbers from the newest report of a session and the questions from the last report that the session's agent or a person made, so reports of `prepare --finished` do not hide earlier questions.
+- A report shows when a question was asked again in the same session, with the number of attempts and links to the earlier forms.
+
+  Similar questions stand together in a group with their answers. The groups come from fixed word rules, not from a model.
+
+  The cross-session page of `ags retrospective index` shows questions that came back in two or more sessions of one project. Groups that have a usual answer and come from at least three sessions stand first, all others in one folded part below them. Groups of differently worded questions become one group when they have the same usual answer and share another word: groups that usually answer "Merge the docs" can become one this way, groups that usually answer only "Yes" stay apart.
+
+### Changed
+- The consent text is now version 8 and names the question forms. If you accepted version 6 or 7 the reports stay as that version says: question forms read "not measured"; with version 7 the prompt counts keep working. `text-on` is refused until you run `ags retrospective enable` once.
+
+  After you accept it, `ags retrospective prepare --finished` makes a new report for each finished session of the last seven days, because question forms can be counted now. One run starts no new report after 50 reports or 10 minutes.
+
+  A server of an older version makes no reports after that (`CONSENT_REQUIRED`): one that still runs, until you restart its agent, and one that a project pins with `mcp.version` in `.skillsrc`, until you raise the pin.
+
+### Fixed
+- An agent of another host no longer makes every report say that its counts may be incomplete, because AGS never reads that host's sessions. Only the report of the session that started such an agent counts it, as a helper that cannot be read.
+- On OMP, `audit_session_compliance` and `get_session_cost` no longer lose the
+  list of loaded skills after five idle minutes, and they say when other sessions
+  can be in it. OMP remembers how it talked to a server: after an upgrade behind
+  the same command, a folder it already knows keeps the five minutes until the MCP
+  entry changes. The audit no longer calls the coverage complete when no file
+  lookup was routed to a skill category.
+- Rows that a forked session copied from its source session no longer count twice.
+
+  Each agent in a shared folder gets its own report, and reports of sessions that started within the same minute are no longer mixed up: sessions are recognised by their full ID.
+
+## [database-v1.4.5] / [golang-v1.3.14] / [nestjs-v1.4.11] / [system-design-v1.2.10] - 2026-12-25
+
+**Category**: Skill & Workflow Packs
+
+### Added
+- Go skills explain how to release files, database rows and response bodies that are opened in a loop (#376).
+
+### Fixed
+- Fix migration file matching for Prisma SQL and NestJS TypeORM migrations, align Redis TTL jitter, PostgreSQL expand-contract migration example, advisory-lock pooling rules, and scaling order guidance across `database`, `nestjs`, and `system-design`, and add paired design and code evals. (#453)
+
 ## [common-v2.10.4] - 2026-12-24
 
 **Category**: Skill & Workflow Packs

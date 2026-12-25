@@ -53,7 +53,7 @@ Access patterns and per-operation invariants choose the store. Ownership precede
 
 ## Scaling Order
 
-Apply in order: resolve query shape, unindexed scans, and query amplification (loops, serializers, GraphQL fan-out); see [database-query-performance](../../database/database-query-performance/SKILL.md) for bounded batching and request-scoped DataLoaders. Then read replicas, caching, vertical scale, partitioning/archival, and sharding last. Sharding costs cross-shard joins, rebalancing, and permanent partition keys.
+Apply in order: resolve query shape, unindexed scans, and query amplification (loops, serializers, GraphQL fan-out; see [database-query-performance](../../database/database-query-performance/SKILL.md)), then connection pooling when connections are the measured limit (see [database-postgresql](../../database/database-postgresql/SKILL.md) for pooling and locking), then read replicas, caching, vertical scale, partitioning/archival, and sharding last. Sharding costs cross-shard joins, rebalancing, and permanent partition keys.
 
 ## Partitioning
 

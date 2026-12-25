@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
 import type { Stats } from "node:fs";
 import path from "node:path";
-import { readAgentRecords, type AgentRecord } from "./agent-records";
+import {
+  readAgentRecords,
+  SUPPORTED_HOST_SESSION_PROVIDER,
+  type AgentRecord,
+} from "./agent-records";
 import type { ConsentRecord } from "./consent";
 import {
   DEFAULT_LIMITS,
@@ -10,6 +14,8 @@ import {
   type LocalManifest,
 } from "./contracts";
 import { RetrospectiveError } from "./errors";
+import { sessionOriginOf } from "./session-origin";
+import type { SessionOrigin } from "./session-origin";
 import {
   loadNativeIngress,
   type NativeCursor,
@@ -26,6 +32,7 @@ import {
   SERVER_HOUSEKEEPING_TOOLS,
   extractServerToolName,
 } from "./server-tools";
+import { createCopiedRows } from "./copied-rows";
 
 export type ServerObservation = {
   workspace: string;
@@ -50,7 +57,10 @@ export const HOST_SESSION_ID_ENV = "PI_SESSION_ID";
 export const HOST_AGENT_ID_ENV = "PASEO_AGENT_ID";
 
 function nonEmptyEnv(value: string | undefined): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
+  // A host that reads .mcp.json but does not fill in ${...} hands over the
+  // placeholder itself; that names no agent, so treat it as missing.
+  if (typeof value !== "string" || value.length === 0) return null;
+  return value.startsWith("${") ? null : value;
 }
 
 /**
@@ -123,7 +133,9 @@ export type Discovery =
         sessionId: string;
         size: number;
         mtimeMs: number;
+        origin: SessionOrigin;
       }>;
+      mainOrigin: SessionOrigin;
       /** Observed task/create_agent call counts; not confirmation of success. */
       createdAgentsCount: number;
       taskAgentsCreatedCount: number;
@@ -611,6 +623,7 @@ async function parseCandidateFile(
     const pendingCalls = new Map<string, CandidateCall>();
     const housekeepingCallIds = new Set<string>();
     const nonHousekeepingCallIds = new Set<string>();
+    const copiedRows = createCopiedRows();
     // Creation claims awaiting a result row, so an errored spawn is not counted.
     const pendingCreationCalls = new Map<
       string,
@@ -675,6 +688,8 @@ async function parseCandidateFile(
         return;
       }
 
+      const rowIsCopied = copiedRows.isCopied(row);
+
       if (!firstRowSeen) {
         if (row.type === "title" && row.v === 1 && !titlePreambleSeen) {
           titlePreambleSeen = true;
@@ -698,6 +713,9 @@ async function parseCandidateFile(
           headerConflict = true;
         }
       }
+
+      if (rowIsCopied) return;
+      copiedRows.noteCounted(row);
 
       let rowTs = NaN;
       if (typeof row.timestamp === "string") {
@@ -918,7 +936,6 @@ const MAX_AGENT_RECORD_DIRECTORIES = 4_096;
 const MAX_AGENT_RECORDS = 20_000;
 const MAX_AGENT_DESCENDANTS = 256;
 const MAX_AGENT_DEPTH = 16;
-const SUPPORTED_HOST_SESSION_PROVIDER = "omp";
 const AGENT_SESSION_SUFFIX = /(?:^|_)([A-Za-z0-9-]{8,128})\.jsonl$/;
 const MAX_AGENT_SESSION_ENTRIES = 24_096;
 
@@ -1054,7 +1071,11 @@ async function findAgentSessionFiles(
 
 const MAX_SESSION_HEADER_BYTES = 65_536;
 
-type SessionHeader = { id: string; parentSession: string | null };
+type SessionHeader = {
+  id: string;
+  parentSession: string | null;
+  origin: SessionOrigin;
+};
 
 /** Reads only enough of one opened source to prove its native session header. */
 async function readSessionHeader(
@@ -1097,6 +1118,7 @@ async function readSessionHeader(
       id: row.id,
       parentSession:
         typeof row.parentSession === "string" ? row.parentSession : null,
+      origin: sessionOriginOf(row),
     };
   }
   return null;
@@ -1108,6 +1130,7 @@ type KnownSession = {
   readonly sessionId: string;
   readonly filePath: string;
   readonly handle: ReadSource;
+  readonly origin: SessionOrigin;
   readonly stat: Stats;
   readonly parentSession: string | null;
   readonly parentSessionId: string | null;
@@ -1131,6 +1154,166 @@ function isSafeSelectionPath(
     !target.includes("\0") &&
     isInsideAllowedRoots(target, allowedRoots, isWin)
   );
+}
+
+type OpenedChosenFile = {
+  readonly filePath: string;
+  readonly handle: ReadSource;
+  readonly stat: Stats;
+};
+
+/**
+ * Opens one explicitly named file with the checks an explicit selection gets:
+ * inside an allowed root, no link at the last component, a regular file. Null
+ * means "not usable"; on success the caller owns the handle.
+ */
+async function openChosenFile(
+  tree: NativeTree,
+  file: string,
+  allowedRoots: readonly string[],
+  isWin: boolean,
+): Promise<OpenedChosenFile | null> {
+  if (!isSafeSelectionPath(file, allowedRoots, isWin)) return null;
+  const filePath = path.resolve(file);
+  const handle = await tree.openFile(filePath).catch((error) => {
+    rethrowConsentRevoked(error);
+    return null;
+  });
+  if (handle === null) return null;
+  try {
+    const stat = await handle.stat().catch((error) => {
+      rethrowConsentRevoked(error);
+      return null;
+    });
+    if (stat === null || !stat.isFile()) {
+      await handle.close().catch(() => undefined);
+      return null;
+    }
+    return { filePath, handle, stat };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * A session is somebody's worker when any of these holds: its first row names a
+ * parent session, it sits in a session's folder, or an allowed agent record
+ * names a parent agent for it.
+ *
+ * The run refuses each of these three facts on its own, at the moment it learns
+ * it; this function is for the list, which knows all three before it asks.
+ */
+export function belongsToAnotherSession(input: {
+  readonly parentSession: string | null;
+  readonly nestedLocation: boolean;
+  readonly parentAgentId: string | null;
+}): boolean {
+  return (
+    input.parentSession !== null ||
+    input.nestedLocation ||
+    input.parentAgentId !== null
+  );
+}
+
+/**
+ * The parent agent of every session an allowed agent record names, or null when
+ * the record names none. Read once with the run's own limits, so the list sees
+ * what the run will refuse.
+ */
+export async function readAgentParentBySession(
+  consent: ConsentRecord,
+  signal?: AbortSignal,
+): Promise<ReadonlyMap<string, string | null>> {
+  const roots = consent.allowedAgentRecordRoots ?? [];
+  const parents = new Map<string, string | null>();
+  if (roots.length === 0) return parents;
+  const read = await readAgentRecords(roots, {
+    ...(signal === undefined ? {} : { signal }),
+    maxDirectories: MAX_AGENT_RECORD_DIRECTORIES,
+    maxRecords: MAX_AGENT_RECORDS,
+    maxRecordBytes: 65_536,
+  });
+  for (const record of read.records) {
+    // A session named twice is ambiguous for the run; keep the mark if any of
+    // its records has a parent, so the list never promises what the run refuses.
+    if (record.parentAgentId !== null || !parents.has(record.sessionId)) {
+      parents.set(record.sessionId, record.parentAgentId);
+    }
+  }
+  return parents;
+}
+
+export type ChosenSessionHeader = {
+  readonly sessionId: string;
+  readonly origin: SessionOrigin;
+  /** A worker or a fork; the run refuses it as its own record. */
+  readonly fromOtherSession: boolean;
+};
+
+/**
+ * The first-row facts of one chosen file: its session ID, its origin, and
+ * whether another session owns it.
+ *
+ * Used to list files before a person confirms them; it reads the header only
+ * and never any question row. Null when the file cannot be used.
+ */
+export async function readChosenSession(
+  file: string,
+  consent: ConsentRecord,
+  platform: NodeJS.Platform = process.platform,
+  signal?: AbortSignal,
+  guard?: ReadGuard,
+  agentParents?: ReadonlyMap<string, string | null>,
+): Promise<ChosenSessionHeader | null> {
+  throwIfAborted(signal);
+  const loaded = await loadNativeIngress();
+  if (loaded.state !== "available") {
+    throw new RetrospectiveError(loaded.code, loaded.message);
+  }
+  const isWin = platform === "win32";
+  const tree = new NativeTree(
+    loaded.api,
+    consent.allowedSourceRoots,
+    isWin,
+    signal,
+    guard,
+  );
+  try {
+    const opened = await openChosenFile(
+      tree,
+      file,
+      consent.allowedSourceRoots,
+      isWin,
+    );
+    if (opened === null) return null;
+    try {
+      const header = await readSessionHeader(opened.handle).catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      });
+      if (header === null) return null;
+      return {
+        sessionId: header.id,
+        origin: header.origin,
+        // The same two facts the run refuses on, so the list can say so first.
+        fromOtherSession: belongsToAnotherSession({
+          parentSession: header.parentSession,
+          nestedLocation: await isNestedSessionLocation(
+            tree,
+            opened.filePath,
+            consent.allowedSourceRoots,
+            isWin,
+          ),
+          parentAgentId: agentParents?.get(header.id) ?? null,
+        }),
+      };
+    } finally {
+      await opened.handle.close().catch(() => undefined);
+    }
+  } finally {
+    await tree.close();
+  }
 }
 
 async function headerMatchesParent(
@@ -1157,7 +1340,7 @@ async function headerMatchesParent(
  * not a title or timestamp identity, and is enough to refuse promoting a worker
  * whose own header omits `parentSession`.
  */
-async function isNestedSessionLocation(
+export async function isNestedSessionLocation(
   tree: NativeTree,
   filePath: string,
   allowedRoots: readonly string[],
@@ -1240,6 +1423,8 @@ async function collectSelectedTree(args: {
     nativeIngress,
   });
 
+  const declaredAgentId =
+    selection.kind === "host" ? (selection.agentId ?? null) : null;
   const root = await (async (): Promise<
     | {
         kind: "ok";
@@ -1262,8 +1447,6 @@ async function collectSelectedTree(args: {
         : selection.sessionFile;
     const declaredId =
       selection.kind === "host" ? (selection.sessionId ?? null) : null;
-    const declaredAgentId =
-      selection.kind === "host" ? (selection.agentId ?? null) : null;
 
     let record: AgentRecord | null = null;
     const hasDirectSelection =
@@ -1303,15 +1486,20 @@ async function collectSelectedTree(args: {
 
     let filePath: string | null = null;
     let handle: ReadSource | null = null;
+    let openedStat: Stats | null = null;
     if (selectedFile !== undefined) {
-      if (!isSafeSelectionPath(selectedFile, allowedRoots, isWin)) {
+      const opened = await openChosenFile(
+        tree,
+        selectedFile,
+        allowedRoots,
+        isWin,
+      );
+      if (opened === null) {
         return { kind: "refused", result: { state: "unavailable-session" } };
       }
-      filePath = path.resolve(selectedFile);
-      handle = await tree.openFile(filePath).catch((error) => {
-        rethrowConsentRevoked(error);
-        return null;
-      });
+      filePath = opened.filePath;
+      handle = opened.handle;
+      openedStat = opened.stat;
     } else if (sessionId !== null) {
       const found = await findAgentSessionFiles(
         tree,
@@ -1332,20 +1520,24 @@ async function collectSelectedTree(args: {
         handle = opened.handle;
       }
     }
-    if (filePath !== null) {
-      if (await isNestedSessionLocation(tree, filePath, allowedRoots, isWin)) {
-        if (handle) await handle.close().catch(() => undefined);
-        return { kind: "refused", result: { state: "child-session" } };
-      }
+    const nestedLocation =
+      filePath !== null
+        ? await isNestedSessionLocation(tree, filePath, allowedRoots, isWin)
+        : false;
+    if (nestedLocation) {
+      if (handle) await handle.close().catch(() => undefined);
+      return { kind: "refused", result: { state: "child-session" } };
     }
     if (handle === null || filePath === null) {
       return { kind: "refused", result: { state: "unavailable-session" } };
     }
     registry.add(handle);
-    const stat = await handle.stat().catch((error) => {
-      rethrowConsentRevoked(error);
-      return null;
-    });
+    const stat =
+      openedStat ??
+      (await handle.stat().catch((error) => {
+        rethrowConsentRevoked(error);
+        return null;
+      }));
     if (!stat || !stat.isFile()) {
       await closeDropped(handle);
       return { kind: "refused", result: { state: "unavailable-session" } };
@@ -1415,6 +1607,7 @@ async function collectSelectedTree(args: {
         filePath: path.resolve(filePath),
         handle,
         stat,
+        origin: header.origin,
         parentSession: header.parentSession,
         parentSessionId: null,
         edge: "root",
@@ -1483,8 +1676,18 @@ async function collectSelectedTree(args: {
   };
   const quarantinedSessionIds = new Set<string>();
 
+  // An agent of another host whose session AGS cannot read still has a place
+  // in the tree: its own ID stands in for the session, and the provider check
+  // below marks it as a member that cannot be read.
+  const treeAgents: readonly AgentRecord[] = [
+    ...agentRecords.records,
+    ...agentRecords.unreadable.map((agent) => ({
+      ...agent,
+      sessionId: agent.id,
+    })),
+  ];
   const recordParents = new Map<string, Set<string | null>>();
-  for (const record of agentRecords.records) {
+  for (const record of treeAgents) {
     const parents =
       recordParents.get(record.sessionId) ?? new Set<string | null>();
     parents.add(record.parentAgentId);
@@ -1499,7 +1702,7 @@ async function collectSelectedTree(args: {
   // 1. Follow host agent-record edges recursively when the root has a record.
   const byParentAgent = new Map<string, AgentRecord[]>();
   const sessionIdsByAgent = new Map<string, Set<string>>();
-  for (const record of agentRecords.records) {
+  for (const record of treeAgents) {
     const ids = sessionIdsByAgent.get(record.id) ?? new Set<string>();
     ids.add(record.sessionId);
     sessionIdsByAgent.set(record.id, ids);
@@ -1542,6 +1745,11 @@ async function collectSelectedTree(args: {
         depth: 1,
       });
     }
+  } else if (declaredAgentId !== null) {
+    // The host named an agent with no record of its own. Agents that name it
+    // as their parent may still be helpers of this session, so they are known
+    // but cannot be followed.
+    truncatedBranches += (byParentAgent.get(declaredAgentId) ?? []).length;
   }
 
   // Expand the whole recorded lineage before opening any file, so a
@@ -1726,6 +1934,7 @@ async function collectSelectedTree(args: {
       filePath: path.resolve(opened.filePath),
       handle: opened.handle,
       stat,
+      origin: header.origin,
       parentSession: header.parentSession,
       parentSessionId: item.parentSessionId,
       edge: "agent-record",
@@ -1857,6 +2066,7 @@ async function collectSelectedTree(args: {
         filePath,
         handle,
         stat,
+        origin: header.origin,
         parentSession: header.parentSession,
         parentSessionId,
         edge: "header-link",
@@ -2147,6 +2357,7 @@ async function collectSelectedTree(args: {
       sessionId: known.sessionId,
       size: known.stat.size,
       mtimeMs: known.stat.mtimeMs,
+      origin: known.origin,
     };
   });
 
@@ -2156,6 +2367,7 @@ async function collectSelectedTree(args: {
     mainFile: root.known.filePath,
     childFiles: childKnown.map((known) => known.filePath),
     childSessions,
+    mainOrigin: root.known.origin,
     createdAgentsCount: taskCreated + hostCreated,
     taskAgentsCreatedCount: taskCreated,
     hostAgentsCreatedCount: hostCreated,

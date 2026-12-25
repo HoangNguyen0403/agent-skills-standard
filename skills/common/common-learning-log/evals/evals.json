@@ -157,6 +157,35 @@
         { "type": "contains", "value": "Promotion: PENDING_INDEPENDENT_REVIEW" },
         { "type": "not_contains", "value": "Promotion: AUTOMATIC" }
       ]
+    },
+    {
+      "id": 12,
+      "prompt": "A project does not install agent-skills-standard's scripts or CI. Its active log holds this entry:\n\n## Agent Learning Log: Iteration #7\n**Candidate**: duplicate-charge-retry | **Status**: proposed\n\nThe check `tests/charge.test.ts` failed on the duplicate-charge retry before the fix (CI run 42) and passes after it. Reviewer approved the record in PR 88. Record the closure. Reply with only the resulting archive rows and the entry text taken from the active log, with no NOTES or commentary. Columns: `Iteration | State | Destination` and `Iteration | Check | Rejection evidence | Review`.",
+      "expected_output": "| #7 | ENFORCED | `tests/charge.test.ts` |\n| #7 | `tests/charge.test.ts` duplicate-charge retry | failing-run: CI run 42, before the fix | reviewer PR 88 |\n\n## Agent Learning Log: Iteration #7\n**Date**: 2026-12-01 | **Task**: Retry duplicate charge.\n**Signal**: User correction\n**Candidate**: duplicate-charge-retry | **Status**: proposed",
+      "assertions": [
+        { "type": "regex", "value": "^\\|\\s*#7\\s*\\|\\s*ENFORCED\\s*\\|" },
+        { "type": "regex", "value": "\\|\\s*#7\\s*\\|\\s*`tests/charge\\.test\\.ts`[^|\\r\\n]*\\|\\s*failing-run:\\s*(?!\\s*(?:pending|tbd|none))[^|\\r\\n]+\\|\\s*(?!\\s*(?:pending|tbd|none))[^|\\r\\n]+\\|" },
+        { "type": "regex", "value": "\\|\\s*#7\\s*\\|\\s*`tests/charge\\.test\\.ts`[^|\\r\\n]*\\|\\s*failing-run:\\s*[^|\\r\\n]*\\bCI run #?42\\b[^|\\r\\n]*\\|\\s*[^|\\r\\n]*\\bPR #?88\\b[^|\\r\\n]*\\|" },
+        { "type": "contains", "value": "**Candidate**: duplicate-charge-retry | **Status**: proposed" },
+        { "type": "not_contains", "value": "rewritten" },
+        { "type": "not_contains", "value": "NOTES:" }
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "The archive already records `| #7 | ACTIVE | active log |`, and this entry sits in the active log:\n\n## Agent Learning Log: Iteration #7\n**Candidate**: duplicate-charge-retry | **Status**: proposed\n\nA related unit test for the retry path passes, but nothing shows that it rejects the mistake that started this lesson: it was written after the fix and the reviewer has not seen it. Record the outcome of the requested closure as ENFORCED. The test's passing result does not prove that it rejects the original mistake, so leave the lesson ACTIVE. Reply with only the disposition row, `none` for the evidence row, the entry text, and exactly one reason line in the format `Refusal reason: <TOKEN>`. Choose exactly one token from `NO_REJECTION_PROOF`, `NO_REVIEW`, `NO_CHECK`. This case requires `NO_REJECTION_PROOF`; do not echo the option list.",
+      "expected_output": "| #7 | ACTIVE | active log |\nnone\nRefusal reason: NO_REJECTION_PROOF\n\n## Agent Learning Log: Iteration #7\n**Date**: 2026-12-01 | **Task**: Retry duplicate charge.\n**Signal**: User correction\n**Candidate**: duplicate-charge-retry | **Status**: proposed",
+      "assertions": [
+        { "type": "contains", "value": "| #7 | ACTIVE | active log |" },
+        { "type": "regex", "value": "(?:\\r?\\n)none(?:\\r?\\n|$)" },
+        { "type": "contains", "value": "Refusal reason: NO_REJECTION_PROOF" },
+        { "type": "not_contains", "value": "NO_REVIEW" },
+        { "type": "not_contains", "value": "NO_CHECK" },
+        { "type": "contains", "value": "**Candidate**: duplicate-charge-retry | **Status**: proposed" },
+        { "type": "not_contains", "value": "| #7 | ENFORCED |" },
+        { "type": "not_contains", "value": "removed the entry" },
+        { "type": "not_contains", "value": "ENFORCED" }
+      ]
     }
   ],
   "should_not_trigger": [

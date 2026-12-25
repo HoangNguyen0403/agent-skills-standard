@@ -361,6 +361,11 @@ jobs:
     name: Tag Verified Release
     runs-on: ubuntu-latest
     needs: scan-skills
+    # One at a time, so that two runs never pick the same tag name. The others
+    # wait; without `queue`, GitHub would drop all waiting runs but the last.
+    concurrency:
+      group: skillspector-verified-tag
+      queue: max
     # Only this job needs write access to push tags and create releases.
     permissions:
       contents: write
@@ -388,20 +393,26 @@ jobs:
       - name: Create dated verified tag
         id: create_tag
         run: |
-          DATE=$(date -u +%Y%m%d)
-          TAG="skillspector-verified-v${DATE}"
+          # Tags can't be deleted or moved in this repository. So another
+          # verified commit on the same day gets its own tag: -2, -3 and so on.
+          # A second scan of a commit on the same day keeps its tag.
+          DAY="skillspector-verified-v$(date -u +%Y%m%d)"
+          TAG="${DAY}"
+          N=1
+          while TAGGED=$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}"); do
+            [ "${TAGGED}" = "${GITHUB_SHA}" ] && break
+            N=$((N + 1))
+            TAG="${DAY}-${N}"
+          done
 
-          # Delete old tag with same date if it exists (re-run on same day)
-          git push origin --delete "${TAG}" 2>/dev/null || true
-          git tag -d "${TAG}" 2>/dev/null || true
-
-          # Create and push new tag
-          git tag -a "${TAG}" \
-            -m "SkillSpector verified: all skills passed security scan on $(date -u +'%Y-%m-%d %H:%M UTC')"
-          git push origin "${TAG}"
+          if [ -z "${TAGGED}" ]; then
+            git tag -a "${TAG}" \
+              -m "SkillSpector verified: all skills passed security scan on $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push origin "${TAG}"
+          fi
 
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
-          echo "✅ Created tag: ${TAG}"
+          echo "✅ Verified tag: ${TAG}"
 
       - name: Create GitHub Release for verified tag
         uses: softprops/action-gh-release@v3

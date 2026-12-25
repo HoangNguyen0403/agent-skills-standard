@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { LedgerImprovement } from "../src/retrospective/improvements";
 import type { Claim, Ledger, LedgerAgent } from "../src/retrospective/ledger";
+import type { QuestionFormItem } from "../src/retrospective/question-forms";
 import type { ReportContext, SessionRates } from "../src/retrospective/trend";
 import {
   escapeHtml,
   formatMoney,
+  formatOpenSeconds,
   formatRate,
   formatTokensK,
   plural,
@@ -4950,5 +4952,1503 @@ describe("renderReportHtml", () => {
       expect(tableCount).toBeGreaterThan(0);
       expect(wrappedTableCount).toBe(tableCount);
     });
+  });
+});
+
+describe("question forms section", () => {
+  const measuredPart = {
+    state: "measured" as const,
+    sessionsNotMeasured: 0,
+    counts: { total: 3, answered: 1, cancelled: 1, unreadable: 1 },
+    items: [
+      {
+        at: "2026-10-01T10:00:00.000Z",
+        status: "answered" as const,
+        openSeconds: 45,
+        node: 0,
+      },
+      {
+        at: "2026-10-01T10:10:00.000Z",
+        status: "cancelled" as const,
+        openSeconds: 3_590,
+        node: 1,
+      },
+      { at: null, status: "unreadable" as const, openSeconds: null, node: 2 },
+    ],
+    itemsOmitted: 7,
+  };
+
+  function questionsSection(markup: string): string {
+    const start = markup.indexOf("<h3>Question forms</h3>");
+    if (start < 0) return "";
+    const end = markup.indexOf("<h3>Decision records</h3>", start);
+    return markup.slice(start, end < 0 ? undefined : end);
+  }
+
+  it("lists counts, statuses, sessions, open times, omitted forms and the limits", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: measuredPart,
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const section = questionsSection(html);
+    expect(section).toContain(
+      "3 question forms: 1 answered, 1 cancelled, 1 not readable.",
+    );
+    expect(section).toContain("Answered means at least one result");
+    expect(section).toContain("<td>main</td>");
+    expect(section).toContain("<td>worker-1</td>");
+    expect(section).toContain("<td>worker-2</td>");
+    expect(section).toContain("<td>not readable</td>");
+    expect(section).toContain("<td>45 s</td>");
+    expect(section).toContain("<td>59 min</td>");
+    expect(section).toContain("<td>not measured</td>");
+    expect(section).toContain("7 more question forms counted but not listed.");
+    expect(section).toContain(
+      "Question forms leave out sessions nobody prepared",
+    );
+    expect(section).toContain("This record keeps no question or answer text.");
+    expect(html).toContain('id="sec-questions"');
+    expect(html).toContain('href="#sec-questions"');
+    expect(html.indexOf('id="sec-questions"')).toBeLessThan(
+      html.indexOf('id="sec-decisions"'),
+    );
+  });
+
+  it("shows question forms and provider stops once each, with their pills", () => {
+    const agent = {
+      label: "main",
+      kind: "editing" as const,
+      turns: 10,
+      costCents: 100,
+      compactions: 0,
+      cacheReadPerTurn: 5000,
+      errorStops: 0,
+      toolCalls: 5,
+      toolErrors: 0,
+      editCalls: 2,
+      bashCalls: 0,
+      readCalls: 3,
+      agsLookups: 0,
+      permissionAnswers: 0,
+      model: "anthropic/model-a",
+      activeSeconds: null,
+    };
+    const html = renderReportHtml(
+      createLedgerFixture({
+        agents: [agent],
+        questionForms: measuredPart,
+        evidenceCoverage: COMPLETE_EVIDENCE,
+        providerFailures: [
+          { provider: "anthropic", turns: 4, errorStops: 2, abortedStops: 1 },
+        ],
+      }),
+    );
+    const occurrences = (needle: string) => html.split(needle).length - 1;
+    expect(occurrences('id="sec-questions"')).toBe(1);
+    expect(occurrences('id="sec-provider-failures"')).toBe(1);
+    expect(html).toContain('href="#sec-questions"');
+    expect(html).toContain('href="#sec-provider-failures"');
+    // Agents, then Provider stops, then Limits: the page order of both sides.
+    const agentsAt = html.indexOf('id="sec-agents"');
+    const providerAt = html.indexOf('id="sec-provider-failures"');
+    const limitsAt = html.indexOf('id="sec-limits"');
+    expect(agentsAt).toBeGreaterThan(-1);
+    expect(providerAt).toBeGreaterThan(agentsAt);
+    expect(limitsAt).toBeGreaterThan(providerAt);
+  });
+
+  it("marks a measured count as possibly incomplete when reading was partial", () => {
+    const partial = renderReportHtml(
+      createLedgerFixture({
+        questionForms: measuredPart,
+        evidenceCoverage: {
+          ...COMPLETE_EVIDENCE,
+          partialReasons: ["time-ceiling"],
+        },
+      }),
+    );
+    expect(questionsSection(partial)).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+    const mixed = renderReportHtml(
+      createLedgerFixture({
+        questionForms: { ...measuredPart, sessionsNotMeasured: 1 },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    expect(questionsSection(mixed)).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+    expect(questionsSection(mixed)).toContain(
+      "3 question forms (may be incomplete)",
+    );
+    expect(mixed).toContain("Questions (3+)");
+
+    const complete = renderReportHtml(
+      createLedgerFixture({
+        questionForms: measuredPart,
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    expect(questionsSection(complete)).not.toContain(
+      "This count may be incomplete",
+    );
+  });
+
+  it("omits the table when a measured session has no listed forms", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+          items: [],
+          itemsOmitted: 0,
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    expect(questionsSection(html)).not.toContain("<table>");
+  });
+
+  it("shows text reasons, question answers and plain-text hostile values", () => {
+    const reasons = [
+      ["included", "kept"],
+      ["text-off", "off"],
+      ["started-earlier", "started earlier"],
+      ["project-unknown", "project unknown"],
+      ["another-project", "another project"],
+      ["folder-changed", "folder changed"],
+      ["moved", "session moved"],
+      ["unreadable", "not readable"],
+      ["limit", "too long"],
+    ] as const;
+    const sentences = [
+      "Off: question text is not turned on for this project.",
+      "Started earlier: the session started before question text was last turned on for this project.",
+      "Project unknown: AGS could not tell which project the session belongs to.",
+      "Another project: this helper worked in another project than the main session.",
+      "Folder changed: the folder of the session was replaced after it started, or AGS was not started in it.",
+      "Session moved: the session was moved here from another folder.",
+      "Not readable: AGS could not read this question or its answer.",
+      "Too long: the text was left out because of its size.",
+    ];
+    const statuses = [
+      "answered",
+      "cancelled",
+      "unreadable",
+      "answered",
+      "cancelled",
+      "unreadable",
+      "answered",
+      "cancelled",
+      "unreadable",
+    ] as const;
+    const forms = reasons.map(([text], index) => ({
+      at: `2026-10-01T10:0${index}:00.000Z`,
+      status: statuses[index],
+      openSeconds: index,
+      node: 0,
+      text,
+      ...(text === "included"
+        ? {
+            questions: [
+              {
+                key: "<script>",
+                question:
+                  '<script>alert("q")</script> <img onerror=bad> " & javascript:evil </details>',
+                options: [
+                  {
+                    label: "<img onerror=bad> chosen",
+                    preselected: true,
+                    recommended: true,
+                    chosen: true,
+                  },
+                  {
+                    label: 'recommended " &',
+                    preselected: true,
+                    recommended: true,
+                    chosen: false,
+                  },
+                  {
+                    label: "unknown",
+                    preselected: null,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: '<script>typed</script> javascript:bad & " </details>',
+                shortened: true,
+              },
+              {
+                key: "unanswered",
+                question: "No option chosen",
+                options: [],
+                typed: null,
+                shortened: false,
+              },
+            ],
+          }
+        : {}),
+    }));
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 9, answered: 3, cancelled: 3, unreadable: 3 },
+          items: forms,
+          itemsOmitted: 0,
+          project: {
+            id: "a".repeat(64),
+            name: "<img onerror=bad>Project & name",
+          },
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const section = questionsSection(html);
+    expect(section).toContain("<th>Text</th>");
+    expect(section.indexOf("<h4>Questions and answers</h4>")).toBeLessThan(
+      section.indexOf("<th>Text</th>"),
+    );
+    for (const [, label] of reasons)
+      expect(section).toContain(`<td>${label}</td>`);
+    for (const sentence of sentences) {
+      expect(section.split(sentence).length - 1).toBe(1);
+    }
+    expect(section).toContain("<h4>Questions and answers</h4>");
+    expect(html).not.toContain("@media(prefers-color-scheme:dark)");
+    expect(html).toContain(
+      ".qa{border-left:3px solid var(--line);padding-left:12px;margin:14px 0;overflow-wrap:anywhere}",
+    );
+    expect(section).toContain(
+      "Project: &lt;img onerror=bad&gt;Project &amp; name",
+    );
+    expect(section).toContain("chosen");
+    expect(section).toContain("preselected");
+    expect(section).toContain("recommended");
+    expect(section).toContain("Preselected: not recorded.");
+    expect(section).toContain("Own answer:");
+    expect(section).toContain("Shortened.");
+    expect(section).toContain(
+      '<span class="hint mark">chosen · preselected · recommended</span>',
+    );
+    expect(section).toContain('<p class="hint">Shortened.</p>');
+    expect(section).toContain('<p class="hint">No answer.</p>');
+    expect(section).toContain(
+      "Form 1 · main · answered · open 0 s · 2026-10-01T10:00:00.000Z",
+    );
+    expect(section).not.toContain("<script>");
+    expect(section).toContain('<p class="hint">Preselected: not recorded.</p>');
+    expect(section).not.toContain("<img onerror=bad>");
+    expect(section).not.toContain('href="javascript:');
+  });
+
+  it("only says an answer may have been sent automatically for exact preselected choices without typed text", () => {
+    const makeForm = (
+      questions: Array<{
+        key: string;
+        question: string;
+        options: Array<{
+          label: string;
+          preselected: boolean | null;
+          recommended: boolean;
+          chosen: boolean;
+        }>;
+        typed: string | null;
+        shortened: boolean;
+      }>,
+      status: "answered" | "cancelled" | "unreadable" = "answered",
+    ) => ({
+      at: null,
+      status,
+      openSeconds: null,
+      node: 0,
+      text: "included" as const,
+      questions,
+    });
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 7, answered: 6, cancelled: 1, unreadable: 0 },
+          items: [
+            makeForm([
+              {
+                key: "typed-match",
+                question: "Typed match",
+                options: [
+                  {
+                    label: "Yes",
+                    preselected: true,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: "Own words",
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "automatic",
+                question: "Automatic",
+                options: [
+                  {
+                    label: "Yes",
+                    preselected: true,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "two-preselected",
+                question: "Partial match",
+                options: [
+                  {
+                    label: "A",
+                    preselected: true,
+                    recommended: false,
+                    chosen: true,
+                  },
+                  {
+                    label: "B",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "different-choice",
+                question: "Different option chosen",
+                options: [
+                  {
+                    label: "A",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                  {
+                    label: "B",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "two-other-choices",
+                question: "Two different options chosen",
+                options: [
+                  {
+                    label: "A",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                  {
+                    label: "B",
+                    preselected: true,
+                    recommended: false,
+                    chosen: false,
+                  },
+                  {
+                    label: "C",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                  {
+                    label: "D",
+                    preselected: false,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm([
+              {
+                key: "not-recorded",
+                question: "Unknown layout",
+                options: [
+                  {
+                    label: "A",
+                    preselected: null,
+                    recommended: false,
+                    chosen: true,
+                  },
+                ],
+                typed: null,
+                shortened: false,
+              },
+            ]),
+            makeForm(
+              [
+                {
+                  key: "unanswered",
+                  question: "Unanswered",
+                  options: [
+                    {
+                      label: "A",
+                      preselected: false,
+                      recommended: false,
+                      chosen: false,
+                    },
+                  ],
+                  typed: null,
+                  shortened: false,
+                },
+              ],
+              "cancelled",
+            ),
+          ],
+          itemsOmitted: 0,
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const section = questionsSection(html);
+    expect(
+      section.split(
+        "This answer was preselected, so it may have been sent automatically.",
+      ).length - 1,
+    ).toBe(1);
+    for (const question of [
+      "Partial match",
+      "Different option chosen",
+      "Two different options chosen",
+    ]) {
+      const questionStart = section.indexOf(`<strong>${question}</strong>`);
+      const questionEnd = section.indexOf("</div>", questionStart);
+      expect(section.slice(questionStart, questionEnd)).not.toContain(
+        "This answer was preselected, so it may have been sent automatically.",
+      );
+    }
+    expect(section).toContain("Own answer:");
+    expect(section).toContain("Own words</span>");
+    expect(section).toContain("Preselected: not recorded.");
+    expect(section).not.toContain("No answer.");
+  });
+
+  it("renders text-only questions without an empty option list", () => {
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+          items: [
+            {
+              at: "2026-10-01T10:00:00.000Z",
+              status: "answered",
+              openSeconds: null,
+              node: 0,
+              text: "included",
+              questions: [
+                {
+                  key: "text-field",
+                  question: "Write a note",
+                  options: [],
+                  typed: "Made-up text",
+                  shortened: false,
+                },
+              ],
+            },
+          ],
+          itemsOmitted: 0,
+        },
+      }),
+    );
+    const section = questionsSection(html);
+    const formStart = section.indexOf('<section class="qa"');
+    const formEnd = section.indexOf("</section>", formStart);
+    const form = section.slice(formStart, formEnd);
+    expect(form).toContain(
+      "Form 1 · main · answered · open time not measured · 2026-10-01T10:00:00.000Z",
+    );
+    expect(form).toContain("<strong>Write a note</strong>");
+    expect(form).not.toContain("<ul>");
+  });
+
+  it("shows not measured and not recorded without a zero", () => {
+    const notMeasured = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "not-measured",
+          sessionsNotMeasured: 0,
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+          items: [],
+          itemsOmitted: 0,
+        },
+      }),
+    );
+    expect(questionsSection(notMeasured)).toContain(
+      "Question forms: not measured.",
+    );
+    expect(questionsSection(notMeasured)).toContain("Question forms leave out");
+    expect(questionsSection(notMeasured)).toContain(
+      "This record keeps no question or answer text.",
+    );
+
+    const notRecorded = renderReportHtml(createLedgerFixture());
+    expect(questionsSection(notRecorded)).not.toContain("<th>Text</th>");
+    expect(questionsSection(notRecorded)).toContain(
+      "Question forms were not recorded for this session.",
+    );
+    expect(questionsSection(notRecorded)).toContain(
+      "This record keeps no question or answer text.",
+    );
+    expect(questionsSection(notRecorded)).toContain("Question forms leave out");
+    expect(questionsSection(notRecorded)).not.toContain("0 answered");
+  });
+
+  it("names the newer consent when question forms need it", () => {
+    const needsConsent = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "not-measured",
+          reason: "needs-consent",
+          sessionsNotMeasured: 2,
+          counts: { total: 0, answered: 0, cancelled: 0, unreadable: 0 },
+          items: [],
+          itemsOmitted: 0,
+        },
+      }),
+    );
+    expect(questionsSection(needsConsent)).toContain(
+      "Question forms: not measured (needs the new consent text; run ags retrospective enable).",
+    );
+  });
+
+  function formWith(
+    sentByTimer: boolean | undefined,
+    question = "Made-up question",
+    typed: string | null = null,
+  ) {
+    return {
+      at: "2026-10-01T10:00:00.000Z",
+      status: "answered" as const,
+      openSeconds: 5,
+      node: 0,
+      text: "included" as const,
+      ...(sentByTimer === undefined ? {} : { sentByTimer }),
+      questions: [
+        {
+          key: "choice",
+          question,
+          options: [
+            {
+              label: "Yes",
+              preselected: true,
+              recommended: false,
+              chosen: true,
+            },
+          ],
+          typed,
+          shortened: false,
+        },
+      ],
+    };
+  }
+
+  function timerSection(sentByTimer: boolean | undefined): string {
+    return questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+            items: [formWith(sentByTimer)],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+  }
+
+  it("marks the timer in the table and in the form heading, and above the questions", () => {
+    const section = timerSection(true);
+    expect(section).toContain("<td>answered by the timer</td>");
+    expect(section).toContain(
+      "Form 1 · main · answered by the timer · open 5 s · 2026-10-01T10:00:00.000Z",
+    );
+    const timerLine =
+      "This form was not finished in time, so the host's timer sent it with these values.";
+    expect(section).toContain(timerLine);
+    const formStart = section.indexOf('<section class="qa"');
+    const timerAt = section.indexOf(timerLine);
+    const questionAt = section.indexOf("<strong>Made-up question</strong>");
+    expect(formStart).toBeLessThan(timerAt);
+    expect(timerAt).toBeLessThan(questionAt);
+    expect(section).not.toContain(
+      "This answer was preselected, so it may have been sent automatically.",
+    );
+  });
+
+  it("shows a person's answer as answered, without the automatic hint", () => {
+    const section = timerSection(false);
+    expect(section).toContain("<td>answered</td>");
+    expect(section).toContain("Form 1 · main · answered · open 5 s");
+    expect(section).not.toContain("answered by the timer");
+    expect(section).not.toContain("was not finished in time");
+    expect(section).not.toContain(
+      "This answer was preselected, so it may have been sent automatically.",
+    );
+  });
+
+  it("keeps the automatic hint only when the host does not say", () => {
+    const section = timerSection(undefined);
+    expect(section).toContain("<td>answered</td>");
+    expect(section).toContain(
+      '<p class="hint">This answer was preselected, so it may have been sent automatically.</p>',
+    );
+    expect(section).not.toContain("was not finished in time");
+  });
+
+  it("never marks a form with no answers as sent by the timer", () => {
+    const section = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 2, answered: 2, cancelled: 0, unreadable: 0 },
+            items: [
+              {
+                at: "2026-10-01T10:00:00.000Z",
+                status: "answered",
+                openSeconds: 1,
+                node: 0,
+                text: "included",
+                questions: [
+                  {
+                    key: "choice",
+                    question: "Made-up question",
+                    options: [],
+                    typed: null,
+                    shortened: false,
+                  },
+                ],
+              },
+              {
+                at: "2026-10-01T10:01:00.000Z",
+                status: "answered",
+                openSeconds: 1,
+                node: 1,
+                text: "text-off",
+              },
+            ],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(section).toContain('<section class="qa"');
+    expect(section).toContain("<td>answered</td>");
+    expect(section).not.toContain("answered by the timer");
+    expect(section).not.toContain("was not finished in time");
+    expect(section).not.toContain("The host's timer sent");
+  });
+
+  it("marks every nightly form and explains the reason once", () => {
+    const section = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 2, answered: 1, cancelled: 1, unreadable: 0 },
+            items: [
+              {
+                at: "2026-10-01T10:00:00.000Z",
+                status: "answered",
+                openSeconds: 1,
+                node: 0,
+                text: "nobody-asked",
+              },
+              {
+                at: "2026-10-01T10:01:00.000Z",
+                status: "cancelled",
+                openSeconds: null,
+                node: 1,
+                text: "nobody-asked",
+              },
+            ],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(section.match(/<td>nobody asked<\/td>/g)).toHaveLength(2);
+    const sentence = section.match(/<p>Nobody asked:[^<]*<\/p>/g) ?? [];
+    expect(sentence).toHaveLength(1);
+    expect(sentence[0]).toContain(
+      "To keep the text, prepare the session with: ags retrospective prepare --session &lt;file&gt;",
+    );
+    expect(section).not.toContain("<file>");
+  });
+
+  it("calls a typed value an own answer only when a person sent it", () => {
+    const timerPart = {
+      state: "measured" as const,
+      sessionsNotMeasured: 0,
+      counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+      items: [formWith(true, "Made-up question", "main")],
+      itemsOmitted: 0,
+    };
+    const timerSection = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: timerPart,
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(timerSection).toContain(
+      'Text in the field: <span class="q-text">main</span>',
+    );
+    expect(timerSection).not.toContain("Own answer:");
+
+    const personSection = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            ...timerPart,
+            items: [formWith(false, "Made-up question", "main")],
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(personSection).toContain(
+      'Own answer: <span class="q-text">main</span>',
+    );
+    expect(personSection).not.toContain("Text in the field:");
+  });
+
+  it("marks the timer in the table without question text", () => {
+    const section = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 1, answered: 1, cancelled: 0, unreadable: 0 },
+            items: [
+              {
+                at: "2026-10-01T10:00:00.000Z",
+                status: "answered",
+                openSeconds: 5,
+                node: 0,
+                text: "text-off",
+                sentByTimer: true,
+              },
+            ],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(section).toContain("<td>answered by the timer</td>");
+    expect(section).not.toContain("was not finished in time");
+    expect(section).not.toContain("This answer was preselected");
+  });
+
+  it("counts the timer answers after the count sentence, with a lower bound when forms are not listed", () => {
+    const timed = formWith(true);
+    const person = formWith(false);
+    const listed = timerSection(true);
+    expect(listed).toContain("The host's timer sent 1 of the answers.");
+    expect(listed.indexOf("1 question form: 1 answered")).toBeLessThan(
+      listed.indexOf("The host's timer sent 1 of the answers."),
+    );
+
+    const two = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 3, answered: 3, cancelled: 0, unreadable: 0 },
+            items: [timed, { ...timed, node: 1 }, person],
+            itemsOmitted: 0,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(two).toContain("The host's timer sent 2 of the answers.");
+
+    const omitted = questionsSection(
+      renderReportHtml(
+        createLedgerFixture({
+          questionForms: {
+            state: "measured",
+            sessionsNotMeasured: 0,
+            counts: { total: 3, answered: 3, cancelled: 0, unreadable: 0 },
+            items: [timed, { ...timed, node: 1 }, person],
+            itemsOmitted: 7,
+          },
+          evidenceCoverage: COMPLETE_EVIDENCE,
+        }),
+      ),
+    );
+    expect(omitted).toContain(
+      "The host's timer sent at least 2 of the answers.",
+    );
+
+    expect(timerSection(false)).not.toContain("The host's timer sent");
+  });
+});
+
+describe("open time rendering", () => {
+  it("rounds down and covers the boundaries the plan names", () => {
+    expect(formatOpenSeconds(null)).toBe("not measured");
+    expect(formatOpenSeconds(0)).toBe("0 s");
+    expect(formatOpenSeconds(45)).toBe("45 s");
+    expect(formatOpenSeconds(59)).toBe("59 s");
+    expect(formatOpenSeconds(60)).toBe("1 min");
+    expect(formatOpenSeconds(3_590)).toBe("59 min");
+    expect(formatOpenSeconds(3_599)).toBe("59 min");
+    expect(formatOpenSeconds(3_600)).toBe("1 h 0 min");
+    expect(formatOpenSeconds(7_199)).toBe("1 h 59 min");
+    expect(formatOpenSeconds(7_200)).toBe("2 h 0 min");
+  });
+});
+
+describe("question repeats on the record page", () => {
+  type OptionSpec = {
+    label: string;
+    chosen?: boolean;
+    preselected?: boolean | null;
+    recommended?: boolean;
+  };
+  type QuestionSpec = {
+    key: string;
+    question: string;
+    options?: OptionSpec[];
+    typed?: string | null;
+    shortened?: boolean;
+  };
+  type FormSpec = {
+    at?: string | null;
+    status?: "answered" | "cancelled" | "unreadable";
+    openSeconds?: number | null;
+    node?: number;
+    sentByTimer?: boolean;
+    text?: "text-off";
+    questions?: QuestionSpec[];
+  };
+
+  function repeatItems(specs: FormSpec[]): QuestionFormItem[] {
+    return specs.map((spec, index) => {
+      const base = {
+        at:
+          spec.at === undefined
+            ? `2026-10-01T10:00:${String(index).padStart(2, "0")}.000Z`
+            : spec.at,
+        status: spec.status ?? "answered",
+        openSeconds: spec.openSeconds ?? null,
+        node: spec.node ?? 0,
+        ...(spec.sentByTimer === undefined
+          ? {}
+          : { sentByTimer: spec.sentByTimer }),
+      };
+      if (spec.text === "text-off" || spec.questions === undefined)
+        return { ...base, text: "text-off" };
+      return {
+        ...base,
+        text: "included" as const,
+        questions: spec.questions.map((question) => ({
+          key: question.key,
+          question: question.question,
+          options: (question.options ?? [{ label: "Yes", chosen: true }]).map(
+            (option) => ({
+              label: option.label,
+              preselected:
+                option.preselected === undefined ? false : option.preselected,
+              recommended: option.recommended ?? false,
+              chosen: option.chosen ?? false,
+            }),
+          ),
+          typed: question.typed === undefined ? null : question.typed,
+          shortened: question.shortened ?? false,
+        })),
+      };
+    });
+  }
+
+  function repeatPage(specs: FormSpec[]): { html: string; section: string } {
+    const items = repeatItems(specs);
+    const html = renderReportHtml(
+      createLedgerFixture({
+        questionForms: {
+          state: "measured",
+          sessionsNotMeasured: 0,
+          counts: {
+            total: items.length,
+            answered: items.filter((item) => item.status === "answered").length,
+            cancelled: items.filter((item) => item.status === "cancelled")
+              .length,
+            unreadable: items.filter((item) => item.status === "unreadable")
+              .length,
+          },
+          items,
+          itemsOmitted: 0,
+        },
+        evidenceCoverage: COMPLETE_EVIDENCE,
+      }),
+    );
+    const start = html.indexOf("<h3>Question forms</h3>");
+    const end = html.indexOf("<h3>Decision records</h3>", start);
+    return { html, section: html.slice(start, end < 0 ? undefined : end) };
+  }
+
+  function manyForms(total: number, alike = true): FormSpec[] {
+    const specs: FormSpec[] = [];
+    for (let start = 0; start < total; start += 20) {
+      const questions: QuestionSpec[] = [];
+      for (let offset = 0; offset < 20 && start + offset < total; offset += 1) {
+        const position = start + offset;
+        questions.push({
+          key: "field-1",
+          question:
+            alike && position >= total - 2
+              ? "Deploy the database"
+              : `topic-${position}`,
+        });
+      }
+      specs.push({ questions });
+    }
+    return specs;
+  }
+
+  it("AC-027 shows six attempts once and folds the five earlier forms", () => {
+    const repeated = { key: "choice", question: "Deploy the database" };
+    const specs: FormSpec[] = [];
+    for (let index = 0; index < 5; index += 1)
+      specs.push({ status: "cancelled", questions: [repeated] });
+    specs.push({ questions: [repeated] });
+    const { html, section } = repeatPage(specs);
+    expect(section).toContain("6 question forms");
+    const body = section.slice(
+      section.indexOf("<tbody>"),
+      section.indexOf("</tbody>"),
+    );
+    expect((body.match(/<tr>/g) ?? []).length).toBe(6);
+    expect((section.match(/6 attempts/g) ?? []).length).toBe(1);
+    expect(section).toContain(
+      '6 attempts. Cancelled before in <a href="#sec-form-1">form 1</a>, <a href="#sec-form-2">form 2</a>, <a href="#sec-form-3">form 3</a>, <a href="#sec-form-4">form 4</a>, <a href="#sec-form-5">form 5</a>.',
+    );
+    expect((section.match(/asked again, last in/g) ?? []).length).toBe(5);
+    for (const match of section.matchAll(
+      /asked again, last in <a href="#sec-form-(\d+)">/g,
+    ))
+      expect(match[1]).toBe("6");
+    for (let number = 1; number <= 6; number += 1)
+      expect(html).toContain(`id="sec-form-${number}"`);
+    for (const match of section.matchAll(/href="#sec-form-(\d+)"/g))
+      expect(html).toContain(`id="sec-form-${match[1]}"`);
+  });
+
+  it("AC-029 shows every question that came back once, with two attempts", () => {
+    const specs: FormSpec[] = [];
+    for (const [key, question] of [
+      ["a", "alpha"],
+      ["b", "beta"],
+      ["c", "gamma"],
+    ] as const) {
+      specs.push({ status: "cancelled", questions: [{ key, question }] });
+      specs.push({ questions: [{ key, question }] });
+    }
+    const { section } = repeatPage(specs);
+    expect((section.match(/2 attempts/g) ?? []).length).toBe(3);
+    expect((section.match(/asked again, last in/g) ?? []).length).toBe(3);
+    expect(section).toContain(
+      "3 questions in the forms with text. 3 of them were cancelled and asked again; each counts once.",
+    );
+    expect(section).not.toContain("Similar questions");
+  });
+
+  it("shows nothing about attempts when no question came back", () => {
+    const { section } = repeatPage([
+      { questions: [{ key: "a", question: "alpha" }] },
+      { questions: [{ key: "b", question: "beta" }] },
+      { questions: [{ key: "c", question: "gamma" }] },
+    ]);
+    expect(section).not.toContain("attempts");
+    expect(section).not.toContain("asked again");
+    expect(section).not.toContain("Similar questions");
+    expect(section).toContain("3 questions in the forms with text.");
+  });
+
+  it("counts questions and the ones that came back with 0, 1 and several", () => {
+    const empty = repeatPage([{ questions: [] }]).section;
+    expect(empty).toContain("0 questions in the forms with text.");
+    expect(empty).not.toContain("cancelled and asked again");
+
+    const one = repeatPage([
+      { status: "cancelled", questions: [{ key: "a", question: "alpha" }] },
+      { questions: [{ key: "a", question: "alpha" }] },
+    ]).section;
+    expect(one).toContain(
+      "1 question in the forms with text. 1 of them was cancelled and asked again; it counts once.",
+    );
+
+    const several = repeatPage([
+      { status: "cancelled", questions: [{ key: "a", question: "alpha" }] },
+      { questions: [{ key: "a", question: "alpha" }] },
+      { status: "cancelled", questions: [{ key: "b", question: "beta" }] },
+      { questions: [{ key: "b", question: "beta" }] },
+      { status: "cancelled", questions: [{ key: "c", question: "gamma" }] },
+      { questions: [{ key: "c", question: "gamma" }] },
+    ]).section;
+    expect(several).toContain(
+      "3 questions in the forms with text. 3 of them were cancelled and asked again; each counts once.",
+    );
+  });
+
+  it("keeps table numbers when forms without text stand between", () => {
+    const { html, section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [{ key: "choice", question: "Deploy the database" }],
+      },
+      { text: "text-off" },
+      { questions: [{ key: "choice", question: "Deploy the database" }] },
+    ]);
+    expect(html).toContain('id="sec-form-1"');
+    expect(html).toContain('id="sec-form-3"');
+    expect(html).not.toContain('id="sec-form-2"');
+    expect(section).toContain('href="#sec-form-1"');
+    expect(section).toContain("2 attempts. Cancelled before in");
+  });
+
+  it("lists a group with every kind of answer", () => {
+    const question = "Deploy the database";
+    const { section } = repeatPage([
+      {
+        questions: [
+          { key: "k1", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      { questions: [{ key: "k2", question, options: [], typed: "alpha" }] },
+      {
+        questions: [
+          {
+            key: "k3",
+            question,
+            options: [{ label: "Alpha", chosen: true }],
+            typed: "alpha",
+          },
+        ],
+      },
+      { questions: [{ key: "k4", question, options: [{ label: "Alpha" }] }] },
+      {
+        status: "cancelled",
+        questions: [
+          { key: "k5", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      { status: "unreadable", questions: [{ key: "k6", question }] },
+      {
+        sentByTimer: true,
+        questions: [
+          { key: "k7", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+    ]);
+    expect(section).toContain("<h4>Similar questions</h4>");
+    expect(section).toContain(
+      "Fixed rules compare the words of questions and answers. A group can miss a question or hold a wrong one, and answers that share words can still mean different things.",
+    );
+    expect(section).toContain(
+      "Group 1 · 7 questions · 1 session · all 3 answers similar",
+    );
+    expect(section).toContain("newest 2026-10-01T10:00:06.000Z");
+    expect(section).toContain("Answer: <strong>Alpha</strong>");
+    expect(section).toContain('Own answer: <span class="q-text">alpha</span>');
+    expect(section).toContain(
+      'Answer: <strong>Alpha</strong>; Own answer: <span class="q-text">alpha</span>',
+    );
+    expect(section).toContain("· No answer");
+    expect(section).toContain("· Cancelled");
+    expect(section).toContain("· Not readable");
+    expect(section).toContain(
+      "Sent by the host's timer, not counted: <strong>Alpha</strong>",
+    );
+  });
+
+  it("says how many answers were similar", () => {
+    const question = "Deploy the database";
+    const notMeasured = repeatPage([
+      { questions: [{ key: "a", question, options: [{ label: "Alpha" }] }] },
+      { questions: [{ key: "b", question, options: [{ label: "Beta" }] }] },
+    ]).section;
+    expect(notMeasured).toContain("similar answers: not measured");
+
+    const all = repeatPage([
+      {
+        questions: [
+          { key: "a", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "b", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+    ]).section;
+    expect(all).toContain("all 2 answers similar");
+
+    const none = repeatPage([
+      {
+        questions: [
+          { key: "a", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "b", question, options: [{ label: "Zeta", chosen: true }] },
+        ],
+      },
+    ]).section;
+    expect(none).toContain("no two answers similar");
+
+    const some = repeatPage([
+      {
+        questions: [
+          { key: "a", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "b", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "c", question, options: [{ label: "Alpha", chosen: true }] },
+        ],
+      },
+      {
+        questions: [
+          { key: "d", question, options: [{ label: "Zeta", chosen: true }] },
+        ],
+      },
+    ]).section;
+    expect(some).toContain("3 of 4 answers similar");
+  });
+
+  it("writes the usual answer escaped, on one line", () => {
+    const label = '<img src=x onerror=alert(1)> "quoted"';
+    const { section } = repeatPage([
+      {
+        questions: [
+          {
+            key: "a",
+            question: "Deploy the database",
+            options: [{ label, chosen: true }],
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            key: "b",
+            question: "Deploy the database",
+            options: [{ label, chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).toContain(
+      "usual answer: “&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;”",
+    );
+    expect(section).not.toContain("<img src=x");
+  });
+
+  it("counts a helper session in a group", () => {
+    const { section } = repeatPage([
+      {
+        node: 0,
+        questions: [
+          {
+            key: "a",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+      {
+        node: 1,
+        questions: [
+          {
+            key: "b",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).toContain("Group 1 · 2 questions · 2 sessions ·");
+  });
+
+  it("escapes hostile text in a fold and in the group list", () => {
+    const hostile = 'Deploy <script>alert("q")</script> database';
+    const { section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [{ key: "field-3", question: hostile }],
+      },
+      {
+        questions: [
+          {
+            key: "field-3",
+            question: hostile,
+            options: [{ label: "<img onerror=bad>Alpha", chosen: true }],
+            typed: '<script>typed</script> & "',
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            key: "field-4",
+            question: "Deploy database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).not.toContain("<script>");
+    expect(section).not.toContain("<img onerror=bad>");
+    const summaryStart = section.indexOf("<details><summary>");
+    const summary = section.slice(
+      summaryStart,
+      section.indexOf("</summary>", summaryStart),
+    );
+    expect(summary).toContain(
+      "Deploy &lt;script&gt;alert(&quot;q&quot;)&lt;/script&gt; database",
+    );
+    expect(summary).toContain("asked again, last in");
+    expect(section).toContain("&lt;img onerror=bad&gt;Alpha");
+    expect(section).toContain(
+      "&lt;script&gt;typed&lt;/script&gt; &amp; &quot;",
+    );
+    expect(section).toContain("· 2 attempts");
+    expect(section).toContain("<h4>Similar questions</h4>");
+  });
+
+  it("shows no attempt when only an unreadable form read the same question", () => {
+    const { section } = repeatPage([
+      {
+        status: "unreadable",
+        questions: [{ key: "choice", question: "Deploy the database" }],
+      },
+      { questions: [{ key: "choice", question: "Deploy the database" }] },
+    ]);
+    expect(section).toContain("2 questions in the forms with text.");
+    expect(section).not.toContain("attempts");
+    expect(section).not.toContain("asked again");
+  });
+
+  it("counts questions above the comparison limit as not compared", () => {
+    const over = repeatPage(manyForms(2_020)).section;
+    expect(over).toContain("20 older questions were not compared.");
+    expect(over).toContain("<h4>Similar questions</h4>");
+
+    const one = repeatPage(manyForms(2_001)).section;
+    expect(one).toContain("1 older question was not compared.");
+
+    const exactly = repeatPage(manyForms(2_000)).section;
+    expect(exactly).not.toContain("not compared");
+  });
+
+  it("says how many older questions were not compared when no group is left", () => {
+    const over = repeatPage(manyForms(2_020, false)).section;
+    expect(over).toContain("<h4>Similar questions</h4>");
+    expect(over).toContain(
+      "No group among the newest 2,000 questions. 20 older questions were not compared.",
+    );
+
+    const one = repeatPage(manyForms(2_001, false)).section;
+    expect(one).toContain(
+      "No group among the newest 2,000 questions. 1 older question was not compared.",
+    );
+
+    const exactly = repeatPage(manyForms(2_000, false)).section;
+    expect(exactly).not.toContain("Similar questions");
+  });
+
+  it("uses table numbers in the group links when forms without text stand between", () => {
+    const { html, section } = repeatPage([
+      { text: "text-off" },
+      {
+        questions: [
+          {
+            key: "field-1",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+      { text: "text-off" },
+      {
+        questions: [
+          {
+            key: "field-2",
+            question: "Deploy database",
+            options: [{ label: "Zeta", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).toContain('<li><a href="#sec-form-2">Form 2</a>');
+    expect(section).toContain('<li><a href="#sec-form-4">Form 4</a>');
+    expect(html).toContain('id="sec-form-2"');
+    expect(html).toContain('id="sec-form-4"');
+    expect(html).not.toContain('id="sec-form-1"');
+    expect(html).not.toContain('id="sec-form-3"');
+  });
+
+  it("shows the attempt count only for the question that came back", () => {
+    const back = { key: "field-1", question: "Deploy the database" };
+    const { section } = repeatPage([
+      { status: "cancelled", questions: [back] },
+      { questions: [back] },
+      {
+        questions: [
+          {
+            key: "field-2",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect((section.match(/· 2 attempts/g) ?? []).length).toBe(1);
+    const repeated = section.slice(
+      section.indexOf('<li><a href="#sec-form-2">'),
+    );
+    expect(repeated.slice(0, repeated.indexOf("</li>"))).toContain(
+      "· 2 attempts",
+    );
+    const single = section.slice(section.indexOf('<li><a href="#sec-form-3">'));
+    expect(single.slice(0, single.indexOf("</li>"))).not.toContain("attempts");
+  });
+
+  it("keeps the options and notes of a folded question", () => {
+    const { section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [
+          {
+            key: "field-1",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+            typed: "keep this",
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            key: "field-1",
+            question: "Deploy the database",
+            options: [{ label: "Alpha", chosen: true }],
+          },
+        ],
+      },
+    ]);
+    const start = section.indexOf("<details>");
+    const details = section.slice(start, section.indexOf("</details>", start));
+    expect(details).toContain("<summary>");
+    expect(details).toContain("<strong>Alpha</strong>");
+    expect(details).toContain(
+      'Own answer: <span class="q-text">keep this</span>',
+    );
+    expect(details).not.toContain("<strong>Deploy the database</strong>");
+  });
+
+  it("folds only the question of a form that came back", () => {
+    const back = { key: "field-2", question: "Deploy the database" };
+    const { section } = repeatPage([
+      {
+        status: "cancelled",
+        questions: [{ key: "field-1", question: "Alpha question" }, back],
+      },
+      {
+        questions: [{ key: "field-1", question: "Zeta question" }, back],
+      },
+    ]);
+    expect((section.match(/2 attempts/g) ?? []).length).toBe(1);
+    expect((section.match(/asked again, last in/g) ?? []).length).toBe(1);
+    const form1 = section.slice(
+      section.indexOf('id="sec-form-1"'),
+      section.indexOf('id="sec-form-2"'),
+    );
+    const open = form1.slice(0, form1.indexOf("<details>"));
+    expect(open).toContain("<strong>Alpha question</strong>");
+    expect(open).not.toContain("attempts");
+    const summary = form1.slice(
+      form1.indexOf("<summary>"),
+      form1.indexOf("</summary>"),
+    );
+    expect(summary).toContain("Deploy the database");
+    expect(summary).not.toContain("Alpha question");
+
+    const form2 = section.slice(section.indexOf('id="sec-form-2"'));
+    const openBlock = form2.slice(
+      form2.indexOf("<strong>Zeta question</strong>"),
+      form2.indexOf("</div>", form2.indexOf("<strong>Zeta question</strong>")),
+    );
+    expect(openBlock).not.toContain("attempts");
+    const hintBlock = form2.slice(
+      form2.indexOf("<strong>Deploy the database</strong>"),
+      form2.indexOf(
+        "</div>",
+        form2.indexOf("<strong>Deploy the database</strong>"),
+      ),
+    );
+    expect(hintBlock).toContain("2 attempts");
+  });
+
+  it("shows none of the new parts when text is off", () => {
+    const { html, section } = repeatPage([
+      { text: "text-off" },
+      { text: "text-off" },
+    ]);
+    expect(section).not.toContain("questions in the forms with text");
+    expect(section).not.toContain("Similar questions");
+    expect(section).not.toContain("attempts");
+    expect(html).not.toContain('href="#sec-form-');
+    expect(html).not.toContain('id="sec-form-');
   });
 });

@@ -3872,3 +3872,59 @@ describe("SkillIndex — Unity/C# registry routing", () => {
     expect(output).not.toContain("<!-- skill:");
   });
 });
+
+describe("SkillIndex — backend migration routing", () => {
+  let registryIndex: SkillIndex;
+
+  beforeAll(async () => {
+    registryIndex = new SkillIndex(
+      repositorySkillsDir,
+      path.join(repositorySkillsDir, "metadata.json"),
+    );
+    await registryIndex.load();
+  });
+
+  const matchedIds = (files: string[]): string[] =>
+    registryIndex.matchFiles(files).map((match) => match.skill.id);
+
+  it("loads database-migrations and database-postgresql for Prisma SQL migrations", () => {
+    const ids = matchedIds(["prisma/migrations/20260101_init/migration.sql"]);
+    expect(ids).toContain("database-migrations");
+    expect(ids).toContain("database-postgresql");
+  });
+
+  it("loads database-migrations and database-postgresql for flat SQL migrations", () => {
+    const ids = matchedIds(["db/migrations/001_add_index.sql"]);
+    expect(ids).toContain("database-migrations");
+    expect(ids).toContain("database-postgresql");
+  });
+
+  it("loads nestjs-database for TypeORM TypeScript migrations", () => {
+    const ids = matchedIds(["src/migrations/1700000000-AddIndex.ts"]);
+    expect(ids).toContain("nestjs-database");
+  });
+
+  it("does not load database-migrations for src/config.ts", () => {
+    const ids = matchedIds(["src/config.ts"]);
+    expect(ids).not.toContain("database-migrations");
+  });
+
+  it("keeps the complete service-file skill set unchanged from the pre-change patterns", () => {
+    const ids = matchedIds(["src/orders/orders.service.ts"]).sort();
+    expect(ids).toEqual([
+      "angular-dependency-injection",
+      "angular-http-client",
+      "common-api-design",
+      "common-best-practices",
+      "common-performance-engineering",
+      "common-security-standards",
+      "nestjs-caching",
+      "nestjs-controllers-services",
+      "nestjs-scheduling",
+      "nestjs-search",
+      "typescript-language",
+    ]);
+    expect(ids).not.toContain("database-redis");
+    expect(ids).not.toContain("database-migrations");
+  });
+});

@@ -6,6 +6,7 @@ metadata:
     files:
     - '**/*.entity.ts'
     - 'prisma/schema.prisma'
+    - '**/migrations/*.ts'
     keywords:
     - TypeOrmModule
     - PrismaService
@@ -41,7 +42,7 @@ See [references/persistence_strategy.md](references/persistence_strategy.md) for
 - **Production Strategies**:
  - **CI/CD Integration (Recommended)**: Run `pnpm migration:run` in pre-deploy or post-deploy job (e.g., GitHub Actions, GitLab CI). Ensure production environment variables correctly set.
  - **Manual SQL (For restricted DB access)**: Use `typeorm migration:show` to get SQL or simply copy `up` method's SQL into management tool (like Supabase SQL Editor). Always track manual runs in `migrations` metadata table.
-- **Zero-Downtime**: Use Expand-Contract pattern (Add -> Backfill -> Drop) for destructive changes.
+- **Zero-Downtime**: Use expand -> backfill -> contract, and run `CREATE INDEX CONCURRENTLY` outside any transaction (a migration runner that wraps migrations in one will fail or block). See [database-migrations](../../database/database-migrations/SKILL.md) and [Migration Safety Checklist](../../database/database-migrations/references/migration-safety-checklist.md).
 - **Seeding**: Use factories for dev data; only static dicts for prod.
 
 ## Best Practices

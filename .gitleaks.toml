@@ -90,6 +90,16 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Retrospective question-form test: made-up bearer token in a curl command, asserted to be redacted from stored question text. Literal-scoped to this spec."
+condition = "AND"
+paths = [
+  '''^mcp/test/retrospective-question-forms\.spec\.ts$''',
+]
+regexes = [
+  '''^abcdefghijklmnop$''',
+]
+
+[[allowlists]]
 description = "Retrospective run test: fake API key planted in a permission request to prove it never reaches summary.md, ledger.json or report.html. Literal-scoped to this spec."
 condition = "AND"
 paths = [

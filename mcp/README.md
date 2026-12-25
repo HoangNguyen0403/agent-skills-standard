@@ -24,7 +24,7 @@ This MCP follows the [Core Architecture](../ARCHITECTURE.md) inspired by **Rust 
 | `load_skills_for_keywords(keywords)` | Matches concept words against keyword triggers. Use for tasks that don't reference a file yet.                                            |
 | `get_skill(category, name)`          | Direct lookup for a known skill.                                                                                                          |
 | `list_categories()`                  | Returns categories, file extensions they handle, and skill counts.                                                                        |
-| `audit_session_compliance()`         | Returns which skills were loaded this session and the tool calls that loaded them.                                                        |
+| `audit_session_compliance()`         | Returns which skills this server process has loaded and the tool calls that loaded them. Says so when other sessions can be in the list.  |
 | `get_routing_status()`               | Validates the inactive local routing shadow manifest and reports absent, unsupported, invalid, stale, mismatched-project, or valid state. |
 
 The server honours the same tier model as `agent-skills-standard`'s index generator: broad globs (`**/*.dart`) only match if the skill is the registered `base_language_skills` for that category. Everything else is demoted to keyword match.
@@ -173,6 +173,15 @@ instructions, or delivery of full bodies into another worker's outgoing request.
 Host runtime evidence is required for those claims; a reset MCP process starts a
 new consultation ledger.
 
+Claude Code starts one process for each session. OMP can give one process to
+several sessions in a folder. For Paseo agents, the MCP entry that OMP uses can
+prevent that by naming the agent
+(`"env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }`). The server cannot see
+whether the entry does, so on OMP
+`audit_session_compliance` and `get_session_cost` name, above the list, the agent
+the process was started for. On OMP without Paseo, and with the HTTP server, they
+say there that the list is not a record of your session.
+
 ## Project policy (.ags/policy.json)
 
 When a project defines `.ags/policy.json`, the MCP server automatically reads it synchronously and re-reads it whenever the file's modification time changes.
@@ -218,6 +227,8 @@ The candidate adds `ags-mcp-session-report --manifest <manifest.json> [--json]` 
 ### Session retrospectives (`ags retrospective`)
 
 The package ships **three stdio-only MCP tools plus a retrospective subcommand**; it is inert until a human opts in with `ags retrospective enable` in an interactive terminal.
+Question text is off by default; only a person can turn it on with `ags retrospective text-on` in an
+interactive terminal.
 
 - `prepare_retrospective`, `get_retrospective_status`, and `prepare_retrospective_index` are registered
   only when the transport is stdio (`mcp/src/server.ts` checks `transport === "stdio"`). They are
@@ -227,7 +238,9 @@ The package ships **three stdio-only MCP tools plus a retrospective subcommand**
   orchestrator or an unassigned agent — a worker holding an assignment packet must not call it;
   `get_retrospective_status` reports consent state only; `prepare_retrospective_index` accepts
   optional `since`, `until`, and `folder` (max 120 chars) and writes `<storeRoot>/index.html` across
-  stored sessions (it is a housekeeping tool and does not advance the substantive nudge counter).
+  stored sessions; the page holds question text only of projects where it is on, takes the numbers
+  from the newest report of a session and the questions from the last report its agent or a person
+  made (it is a housekeeping tool and does not advance the substantive nudge counter).
 - There is no separate `ags-retrospective` binary. The human-facing command is `ags retrospective <action>`
   (in the `agent-skills-standard` CLI), which runs the pinned `agent-skills-standard-mcp` package
   (`agent-skills-standard-mcp retrospective <action>` is the same thing and works directly without `ags`).
@@ -257,21 +270,45 @@ metadata only) before the prompt, and the consent text states that. stdout stays
 ags retrospective enable [--store-root <absolute>] [--source-root <absolute>]...
 ags retrospective disable
 ags retrospective status
+ags retrospective text-on [--project <folder>]
+ags retrospective text-off [--project <folder> | --id <id> | --all]
 ags retrospective index [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--folder NAME]
 ags retrospective prepare --finished [--since YYYY-MM-DD]
-ags retrospective prepare --session <absolute>
-ags retrospective prepare --manifest <absolute>
+ags retrospective prepare --session <file> [--session <file>]...
+ags retrospective prepare --manifest <file>
 ```
 
-`prepare --finished` is made for your own scheduler. It prepares a report for every finished session that has none, or only an outdated one, and prints one line of JSON with counts, without names or paths. How to set it up: [Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
+`prepare` takes exactly one of `--finished`, session files, or a manifest. `prepare --session` names
+one to 50 session files. At a terminal it asks which project the files belong to and which of them may
+keep question text; a file a person did not confirm keeps counts only. It lists the files, so the
+question is for a human; an agent must never answer it.
 
-With consent text version 7, reports also count the prompts you typed, how many only say to go on, how many reject something, and how finish checks ended. Prompts are read on your machine, and only the numbers are stored. If you accepted version 6, run `ags retrospective enable` again to switch this on; until then these numbers show "not measured".
+`prepare --finished` is made for your own scheduler. It prepares a report for every finished session
+that has none, or only an outdated one, keeps no question text (nobody is asked, so each form carries
+the reason `nobody-asked`), saves nothing when the evidence is not new, and prints one line of JSON
+with counts, without names or paths. How to set it up:
+[Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
+
+With consent text version 7 or later, reports also count the prompts you typed, how many only say to
+go on, how many reject something, and how finish checks ended. Prompts are read on your machine, and
+only the numbers are stored. If you accepted version 6, run `ags retrospective enable` again to
+switch this on; until then these numbers show "not measured". With version 8, reports also count the
+question forms: each question a session asked, whether it was answered or cancelled. Question text
+is off until a person turns it on for a project with `ags retrospective text-on`.
 
 `enable` prints `{"schemaVersion":1,"enabled":true}`. `disable` needs no terminal and prints
-`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. `status` (forwarded as `consent-status` in the package) prints
+`{"schemaVersion":1,"enabled":false,"removed":<boolean>}`. If the settings folder exists, `disable`
+waits for the consent lock before checking for the settings file. If another AGS process holds the
+lock, the answer is `CONSENT_BUSY`, also when the settings file is absent; a lock that a stopped
+process left behind is removed by the next command. With no settings folder it returns
+`removed:false` at once.
+`status` (forwarded as `consent-status` in the package) prints
 `{"schemaVersion":1,"state":"enabled","storeRoot":<path>,"allowedSourceRoots":[...]}` or
-`{"schemaVersion":1,"state":"disabled","reason":"<missing|invalid|permissive|symlink|version>"}`; a
-missing record is an ordinary `disabled` result, not an error; pre-existing version 1, 2 and 3 consent records fail closed as disabled with reason `version` until `enable` is re-run. The consent file is owner-only and read
+`{"schemaVersion":1,"state":"disabled","reason":"<missing|invalid|permissive|symlink|version>"}`, and
+can add a `notice` when reports are on under consent text 6 or 7, naming what the newer text adds
+(prompt counts, finish checks and question forms under 6; question forms under 7). When reports are
+off, it also writes the command to turn them on: `ags retrospective enable`.
+A missing record is an ordinary `disabled` result, not an error; pre-existing version 1, 2 and 3 consent records fail closed as disabled with reason `version` until `enable` is re-run. The consent file is owner-only and read
 fail-closed — missing, empty, malformed, unknown keys, relative paths, wrong version, group/other
 readable, symlink or non-regular each count as disabled:
 
@@ -282,7 +319,7 @@ Contract constraints to preserve when the binary ships:
 
 - stdout is exactly one JSON line. `index` prints `{"schemaVersion":1,"state":"written","path":<path>,"sessions":<number>,"omitted":<number>,"unreadable":<number>,"since":<string|null>,"until":<string|null>}`.
 - Refusals print `{"schemaVersion":1,"error":{"code":"<STABLE_CODE>"}}` to stderr — code only, never a manifest path, fs/runtime message, stack trace or file content. Codes include `TTY_REQUIRED`, `CONSENT_DECLINED`, `NO_SOURCE_ROOTS`, `SOURCE_ROOT_UNSUPPORTED_STORE`, `SOURCE_ROOT_CANONICALIZATION_FAILED`, `ROOT_PERMISSIVE`, `ROOT_SYMLINK`, `ROOT_OWNER_MISMATCH`, `PRIVATE_MODE`, `STORE_ROOT_INSIDE_PROJECT`, `STORE_ROOT_UNRESOLVED`, `INVALID_DATE`, `INVALID_RANGE`, `INVALID_FOLDER`, `FAILED`. An existing root with group/other permissions is `ROOT_PERMISSIVE`; remediate with `mkdir -m 700` or `chmod 700` on a dedicated directory, never a shared/synced folder.
-- Exit codes: usage `2`, refusal or failure `1`, success `0`. `prepare --finished` prints a plain sentence instead of a code when retrospectives are disabled, the accepted consent text is older than version 7, the store is full or on an unsuitable disk, or another process is writing to it.
+- Exit codes: usage `2`, refusal or failure `1`, success `0`. `prepare --finished` prints a plain sentence instead of a code when retrospectives are disabled, the accepted consent text is older than version 7, the store is full or on an unsuitable disk, the disk of the settings folder cannot hold a hard link, or another process is writing to it.
 - Three tools are exposed on stdio: `prepare_retrospective`, `get_retrospective_status`, and `prepare_retrospective_index`. They never return transcript text or report bodies — only state, numbers, an artifact id, or paths (`summary.md`, `ledger.json`, `report.html`, or `<storeRoot>/index.html`); file contents stay on local disk.
 
 Full behaviour, privacy model and host versions: [`../docs/session-retrospective.md`](../docs/session-retrospective.md), with the privacy boundary in [`../docs/session-retrospective-privacy.md`](../docs/session-retrospective-privacy.md) and provider coverage in [`../docs/session-retrospective-hosts.md`](../docs/session-retrospective-hosts.md). Status: published in `0.8.0` and inert until consent; fresh build, passing MCP test suite and packed-tarball consumer smoke pass locally on macOS. No host-integration, Windows/Linux or process-level egress claim is made; no CI job runs on Windows. Skill, workflow and rule text that would trigger `prepare_retrospective` is not part of this change; it arrives later, after a value pilot.
@@ -314,7 +351,8 @@ Add to `.mcp.json` (project-local) or `~/.claude/.mcp.json` (global):
   "mcpServers": {
     "agent-skills-standard": {
       "command": "npx",
-      "args": ["-y", "--prefer-offline", "agent-skills-standard-mcp@0.8.1"]
+      "args": ["-y", "--prefer-offline", "agent-skills-standard-mcp@0.8.1"],
+      "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
     }
   }
 }
@@ -326,11 +364,14 @@ If you installed the server globally (see [Faster startup](#faster-startup-one-g
 {
   "mcpServers": {
     "agent-skills-standard": {
-      "command": "ags-mcp"
+      "command": "ags-mcp",
+      "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
     }
   }
 }
 ```
+
+Both entries name `PASEO_AGENT_ID` in `env`, so an OMP host gives each agent in one folder its own server process; outside Paseo the value is empty.
 
 Every runtime below accepts either shape; only the `command`/`args` pair changes.
 

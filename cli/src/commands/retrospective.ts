@@ -14,7 +14,7 @@ export interface RetrospectiveOptions {
   until?: string;
   folder?: string;
   finished?: boolean;
-  session?: string;
+  session?: string | string[];
   manifest?: string;
   [key: string]: unknown;
 }
@@ -94,9 +94,12 @@ const VALID_ACTIONS: Record<string, true> = {
   disable: true,
   status: true,
   index: true,
+  'text-on': true,
+  'text-off': true,
   prepare: true,
 };
-const ACTION_LIST = 'enable | disable | status | index | prepare';
+const ACTION_LIST =
+  'enable | disable | status | index | text-on | text-off | prepare';
 const ACTION_PATTERN = /^[A-Za-z0-9-]{1,30}$/;
 const WINDOWS_ARG_PATTERN = /^[A-Za-z0-9._:/\\@~=+ -]{1,260}$/;
 
@@ -111,9 +114,18 @@ const ALLOWED_OPTIONS: Record<string, Record<string, true>> = {
   prepare: { finished: true, since: true, session: true, manifest: true },
   disable: {},
   status: {},
+  'text-on': { project: true },
+  'text-off': { project: true, id: true, all: true },
 };
 const ALLOWED_HINT =
-  'Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "prepare": --finished, --since, --session, --manifest; "disable" and "status" take no options.';
+  'Allowed options for "enable": --store-root, --source-root, --agent-record-root, --no-agent-records; for "index": --since, --until, --folder; for "text-on": --project; for "text-off": --project, --id, --all; for "prepare": --finished, --since, --session, --manifest; "disable" and "status" take no options.';
+
+const PREPARE_INPUT_HINT =
+  'Give exactly one of --finished, --session <file> (one or more) or --manifest <file>.';
+
+const SINCE_NEEDS_FINISHED = 'Use --since only together with --finished.';
+
+const EMPTY_PREPARE_PATH = 'A --session or --manifest path is empty.';
 
 export class RetrospectiveCommand {
   private spawnFn: SpawnFn;
@@ -179,6 +191,46 @@ export class RetrospectiveCommand {
       }
     }
 
+    // `prepare` takes `--finished`, session files or a manifest, exactly one:
+    // the server's command decides everything else about them. A blank path is
+    // an input error, because dropping it would prepare less than asked for.
+    const sessionFiles = Array.isArray(options.session)
+      ? options.session
+      : options.session === undefined
+        ? []
+        : [options.session];
+    const manifest =
+      typeof options.manifest === 'string' ? options.manifest.trim() : '';
+    const finished = options.finished === true;
+    if (
+      action === 'prepare' &&
+      (sessionFiles.some(
+        (value) => typeof value !== 'string' || value.trim().length === 0,
+      ) ||
+        (options.manifest !== undefined &&
+          (typeof options.manifest !== 'string' ||
+            options.manifest.trim().length === 0)))
+    ) {
+      this.log(EMPTY_PREPARE_PATH);
+      this.exit(2);
+      return;
+    }
+    if (
+      action === 'prepare' &&
+      [finished, sessionFiles.length > 0, manifest.length > 0].filter(
+        (input) => input,
+      ).length !== 1
+    ) {
+      this.log(PREPARE_INPUT_HINT);
+      this.exit(2);
+      return;
+    }
+    if (action === 'prepare' && options.since !== undefined && !finished) {
+      this.log(SINCE_NEEDS_FINISHED);
+      this.exit(2);
+      return;
+    }
+
     const envSpec = this.env.AGS_MCP_PACKAGE_SPEC;
     const hasOverride = typeof envSpec === 'string' && envSpec.trim() !== '';
 
@@ -237,18 +289,22 @@ export class RetrospectiveCommand {
         forwarded.push('--folder', options.folder);
       }
     } else if (action === 'prepare') {
-      if (options.finished === true) {
-        forwarded.push('--finished');
-      }
+      if (options.finished === true) forwarded.push('--finished');
       if (typeof options.since === 'string' && options.since.length > 0) {
         forwarded.push('--since', options.since);
       }
-      if (typeof options.session === 'string' && options.session.length > 0) {
-        forwarded.push('--session', options.session);
+      for (const file of sessionFiles) {
+        forwarded.push('--session', file);
       }
-      if (typeof options.manifest === 'string' && options.manifest.length > 0) {
-        forwarded.push('--manifest', options.manifest);
+      if (manifest.length > 0) forwarded.push('--manifest', manifest);
+    } else if (action === 'text-on' || action === 'text-off') {
+      if (typeof options.project === 'string' && options.project.length > 0) {
+        forwarded.push('--project', options.project);
       }
+      if (typeof options.id === 'string' && options.id.length > 0) {
+        forwarded.push('--id', options.id);
+      }
+      if (options.all === true) forwarded.push('--all');
     }
 
     const spec =

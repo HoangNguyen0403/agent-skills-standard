@@ -18,8 +18,6 @@ export type SessionEvidenceState =
 export type SessionRates = {
   /** The first 8 characters of the session id: for display only. */
   session: string | null;
-  /** The store key of the session, which alone tells two sessions apart. */
-  sessionToken?: string;
   to: string;
   turns: number | null;
   costCentsPer100Turns: number | null;
@@ -369,7 +367,7 @@ export function computeRates(
 export async function loadPreviousReports(
   root: string,
   folder: LedgerFolder | null,
-  currentSessionToken: string | null,
+  currentSession: string | null,
   limit: number,
 ): Promise<SessionRates[]> {
   if (
@@ -382,9 +380,10 @@ export async function loadPreviousReports(
   }
 
   try {
-    // A stored report always has its store key, so the key is not optional
-    // where candidates are collected.
-    const candidates: Array<SessionRates & { sessionToken: string }> = [];
+    // The full session ID tells one session from another: the short id of two
+    // sessions that started within about a minute is the same. A report
+    // without a session file is a session of its own.
+    const candidates: Array<{ key: string; rate: SessionRates }> = [];
     for (const ledger of await listPublishedLedgers(root)) {
       try {
         if (ledger.bytes > MAX_LEDGER_FILE_BYTES) {
@@ -412,7 +411,7 @@ export async function loadPreviousReports(
         ) {
           continue;
         }
-        if (resolved.sessionToken === currentSessionToken) {
+        if (resolved.mainSession === currentSession) {
           continue;
         }
         let reportHref: string | null = null;
@@ -435,9 +434,11 @@ export async function loadPreviousReports(
         }
 
         candidates.push({
-          ...computeRates(data),
-          sessionToken: resolved.sessionToken,
-          reportHref,
+          key:
+            data.session === null
+              ? `report:${resolved.artifactId}`
+              : resolved.mainSession,
+          rate: { ...computeRates(data), reportHref },
         });
       } catch {
         continue;
@@ -445,28 +446,24 @@ export async function loadPreviousReports(
     }
 
     candidates.sort((a, b) => {
-      if (b.to < a.to) return -1;
-      if (b.to > a.to) return 1;
+      if (b.rate.to < a.rate.to) return -1;
+      if (b.rate.to > a.rate.to) return 1;
       return 0;
     });
 
-    // Two OMP sessions often show the same first eight characters of their id;
-    // only the store key tells them apart, and two reports of one session are
-    // one session.
-    const seenSessions = new Set<string>();
-    const results: SessionRates[] = [];
-    for (const rate of candidates) {
-      if (seenSessions.has(rate.sessionToken)) {
+    // One rate per session, newest end time first. Records with the same end
+    // time keep the store's order, so the later record is the one the index
+    // page shows: it replaces the earlier one instead of being dropped.
+    const bySession = new Map<string, SessionRates>();
+    for (const { key, rate } of candidates) {
+      const kept = bySession.get(key);
+      if (kept !== undefined && kept.to !== rate.to) {
         continue;
       }
-      seenSessions.add(rate.sessionToken);
-      results.push(rate);
-      if (results.length >= limit) {
-        break;
-      }
+      bySession.set(key, rate);
     }
 
-    return results;
+    return [...bySession.values()].slice(0, limit);
   } catch {
     return [];
   }

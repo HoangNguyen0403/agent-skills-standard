@@ -4,7 +4,7 @@ description: Plan additive, zero-downtime schema migrations with rollout, backfi
 metadata:
   triggers:
     files:
-    - '**/migrations/*.sql'
+    - '**/migrations/**/*.sql'
     - 'prisma/schema.prisma'
     - '**/*.entity.ts'
     keywords:
@@ -44,3 +44,4 @@ Use expand -> backfill -> contract for risky changes.
 
 - [Framework Map](../references/framework-map.md)
 - [Migration Safety Checklist](references/migration-safety-checklist.md)
+- [Database Query Performance](../database-query-performance/SKILL.md) — explain plans and index ownership before adding indexes

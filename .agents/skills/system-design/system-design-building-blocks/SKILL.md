@@ -78,3 +78,4 @@ Add a component only to remove a named constraint. Every component adds failure 
 ## References
 
 - [Building Blocks Detail](references/building-blocks.md) - per-component decisions, health detection and drain, failure capacity, gateway authority, limiter atomicity, stream bounds
+- [Redis Best Practices](../../database/database-redis/SKILL.md) - Redis key design, TTL/eviction, and command execution

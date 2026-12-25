@@ -54,3 +54,4 @@ Redis is fast only when key shape, TTL ownership, and command complexity are exp
 - [Framework Map](../references/framework-map.md)
 - [Best Practices Guide](references/best-practices.md)
 - [Checklist](references/checklist.md)
+- [System Building Blocks](../../system-design/system-design-building-blocks/SKILL.md) — cache-aside vs write-through, staleness bounds, and [Miss-Path Protection](../../system-design/system-design-building-blocks/references/building-blocks.md#miss-path-protection)

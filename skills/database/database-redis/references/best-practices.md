@@ -5,7 +5,7 @@
 - **Cache-Aside (Lazy Loading)**:
   - App checks cache -> Miss -> Load from DB -> Set Cache -> Return.
 - **TTL Jitter**:
-  - `TTL = Base_TTL + Random(0, 10% of Base_TTL)`. Prevents "Cache Stampede".
+  - `TTL = Base_TTL + Random(0, 10% of Base_TTL)`. Spreads correlated expiry across keys; it does not protect a single expired hot key (use request coalescing or refresh-ahead per [Miss-Path Protection](../../../system-design/system-design-building-blocks/references/building-blocks.md#miss-path-protection)).
 - **Eviction Policies**:
   - `allkeys-lru`: Best for general caching where any key can be evicted.
   - `volatile-lru`: Best for mixed workloads (some keys persistent, some expiring).

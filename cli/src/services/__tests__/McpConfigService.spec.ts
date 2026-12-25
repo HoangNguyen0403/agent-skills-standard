@@ -10,6 +10,7 @@ import {
   PACKAGE,
   SERVER_NAME,
   defaultMcpConfig,
+  entryForAgent,
   globalVersionProbeCommand,
 } from '../McpConfigService';
 import { MCP_COMPATIBLE_VERSION } from '../../constants/mcp';
@@ -499,7 +500,10 @@ describe('McpConfigService', () => {
         mcp: mcp('user'),
         userScopePrompt: userPrompt,
       });
-      const expected = service.buildEntry({ via: 'npx' });
+      const expected = entryForAgent(
+        service.buildEntry({ via: 'npx' }),
+        Agent.Claude,
+      );
 
       const stats = await service.status({
         rootDir: root,
@@ -542,6 +546,27 @@ describe('McpConfigService', () => {
       expect(stats[0].projectEntry).toEqual(expected);
     });
 
+    it('reads a Codex entry whose env_vars holds tables', async () => {
+      await fs.outputFile(
+        path.join(root, '.codex/config.toml'),
+        '[mcp_servers.agent-skills-standard]\ncommand = "npx"\nargs = ["-y", "--prefer-offline", "agent-skills-standard-mcp@0.6.1"]\nenv_vars = [{ name = "FOO", source = "local" }]\n',
+      );
+
+      const stats = await service.status({
+        rootDir: root,
+        agents: [Agent.Codex],
+      });
+
+      expect(stats[0].projectEntry).toEqual({
+        command: 'npx',
+        args: [
+          '-y',
+          '--prefer-offline',
+          'agent-skills-standard-mcp@0.6.1',
+        ],
+      });
+    });
+
     it('carries the parsed TOML entry', async () => {
       await service.install({
         rootDir: root,
@@ -554,7 +579,9 @@ describe('McpConfigService', () => {
         agents: [Agent.Codex],
       });
 
-      expect(stats[0].projectEntry).toEqual(service.buildEntry({ via: 'npx' }));
+      expect(stats[0].projectEntry).toEqual(
+        entryForAgent(service.buildEntry({ via: 'npx' }), Agent.Codex),
+      );
     });
 
     it('defaults missing args to an empty array', async () => {
@@ -992,7 +1019,206 @@ describe('McpConfigService', () => {
       expect(data.mcpServers[SERVER_NAME]).toEqual({
         command: 'ags-mcp',
         args: [],
+        env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
       });
+    });
+  });
+
+  describe('per-agent entry additions', () => {
+    const AGENT_ID_ENTRY = {
+      command: 'ags-mcp',
+      args: [],
+      env: { PASEO_AGENT_ID: '${PASEO_AGENT_ID:-}' },
+    };
+
+    beforeEach(() => {
+      service.setPlatformForTesting('linux');
+      service.setGlobalVersionProbeForTesting(() => null);
+    });
+
+    it('writes the exact agent-ID entry to a new .mcp.json', async () => {
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Claude],
+        mcp: { ...mcp('project'), via: 'global' },
+      });
+      expect(await fs.readFile(path.join(root, '.mcp.json'), 'utf8')).toBe(
+        `${JSON.stringify(
+          { mcpServers: { [SERVER_NAME]: AGENT_ID_ENTRY } },
+          null,
+          2,
+        )}\n`,
+      );
+    });
+
+    it('writes the exact env_vars table to a new .codex/config.toml', async () => {
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Codex],
+        mcp: { ...mcp('project'), via: 'global' },
+      });
+      expect(
+        await fs.readFile(path.join(root, '.codex', 'config.toml'), 'utf8'),
+      ).toBe(
+        '[mcp_servers.agent-skills-standard]\ncommand = "ags-mcp"\nargs = []\nenv_vars = ["PASEO_AGENT_ID"]\n',
+      );
+    });
+
+    it('second install changes nothing and keeps other servers and keys', async () => {
+      const file = path.join(root, '.mcp.json');
+      await fs.outputJson(file, {
+        mcpServers: { other: { command: 'x', args: ['y'] } },
+        otherKey: true,
+      });
+      const mcpConfig = { ...mcp('project'), via: 'global' as const };
+      await service.install({ rootDir: root, agents: [Agent.Claude], mcp: mcpConfig });
+      const first = await fs.readFile(file, 'utf8');
+      const report = await service.install({
+        rootDir: root,
+        agents: [Agent.Claude],
+        mcp: mcpConfig,
+      });
+      expect(report.projectWrites[0].action).toBe('skipped-existing');
+      expect(await fs.readFile(file, 'utf8')).toBe(first);
+      expect(await fs.readJson(file)).toEqual({
+        mcpServers: {
+          other: { command: 'x', args: ['y'] },
+          [SERVER_NAME]: AGENT_ID_ENTRY,
+        },
+        otherKey: true,
+      });
+    });
+
+    it('updates an old entry that misses the agent ID', async () => {
+      const file = path.join(root, '.mcp.json');
+      await fs.outputJson(file, {
+        mcpServers: { [SERVER_NAME]: { command: 'ags-mcp', args: [] } },
+      });
+      const report = await service.install({
+        rootDir: root,
+        agents: [Agent.Claude],
+        mcp: { ...mcp('project'), via: 'global' },
+      });
+      expect(report.projectWrites[0].action).toBe('updated');
+      const data = await fs.readJson(file);
+      expect(data.mcpServers[SERVER_NAME]).toEqual(AGENT_ID_ENTRY);
+    });
+
+    it('status reads the agent-ID entry back', async () => {
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Claude],
+        mcp: { ...mcp('project'), via: 'global' },
+      });
+      const rows = await service.status({
+        rootDir: root,
+        agents: [Agent.Claude],
+      });
+      expect(rows[0].projectEntry).toEqual(AGENT_ID_ENTRY);
+    });
+
+    it('names the agent in the OMP project and user files', async () => {
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Omp],
+        mcp: { ...mcp('project'), via: 'global' },
+      });
+      expect(await fs.readJson(path.join(root, '.omp', 'mcp.json'))).toEqual({
+        mcpServers: { [SERVER_NAME]: AGENT_ID_ENTRY },
+      });
+
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Omp],
+        mcp: { ...mcp('user'), via: 'global' },
+        userScopePrompt: () => Promise.resolve(true),
+      });
+      expect(
+        await fs.readJson(path.join(mockHome, '.omp', 'agent', 'mcp.json')),
+      ).toEqual({ mcpServers: { [SERVER_NAME]: AGENT_ID_ENTRY } });
+    });
+
+    it('updates an old OMP entry, keeps other servers, then skips', async () => {
+      const file = path.join(root, '.omp', 'mcp.json');
+      await fs.outputJson(file, {
+        mcpServers: {
+          other: { command: 'x', args: ['y'] },
+          [SERVER_NAME]: { command: 'ags-mcp', args: [] },
+        },
+      });
+      const mcpConfig = { ...mcp('project'), via: 'global' as const };
+
+      const report = await service.install({
+        rootDir: root,
+        agents: [Agent.Omp],
+        mcp: mcpConfig,
+      });
+      expect(report.projectWrites[0].action).toBe('updated');
+      expect(await fs.readJson(file)).toEqual({
+        mcpServers: {
+          other: { command: 'x', args: ['y'] },
+          [SERVER_NAME]: AGENT_ID_ENTRY,
+        },
+      });
+
+      const again = await service.install({
+        rootDir: root,
+        agents: [Agent.Omp],
+        mcp: mcpConfig,
+      });
+      expect(again.projectWrites[0].action).toBe('skipped-existing');
+    });
+
+    it('gives agents without an addition the entry they had before', async () => {
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Cursor, Agent.Gemini],
+        mcp: { ...mcp('project'), via: 'global' },
+      });
+      const cursor = await fs.readJson(path.join(root, '.cursor', 'mcp.json'));
+      expect(cursor.mcpServers[SERVER_NAME]).toEqual({
+        command: 'ags-mcp',
+        args: [],
+      });
+      const gemini = await fs.readJson(
+        path.join(root, '.gemini', 'settings.json'),
+      );
+      expect(gemini.mcpServers[SERVER_NAME]).toEqual({
+        command: 'ags-mcp',
+        args: [],
+      });
+    });
+
+    it('probes the global version once per install, not once per agent', async () => {
+      let probes = 0;
+      service.setGlobalVersionProbeForTesting(() => {
+        probes += 1;
+        return null;
+      });
+      await service.install({
+        rootDir: root,
+        agents: [Agent.Claude, Agent.Codex, Agent.Cursor],
+        mcp: mcp('project'),
+      });
+      expect(probes).toBe(1);
+    });
+
+    it('snippets hold the setting', async () => {
+      const report = await service.install({
+        rootDir: root,
+        agents: [Agent.Claude, Agent.Codex],
+        mcp: { ...mcp('snippets-only'), via: 'global' },
+      });
+      const claude = report.snippets.find((s) => s.agent === Agent.Claude)!;
+      expect(
+        (await fs.readJson(path.join(root, claude.file))).mcpServers[
+          SERVER_NAME
+        ],
+      ).toEqual(AGENT_ID_ENTRY);
+      const codex = report.snippets.find((s) => s.agent === Agent.Codex)!;
+      expect(await fs.readFile(path.join(root, codex.file), 'utf8')).toContain(
+        'env_vars = ["PASEO_AGENT_ID"]',
+      );
     });
   });
 });

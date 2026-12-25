@@ -269,7 +269,7 @@ program
 program
   .command('retrospective <action> [args...]')
   .description(
-    'Enable, disable or inspect local session retrospectives (consent, the cross-session index and report preparation). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | prepare',
+    'Enable, disable or inspect local session retrospectives (consent, the cross-session index and report preparation). Runs the pinned agent-skills-standard-mcp package. Actions: enable | disable | status | index | text-on | text-off | prepare',
   )
   .allowUnknownOption(true)
   .option('--store-root <path>', 'Store root directory')
@@ -284,15 +284,27 @@ program
   )
   .option('--until <YYYY-MM-DD>', 'Index sessions until date')
   .option('--folder <name>', 'Index sessions from folder')
+  .option('--project <folder>', 'Project folder for text-on or text-off')
+  .option('--id <id>', 'Project ID for text-off')
+  .option('--all', 'Turn text off for every project')
+  .option(
+    '--session <files...>',
+    'For prepare: session files to prepare (repeatable)',
+    // Commander hands one value per call here, and may hand an array
+    // elsewhere; both shapes collect into one list.
+    (val: string, prev?: string | string[]) => [
+      ...(prev === undefined ? [] : Array.isArray(prev) ? prev : [prev]),
+      val,
+    ],
+  )
+  .option(
+    '--manifest <file>',
+    'For prepare: manifest that names the sessions to prepare',
+  )
   .option(
     '--finished',
     'For prepare: one report for every finished session in the consented roots',
   )
-  .option(
-    '--session <path>',
-    'For prepare: prepare exactly this native session file',
-  )
-  .option('--manifest <path>', 'For prepare: read a declared manifest file')
   .option(
     '--agent-record-root <path>',
     'Override allowed Paseo agent-record roots (repeatable)',
@@ -306,7 +318,7 @@ program
       options: Record<string, unknown> = {},
     ) => {
       const cmd = new RetrospectiveCommand();
-      const normalizedOptions = {
+      const normalizedOptions: Record<string, unknown> = {
         ...options,
         noAgentRecords: options.agentRecords === false,
       };

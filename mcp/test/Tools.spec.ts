@@ -1189,3 +1189,151 @@ describe("tools — system-design category guide & architecture role routing", (
     );
   });
 });
+
+describe("tools — session scope warnings and coverage gaps", () => {
+  let f: { root: string; cleanup: () => Promise<void> };
+  beforeEach(async () => {
+    f = await fixture();
+  });
+  afterEach(async () => {
+    await f.cleanup();
+  });
+
+  const HTTP_WARNING =
+    "**This is not a record of your session.** This HTTP server keeps one list for all of its clients, so it can contain skills that others loaded.";
+  const NO_AGENT_ID_WARNING =
+    "**This is not a record of your session.** Other sessions in this folder can use the same server process, and the host gives no session id to tell them apart. The list can contain skills they loaded.";
+
+  async function noticesFor(overrides: {
+    transport?: "stdio" | "sse";
+    hostEnv?: NodeJS.ProcessEnv;
+    clientName?: string;
+  }): Promise<{ audit: string; cost: string }> {
+    const ctx = {
+      ...(await makeCtx(path.join(f.root, "skills"))),
+      transport: overrides.transport ?? ("stdio" as const),
+      hostEnv: overrides.hostEnv ?? {},
+      clientNameOf: () => overrides.clientName ?? "omp-coding-agent",
+    };
+    return {
+      audit: text(await auditSessionCompliance({}, ctx)),
+      cost: text(await getSessionCost({}, ctx)),
+    };
+  }
+
+  it("warns when an HTTP server keeps one list for all of its clients", async () => {
+    const { audit, cost } = await noticesFor({
+      transport: "sse",
+      clientName: "claude-code",
+    });
+    expect(audit).toContain(HTTP_WARNING);
+    expect(cost).toContain(HTTP_WARNING);
+  });
+
+  it("warns when the host names no Paseo agent", async () => {
+    const hostEnvs: NodeJS.ProcessEnv[] = [
+      {},
+      { PASEO_AGENT_ID: "" },
+      { PASEO_AGENT_ID: "  " },
+      { PASEO_AGENT_ID: "${PASEO_AGENT_ID:-}" },
+    ];
+    for (const hostEnv of hostEnvs) {
+      const { audit, cost } = await noticesFor({ hostEnv });
+      expect(audit).toContain(NO_AGENT_ID_WARNING);
+      expect(cost).toContain(NO_AGENT_ID_WARNING);
+    }
+  });
+
+  it("names the Paseo agent the process was started for, as a condition", async () => {
+    for (const agentId of ["agent-abc-123", " agent-abc-123 "]) {
+      const { audit, cost } = await noticesFor({
+        hostEnv: { PASEO_AGENT_ID: agentId },
+      });
+      for (const body of [audit, cost]) {
+        expect(body).toContain("started for Paseo agent `agent-abc-123`");
+        expect(body).toContain("unless the MCP entry names `PASEO_AGENT_ID`");
+        expect(body).not.toContain("This is not a record of your session.");
+      }
+    }
+  });
+
+  it("stays silent for clients that keep one server process per session", async () => {
+    const hostEnvs: NodeJS.ProcessEnv[] = [
+      {},
+      { PASEO_AGENT_ID: "agent-abc-123" },
+    ];
+    for (const clientName of ["claude-code", "unknown-client"]) {
+      for (const hostEnv of hostEnvs) {
+        const { audit, cost } = await noticesFor({ clientName, hostEnv });
+        for (const body of [audit, cost]) {
+          expect(body).not.toContain("This is not a record of your session.");
+          expect(body).not.toContain("started for Paseo agent");
+        }
+      }
+    }
+  });
+
+  it("reports coverage gaps as not assessed when no recorded file lookup routes to a category", async () => {
+    const ctx = await makeCtx(path.join(f.root, "skills"));
+    await loadSkillsForFiles({ files: ["README"] }, ctx);
+    const audit = text(await auditSessionCompliance({}, ctx));
+    expect(audit).toContain("load_skills_for_files(README)");
+    expect(audit).toContain("## Coverage gaps");
+    expect(audit).toContain(
+      "_(not assessed: no recorded file lookup routes to a category)_",
+    );
+    expect(audit).not.toContain(
+      "every routed category loaded at least one skill",
+    );
+    expect(audit).toContain("Server process started:");
+    expect(audit).toContain("Lookups before that are not listed.");
+  });
+
+  it("judges coverage with the routing the lookup used", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ags-routing-"));
+    try {
+      const skills = path.join(root, "skills");
+      await fs.ensureDir(skills);
+      await fs.writeJson(path.join(skills, "metadata.json"), {
+        file_routing: {
+          "spec.ts": ["quality-engineering"],
+          Dockerfile: ["infra"],
+        },
+        broad_globs: [],
+        base_language_skills: {},
+      });
+      await writeSkill(
+        skills,
+        "quality-engineering",
+        "quality-engineering-specs",
+        { files: ["**/*.spec.ts"] },
+      );
+      const ctx = await makeCtx(skills);
+
+      await loadSkillsForFiles({ files: ["src/demo.spec.ts"] }, ctx);
+      const covered = text(await auditSessionCompliance({}, ctx));
+      expect(covered).toContain(
+        "none — every routed category loaded at least one skill",
+      );
+      expect(covered).not.toContain("not assessed");
+
+      await loadSkillsForFiles({ files: ["Dockerfile"] }, ctx);
+      const gap = text(await auditSessionCompliance({}, ctx));
+      expect(gap).toContain('Lookup paths with Dockerfile route to "infra"');
+      expect(gap).not.toContain("not assessed");
+    } finally {
+      await fs.remove(root);
+    }
+  });
+
+  it("reports coverage gaps as not assessed when no file lookup is recorded", async () => {
+    const ctx = await makeCtx(path.join(f.root, "skills"));
+    const audit = text(await auditSessionCompliance({}, ctx));
+    expect(audit).toContain("## Coverage gaps");
+    expect(audit).toContain(
+      "_(not assessed: no recorded file lookup routes to a category)_",
+    );
+    expect(audit).toContain("Server process started:");
+    expect(audit).toContain("Lookups before that are not listed.");
+  });
+});

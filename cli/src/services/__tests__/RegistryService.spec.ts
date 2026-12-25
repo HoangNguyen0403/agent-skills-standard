@@ -8,6 +8,7 @@ vi.mock('../GithubService', () => {
       public getRepoInfo = vi.fn();
       public getRepoTree = vi.fn();
       public getRawFile = vi.fn();
+      public getTagNames = vi.fn();
       static parseGitHubUrl = vi.fn();
     },
   };
@@ -25,6 +26,7 @@ describe('RegistryService', () => {
     // Default mock setup
     mockGithub.getRepoInfo.mockResolvedValue({ default_branch: 'main' });
     mockGithub.getRepoTree.mockResolvedValue({ tree: [] });
+    mockGithub.getTagNames.mockResolvedValue(null);
     // @ts-expect-error - static mock access
     GithubService.parseGitHubUrl.mockReturnValue({ owner: 'o', repo: 'r' });
   });
@@ -110,6 +112,44 @@ describe('RegistryService', () => {
       mockGithub.getRepoInfo.mockResolvedValueOnce(null);
       await service.discoverRegistry('url');
       expect(mockGithub.getRepoTree).toHaveBeenCalledWith('o', 'r', 'main');
+    });
+
+    it('advertises only versions the registry actually tagged', async () => {
+      mockGithub.getRepoTree.mockResolvedValue({
+        tree: [{ path: 'skills/common', type: 'tree' }],
+      });
+      mockGithub.getRawFile.mockResolvedValue(
+        JSON.stringify({
+          categories: { common: { version: '2.10.5', tag_prefix: 'common-v' } },
+        }),
+      );
+      mockGithub.getTagNames.mockResolvedValue(['common-v2.10.4']);
+
+      const result = await service.discoverRegistry('url');
+
+      expect(result.metadata.categories?.common.version).toBe('2.10.4');
+    });
+
+    it('keeps the advertised metadata and complete discovery when tags cannot be read', async () => {
+      mockGithub.getRepoTree.mockResolvedValue({
+        tree: [
+          { path: 'skills/common', type: 'tree' },
+          { path: '.agents/workflows/test-wf.md', type: 'blob' },
+        ],
+      });
+      const advertised = JSON.stringify({
+        categories: { common: { version: '2.10.5', tag_prefix: 'common-v' } },
+      });
+      mockGithub.getRawFile.mockResolvedValue(advertised);
+      mockGithub.getTagNames.mockRejectedValue(
+        new Error('API rate limit exceeded'),
+      );
+
+      const result = await service.discoverRegistry('url');
+
+      expect(result.metadata).toEqual(JSON.parse(advertised));
+      expect(result.categories).toEqual(['common']);
+      expect(result.workflows).toEqual(['test-wf']);
     });
   });
 

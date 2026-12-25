@@ -292,7 +292,7 @@ shared gates remain pending explicit parent release after all writers freeze.
 
 `pnpm freshness:check` is the weekly upstream drift job (`.github/workflows/skill-freshness.yml`), not a PR gate: it needs a `GITHUB_TOKEN` (up to ~110 GitHub requests) and exits 1 whenever any upstream has shipped a new major, regardless of your change. Run it locally only when reviewing pins.
 
-`pnpm learning:ledger` prints the `AGENTS_LEARNING.md` candidate ledger (`--json` for JSON); `pnpm learning:check` gates CI on structural status and proof-reference integrity (mechanism, verification, review) without treating reference strings as human approval authentication.
+`pnpm learning:ledger` prints the `AGENTS_LEARNING.md` candidate ledger (`--json` for JSON); `pnpm learning:check` gates CI on structural status and proof-reference integrity (mechanism, verification, review) without treating reference strings as human approval authentication. It also reads `docs/learning/AGENTS_LEARNING_ARCHIVE.md`: one disposition row per iteration (`ACTIVE`, `PROMOTED`, `EXPIRED`, `ENFORCED`), matching copies for `ACTIVE` lessons, closed lessons absent from the active log, and for `ENFORCED` an existing check file with rejection evidence and a review reference. It reports whether that record is complete, not whether the evidence is true. It cannot detect a lesson deleted from both files along with its row: those files record no removals, so keep deletions out by the append-only review rule rather than by a git-history check.
 
 For changes to the architecture-diagram pipeline, also run its stdlib Python suite, offline export verification, and a real render:
 

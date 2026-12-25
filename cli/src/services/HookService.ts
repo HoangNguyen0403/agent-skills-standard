@@ -27,7 +27,7 @@ export { OMP_HOOK_JS } from './hooks/ompHook';
  * installs. The refresh comparison stays exact string equality.
  */
 export const HOOK_TEMPLATE_REVISION = 'native-pointer.3';
-export const OMP_HOOK_TEMPLATE_REVISION = 'omp-session.1';
+export const OMP_HOOK_TEMPLATE_REVISION = 'omp-session.2';
 const HOOK_SCRIPT_VERSION = `${pkg.version}+${HOOK_TEMPLATE_REVISION}`;
 const OMP_HOOK_SCRIPT_VERSION = `${pkg.version}+${OMP_HOOK_TEMPLATE_REVISION}`;
 const HOOK_VERSION_MARKER_RE = /^\/\/ ags-hook-version: (\S+)$/m;

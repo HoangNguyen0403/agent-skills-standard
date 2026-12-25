@@ -10,13 +10,12 @@ import {
 } from "./contracts";
 import { isPathInside } from "./discovery";
 import { RetrospectiveError } from "./errors";
+import { sessionOriginOf } from "./session-origin";
+import type { SessionOrigin } from "./session-origin";
 import type { ReadGuard, ReadSource } from "./read-source";
 
 function rethrowRevocation(error: unknown): void {
-  if (
-    error instanceof RetrospectiveError &&
-    error.code === "CONSENT_REVOKED"
-  ) {
+  if (error instanceof RetrospectiveError && error.code === "CONSENT_REVOKED") {
     throw error;
   }
 }
@@ -50,6 +49,8 @@ export type ResolvedManifestNode = {
   state: ResolvedNodeState;
   /** Canonical absolute path only for a readable local node. */
   absolutePath: string | null;
+  /** First-row facts of a readable OMP source; null for Codex and everything unread. */
+  origin: SessionOrigin | null;
 };
 
 export type ManifestPreparation = {
@@ -229,7 +230,9 @@ const MAX_HEADER_BYTES = 65_536;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 type NativeHeader =
-  { kind: "session"; id: string } | { kind: "absent" } | { kind: "invalid" };
+  | { kind: "session"; id: string; origin: SessionOrigin | null }
+  | { kind: "absent" }
+  | { kind: "invalid" };
 
 /**
  * Reads only the first row to prove the declared source is the declared session
@@ -303,7 +306,7 @@ async function readNativeHeader(
     if (format === "omp") {
       if (row.type !== "session") return { kind: "invalid" };
       return typeof row.id === "string" && SESSION_ID_PATTERN.test(row.id)
-        ? { kind: "session", id: row.id }
+        ? { kind: "session", id: row.id, origin: sessionOriginOf(row) }
         : { kind: "invalid" };
     }
     if (row.type !== "session_meta") return { kind: "invalid" };
@@ -313,7 +316,7 @@ async function readNativeHeader(
     }
     const id = (payload as Record<string, unknown>).id;
     return typeof id === "string" && SESSION_ID_PATTERN.test(id)
-      ? { kind: "session", id }
+      ? { kind: "session", id, origin: null }
       : { kind: "invalid" };
   } catch (error) {
     rethrowRevocation(error);
@@ -416,6 +419,7 @@ export async function resolveManifestNodes(
               ? "unavailable"
               : "remote-not-authorized",
         absolutePath: null,
+        origin: null,
       });
       continue;
     }
@@ -471,6 +475,7 @@ export async function resolveManifestNodes(
         sourceFormat: source.format,
         state: "missing",
         absolutePath: null,
+        origin: null,
       });
       continue;
     }
@@ -486,6 +491,7 @@ export async function resolveManifestNodes(
         sourceFormat: source.format,
         state: "unavailable",
         absolutePath: null,
+        origin: null,
       });
       continue;
     }
@@ -506,6 +512,7 @@ export async function resolveManifestNodes(
         sourceFormat: source.format,
         state: "unavailable",
         absolutePath: null,
+        origin: null,
       });
       continue;
     }
@@ -524,6 +531,7 @@ export async function resolveManifestNodes(
       sourceFormat: source.format,
       state: "readable",
       absolutePath: canonical,
+      origin: header.origin,
     });
     if (
       node.key.hostId === manifest.main.hostId &&

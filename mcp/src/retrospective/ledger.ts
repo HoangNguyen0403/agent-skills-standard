@@ -9,6 +9,12 @@ import {
   type TreeAggregate,
 } from "./aggregate";
 import { MAX_COMMAND_CHARS } from "./permission-requests";
+import {
+  dropListedQuestionForms,
+  dropQuestionFormText,
+  emptyQuestionForms,
+  type QuestionForms,
+} from "./question-forms";
 import type { PromptSignals } from "./prompt-signals";
 
 export { LOOKUP_TOOLS, type LookupToolName };
@@ -384,6 +390,8 @@ export type LedgerInput = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Frozen Task 1 collection coverage for native discovery. */
   collectionCoverage?: CollectionCoverage | null;
+  /** Storage fallback level for question-form details; omitted means full. */
+  questionFormDetail?: "full" | "without-text" | "counts";
   /** Local prompt/finish counts; never contains transcript-derived text. */
   promptSignals?: PromptSignals;
 };
@@ -500,6 +508,8 @@ export type Ledger = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Optional: redacted learning candidates, never adopted by preparation. */
   candidates?: ImprovementCandidate[];
+  /** Optional: absent means the record was stored before forms were counted. */
+  questionForms?: QuestionForms;
   otherAgents: { count: number; turns: number; costCents: number } | null;
   improvements: LedgerImprovement[];
   claims: Claim[];
@@ -896,7 +906,9 @@ function buildHostSkills(tree: TreeAggregate | null): HostSkillSummary | null {
 }
 
 /** First eight characters of a safe session id, else a stable hashed label. */
-function deriveSessionLabel(mainSessionId: string | null): string | null {
+export function deriveSessionLabel(
+  mainSessionId: string | null,
+): string | null {
   if (mainSessionId === null) return null;
   if (SAFE_SESSION_ID_REGEX.test(mainSessionId)) {
     return mainSessionId.slice(0, 8);
@@ -2164,8 +2176,7 @@ export function buildLedger(input: LedgerInput): Ledger {
   );
   const hostAgentsGapped = Math.max(
     0,
-    sourceTreeCoverage.hostAgents.created -
-      sourceTreeCoverage.hostAgents.read,
+    sourceTreeCoverage.hostAgents.created - sourceTreeCoverage.hostAgents.read,
   );
   const treeUnlinked = unlinkedAgents;
   const treeCoverage: TreeCoverage = {
@@ -3567,7 +3578,9 @@ export function buildLedger(input: LedgerInput): Ledger {
 
   const improvements = deriveImprovements(improvementInput);
   const versions = buildLedgerVersions(input.versions, input.evidenceMode);
-  const ledgerOutcomeEvidence = buildLedgerOutcomeEvidence(input.outcomeEvidence);
+  const ledgerOutcomeEvidence = buildLedgerOutcomeEvidence(
+    input.outcomeEvidence,
+  );
   // A measured candidate (and any cross-session comparison) additionally needs
   // a complete file read with no skipped-line undercounting in any claim.
   const candidatesMeasured =
@@ -3602,6 +3615,66 @@ export function buildLedger(input: LedgerInput): Ledger {
     overallCoverage,
     inventory,
   );
+  // Counts are always stored; text and then listed forms can be dropped for size.
+  // The record gets its own copy so a later in-place change to either side is
+  // caught by verification instead of moving both sides together.
+  const collectedQuestionForms = tree?.questionForms ?? emptyQuestionForms();
+  const copiedQuestionForms: typeof collectedQuestionForms = {
+    state: collectedQuestionForms.state,
+    ...(collectedQuestionForms.reason === undefined
+      ? {}
+      : { reason: collectedQuestionForms.reason }),
+    sessionsNotMeasured: collectedQuestionForms.sessionsNotMeasured,
+    counts: { ...collectedQuestionForms.counts },
+    items: collectedQuestionForms.items.map((item) => ({
+      at: item.at,
+      node: item.node,
+      status: item.status,
+      openSeconds: item.openSeconds,
+      ...(item.sentByTimer === undefined
+        ? {}
+        : { sentByTimer: item.sentByTimer }),
+      ...(item.text === undefined ? {} : { text: item.text }),
+      ...(item.questions === undefined
+        ? {}
+        : {
+            questions: item.questions.map((question) => ({
+              key: question.key,
+              question: question.question,
+              options: question.options.map((option) => ({
+                label: option.label,
+                preselected: option.preselected,
+                recommended: option.recommended,
+                chosen: option.chosen,
+              })),
+              typed: question.typed,
+              shortened: question.shortened,
+            })),
+          }),
+    })),
+    itemsOmitted: collectedQuestionForms.itemsOmitted,
+    ...(collectedQuestionForms.project === undefined
+      ? {}
+      : {
+          project:
+            collectedQuestionForms.project === null
+              ? null
+              : {
+                  id: collectedQuestionForms.project.id,
+                  name: collectedQuestionForms.project.name,
+                },
+        }),
+    ...(collectedQuestionForms.nobodyAsked === true
+      ? { nobodyAsked: true as const }
+      : {}),
+  };
+  const detail = input.questionFormDetail ?? "full";
+  const questionForms =
+    detail === "counts"
+      ? dropListedQuestionForms(copiedQuestionForms)
+      : detail === "without-text"
+        ? dropQuestionFormText(copiedQuestionForms)
+        : copiedQuestionForms;
 
   addCellEvidence(cells, evidence);
 
@@ -3921,9 +3994,12 @@ export function buildLedger(input: LedgerInput): Ledger {
     time,
     decisions,
     evidenceCoverage,
+    questionForms,
     versions,
     outcomeEvidence: ledgerOutcomeEvidence,
-    ...(input.promptSignals === undefined ? {} : { signals: input.promptSignals }),
+    ...(input.promptSignals === undefined
+      ? {}
+      : { signals: input.promptSignals }),
     ...(input.outcomeStoreHealth === undefined
       ? {}
       : { outcomeStoreHealth: input.outcomeStoreHealth }),
@@ -4335,6 +4411,8 @@ export function verifyLedger(
     JSON.stringify(ledger.versions) !== JSON.stringify(expected.versions) ||
     JSON.stringify(ledger.outcomeEvidence) !==
       JSON.stringify(expected.outcomeEvidence) ||
+    JSON.stringify(ledger.questionForms) !==
+      JSON.stringify(expected.questionForms) ||
     JSON.stringify(ledger.signals) !== JSON.stringify(expected.signals) ||
     JSON.stringify(ledger.candidates) !== JSON.stringify(expected.candidates)
   ) {

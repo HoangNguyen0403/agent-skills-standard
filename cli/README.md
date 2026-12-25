@@ -71,7 +71,7 @@ Kiro skills installed before this change have no `metadata.triggers`, so MCP fil
 | `verify`    | Check installed files against `.skills-lock.json` (`--strict`, `--attestation`)                                                                                   |
 | `policy`    | Manage and check project agent policies (status, check, validate, compile, adopt)                                                                                  |
 | `hooks`    | Manage pre-edit reminder hooks (status, install, install --enforce, uninstall)                                                                                     |
-| `retrospective` | Local reports about your agent sessions (enable, disable, status, index, prepare)                                                                                          |
+| `retrospective` | Local reports about your agent sessions (enable, disable, status, index, text-on, text-off, prepare)                                                                       |
 
 ### Install Safety & Sync Options
 
@@ -130,9 +130,15 @@ Local reports about your own agent sessions. Nothing is read before you accept t
 ags retrospective enable               # read and accept the consent text once
 ags retrospective status               # is it switched on?
 ags retrospective prepare --finished   # one report for every finished session
+ags retrospective prepare --session <file> --session <file> # earlier sessions you name
 ags retrospective index                # one page with all sessions
+ags retrospective text-on --project <folder> # keep the wording of questions and answers
 ags retrospective disable              # switch it off
 ```
+
+Prompt counts and finish checks need consent text version 7 or later; question forms and the question
+text need version 8. `prepare` takes exactly one of `--finished`, one or more `--session` files, or a
+`--manifest`.
 
 Your own scheduler can run `prepare --finished` every night. AGS never starts it. How to set that up: [Every night, automatically](../docs/session-retrospective.md#every-night-automatically).
 

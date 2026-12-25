@@ -44,3 +44,4 @@ Start from reads, writes, and ownership. Schema follows access patterns, not vic
 
 - [Framework Map](../references/framework-map.md)
 - [Normalization Tradeoffs](references/normalization-tradeoffs.md)
+- [PostgreSQL Database Standards](../database-postgresql/SKILL.md) — partial unique indexes and PostgreSQL deletion DDL

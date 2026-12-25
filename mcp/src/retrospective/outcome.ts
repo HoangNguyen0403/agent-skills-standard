@@ -1,12 +1,8 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fsPromises from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { runGitCommand } from "./git-command";
 import type { LedgerOutcome } from "./ledger";
-
-const execFileAsync = promisify(execFile);
 
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const BRANCH_CLEAN_REGEX = /^[A-Za-z0-9._/-]{1,100}$/;
@@ -46,27 +42,6 @@ function isTimeoutOrKilled(err: unknown): boolean {
     }
   }
   return false;
-}
-
-function buildGitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: os.devNull,
-    LC_ALL: "C",
-  };
-  const pathVal = process.env.PATH ?? process.env.Path;
-  if (typeof pathVal === "string") {
-    env.PATH = pathVal;
-  }
-  if (
-    process.platform === "win32" &&
-    typeof process.env.SystemRoot === "string"
-  ) {
-    env.SystemRoot = process.env.SystemRoot;
-  }
-  return env;
 }
 
 /**
@@ -134,37 +109,17 @@ export async function readGitOutcome(
       }
     }
 
-    const baseArgs = [
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      `core.hooksPath=${os.devNull}`,
-      "-c",
-      "core.pager=cat",
-      "-c",
-      "diff.external=",
-      "-c",
-      "core.untrackedCache=false",
-      "-C",
-      realCwd,
-    ];
-
-    const execOptions = {
-      env: buildGitEnv(),
-      timeout: 5000,
-      maxBuffer: 1048576,
-      windowsHide: true,
-      signal,
-    };
-
     // Step 1: verify work tree
     let revParseStdout = "";
     try {
-      const result = await execFileAsync(
-        "git",
-        [...baseArgs, "rev-parse", "--is-inside-work-tree"],
-        execOptions,
+      const result = await runGitCommand(
+        realCwd,
+        ["rev-parse", "--is-inside-work-tree"],
+        signal,
       );
+      if (result.exitCode !== 0) {
+        return { source: "unavailable", reason: "not-a-repo" };
+      }
       revParseStdout = result.stdout;
     } catch (err: unknown) {
       if (signal.aborted || isAbortError(err)) {
@@ -183,20 +138,26 @@ export async function readGitOutcome(
     // Step 2: get current branch
     let branch: string | null = null;
     try {
-      const result = await execFileAsync(
-        "git",
-        [...baseArgs, "symbolic-ref", "--short", "-q", "HEAD"],
-        execOptions,
+      const result = await runGitCommand(
+        realCwd,
+        ["symbolic-ref", "--short", "-q", "HEAD"],
+        signal,
       );
-      const rawBranch = result.stdout.trim();
-      if (BRANCH_CLEAN_REGEX.test(rawBranch)) {
-        branch = rawBranch;
+      if (result.exitCode === 1) {
+        branch = null;
+      } else if (result.exitCode !== 0) {
+        return { source: "unavailable", reason: "git-error" };
       } else {
-        const hash8 = createHash("sha256")
-          .update(rawBranch)
-          .digest("hex")
-          .slice(0, 8);
-        branch = `branch-${hash8}`;
+        const rawBranch = result.stdout.trim();
+        if (BRANCH_CLEAN_REGEX.test(rawBranch)) {
+          branch = rawBranch;
+        } else {
+          const hash8 = createHash("sha256")
+            .update(rawBranch)
+            .digest("hex")
+            .slice(0, 8);
+          branch = `branch-${hash8}`;
+        }
       }
     } catch (err: unknown) {
       if (signal.aborted || isAbortError(err)) {
@@ -205,21 +166,15 @@ export async function readGitOutcome(
       if (getErrorCode(err) === "ENOENT" || isTimeoutOrKilled(err)) {
         return { source: "unavailable", reason: "git-error" };
       }
-      const code = getErrorCode(err);
-      if (code === 1) {
-        branch = null;
-      } else {
-        return { source: "unavailable", reason: "git-error" };
-      }
+      return { source: "unavailable", reason: "git-error" };
     }
 
     // Step 3: log commits and numstat
     let logStdout = "";
     try {
-      const result = await execFileAsync(
-        "git",
+      const result = await runGitCommand(
+        realCwd,
         [
-          ...baseArgs,
           "log",
           "--all",
           "--no-ext-diff",
@@ -232,8 +187,11 @@ export async function readGitOutcome(
           "--pretty=format:%x01%H%x09%P%x09%s",
           "--numstat",
         ],
-        execOptions,
+        signal,
       );
+      if (result.exitCode !== 0) {
+        return { source: "unavailable", reason: "git-error" };
+      }
       logStdout = result.stdout;
     } catch {
       return { source: "unavailable", reason: "git-error" };
