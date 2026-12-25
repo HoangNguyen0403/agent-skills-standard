@@ -23,6 +23,8 @@ export const GROUP_SIMILARITY = 0.2;
 export const MIN_SHARED_WORDS = 2;
 /** Newest questions compared in groups; older ones are only counted. */
 export const MAX_COMPARED_QUESTIONS = 2_000;
+/** Smallest part of the readable answers that the usual answer and its similar ones need. */
+export const USUAL_ANSWER_SHARE = 2 / 3;
 
 /** One form with text. The caller gives the forms in time order. */
 export type AskedForm = {
@@ -46,6 +48,7 @@ export type QuestionGroup = {
   readonly sessions: number;
   readonly answers: number; // readable answers
   readonly similarAnswers: number | null; // null: under two readable answers
+  readonly usualAnswer: string | null; // as written; null: no answer is usual
 };
 export type QuestionRepeats = {
   readonly questions: readonly AskedQuestion[]; // in the order of the last form
@@ -57,6 +60,8 @@ const FIELD_KEY = /^field-\d+$/;
 const REDACTED = "[redacted]";
 
 type Answer = readonly WordFacts[];
+/** One readable answer: what its texts say, and the text as the person saw it. */
+type ReadAnswer = { readonly facts: Answer; readonly text: string };
 /** One question with its text and the words that decide an attempt link. */
 type Place = { asked: WordFacts; words: WordSet; wording: boolean };
 
@@ -146,18 +151,32 @@ function answerSimilar(a: Answer, b: Answer): boolean {
   return paired === (1 << b.length) - 1;
 }
 
-/** The highest number of one readable answer and the answers similar to it. */
-function similarAnswers(answers: readonly Answer[]): number | null {
-  if (answers.length < 2) return null;
+/**
+ * The number of each readable answer with the answers similar to it. `known` gives
+ * the number each answer has so far and the group it came from: pairs of one group
+ * were counted before it joined another one, so only the pairs between groups are
+ * compared.
+ */
+function similarCounts(
+  answers: readonly Answer[],
+  known: readonly { from: number; count: number }[] = [],
+): number[] {
   // "Similar" has no direction, so each pair is compared once and both counts grow.
-  const counts = new Uint32Array(answers.length).fill(1);
+  const total = answers.map((_, at) => known[at]?.count ?? 1);
   for (let i = 0; i < answers.length; i += 1) {
     for (let j = i + 1; j < answers.length; j += 1) {
+      if (known.length > 0 && known[i].from === known[j].from) continue;
       if (!answerSimilar(answers[i], answers[j])) continue;
-      counts[i] += 1;
-      counts[j] += 1;
+      total[i] += 1;
+      total[j] += 1;
     }
   }
+  return total;
+}
+
+/** The highest number of one readable answer and the answers similar to it. */
+function similarAnswers(counts: readonly number[]): number | null {
+  if (counts.length < 2) return null;
   let best = 0;
   for (const count of counts) if (count > best) best = count;
   return best;
@@ -168,7 +187,7 @@ function readableAnswer(
   form: AskedForm,
   question: FormQuestion,
   read: Reader,
-): Answer | null {
+): ReadAnswer | null {
   if (form.status !== "answered" || form.sentByTimer === true) return null;
   const texts = question.options
     .filter((one) => one.chosen)
@@ -178,7 +197,8 @@ function readableAnswer(
   }
   if (texts.length === 0) return null;
   const facts = texts.map(read);
-  return facts.some((one) => one.trimmed.includes(REDACTED)) ? null : facts;
+  if (facts.some((one) => one.trimmed.includes(REDACTED))) return null;
+  return { facts, text: texts.join("; ") };
 }
 
 /** What the parts share: the caller's forms, the text reader, and where each question sits. */
@@ -372,12 +392,67 @@ function makeGroups(data: readonly Weighted[]): number[][] {
   return members;
 }
 
+/** The usual answer of a group: its text, and its name when it has one. */
+type UsualAnswer = {
+  readonly text: string;
+  readonly name: readonly string[] | null;
+};
+
+/** One answer as a candidate for the usual one, with what the order looks at. */
+type Candidate = { at: number; named: boolean; words: number; length: number };
+
+/** The name of an answer: the words of its only text's short name, when it has one. */
+function answerName(answer: ReadAnswer): readonly string[] | null {
+  if (answer.facts.length !== 1) return null;
+  const text = answer.facts[0];
+  if (text.no || text.signs.size > 0) return null;
+  const topics = new Set(text.topics);
+  return text.short.some((word) => topics.has(word)) ? text.short : null;
+}
+
+/** A named answer first, then fewer short-name words, then shorter text, then older. */
+function before(a: Candidate, b: Candidate): boolean {
+  if (a.named !== b.named) return a.named;
+  if (a.words !== b.words) return a.words < b.words;
+  if (a.length !== b.length) return a.length < b.length;
+  return a.at < b.at;
+}
+
+/**
+ * The usual answer of a group: at least two answers, and at least two thirds of
+ * the readable ones, say the same thing. Null when no answer reaches that.
+ */
+function usualAnswerOf(
+  answers: readonly ReadAnswer[],
+  counts: readonly number[],
+): UsualAnswer | null {
+  if (answers.length < 2) return null;
+  const enough = Math.max(2, Math.ceil(answers.length * USUAL_ANSWER_SHARE));
+  let best: Candidate | null = null;
+  for (let at = 0; at < answers.length; at += 1) {
+    if (counts[at] < enough) continue;
+    const answer = answers[at];
+    const candidate: Candidate = {
+      at,
+      named: answerName(answer) !== null,
+      words: answer.facts.reduce((sum, text) => sum + text.short.length, 0),
+      length: answer.text.length,
+    };
+    if (best === null || before(candidate, best)) best = candidate;
+  }
+  if (best === null) return null;
+  const chosen = answers[best.at];
+  return { text: chosen.text, name: answerName(chosen) };
+}
+
 /** One group of questions that read alike, with what the page shows of it. */
 type GroupDraft = {
   members: number[]; // positions in the compared chains, oldest first
+  counts: (number | null)[]; // per member: its number, or null with no readable answer
   sessions: number;
   answers: number;
   similar: number | null;
+  usual: UsualAnswer | null;
   full: boolean; // one answer is similar to all the others
 };
 
@@ -386,9 +461,11 @@ function describeGroup(
   group: readonly number[],
   compared: readonly (readonly number[])[],
   work: Work,
+  known: readonly { from: number; count: number }[] = [],
 ): GroupDraft {
   const sessions = new Set<string>();
-  const answers: Answer[] = [];
+  const readable: ReadAnswer[] = [];
+  const slots: number[] = []; // where each member's answer stands in `readable`, or -1
   for (const member of group) {
     const chain = compared[member];
     const place = work.places[chain[chain.length - 1]];
@@ -399,16 +476,117 @@ function describeGroup(
       form.questions[place.question],
       work.read,
     );
-    if (answer !== null) answers.push(answer);
+    slots.push(answer === null ? -1 : readable.length);
+    if (answer !== null) readable.push(answer);
   }
-  const similar = similarAnswers(answers);
+  const numbers = similarCounts(
+    readable.map((one) => one.facts),
+    known,
+  );
+  const similar = similarAnswers(numbers);
   return {
     members: [...group],
+    counts: slots.map((at) => (at < 0 ? null : numbers[at])),
     sessions: sessions.size,
-    answers: answers.length,
+    answers: readable.length,
     similar,
-    full: similar !== null && similar === answers.length,
+    usual: usualAnswerOf(readable, numbers),
+    full: similar !== null && similar === readable.length,
   };
+}
+
+/**
+ * One group from several: its questions in time order, and only the answer pairs
+ * of different groups compared, because the pairs of one group were counted before.
+ */
+function joinDrafts(
+  parts: readonly GroupDraft[],
+  compared: readonly (readonly number[])[],
+  work: Work,
+): GroupDraft {
+  const all: { member: number; from: number; count: number | null }[] = [];
+  parts.forEach((part, from) => {
+    part.counts.forEach((count, at) => {
+      all.push({ member: part.members[at], from, count });
+    });
+  });
+  all.sort((a, b) => a.member - b.member);
+  const known = all.flatMap((one) =>
+    one.count === null ? [] : [{ from: one.from, count: one.count }],
+  );
+  return describeGroup(
+    all.map((one) => one.member),
+    compared,
+    work,
+    known,
+  );
+}
+
+/**
+ * Joins the groups whose usual answers have the same name and whose questions
+ * share another word. A Map from name and word to a group and one union-find
+ * keep this linear in the number of words.
+ */
+function joinGroups(
+  drafts: readonly GroupDraft[],
+  data: readonly Weighted[],
+  compared: readonly (readonly number[])[],
+  work: Work,
+): GroupDraft[] {
+  const parent = drafts.map((_, index) => index);
+  const root = (index: number): number => {
+    let at = index;
+    while (parent[at] !== at) at = parent[at];
+    while (parent[index] !== at) {
+      const next = parent[index];
+      parent[index] = at;
+      index = next;
+    }
+    return at;
+  };
+  // The smallest index stays the root, so the result never depends on the order.
+  const unite = (a: number, b: number): void => {
+    const left = root(a);
+    const right = root(b);
+    if (left < right) parent[right] = left;
+    else if (right < left) parent[left] = right;
+  };
+  // The name text once, then word -> the first group that had this name and word.
+  const owner = new Map<string, Map<string, number>>();
+  drafts.forEach((draft, index) => {
+    const name = draft.usual?.name ?? null;
+    if (name === null) return;
+    const text = name.join("\u0000");
+    let words = owner.get(text);
+    if (words === undefined) {
+      words = new Map<string, number>();
+      owner.set(text, words);
+    }
+    const inName = new Set(name);
+    const counted = new Set<string>();
+    for (const member of draft.members) {
+      for (const { word } of data[member].words) {
+        if (inName.has(word) || counted.has(word)) continue;
+        counted.add(word);
+        const other = words.get(word);
+        if (other === undefined) words.set(word, index);
+        else unite(other, index);
+      }
+    }
+  });
+  const parts = new Map<number, GroupDraft[]>();
+  drafts.forEach((draft, index) => {
+    const at = root(index);
+    const part = parts.get(at);
+    if (part === undefined) parts.set(at, [draft]);
+    else part.push(draft);
+  });
+  const joined: GroupDraft[] = [];
+  parts.forEach((part) => {
+    if (part.length === 1) joined.push(part[0]);
+    else joined.push(joinDrafts(part, compared, work));
+  });
+  return joined;
 }
 
 /** Full groups first, then groups with more sessions, then the one asked last. */
@@ -437,10 +615,16 @@ export function findQuestionRepeats(
     attempts: chain.map((place) => indexed.places[place]),
     last: indexed.places[chain[chain.length - 1]],
   }));
+  const data = weighQuestions(indexed, compared);
   const drafts = orderGroups(
-    makeGroups(weighQuestions(indexed, compared))
-      .filter((group) => group.length >= 2)
-      .map((group) => describeGroup(group, compared, indexed)),
+    joinGroups(
+      makeGroups(data)
+        .filter((group) => group.length >= 2)
+        .map((group) => describeGroup(group, compared, indexed)),
+      data,
+      compared,
+      indexed,
+    ),
   );
   return {
     questions: asked,
@@ -449,6 +633,7 @@ export function findQuestionRepeats(
       sessions: draft.sessions,
       answers: draft.answers,
       similarAnswers: draft.similar,
+      usualAnswer: draft.usual?.text ?? null,
     })),
     notCompared,
   };

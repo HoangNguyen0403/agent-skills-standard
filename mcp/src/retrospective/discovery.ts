@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
 import type { Stats } from "node:fs";
 import path from "node:path";
-import { readAgentRecords, type AgentRecord } from "./agent-records";
+import {
+  readAgentRecords,
+  SUPPORTED_HOST_SESSION_PROVIDER,
+  type AgentRecord,
+} from "./agent-records";
 import type { ConsentRecord } from "./consent";
 import {
   DEFAULT_LIMITS,
@@ -932,7 +936,6 @@ const MAX_AGENT_RECORD_DIRECTORIES = 4_096;
 const MAX_AGENT_RECORDS = 20_000;
 const MAX_AGENT_DESCENDANTS = 256;
 const MAX_AGENT_DEPTH = 16;
-const SUPPORTED_HOST_SESSION_PROVIDER = "omp";
 const AGENT_SESSION_SUFFIX = /(?:^|_)([A-Za-z0-9-]{8,128})\.jsonl$/;
 const MAX_AGENT_SESSION_ENTRIES = 24_096;
 
@@ -1420,6 +1423,8 @@ async function collectSelectedTree(args: {
     nativeIngress,
   });
 
+  const declaredAgentId =
+    selection.kind === "host" ? (selection.agentId ?? null) : null;
   const root = await (async (): Promise<
     | {
         kind: "ok";
@@ -1442,8 +1447,6 @@ async function collectSelectedTree(args: {
         : selection.sessionFile;
     const declaredId =
       selection.kind === "host" ? (selection.sessionId ?? null) : null;
-    const declaredAgentId =
-      selection.kind === "host" ? (selection.agentId ?? null) : null;
 
     let record: AgentRecord | null = null;
     const hasDirectSelection =
@@ -1673,8 +1676,18 @@ async function collectSelectedTree(args: {
   };
   const quarantinedSessionIds = new Set<string>();
 
+  // An agent of another host whose session AGS cannot read still has a place
+  // in the tree: its own ID stands in for the session, and the provider check
+  // below marks it as a member that cannot be read.
+  const treeAgents: readonly AgentRecord[] = [
+    ...agentRecords.records,
+    ...agentRecords.unreadable.map((agent) => ({
+      ...agent,
+      sessionId: agent.id,
+    })),
+  ];
   const recordParents = new Map<string, Set<string | null>>();
-  for (const record of agentRecords.records) {
+  for (const record of treeAgents) {
     const parents =
       recordParents.get(record.sessionId) ?? new Set<string | null>();
     parents.add(record.parentAgentId);
@@ -1689,7 +1702,7 @@ async function collectSelectedTree(args: {
   // 1. Follow host agent-record edges recursively when the root has a record.
   const byParentAgent = new Map<string, AgentRecord[]>();
   const sessionIdsByAgent = new Map<string, Set<string>>();
-  for (const record of agentRecords.records) {
+  for (const record of treeAgents) {
     const ids = sessionIdsByAgent.get(record.id) ?? new Set<string>();
     ids.add(record.sessionId);
     sessionIdsByAgent.set(record.id, ids);
@@ -1732,6 +1745,11 @@ async function collectSelectedTree(args: {
         depth: 1,
       });
     }
+  } else if (declaredAgentId !== null) {
+    // The host named an agent with no record of its own. Agents that name it
+    // as their parent may still be helpers of this session, so they are known
+    // but cannot be followed.
+    truncatedBranches += (byParentAgent.get(declaredAgentId) ?? []).length;
   }
 
   // Expand the whole recorded lineage before opening any file, so a

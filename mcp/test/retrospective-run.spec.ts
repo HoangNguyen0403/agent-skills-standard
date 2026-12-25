@@ -1297,6 +1297,112 @@ ${lineJson({
     expect(ledger.coverage).toBe("partial");
   });
 
+  it("keeps a report complete unless the session started an agent whose session cannot be read", async () => {
+    const unrelated = await setupBoundSession(
+      "ags-run-other-host-unrelated-",
+      "main-other-host-0001",
+    );
+    const unrelatedRoot = path.join(unrelated.root, "agent-records");
+    const unrelatedBucket = path.join(unrelatedRoot, "bucket");
+    await fsp.mkdir(unrelatedBucket, { recursive: true, mode: 0o700 });
+    await writeConsent(
+      { ...unrelated.consentRecord, allowedAgentRecordRoots: [unrelatedRoot] },
+      unrelated.consentPath,
+    );
+    await fsp.writeFile(
+      path.join(unrelatedBucket, "agentid-other-0001.json"),
+      JSON.stringify({
+        id: "agentid-other-0001",
+        provider: "other-host",
+        persistence: { sessionId: '{"conversationId":"formtext-run-0001"}' },
+        labels: {},
+      }),
+      { mode: 0o600 },
+    );
+
+    const unrelatedRun = await runRetrospective(
+      {
+        tracker: unrelated.tracker,
+        workspace: unrelated.workspaceDir,
+        consentPath: unrelated.consentPath,
+        sessionPath: unrelated.mainFile,
+      },
+      new AbortController().signal,
+    );
+
+    expect(unrelatedRun.state).toBe("prepared");
+    if (unrelatedRun.state !== "prepared") return;
+    expect(unrelatedRun.coverage).toBe("complete");
+    const unrelatedLedger = JSON.parse(
+      await fsp.readFile(unrelatedRun.viewPaths.ledger, "utf8"),
+    );
+    expect(unrelatedLedger.coverage).toBe("complete");
+    for (const view of [
+      unrelatedRun.viewPaths.summary,
+      unrelatedRun.viewPaths.reportHtml,
+    ]) {
+      expect(await fsp.readFile(view, "utf8")).not.toContain(
+        "may be incomplete",
+      );
+    }
+
+    const started = await setupBoundSession(
+      "ags-run-other-host-started-",
+      "main-other-host-0002",
+    );
+    const startedRoot = path.join(started.root, "agent-records");
+    const startedBucket = path.join(startedRoot, "bucket");
+    await fsp.mkdir(startedBucket, { recursive: true, mode: 0o700 });
+    await writeConsent(
+      { ...started.consentRecord, allowedAgentRecordRoots: [startedRoot] },
+      started.consentPath,
+    );
+    await fsp.writeFile(
+      path.join(startedBucket, "agentid-root-0002.json"),
+      JSON.stringify({
+        id: "agentid-root-0002",
+        provider: "omp",
+        persistence: { sessionId: "main-other-host-0002" },
+        labels: {},
+      }),
+      { mode: 0o600 },
+    );
+    await fsp.writeFile(
+      path.join(startedBucket, "agentid-other-0002.json"),
+      JSON.stringify({
+        id: "agentid-other-0002",
+        provider: "other-host",
+        persistence: null,
+        labels: { "paseo.parent-agent-id": "agentid-root-0002" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const startedRun = await runRetrospective(
+      {
+        tracker: started.tracker,
+        workspace: started.workspaceDir,
+        consentPath: started.consentPath,
+        sessionPath: started.mainFile,
+      },
+      new AbortController().signal,
+    );
+
+    expect(startedRun.state).toBe("prepared");
+    if (startedRun.state !== "prepared") return;
+    expect(startedRun.coverage).toBe("partial");
+    const startedLedger = JSON.parse(
+      await fsp.readFile(startedRun.viewPaths.ledger, "utf8"),
+    );
+    expect(startedLedger.coverage).toBe("partial");
+    expect(await fsp.readFile(startedRun.viewPaths.summary, "utf8")).toContain(
+      "This count may be incomplete, because not everything was read.",
+    );
+    expect(
+      await fsp.readFile(startedRun.viewPaths.reportHtml, "utf8"),
+    ).toContain("No question forms (may be incomplete)");
+  });
+
   it("records outcome evidence in the persisted ledger and replays unchanged evidence", async () => {
     const fx = await setupBoundSession(
       "ags-run-outcome-evidence-",

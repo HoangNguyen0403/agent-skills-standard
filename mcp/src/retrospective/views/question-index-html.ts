@@ -15,6 +15,7 @@ import {
 import type { QuestionGroup } from "../question-repeats";
 import {
   askedText,
+  oneLine,
   questionFormSessionLabel,
   similarAnswerText,
   similarWarning,
@@ -46,13 +47,6 @@ function indexTime(at: string | null): string {
 /** The date of `at`, or "time not measured". */
 function indexDate(at: string | null): string {
   return at === null ? "time not measured" : at.slice(0, 10);
-}
-
-/** The title of a group: one-line white space, trimmed, at most 160 code points. */
-function groupTitle(question: string): string {
-  const text = question.replace(/\s+/g, " ").trim();
-  const points = Array.from(text);
-  return points.length <= 160 ? text : `${points.slice(0, 160).join("")}…`;
 }
 
 function countsLine(questions: IndexQuestions, total: number): string {
@@ -120,19 +114,40 @@ function groupHtml(
 ): string {
   const newest = group.questions[group.questions.length - 1];
   const newestForm = project.forms[newest.last.form];
-  const title = groupTitle(newestForm.questions[newest.last.question].question);
+  // One line and at most 160 code points, as the page shows every question.
+  const title = escapeHtml(
+    oneLine(newestForm.questions[newest.last.question].question, 160),
+  );
   const items = group.questions
     .map((asked) => itemHtml(project, asked, records))
     .join("");
-  return `<details class="qa"><summary><span class="q-text">${escapeHtml(
-    title,
-  )}</span> <span class="hint mark">${plural(
+  return `<details class="qa"><summary><span class="q-text">${title}</span> <span class="hint mark">${plural(
     group.questions.length,
     "question",
   )} · ${plural(group.sessions, "session")} · ${similarAnswerText(
     group,
   )} · newest ${escapeHtml(indexDate(newestForm.item.at))}</span></summary>
 <ul>${items}</ul></details>`;
+}
+
+/**
+ * The folded groups of one project below its shown ones, or "" when it has none.
+ * A project without a shown group opens the part, so no group is hidden.
+ */
+function foldedHtml(
+  project: ProjectGroups,
+  records: readonly IndexedRecord[],
+): string {
+  if (project.folded.length === 0) return "";
+  const count = project.folded.length;
+  const open = project.groups.length === 0;
+  const label = plural(count, open ? "group" : "more group");
+  const groups = project.folded
+    .map((group) => groupHtml(project, group, records))
+    .join("\n");
+  return `<details class="qa"${open ? " open" : ""}><summary><span class="hint mark">${label}</span> <span class="hint">from only two sessions, or without a usual answer</span></summary>
+${groups}
+</details>`;
 }
 
 /** The part on the cross-session page: the groups of every project with some. */
@@ -167,6 +182,8 @@ export function renderIndexQuestions(
     );
     for (const group of project.groups)
       lines.push(groupHtml(project, group, records));
+    const folded = foldedHtml(project, records);
+    if (folded !== "") lines.push(folded);
   }
   return lines.join("\n");
 }

@@ -177,7 +177,8 @@ are the same. Some forms have no label or legend for a field, for example when t
 paragraph above it. The record then holds only the field name. AGS compares only the options of such a
 question, and it is in no group. So two different questions with the same field name and the same
 options can count as one, and a question that offers only "Yes" and "No" is not recognised when it
-comes back.
+comes back. The same holds for a question that only asks for a permission, such as "Authorize?": in
+other words it is not recognised either.
 
 **Similar questions.** Questions with similar words stand together in a group. The page says how many
 of the answers were similar, and lists each question with its answer and a link to its form. An answer
@@ -187,6 +188,13 @@ or hold a wrong one. Of an answer, mostly the beginning counts, up to the first 
 dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar. Similar answers can even
 be opposites: "Merge" and "Stop the merge" share a word. The rules know English words: in other
 languages they find less, and they do not notice a "no".
+
+A group has a usual answer when at least two answers are similar, and they make up at least two
+thirds of all readable answers. The page shows it. Words that only ask for a permission, such as
+"allow", "approve" or "authorize", say nothing about the topic of a question. When two groups have the
+same usual answer and their questions share another word, they become one group. Such a group can hold
+two kinds of question. An answer that says too little about the question never brings groups together:
+"Yes", "Approve", one that says no, one with a sign such as ✅ or +, and several chosen options.
 
 Attempts and groups are worked out when the page is made, only from the text that the record keeps.
 They are not stored in `ledger.json`.
@@ -867,11 +875,12 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
    - *Tracker numbers not measured* -> tracker binding
 3. **Questions across sessions:** groups of similar questions per project, from two or more sessions
    of that project. The newest question is the title; open a group to see every question with its
-   answer and a link to its form on the record page. A helper session counts as a session of its own,
-   and a session that is in two records counts once, from the record that shows text of more of its
-   forms. Only the newest forms are compared, up to 2,000 questions and 1 MiB of text. The page
-   carries the same warning and the same limits as for one record. See *Questions across sessions*
-   below.
+   answer and a link to its form on the record page. A group is shown when it has a usual answer and
+   questions from at least three sessions; the other groups stand in one folded part below. A helper
+   session counts as a session of its own, and a session that is in two records counts once, from the
+   record that shows text of more of its forms. Only the newest forms are compared, up to 2,000
+   questions and 1 MiB of text. The page carries the same warning and the same limits as for one
+   record. See *Questions across sessions* below.
 4. **Pure-CSS ACT filter & Native `<details>` monthly sections:**
    - *Show ACT sessions only toggle:* a zero-JS checkbox filter (`#act-only`) immediately before the
      monthly sections hides non-ACT rows (`tr.no-act`) via `#act-only:checked ~ details.sec tr.no-act`
@@ -897,10 +906,14 @@ strict CSP `default-src 'none'; style-src 'unsafe-inline'`, all dynamic text HTM
 #### Questions across sessions
 
 The part is there only when text is on for at least one project. It shows similar questions per
-project, only those from two or more sessions, ordered like the record page. Only the newest forms are
-compared, up to 2,000 questions and 1 MiB of text; the rest are counted as not compared. Each group
-is folded and shows its newest wording, the number of questions, sessions and similar answers, and the
-newest date. Open it to see every question with its time, session and form, and a link to that form.
+project, only those from two or more sessions, ordered like the record page. A group that has a usual
+answer and questions from at least three sessions is shown. All other groups are in one folded part
+below, which says how many there are; if no group is shown, this part is open. The order is the same
+in both parts. Only the newest forms are compared, up to 2,000 questions and 1 MiB of text; the rest
+are counted as not compared. Each group is folded and shows its newest wording, the number of
+questions, sessions and similar answers, its usual answer if it has one, and the newest date. Open it
+to see every question with its time, session and form, and a link to that form. A group can hold two
+kinds of question when their usual answer is the same.
 
 One line says what the page used and what it left out: sessions that give text, sessions without
 question forms, each reason for a record that gives no text, question forms in the used sessions that

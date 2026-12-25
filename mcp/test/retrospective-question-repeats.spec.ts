@@ -1169,3 +1169,340 @@ describe("findQuestionRepeats: the whole page", () => {
     expect(result.groups[0].similarAnswers).toBe(220);
   });
 });
+
+describe("findQuestionRepeats: joined groups", () => {
+  const answer = "Merge the docs";
+
+  /** Two groups of two questions: each pair shares words, and the pairs share "parser" only. */
+  function twoGroups(one: string[], two: string[] = one): AskedForm[] {
+    return formsOf([
+      { question: "Review parser release", chosen: one },
+      { question: "Review parser release code", chosen: one },
+      { question: "Check parser deployment", chosen: two },
+      { question: "Check parser deployment script", chosen: two },
+    ]);
+  }
+
+  it("joins two groups with one usual answer name and one shared word (AC-053)", () => {
+    const forms = twoGroups([answer]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(1);
+    const [group] = result.groups;
+    expect(group.questions.map((asked) => asked.last.form)).toEqual([
+      0, 1, 2, 3,
+    ]);
+    expect(group.sessions).toBe(4);
+    expect(group.answers).toBe(4);
+    expect(group.similarAnswers).toBe(4);
+    expect(group.usualAnswer).toBe(answer);
+  });
+
+  it("joins a group of one session with a group of two other sessions", () => {
+    const forms = formsOf([
+      { question: "Review parser release", chosen: [answer], session: "a" },
+      {
+        question: "Review parser release code",
+        chosen: [answer],
+        session: "a",
+      },
+      { question: "Check parser deployment", chosen: [answer], session: "b" },
+      {
+        question: "Check parser deployment script",
+        chosen: [answer],
+        session: "c",
+      },
+    ]);
+    const group = findQuestionRepeats(forms).groups[0];
+    expect(group.sessions).toBe(3);
+    expect(group.questions).toHaveLength(4);
+    expect(group.usualAnswer).toBe(answer);
+  });
+
+  it("keeps two groups apart without a shared word", () => {
+    const forms = formsOf([
+      { question: "Review parser release", chosen: [answer] },
+      { question: "Review parser release code", chosen: [answer] },
+      { question: "Check index deployment", chosen: [answer] },
+      { question: "Check index deployment script", chosen: [answer] },
+    ]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((one) => one.questions.length)).toEqual([2, 2]);
+  });
+
+  const apart: [string, string[], string[]][] = [
+    [
+      "the only shared word is in the name",
+      ["Deploy parser service"],
+      ["Deploy parser service"],
+    ],
+    ["the names are different", ["Merge the docs"], ["Ship the notes"]],
+    ["the usual answer is only Yes", ["Yes"], ["Yes"]],
+    ["the usual answer only approves", ["Approve"], ["Approve"]],
+    ["it says no", ["Do not merge the docs"], ["Do not merge the docs"]],
+    ["it holds a sign", ["✅ Merge the docs"], ["✅ Merge the docs"]],
+    [
+      "it is two chosen options",
+      ["Merge the docs", "Keep the notes"],
+      ["Merge the docs", "Keep the notes"],
+    ],
+  ];
+
+  it.each(apart)("keeps two groups apart when %s", (_, one, two) => {
+    const result = findQuestionRepeats(twoGroups(one, two));
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((group) => group.questions.length)).toEqual([
+      2, 2,
+    ]);
+    // Each group still has a usual answer: the name, not the answer, keeps them apart.
+    expect(result.groups.map((group) => group.usualAnswer !== null)).toEqual([
+      true,
+      true,
+    ]);
+  });
+
+  it("keeps two groups apart when the answer is an option and a typed text", () => {
+    const forms = formsOf([
+      {
+        question: "Review parser release",
+        chosen: ["Merge the docs"],
+        typed: "and the notes",
+      },
+      {
+        question: "Review parser release code",
+        chosen: ["Merge the docs"],
+        typed: "and the notes",
+      },
+      {
+        question: "Check parser deployment",
+        chosen: ["Merge the docs"],
+        typed: "and the notes",
+      },
+      {
+        question: "Check parser deployment script",
+        chosen: ["Merge the docs"],
+        typed: "and the notes",
+      },
+    ]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((group) => group.usualAnswer)).toEqual([
+      "Merge the docs; and the notes",
+      "Merge the docs; and the notes",
+    ]);
+  });
+
+  it("lists a joined group in time order", () => {
+    const forms = formsOf([
+      { question: "Review parser release", chosen: [answer] },
+      { question: "Check parser deployment", chosen: [answer] },
+      { question: "Review parser release code", chosen: [answer] },
+      { question: "Check parser deployment script", chosen: [answer] },
+    ]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0].questions.map((asked) => asked.last.form)).toEqual([
+      0, 1, 2, 3,
+    ]);
+  });
+
+  it("keeps the numbers when a joined question has no answer", () => {
+    const forms = formsOf([
+      // Group two asks first and the form is cancelled: it counts, but has no answer.
+      { question: "Check parser deployment", status: "cancelled" },
+      { question: "Check parser deployment", chosen: [answer] },
+      { question: "Review parser release", chosen: [answer] },
+      { question: "Check parser deployment script", chosen: [answer] },
+      { question: "Review parser release code", chosen: [answer] },
+    ]);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(1);
+    const [group] = result.groups;
+    expect(group.questions.map((asked) => asked.last.form)).toEqual([
+      0, 1, 2, 3, 4,
+    ]);
+    expect(group.answers).toBe(4);
+    expect(group.similarAnswers).toBe(4);
+    expect(group.usualAnswer).toBe(answer);
+  });
+
+  const blocks = [
+    ["Ship alpha release", "Ship alpha release code"],
+    ["Check alpha beta", "Check alpha beta gamma"],
+    ["Audit beta delta", "Audit beta delta script"],
+  ];
+
+  it.each([
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ])("joins three groups over one shared word in the order %j", (...order) => {
+    const entries = order.flatMap((block) =>
+      blocks[block].map((questionText) => ({
+        question: questionText,
+        chosen: ["Merge the docs"],
+      })),
+    );
+    const forms = formsOf(entries);
+    const result = findQuestionRepeats(forms);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0].questions.map((asked) => asked.last.form)).toEqual([
+      0, 1, 2, 3, 4, 5,
+    ]);
+    expect(result.groups[0].sessions).toBe(6);
+    expect(result.groups[0].usualAnswer).toBe("Merge the docs");
+  });
+});
+
+describe("findQuestionRepeats: the usual answer", () => {
+  const text = "Ship the release";
+
+  /** `count` groups of one question each, with the answers in the given order. */
+  function answered(chosen: readonly string[]): AskedForm[] {
+    return formsOf(
+      chosen.map((label) => ({ question: text, chosen: [label] })),
+    );
+  }
+
+  it("takes one answer in two of three", () => {
+    const group = findQuestionRepeats(
+      answered(["Merge the docs", "Merge the docs", "Keep the notes"]),
+    ).groups[0];
+    expect(group.answers).toBe(3);
+    expect(group.similarAnswers).toBe(2);
+    expect(group.usualAnswer).toBe("Merge the docs");
+  });
+
+  it("takes no answer in three of five", () => {
+    const group = findQuestionRepeats(
+      answered([
+        "Merge the docs",
+        "Merge the docs",
+        "Merge the docs",
+        "Keep the notes",
+        "Keep the notes",
+      ]),
+    ).groups[0];
+    expect(group.answers).toBe(5);
+    expect(group.similarAnswers).toBe(3);
+    expect(group.usualAnswer).toBeNull();
+  });
+
+  it("takes one answer in four of six", () => {
+    const group = findQuestionRepeats(
+      answered([
+        "Merge the docs",
+        "Merge the docs",
+        "Merge the docs",
+        "Merge the docs",
+        "Keep the notes",
+        "Keep the notes",
+      ]),
+    ).groups[0];
+    expect(group.answers).toBe(6);
+    expect(group.usualAnswer).toBe("Merge the docs");
+  });
+
+  it("takes a named answer before a shorter one without a name", () => {
+    const group = findQuestionRepeats(
+      answered(["✅ Docs", "Merge the docs", "Merge the docs"]),
+    ).groups[0];
+    expect(group.usualAnswer).toBe("Merge the docs");
+  });
+
+  it("takes the answer with fewer words in its short name", () => {
+    const group = findQuestionRepeats(
+      answered(["Merge the docs, and the code too", "Merge all docs"]),
+    ).groups[0];
+    expect(group.usualAnswer).toBe("Merge the docs, and the code too");
+  });
+
+  it("takes the shorter text", () => {
+    const group = findQuestionRepeats(
+      answered(["Merge the docs", "Merge docs"]),
+    ).groups[0];
+    expect(group.usualAnswer).toBe("Merge docs");
+  });
+
+  it("takes the older of two equal texts", () => {
+    const first = findQuestionRepeats(
+      answered(["merge the docs", "Merge the docs"]),
+    ).groups[0];
+    const second = findQuestionRepeats(
+      answered(["Merge the docs", "merge the docs"]),
+    ).groups[0];
+    expect(first.usualAnswer).toBe("merge the docs");
+    expect(second.usualAnswer).toBe("Merge the docs");
+  });
+
+  it("gives no usual answer under two readable answers", () => {
+    const forms = formsOf([
+      { question: text, chosen: ["Merge the docs"] },
+      { question: text, status: "cancelled" },
+    ]);
+    const group = findQuestionRepeats(forms).groups[0];
+    expect(group.answers).toBe(1);
+    expect(group.usualAnswer).toBeNull();
+  });
+});
+
+describe("findQuestionRepeats: words that ask for a permission", () => {
+  const permissions = `allow approval approve authorisation authorise authorization authorize grant permit`;
+  const permissionForms = [
+    ...permissions.split(" "),
+    "approved",
+    "allows",
+    "permitted",
+    "authorizing",
+  ];
+
+  it.each(permissionForms)(
+    "keeps two questions apart when only %s is shared",
+    (word) => {
+      const forms = formsOf([
+        { question: `${word} the parser change`, chosen: ["Merge the docs"] },
+        { question: `${word} the parser request`, chosen: ["Merge the docs"] },
+      ]);
+      expect(findQuestionRepeats(forms).groups).toEqual([]);
+    },
+  );
+
+  it("keeps two questions apart when only such words are shared (C-20)", () => {
+    const forms = formsOf([
+      { question: "Allow and approve the change", chosen: ["Merge the docs"] },
+      { question: "Approve the allow request", chosen: ["Merge the docs"] },
+    ]);
+    expect(findQuestionRepeats(forms).groups).toEqual([]);
+  });
+
+  it("still groups two such questions that share a topic word", () => {
+    const forms = formsOf([
+      {
+        question: "Allow the deploy of the service",
+        chosen: ["Merge the docs"],
+      },
+      {
+        question: "Approve the deploy of the service",
+        chosen: ["Merge the docs"],
+      },
+    ]);
+    expect(findQuestionRepeats(forms).groups).toHaveLength(1);
+  });
+
+  it("still links two attempts that share only topic words", () => {
+    const forms = [
+      form("s", "cancelled", [
+        question("deploy", "Allow the deploy of the service"),
+      ]),
+      form("s", "answered", [
+        question("deploy", "Approve the deploy of the service", {
+          labels: ["Yes"],
+        }),
+      ]),
+    ];
+    expect(attempts(findQuestionRepeats(forms))).toEqual([2]);
+  });
+});

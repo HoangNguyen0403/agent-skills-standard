@@ -17,6 +17,8 @@ import type { FormQuestion } from "./question-text";
 
 /** Most bytes of question text that the page compares. */
 export const MAX_COMPARED_TEXT = 1_048_576;
+/** A group with a usual answer needs questions from this many sessions to be shown. */
+export const SHOWN_MIN_SESSIONS = 3;
 
 /** One session on the page: the record that gives its questions. */
 export type IndexedRecord = {
@@ -68,7 +70,8 @@ export type ProjectGroups = {
   readonly id: string;
   readonly name: string; // from the text choice
   readonly forms: readonly IndexedForm[]; // the groups' places point into this list
-  readonly groups: readonly QuestionGroup[]; // two or more sessions
+  readonly groups: readonly QuestionGroup[]; // shown: a usual answer and enough sessions
+  readonly folded: readonly QuestionGroup[]; // all the other groups
 };
 
 export type IndexQuestions = {
@@ -374,14 +377,22 @@ export function collectIndexQuestions(
         questions: form.questions,
       })),
     ).groups.filter((group) => group.sessions >= 2);
-    if (groups.length > 0) {
-      projects.push({
-        id: project.projectId,
-        name: project.name,
-        forms,
-        groups,
-      });
+    if (groups.length === 0) continue;
+    // A group is shown when it has a usual answer and questions from enough sessions.
+    const shown: QuestionGroup[] = [];
+    const folded: QuestionGroup[] = [];
+    for (const group of groups) {
+      const taken =
+        group.usualAnswer !== null && group.sessions >= SHOWN_MIN_SESSIONS;
+      (taken ? shown : folded).push(group);
     }
+    projects.push({
+      id: project.projectId,
+      name: project.name,
+      forms,
+      groups: shown,
+      folded,
+    });
   }
   projects.sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),

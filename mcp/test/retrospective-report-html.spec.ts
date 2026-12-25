@@ -6166,6 +6166,34 @@ describe("question repeats on the record page", () => {
     expect(some).toContain("3 of 4 answers similar");
   });
 
+  it("writes the usual answer escaped, on one line", () => {
+    const label = '<img src=x onerror=alert(1)> "quoted"';
+    const { section } = repeatPage([
+      {
+        questions: [
+          {
+            key: "a",
+            question: "Deploy the database",
+            options: [{ label, chosen: true }],
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            key: "b",
+            question: "Deploy the database",
+            options: [{ label, chosen: true }],
+          },
+        ],
+      },
+    ]);
+    expect(section).toContain(
+      "usual answer: “&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;”",
+    );
+    expect(section).not.toContain("<img src=x");
+  });
+
   it("counts a helper session in a group", () => {
     const { section } = repeatPage([
       {
