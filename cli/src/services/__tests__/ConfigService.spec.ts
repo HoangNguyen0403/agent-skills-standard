@@ -804,6 +804,35 @@ agents:
       expect(config.skills.typescript?.ref).toBe('1.1.0');
     });
 
+    it('should use main for every category whose version is unpublished', () => {
+      const metadata: RegistryMetadata = {
+        global: { author: 'test', repository: 'test' },
+        categories: {
+          nestjs: { tag_prefix: 'nestjs-v' },
+          typescript: { tag_prefix: 'typescript-v' },
+          common: { tag_prefix: 'common-v' },
+          database: { tag_prefix: 'database-v' },
+        },
+      };
+
+      const config = configService.buildInitialConfig(
+        'nestjs',
+        [Agent.Cursor],
+        'https://registry.com',
+        metadata,
+        ['typescript'],
+      );
+
+      expect(config.skills.nestjs?.ref).toBe('main');
+      expect(config.skills.typescript?.ref).toBe('main');
+      expect(config.skills.common?.ref).toBe('main');
+      expect(config.skills.database?.ref).toBe('main');
+      const refs = Object.values(config.skills).map((entry) => entry?.ref);
+      expect(refs.every((ref) => !String(ref).includes('undefined'))).toBe(
+        true,
+      );
+    });
+
     it('should add associated languages to initial config', () => {
       const metadata: RegistryMetadata = {
         global: { author: 'test', repository: 'test' },

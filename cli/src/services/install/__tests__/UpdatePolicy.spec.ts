@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAutomaticUpgrade } from '../UpdatePolicy';
+import { isAutomaticUpgrade, newestStableRef } from '../UpdatePolicy';
 
 describe('isAutomaticUpgrade', () => {
   describe('same prefix and stable refs', () => {
@@ -200,5 +200,39 @@ describe('isAutomaticUpgrade', () => {
         isAutomaticUpgrade('common-v2.9.0+build.7', 'common-v2.10.0', prefix),
       ).toBe(true);
     });
+  });
+});
+
+describe('newestStableRef', () => {
+  it('picks the numerically newest tag of the prefix', () => {
+    expect(
+      newestStableRef(['golang-v1.3.9', 'golang-v1.3.13'], 'golang-v'),
+    ).toBe('golang-v1.3.13');
+    expect(newestStableRef(['react-v1.9.0', 'react-v1.10.0'], 'react-v')).toBe(
+      'react-v1.10.0',
+    );
+  });
+
+  it('ignores tags of another prefix that starts with the same words', () => {
+    expect(
+      newestStableRef(
+        ['react-native-v2.0.0', 'react-v1.4.4', 'react-v1.4.3'],
+        'react-v',
+      ),
+    ).toBe('react-v1.4.4');
+  });
+
+  it('ignores prereleases, branches, and commits', () => {
+    expect(
+      newestStableRef(
+        ['common-v2.10.0', 'common-v3.0.0-rc.1', 'main', 'a1b2c3d'],
+        'common-v',
+      ),
+    ).toBe('common-v2.10.0');
+  });
+
+  it('returns undefined when the prefix has no stable tag', () => {
+    expect(newestStableRef(['workflows-v2.2.2'], 'golang-v')).toBeUndefined();
+    expect(newestStableRef([], 'golang-v')).toBeUndefined();
   });
 });

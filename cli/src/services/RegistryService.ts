@@ -1,6 +1,7 @@
 import path from 'path';
 import { GitHubTreeItem, RegistryMetadata } from '../models/types';
 import { GithubService } from './GithubService';
+import { withPublishedVersions } from './install/publishedVersions';
 
 /**
  * Service for discovering and querying the skill registry (repository).
@@ -72,7 +73,18 @@ export class RegistryService {
             'skills/metadata.json',
           );
           if (metaContent) {
-            metadata = JSON.parse(metaContent) as RegistryMetadata;
+            const advertised = JSON.parse(metaContent) as RegistryMetadata;
+            metadata = advertised;
+            try {
+              const tags = await this.githubService.getTagNames(
+                parsed.owner,
+                parsed.repo,
+              );
+              if (tags !== null)
+                metadata = withPublishedVersions(advertised, tags);
+            } catch {
+              // Init must still work when the tag list cannot be read.
+            }
           }
 
           return { categories, metadata, workflows };

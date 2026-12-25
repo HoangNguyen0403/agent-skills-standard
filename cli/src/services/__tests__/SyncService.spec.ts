@@ -104,6 +104,7 @@ type SyncServicePrivates = {
     getRawFile: ReturnType<typeof vi.fn>;
     resolveCommit: ReturnType<typeof vi.fn>;
     getReleaseManifest: ReturnType<typeof vi.fn>;
+    getTagNames: ReturnType<typeof vi.fn>;
   };
   lockfileService: {
     load: ReturnType<typeof vi.fn>;
@@ -176,6 +177,7 @@ describe('SyncService', () => {
       .fn()
       .mockResolvedValue('1111111111111111111111111111111111111111');
     mockGithubService.getReleaseManifest = vi.fn().mockResolvedValue(null);
+    mockGithubService.getTagNames = vi.fn().mockResolvedValue(null);
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
