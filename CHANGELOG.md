@@ -41,6 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [common-v2.10.5] / [specialists-v1.5.5] / [workflows-v2.2.3] - 2026-12-25
+
+**Category**: Skill & Workflow Packs
+
+### Added
+- The learning log gains an `ENFORCED` state: a lesson can leave the active log when a named repository check rejects the original mistake, with the check, rejection evidence and review reference recorded in the archive's evidence table. The entry text itself never changes.
+
+  `pnpm learning:check` now reads the archive as well as the active log: one status row per lesson, matching `ACTIVE` copies, closed lessons gone from the active log, and complete `ENFORCED` records. It reports whether the record is complete, not whether the evidence is true.
+- Added `Safety Fact` reporting (`asserted`, `cited`, `traced`, `run`) and non-caller consumer checks to `specialist-codebase-scout`, and updated `common-code-review` to list safety facts below `run` as `unproven` under evidence gaps without changing the verdict by itself.
+
+### Changed
+- Agents now run the affected user journey for any user-visible change, with a test-user recipe, a local-only isolation proof before sign-up, and journey evidence bound to criterion, build, device, and recipe. The verification kit skill adds a one-time starter kit template and shows how to declare the journey as an OMP `required_check`, including its limits.
+
 ## [cli-v2.13.0] - 2026-12-25
 
 **Category**: CLI Tool

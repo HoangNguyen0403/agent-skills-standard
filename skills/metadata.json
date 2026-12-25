@@ -515,8 +515,8 @@
       ]
     },
     "common": {
-      "version": "2.10.4",
-      "last_updated": "2026-12-24",
+      "version": "2.10.5",
+      "last_updated": "2026-12-25",
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
@@ -553,8 +553,8 @@
       ]
     },
     "specialists": {
-      "version": "1.5.4",
-      "last_updated": "2026-11-18",
+      "version": "1.5.5",
+      "last_updated": "2026-12-25",
       "tag_prefix": "specialists-v",
       "token_metrics": {
         "total_skills": 21,
@@ -939,7 +939,7 @@
   },
   "releases": {
     "workflows": {
-      "version": "2.2.2",
+      "version": "2.2.3",
       "tag_prefix": "workflows-v"
     }
   },
