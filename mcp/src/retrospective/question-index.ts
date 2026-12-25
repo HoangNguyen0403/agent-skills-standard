@@ -247,7 +247,7 @@ function sessionFiles(used: readonly UsedRecord[]): {
   kept: Pair[];
   formsWithoutText: number;
 } {
-  const files = new Map<string, Pair>();
+  const files = new Map<string, Pair[]>();
   const kept: Pair[] = [];
   for (const record of used) {
     const nodes = new Map<number, NumberedItem[]>();
@@ -276,13 +276,23 @@ function sessionFiles(used: readonly UsedRecord[]): {
         continue;
       }
       // A record and node name one session file by their project and their first
-      // time. The Map keeps the first of equal copies, which is the earlier one.
+      // time. The first of equal copies is kept.
       const key = `${record.project.projectId}\u0000${at}`;
-      const other = files.get(key);
-      if (other === undefined || preferred(pair, other)) files.set(key, pair);
+      const copies = files.get(key);
+      if (copies === undefined) files.set(key, [pair]);
+      else copies.push(pair);
     }
   }
-  kept.push(...files.values());
+  for (const copies of files.values()) {
+    const mains = copies.filter((one) => one.node === 0);
+    // The page uses one record per session, so two main sessions are never one
+    // file. A helper copy beside them could be of either, so it is left out.
+    if (mains.length > 1) kept.push(...mains);
+    else
+      kept.push(
+        copies.reduce((best, one) => (preferred(one, best) ? one : best)),
+      );
+  }
   // Forms without text count on the kept copies only; forms that a record did
   // not list count for every used record.
   let formsWithoutText = 0;

@@ -121,15 +121,17 @@ function memo<K, V>(store: Map<K, V>, key: K, make: () => V): V {
 function textSimilar(a: WordFacts, b: WordFacts): boolean {
   if (a.trimmed === b.trimmed) return true;
   if (a.short.length === 0 || b.short.length === 0) return false;
-  if (a.no !== b.no) return false;
+  // Only the short name says no: "Merge: no squash" still answers "Merge".
+  if (a.shortNo !== b.shortNo) return false;
   if (a.signs.size > 0 && b.signs.size > 0 && !sameSigns(a.signs, b.signs)) {
     return false;
   }
-  // Both say no: only the other's short name counts, before the small words left it.
-  const bothNo = a.no && b.no;
+  // A "no" anywhere: only the other's short name counts, before the small words
+  // left it, because "Merge, not rebase" and "Rebase, not merge" hold the same words.
+  const shortOnly = a.no || b.no;
   return (
-    inside(a.short, bothNo ? b.shortAll : b.all) ||
-    inside(b.short, bothNo ? a.shortAll : a.all)
+    inside(a.short, shortOnly ? b.shortAll : b.all) ||
+    inside(b.short, shortOnly ? a.shortAll : a.all)
   );
 }
 
@@ -405,7 +407,7 @@ type Candidate = { at: number; named: boolean; words: number; length: number };
 function answerName(answer: ReadAnswer): readonly string[] | null {
   if (answer.facts.length !== 1) return null;
   const text = answer.facts[0];
-  if (text.no || text.signs.size > 0) return null;
+  if (text.shortNo || text.signs.size > 0) return null;
   const topics = new Set(text.topics);
   return text.short.some((word) => topics.has(word)) ? text.short : null;
 }
