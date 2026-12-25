@@ -467,8 +467,8 @@
       ]
     },
     "nestjs": {
-      "version": "1.4.11",
-      "last_updated": "2026-12-24",
+      "version": "1.4.12",
+      "last_updated": "2026-12-25",
       "tag_prefix": "nestjs-v",
       "token_metrics": {
         "total_skills": 21,
