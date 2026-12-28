@@ -59,12 +59,13 @@ jobs:
           node native/secure-ingress/verify-assets.mjs --target "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-ingress-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          name: native-ingress-${{ github.sha }}-${{ matrix.target }}
           path: |
             mcp/prebuilds/${{ matrix.target }}/secure_ingress.node
             mcp/prebuilds/${{ matrix.target }}/manifest.json
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
+          retention-days: 30
 
   build-darwin:
     name: Darwin prebuild (${{ matrix.target }})
@@ -114,12 +115,13 @@ jobs:
           node native/secure-ingress/verify-assets.mjs --target "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-ingress-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          name: native-ingress-${{ github.sha }}-${{ matrix.target }}
           path: |
             mcp/prebuilds/${{ matrix.target }}/secure_ingress.node
             mcp/prebuilds/${{ matrix.target }}/manifest.json
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
+          retention-days: 30
 
   assemble:
     name: Assemble current-run native assets
@@ -133,26 +135,27 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-ingress-${{ github.sha }}-${{ github.run_attempt }}-darwin-arm64
+          name: native-ingress-${{ github.sha }}-darwin-arm64
           path: mcp/prebuilds/darwin-arm64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-ingress-${{ github.sha }}-${{ github.run_attempt }}-darwin-x64
+          name: native-ingress-${{ github.sha }}-darwin-x64
           path: mcp/prebuilds/darwin-x64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-ingress-${{ github.sha }}-${{ github.run_attempt }}-linux-arm64-gnu
+          name: native-ingress-${{ github.sha }}-linux-arm64-gnu
           path: mcp/prebuilds/linux-arm64-gnu
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-ingress-${{ github.sha }}-${{ github.run_attempt }}-linux-x64-gnu
+          name: native-ingress-${{ github.sha }}-linux-x64-gnu
           path: mcp/prebuilds/linux-x64-gnu
       - name: Verify the complete four-target package assets
         working-directory: mcp
         run: node native/secure-ingress/verify-assets.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-ingress-package-${{ github.sha }}-${{ github.run_attempt }}
+          name: native-ingress-package-${{ github.sha }}
           path: mcp/prebuilds/
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
+          retention-days: 30
