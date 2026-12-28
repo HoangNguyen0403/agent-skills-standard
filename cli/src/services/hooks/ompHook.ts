@@ -166,7 +166,9 @@ const MAKE_RUNNER = {
   long: ['--dry-run', '--just-print', '--recon', '--question', '--touch'],
   short: 'nqthv',
   valueOptions: 'CfIoWjlO',
-  longValues: ['--directory', '--file', '--makefile', '--include-dir', '--jobs', '--load-average', '--max-load', '--old-file', '--assume-old', '--output-sync', '--new-file', '--assume-new', '--eval', '--debug'],
+  // Required-value options only: -j/--jobs, -l/--load-average, --max-load, --output-sync and
+  // --debug take an optional value, and GNU make never reads the next word for those.
+  longValues: ['--directory', '--file', '--makefile', '--include-dir', '--old-file', '--assume-old', '--new-file', '--assume-new', '--eval'],
 };
 const RUNNERS = {
   make: MAKE_RUNNER,
@@ -205,18 +207,45 @@ function previewArgument(word, runner) {
   }
   return false;
 }
+// Whether the word consumes the next word: a lone value option, or -j followed by a job count.
 function takesValue(word, runner, nextWord) {
   if (typeof word !== 'string' || !word.startsWith('-') || word === '-' || word === '--') return false;
-  if (word.startsWith('--')) return !word.includes('=') && runner.longValues.includes(word);
-  if (runner === MAKE_RUNNER && word.endsWith('j')) return /^\\d+$/.test(nextWord || '');
-  return runner.valueOptions.includes(word[word.length - 1]);
+  if (word.startsWith('--')) {
+    if (word.includes('=')) return false;
+    return runner.longValues.includes(word) || (runner === MAKE_RUNNER && abbreviatedLongValue(word, runner));
+  }
+  return shortValueAtEnd(word.slice(1), runner, nextWord);
+}
+// GNU make accepts unambiguous long-option prefixes (--include-d means --include-dir), and then
+// the next word is that option's value, not a flag.
+function abbreviatedLongValue(word, runner) {
+  const options = [...runner.longValues, ...MAKE_PREVIEW_LONG_NAMES.map(name => '--' + name)]
+    .filter(option => option.startsWith(word));
+  return options.length === 1 && runner.longValues.includes(options[0]);
+}
+// In a short cluster the first value-taking letter swallows the rest of the word; only a
+// trailing one reads the next word.
+function shortValueAtEnd(options, runner, nextWord) {
+  for (let i = 0; i < options.length; i++) {
+    if (runner === MAKE_RUNNER && options[i] === 'j') {
+      return i + 1 === options.length && /^\d+$/.test(nextWord || '');
+    }
+    if (runner.valueOptions.includes(options[i])) return i + 1 === options.length;
+  }
+  return false;
 }
 function extraPreview(words, runner) {
-  let literal = false, value = false;
+  let literal = false, value = false, filters = false;
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     if (literal) {
-      if (runner === RUNNERS.cargo && word === '--list') return true;
+      if (runner !== RUNNERS.cargo || filters) continue;
+      // libtest reads args after its own -- as name filters: only --list and --help report,
+      // and those lose their meaning behind -- or as the value of --skip.
+      if (word === '--') { filters = true; continue; }
+      if (value) { value = false; continue; }
+      if (word === '--list' || word === '--help') return true;
+      value = word === '--skip';
       continue;
     }
     if (value) { value = false; continue; }
@@ -226,19 +255,34 @@ function extraPreview(words, runner) {
   }
   return false;
 }
+// make splits MAKEFLAGS on whitespace, where a backslash quotes the next character.
+function makeEnvWords(value) {
+  const words = [];
+  let word = '', escaped = false;
+  for (const c of value) {
+    if (escaped) { word += c; escaped = false; }
+    else if (c === '\\') escaped = true;
+    else if (/\s/.test(c)) { if (word) { words.push(word); word = ''; } }
+    else word += c;
+  }
+  if (escaped) word += '\\';
+  if (word) words.push(word);
+  return words;
+}
 function makeEnvPreview(command) {
   const words = tokenize(stripRedirects(command)) || [];
   for (const word of words) {
     if (RUNNERS[path.basename(word)] === MAKE_RUNNER) break;
     const match = /^(?:GNUMAKEFLAGS|MAKEFLAGS)=(.*)$/.exec(word);
     if (!match) continue;
-    let value = false;
-    for (const flag of match[1].split(/\\s+/)) {
-      if (!flag) continue;
-      if (value) { value = false; continue; }
-      const option = flag.startsWith('-') ? flag : '-' + flag;
+    const flags = makeEnvWords(match[1]);
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--') break; // make reads the remaining words as variable definitions
+      const option = flag.startsWith('-') ? flag : i === 0 && !flag.includes('=') ? '-' + flag : '';
+      if (!option) continue; // every other word without a dash is a variable assignment
       if (previewArgument(option, MAKE_RUNNER)) return true;
-      value = takesValue(option, MAKE_RUNNER, '');
+      if (takesValue(option, MAKE_RUNNER, flags[i + 1])) i++;
     }
   }
   return false;
