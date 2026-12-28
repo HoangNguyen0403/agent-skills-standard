@@ -7,7 +7,14 @@ import {
   abandonResponseBody,
   classifyAmbiguous403,
   classifyGithubStatus,
+  parseRetryAfterSeconds,
 } from './github/GithubRequestError';
+import {
+  ResponseBodyError,
+  readBodyBytes,
+  readBodyJson,
+  readBodyText,
+} from './github/ResponseBody';
 
 export { GithubRequestError };
 export type {
@@ -41,6 +48,23 @@ export interface GithubRepoInfo {
 
 /** Default cap on a single downloaded file; skill/workflow/reference files are prose, not payloads. */
 export const MAX_RAW_FILE_BYTES = 1024 * 1024; // 1 MiB
+
+/** Max wait for response headers, then for each body read to make progress. */
+const REQUEST_DEADLINE_MS = 30_000;
+/** First attempt plus five retries. */
+const MAX_ATTEMPTS = 6;
+/** Waits between attempts; a `Retry-After` header may replace one of them. */
+const RETRY_BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
+/** A `Retry-After` beyond this is not worth waiting for; it ends the retries. */
+const MAX_RETRY_AFTER_MS = 30_000;
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+
+class RequestTimeoutError extends Error {
+  constructor() {
+    super('GitHub request timed out');
+    this.name = 'RequestTimeoutError';
+  }
+}
 
 /** Computes the same blob SHA-1 git itself would (`git hash-object`), for comparison against a tree API `sha`. */
 function gitBlobSha1(content: Buffer): string {
@@ -86,6 +110,16 @@ interface DownloadTask {
   commit?: string;
 }
 
+type RequestAttempt<T> =
+  | { kind: 'value'; value: T }
+  | {
+      kind: 'failure';
+      error: GithubRequestError;
+      retryable: boolean;
+      /** `null` ends the retries; `undefined` uses the backoff table. */
+      retryAfterMs?: number | null;
+    };
+
 interface DownloadResult<T> {
   ok: { path: string; content: T }[];
   failed: { path: string; reason: string }[];
@@ -110,8 +144,15 @@ export class GithubService {
   private readonly inFlight = new Map<string, Promise<unknown>>();
   private rateLimitError: GithubRequestError | null = null;
   private operationEpoch = 0;
+  private readonly retryWaiters = new Set<() => void>();
+  private readonly deadlineMs: number;
 
-  constructor(private token?: string) {}
+  constructor(
+    private token?: string,
+    deadlineMs?: number,
+  ) {
+    this.deadlineMs = deadlineMs ?? REQUEST_DEADLINE_MS;
+  }
 
   private get headers() {
     const h: Record<string, string> = {
@@ -193,62 +234,234 @@ export class GithubService {
   }
 
   /**
-   * Performs one HTTP request, rejecting with a typed failure for any non-2xx
-   * response or transport error.
+   * Performs one HTTP request with retries, rejecting with a typed failure for
+   * any non-2xx response or transport error.
    *
+   * - Transient failures (transport, request deadline, 500/502/503/504) are
+   *   retried up to `MAX_ATTEMPTS` with jittered backoff. A `Retry-After` of at
+   *   most `MAX_RETRY_AFTER_MS` replaces the wait; a longer one ends the
+   *   retries, and every other 4xx is tried once.
+   * - Each attempt waits at most `this.deadlineMs` for headers and resets that
+   *   deadline on every body chunk, so a stall fails but a large steady
+   *   download completes. A failed attempt aborts its request, so its socket
+   *   and deadline timer cannot outlive the attempt.
    * - `authenticated` reflects the Authorization header actually attached to
    *   this request, never a constructor assumption.
    * - A status/header-decidable throttle latches synchronously; only an
    *   ambiguous 403 awaits its bounded body, and that latch is guarded by the
-   *   epoch captured before the request started.
+   *   epoch captured before the request started. A latch ends every retry that
+   *   is already waiting.
    * - Transport messages are fixed text; the raw error (which may contain
    *   credentials in a URL) stays internal to `cause`.
    */
-  private async request(url: string, init?: RequestInit): Promise<Response> {
-    if (this.rateLimitError) throw this.rateLimitError;
+  private async request<T>(
+    url: string,
+    init: RequestInit | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      if (this.rateLimitError) throw this.rateLimitError;
 
+      const outcome = await this.attempt(url, init, read);
+      if (outcome.kind === 'value') return outcome.value;
+      if (!outcome.retryable || attempt >= MAX_ATTEMPTS) {
+        throw outcome.error;
+      }
+      if (outcome.retryAfterMs === null) throw outcome.error;
+      await this.waitBeforeRetry(
+        outcome.retryAfterMs ?? GithubService.backoffMs(attempt),
+      );
+    }
+  }
+
+  /** One attempt: headers within the deadline, then a body read bounded by progress. */
+  private async attempt<T>(
+    url: string,
+    init: RequestInit | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<RequestAttempt<T>> {
     const epoch = this.operationEpoch;
     const authenticated = GithubService.hasAttachedAuthorization(init);
+    const controller = new AbortController();
 
     let res: Response;
     try {
-      res = init === undefined ? await fetch(url) : await fetch(url, init);
+      res = await this.fetchWithDeadline(url, init, controller);
     } catch (error) {
-      throw new GithubRequestError({
-        kind: 'transport',
-        message: 'GitHub request failed before a response was received',
-        endpoint: url,
-        authenticated,
-        cause: error,
-      });
+      controller.abort();
+      const timedOut = error instanceof RequestTimeoutError;
+      return {
+        kind: 'failure',
+        retryable: true,
+        error: new GithubRequestError({
+          kind: 'transport',
+          message: timedOut
+            ? 'GitHub request timed out before a response was received'
+            : 'GitHub request failed before a response was received',
+          endpoint: url,
+          authenticated,
+          cause: error,
+        }),
+      };
     }
 
     if (!res.ok) {
       const verdict = classifyGithubStatus(res, url, authenticated);
-      if (verdict !== 'ambiguous') {
-        if (
-          verdict.kind === 'rate-limited' &&
-          epoch === this.operationEpoch &&
-          !this.rateLimitError
-        ) {
-          this.rateLimitError = verdict;
+      if (verdict === 'ambiguous') {
+        const failure = await classifyAmbiguous403(res, url, authenticated);
+        if (failure.kind === 'rate-limited') {
+          this.latchRateLimit(epoch, failure);
         }
+        GithubService.releaseAttempt(controller, res);
+        return { kind: 'failure', error: failure, retryable: false };
+      }
+      if (verdict.kind === 'rate-limited') {
         // Latch first, then release a body nobody will read. Neither step
         // awaits anything, so a stalled body cannot delay the failure.
-        abandonResponseBody(res);
-        throw verdict;
+        this.latchRateLimit(epoch, verdict);
+        GithubService.releaseAttempt(controller, res);
+        return { kind: 'failure', error: verdict, retryable: false };
       }
-      const failure = await classifyAmbiguous403(res, url, authenticated);
+      const retryAfterMs = GithubService.retryAfterMs(
+        parseRetryAfterSeconds(res.headers?.get('retry-after') ?? undefined),
+      );
+      GithubService.releaseAttempt(controller, res);
       if (
-        failure.kind === 'rate-limited' &&
-        epoch === this.operationEpoch &&
-        !this.rateLimitError
+        verdict.status !== undefined &&
+        RETRYABLE_STATUSES.has(verdict.status)
       ) {
-        this.rateLimitError = failure;
+        return {
+          kind: 'failure',
+          error: verdict,
+          retryable: true,
+          retryAfterMs,
+        };
       }
-      throw failure;
+      return { kind: 'failure', error: verdict, retryable: false };
     }
-    return res;
+
+    try {
+      return { kind: 'value', value: await read(res) };
+    } catch (error) {
+      GithubService.releaseAttempt(controller, res);
+      if (error instanceof ResponseBodyError) {
+        return {
+          kind: 'failure',
+          retryable: true,
+          error: new GithubRequestError({
+            kind: 'transport',
+            message: 'GitHub request failed before the response completed',
+            endpoint: url,
+            authenticated,
+            cause: error,
+          }),
+        };
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Ends a failed attempt completely: the body is released, then the request is
+   * aborted so its socket and any pending deadline cannot keep the process
+   * alive.
+   */
+  private static releaseAttempt(
+    controller: AbortController,
+    res: Response,
+  ): void {
+    abandonResponseBody(res);
+    controller.abort();
+  }
+
+  private requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+    return this.request(url, init, (res) =>
+      readBodyJson<T>(res, this.deadlineMs),
+    );
+  }
+
+  private requestText(url: string, init?: RequestInit): Promise<string> {
+    return this.request(url, init, (res) => readBodyText(res, this.deadlineMs));
+  }
+
+  private requestBytes(url: string, init?: RequestInit): Promise<Buffer> {
+    return this.request(url, init, (res) =>
+      readBodyBytes(res, this.deadlineMs),
+    );
+  }
+
+  /** Resolves after `ms`, or as soon as a throttle latch ends the retry. */
+  private waitBeforeRetry(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const wake = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.retryWaiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, Math.max(0, ms));
+      this.retryWaiters.add(wake);
+    });
+  }
+
+  /**
+   * Latches the operation's first confirmed throttle and wakes every request
+   * that is waiting to retry, so no retry outlives the latch.
+   */
+  private latchRateLimit(epoch: number, error: GithubRequestError): void {
+    if (epoch !== this.operationEpoch || this.rateLimitError) return;
+    this.rateLimitError = error;
+    for (const wake of [...this.retryWaiters]) wake();
+  }
+
+  /** Fails the attempt, and aborts its request, when no headers arrive in time. */
+  private async fetchWithDeadline(
+    url: string,
+    init: RequestInit | undefined,
+    controller: AbortController,
+  ): Promise<Response> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new RequestTimeoutError());
+        controller.abort();
+      }, this.deadlineMs);
+    });
+    try {
+      return await Promise.race([
+        fetch(
+          url,
+          init === undefined
+            ? { signal: controller.signal }
+            : {
+                ...init,
+                signal: controller.signal,
+              },
+        ),
+        deadline,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Backoff before attempt `attempt + 1`, jittered to avoid a synchronized retry wave. */
+  private static backoffMs(attempt: number): number {
+    const base =
+      RETRY_BACKOFF_MS[attempt - 1] ??
+      RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1] ??
+      8000;
+    return base + Math.floor(Math.random() * base * 0.25);
+  }
+
+  private static retryAfterMs(
+    seconds: number | undefined,
+  ): number | undefined | null {
+    if (seconds === undefined) return undefined;
+    const ms = seconds * 1000;
+    return ms <= MAX_RETRY_AFTER_MS ? ms : null;
   }
 
   /** True only when this request's headers actually carry an Authorization value. */
@@ -308,8 +521,9 @@ export class GithubService {
 
     return this.sessionRequest(key, async () => {
       try {
-        const res = await this.request(url, { headers: this.headers });
-        return (await res.json()) as GitHubTreeResponse;
+        return await this.requestJson<GitHubTreeResponse>(url, {
+          headers: this.headers,
+        });
       } catch (error) {
         if (GithubService.isActionable(error)) throw error;
         if (GithubService.isAbsence(error)) return null;
@@ -337,8 +551,7 @@ export class GithubService {
 
     return this.sessionRequest(key, async () => {
       try {
-        const res = await this.request(url);
-        const content = Buffer.from(await res.arrayBuffer());
+        const content = await this.requestBytes(url);
 
         if (content.byteLength > maxBytes) {
           throw new IntegrityError(
@@ -394,8 +607,9 @@ export class GithubService {
 
     return this.sessionRequest(key, async () => {
       try {
-        const res = await this.request(url, { headers: this.headers });
-        const data = (await res.json()) as { tag_name: string };
+        const data = await this.requestJson<{ tag_name: string }>(url, {
+          headers: this.headers,
+        });
         return data.tag_name;
       } catch (error) {
         if (GithubService.isActionable(error)) throw error;
@@ -423,8 +637,9 @@ export class GithubService {
 
     return this.sessionRequest(key, async () => {
       try {
-        const res = await this.request(url, { headers: this.headers });
-        return (await res.json()) as GithubRepoInfo;
+        return await this.requestJson<GithubRepoInfo>(url, {
+          headers: this.headers,
+        });
       } catch (error) {
         if (GithubService.isActionable(error)) throw error;
         console.error(pc.red(`Failed to fetch repo info: ${error}`));
@@ -444,8 +659,9 @@ export class GithubService {
 
     return this.sessionRequest(key, async () => {
       try {
-        const res = await this.request(url, { headers: this.headers });
-        const refs = (await res.json()) as { ref: string }[];
+        const refs = await this.requestJson<{ ref: string }[]>(url, {
+          headers: this.headers,
+        });
         return refs.map((entry) => entry.ref.slice('refs/tags/'.length));
       } catch (error) {
         if (GithubService.isActionable(error)) throw error;
@@ -614,13 +830,14 @@ export class GithubService {
 
     return this.sessionRequest(key, async () => {
       try {
-        const res = await this.request(url, {
-          headers: {
-            ...this.headers,
-            Accept: 'application/vnd.github.sha',
-          },
-        });
-        const text = (await res.text()).trim();
+        const text = (
+          await this.requestText(url, {
+            headers: {
+              ...this.headers,
+              Accept: 'application/vnd.github.sha',
+            },
+          })
+        ).trim();
         return /^[0-9a-f]{40}$/i.test(text) ? text : null;
       } catch (error) {
         if (GithubService.isActionable(error)) throw error;
@@ -647,20 +864,14 @@ export class GithubService {
     const url = `https://github.com/${owner}/${repo}/releases/download/${tag}/MANIFEST.json`;
 
     return this.sessionRequest(key, async () => {
-      let res: Response;
+      let data: unknown;
       try {
-        res = await this.request(url);
+        data = await this.requestJson<unknown>(url);
       } catch (error) {
         if (GithubService.isAbsence(error)) return null;
         // Typed failures already carry a sanitized message; wrapping them would
         // re-expose arbitrary cause text (possible credentials/URLs).
-        throw error;
-      }
-
-      let data: unknown;
-      try {
-        data = await res.json();
-      } catch (error) {
+        if (error instanceof GithubRequestError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
         throw new IntegrityError(`Invalid MANIFEST.json for ${tag}: ${detail}`);
       }
