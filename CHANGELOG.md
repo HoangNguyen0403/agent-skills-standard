@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.13.2] - 2026-12-29
+
+**Category**: CLI Tool
+
+### Fixed
+- The OMP finish check now says why a run did not count, for example because `; echo "exit=$?"` or `| tail` after the command hid its result; before, it only said that the check had not passed. `ags sync` (with the agent-skills-standard MCP server enabled) or `ags hooks install` writes the new hook file into an existing checkout.
+- `ags sync` now gets through short GitHub outages: a connection error, a request that does not answer within 30 seconds, or a 500, 502, 503, or 504 reply is tried up to six times, with waits that grow from half a second to eight seconds, and a `Retry-After` of up to 30 seconds is respected. A download that stops arriving now ends within 30 seconds instead of hanging the command, while a large file that keeps arriving still finishes. Not-found, permission, and rate-limit replies are not retried, and after the last attempt the command reports the same error as before.
+- `ags` now installs MCP server 0.14.1, which reads the agent database of Paseo 0.23 and newer. After updating, run `ags retrospective enable` once if you use retrospectives with Paseo; see `mcp-v0.14.1`.
+
 ## [mcp-v0.14.1] - 2026-12-29
 
 **Category**: MCP Server
