@@ -61,11 +61,17 @@ deltas follow.
 - **No local mocks**: Use `test/shared/`. **No missing bloc stub**: stub `state` + `stream`.
 - **No unchecked text casing**: Verify `.toUpperCase()` / `.tr()` against source.
 
+## Local Verification
+
+- **Focused First**: Run targeted unit/widget files with `--concurrency=2` (`flutter test --concurrency=2 test/path/foo_test.dart`); `--concurrency` applies to unit/widget suites only.
+- **Unfiltered Gate**: Require CI or an explicit local gate before running unfiltered `flutter test` across the full suite.
+- **Separate Serial Integration**: Run `integration_test/` (`patrolTest`) jobs separately from unit/widget runs and serially at the orchestration level (one device/simulator at a time).
+
 ## Verification
 
 - [ ] Repositories use fakes over mocks where appropriate.
 - [ ] Distinct BLoC behaviors (loading, success, error) asserted with `isA<State>().having(...)`.
 - [ ] Views with distinct UI logic covered via the robot at the proper layer.
 - [ ] Critical user flows have at least one `patrolTest` integration test.
-- [ ] `flutter test` passes.
+- [ ] Focused `flutter test --concurrency=2 <target_test.dart>` passes (reserve unfiltered `flutter test` for CI or an explicit local gate; run `integration_test/` separately and serially).
 - [ ] Mobile scenarios follow [Mobile Testing Methodology](../../common/common-mobile-visual-testing/SKILL.md).

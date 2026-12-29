@@ -29,7 +29,8 @@ metadata:
 
 - Keep one authoritative dependency surface per environment and audit every tracked requirements file.
 - Prefer `ruff` for lint plus import hygiene; use `pyright` or `basedpyright` for type feedback.
-- Run `pytest` plus `python -m compileall` for runtime Python changes.
+- Run targeted `pytest path/to/test_file.py` plus `python -m compileall` for runtime Python changes.
+- **Focused-First Local Runs**: Preserve repo tooling; run targeted `pytest path/to/test_file.py` (serial by default, or `-n 2` only with `pytest-xdist`). Full local runs only for explicit gates, otherwise CI; keep one heavy local job across worktrees via the existing launcher or coordination. See [test_runners.md](../../common/common-tdd/references/test_runners.md).
 - Add smoke or security gates when the change touches workflow/runtime behavior.
 
 ## Verification Workflow

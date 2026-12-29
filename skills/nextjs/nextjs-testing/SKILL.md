@@ -37,6 +37,7 @@ deltas follow.
 - **Existing projects (Pages Router / legacy)**: **Jest** (`jest@29` + `babel-jest` + `jest-environment-jsdom`).
 - **New projects (App Router)**: **Vitest** for speed and native ESM.
 - **E2E Testing**: **Playwright** for full user flows (login, checkout).
+- **Focused-First Local Runs**: Preserve repo tooling; filter a single file and cap workers (`jest <file> --maxWorkers=2` or `jest <file> --runInBand` instead; `vitest run <file> --maxWorkers=2`; `playwright test <file> --workers=1` or `2`). Full local runs only for explicit gates, otherwise CI; keep one heavy local job across worktrees via the existing launcher or coordination. See [test_runners.md](../../common/common-tdd/references/test_runners.md).
 
 ## Implementation Guidelines
 
