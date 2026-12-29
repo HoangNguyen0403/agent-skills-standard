@@ -41,6 +41,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.13.2] - 2026-12-29
+
+**Category**: CLI Tool
+
+### Fixed
+- The OMP finish check now says why a run did not count, for example because `; echo "exit=$?"` or `| tail` after the command hid its result; before, it only said that the check had not passed. `ags sync` (with the agent-skills-standard MCP server enabled) or `ags hooks install` writes the new hook file into an existing checkout.
+- `ags sync` now gets through short GitHub outages: a connection error, a request that does not answer within 30 seconds, or a 500, 502, 503, or 504 reply is tried up to six times, with waits that grow from half a second to eight seconds, and a `Retry-After` of up to 30 seconds is respected. A download that stops arriving now ends within 30 seconds instead of hanging the command, while a large file that keeps arriving still finishes. Not-found, permission, and rate-limit replies are not retried, and after the last attempt the command reports the same error as before.
+- `ags` now installs MCP server 0.14.1, which reads the agent database of Paseo 0.23 and newer. After updating, run `ags retrospective enable` once if you use retrospectives with Paseo; see `mcp-v0.14.1`.
+
+## [mcp-v0.14.1] - 2026-12-29
+
+**Category**: MCP Server
+
+### Fixed
+- With Paseo 0.23 or newer, `prepare_retrospective` finds the agent's session again and reports show
+  the helper sessions. Paseo 0.23 keeps its agent records in a database, `~/.paseo/paseo.db`,
+  instead of files.
+
+  Run `ags retrospective enable` once in a terminal to allow the database; `ags` 2.13.2 runs it with
+  this server version. The database also holds your chats and access data. AGS opens it read-only
+  and, for reports, asks only for four fields of each agent: its ID, provider, session ID and parent
+  agent ID. Reading it needs Node 22.15 or newer (on Node 23: 23.10 or newer).
+
+  Agents that still run an older server, and projects that pin an older `mcp.version` in
+  `.skillsrc`, do not read the database until you restart the agent or raise the pin.
+
+  When AGS cannot read Paseo's agent records, the tool answer and the report say so. `status` says
+  it when an allowed place is gone.
+
+  The usage import `ags-mcp-dispatch-usage --paseo-home <dir>` reads the database, too. It needs no
+  consent of its own, and takes from each agent its ID, session ID, transcript path and creation
+  time.
+- An answer whose explanation holds a "no", like "Merge: no squash", now counts as similar to "Merge": only the beginning of an answer decides whether it says no. After the update, a session that already has a report gets one new report the next time it is prepared.
+- On OMP with Paseo, the answer of `prepare_retrospective` says which agent's session it is about, because the agents of one folder can share one server. `ags sync` gives each agent its own server.
+
 ## [android-v1.5.5] / [common-v2.10.6] / [flutter-v1.8.7] / [golang-v1.3.15] / [javascript-v1.3.8] / [nestjs-v1.4.12] / [nextjs-v1.4.10] / [python-v1.0.6] / [react-v1.4.5] / [typescript-v1.3.7] - 2026-12-29
 
 **Category**: Skill & Workflow Packs
@@ -63,6 +98,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Agents now run the affected user journey for any user-visible change, with a test-user recipe, a local-only isolation proof before sign-up, and journey evidence bound to criterion, build, device, and recipe. The verification kit skill adds a one-time starter kit template and shows how to declare the journey as an OMP `required_check`, including its limits.
+
+## [cli-v2.13.1] - 2026-12-25
+
+**Category**: CLI Tool
+
+### Fixed
+- The finish-check hook now reads `MAKEFLAGS`/`GNUMAKEFLAGS` values as make does: `-j 4 -n` no longer hides the dry run, escaped whitespace stays inside an option value, words after `--` or after the first non-flag word are variable assignments, and a flag that contains `=` (`-nIfoo=bar`) is still a flag. A short option cluster such as `-I/tmp/f` no longer swallows the next word, GNU make long-option abbreviations that take a value (`--include-d --help`) are read as make reads them, options with only an optional value (`--jobs`, `--output-sync`, `--debug`) no longer swallow the next word, and `cargo test -- --help` counts as a preview unless `--help` is a `--skip` value or follows the harness `--`.
 
 ## [cli-v2.13.0] - 2026-12-25
 
