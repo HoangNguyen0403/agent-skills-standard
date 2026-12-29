@@ -168,6 +168,13 @@ export function formatEvidenceCoverageSummary(
   if (roster !== null) facts.push(roster);
   const native = nativeEvidenceFact(ledger, facts);
   if (native !== null && !facts.includes(native)) facts.push(native);
+  if (
+    ledger.evidenceCoverage?.partialReasons.includes("agent-records-not-read")
+  ) {
+    facts.push(
+      "Not all of Paseo's agent records were read, so sessions of its agents can be missing",
+    );
+  }
   if (facts.length === 0 && ledger.coverage === "partial") {
     facts.push("some evidence could not be read");
   }

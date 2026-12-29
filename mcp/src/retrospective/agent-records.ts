@@ -7,6 +7,7 @@ import {
   type NativeDirectory,
   type NativeIngressApi,
 } from "./native-ingress";
+import { PASEO_DATABASE_NAME, readPaseoAgents } from "./paseo-agents";
 import {
   createReadSource,
   guardReadSource,
@@ -35,6 +36,9 @@ type ReadAgentRecord = Omit<AgentRecord, "sessionId"> & {
   readonly sessionId: string | null;
 };
 
+export type AgentRecordAccess =
+  "read" | "not-allowed" | "not-found" | "not-readable";
+
 export type AgentRecordRead = {
   readonly records: readonly AgentRecord[];
   readonly unreadable: readonly UnreadableAgentRecord[];
@@ -43,6 +47,8 @@ export type AgentRecordRead = {
   readonly entriesVisited: number;
   readonly gaps: number;
   readonly truncated: boolean;
+  /** Whether AGS had access to the agent records at all. */
+  readonly access: AgentRecordAccess;
 };
 
 export type AgentRecordReadOptions = {
@@ -77,13 +83,10 @@ function usableSessionId(persistence: unknown): string | null {
     : null;
 }
 
-function parseRecord(raw: string, expectedId: string): ReadAgentRecord | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return null;
-  }
+function checkRecord(
+  value: unknown,
+  expectedId: string,
+): ReadAgentRecord | null {
   const parsed = agentRecordSchema.safeParse(value);
   if (!parsed.success || parsed.data.id !== expectedId) return null;
   const parent = parsed.data.labels["paseo.parent-agent-id"];
@@ -102,6 +105,15 @@ function parseRecord(raw: string, expectedId: string): ReadAgentRecord | null {
   return { id, provider, sessionId, parentAgentId };
 }
 
+function parseRecord(raw: string, expectedId: string): ReadAgentRecord | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return checkRecord(value, expectedId);
+}
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -174,10 +186,22 @@ async function readRecord(
   }
 }
 
+type RootAccess = Exclude<AgentRecordAccess, "not-allowed">;
+
+function mergeAccess(current: RootAccess, next: RootAccess): RootAccess {
+  if (current === "not-readable" || next === "not-readable") {
+    return "not-readable";
+  }
+  if (current === "not-found" || next === "not-found") {
+    return "not-found";
+  }
+  return "read";
+}
+
 /**
- * Reads only <root>/<directory>/<identifier>.json files. A normal record keeps
- * four fields; an agent of another host keeps three, because its session is
- * never read.
+ * Reads only <root>/<directory>/<identifier>.json files or Paseo's paseo.db.
+ * A normal record keeps four fields; an agent of another host keeps three,
+ * because its session is never read.
  */
 export async function readAgentRecords(
   roots: readonly string[],
@@ -193,6 +217,7 @@ export async function readAgentRecords(
   let entriesVisited = 0;
   let gaps = 0;
   let truncated = false;
+  let access: RootAccess = "read";
   const seen = new Set<string>();
   const ambiguousIds = new Set<string>();
   if (roots.length === 0) {
@@ -204,11 +229,59 @@ export async function readAgentRecords(
       entriesVisited,
       gaps,
       truncated,
+      access: "not-allowed",
     };
   }
 
-  const api = await loadIngress(options.nativeIngress);
-  const processRecords = async (directory: NativeDirectory): Promise<void> => {
+  const recordEntry = async (
+    id: string,
+    load: () => Promise<ReadAgentRecord | null>,
+  ): Promise<void> => {
+    const duplicate = seen.has(id);
+    seen.add(id);
+    recordsRead += 1;
+    if (ambiguousIds.has(id)) return;
+    if (duplicate && !recordsById.has(id)) {
+      gaps += 1;
+      ambiguousIds.add(id);
+      return;
+    }
+    const record = await load();
+    if (!record) {
+      gaps += 1;
+      if (duplicate) {
+        recordsById.delete(id);
+        ambiguousIds.add(id);
+      }
+      return;
+    }
+    if (!duplicate) {
+      recordsById.set(id, record);
+      return;
+    }
+    const previous = recordsById.get(id);
+    if (
+      !previous ||
+      previous.provider !== record.provider ||
+      previous.sessionId !== record.sessionId ||
+      previous.parentAgentId !== record.parentAgentId
+    ) {
+      recordsById.delete(id);
+      ambiguousIds.add(id);
+      gaps += 1;
+    }
+  };
+
+  let ingress: NativeIngressApi | undefined;
+  const getIngress = async (): Promise<NativeIngressApi> => {
+    if (!ingress) ingress = await loadIngress(options.nativeIngress);
+    return ingress;
+  };
+
+  const processRecords = async (
+    api: NativeIngressApi,
+    directory: NativeDirectory,
+  ): Promise<void> => {
     let cursor: NativeCursor | undefined;
     try {
       await options.guard?.();
@@ -244,52 +317,19 @@ export async function readAgentRecords(
           }
           const id = match[1];
           if (!id) continue;
-          const duplicate = seen.has(id);
-          seen.add(id);
-          recordsRead += 1;
-          if (entry.kind === "symlink") {
-            gaps += 1;
-            if (duplicate) {
-              recordsById.delete(id);
-              ambiguousIds.add(id);
-            }
-          } else if (!ambiguousIds.has(id)) {
-            if (duplicate && !recordsById.has(id)) {
-              gaps += 1;
-              ambiguousIds.add(id);
-            } else {
-              const record = await readRecord(
-                api,
-                directory,
-                entry.name,
-                id,
-                maxRecordBytes,
-                options.signal,
-                options.guard,
-              );
-              if (!record) {
-                gaps += 1;
-                if (duplicate) {
-                  recordsById.delete(id);
-                  ambiguousIds.add(id);
-                }
-              } else if (!duplicate) {
-                recordsById.set(id, record);
-              } else {
-                const previous = recordsById.get(id);
-                if (
-                  !previous ||
-                  previous.provider !== record.provider ||
-                  previous.sessionId !== record.sessionId ||
-                  previous.parentAgentId !== record.parentAgentId
-                ) {
-                  recordsById.delete(id);
-                  ambiguousIds.add(id);
-                  gaps += 1;
-                }
-              }
-            }
-          }
+          await recordEntry(id, () =>
+            entry.kind === "symlink"
+              ? Promise.resolve(null)
+              : readRecord(
+                  api,
+                  directory,
+                  entry.name,
+                  id,
+                  maxRecordBytes,
+                  options.signal,
+                  options.guard,
+                ),
+          );
           if (recordsRead >= maxRecords) {
             truncated = true;
             break;
@@ -317,9 +357,53 @@ export async function readAgentRecords(
       break;
     }
     if (!path.isAbsolute(root) || root.includes("\\0")) {
+      access = mergeAccess(access, "not-readable");
       gaps += 1;
       continue;
     }
+    if (path.basename(root) === PASEO_DATABASE_NAME) {
+      if (recordsRead >= maxRecords) {
+        truncated = true;
+        break;
+      }
+      await options.guard?.();
+      throwIfAborted(options.signal);
+      // Only the checked result of a row is kept: a database can hold huge values.
+      const rows: Array<readonly [string | null, ReadAgentRecord | null]> = [];
+      const dbResult = readPaseoAgents(
+        root,
+        "links",
+        { maxRecords: maxRecords - recordsRead, maxRecordBytes },
+        (id, record) => {
+          rows.push(
+            typeof id === "string"
+              ? [id, checkRecord(record, id)]
+              : [null, null],
+          );
+        },
+      );
+      await options.guard?.();
+      throwIfAborted(options.signal);
+      if (dbResult.state === "read") {
+        if (dbResult.truncated) truncated = true;
+        for (const [id, record] of rows) {
+          if (id === null) {
+            recordsRead += 1;
+            gaps += 1;
+            continue;
+          }
+          await recordEntry(id, async () => record);
+        }
+      } else if (dbResult.state === "missing") {
+        access = mergeAccess(access, "not-found");
+      } else {
+        access = mergeAccess(access, "not-readable");
+        gaps += 1;
+      }
+      if (truncated) break;
+      continue;
+    }
+    const api = await getIngress();
     let rootDirectory: NativeDirectory | undefined;
     let cursor: NativeCursor | undefined;
     try {
@@ -377,7 +461,7 @@ export async function readAgentRecords(
               entry.name,
             );
             throwIfAborted(options.signal);
-            await processRecords(childDirectory);
+            await processRecords(api, childDirectory);
           } catch (error) {
             throwIfAborted(options.signal);
             rethrowRevocation(error);
@@ -403,11 +487,14 @@ export async function readAgentRecords(
       throwIfAborted(options.signal);
       rethrowRevocation(error);
       if (
-        typeof error !== "object" ||
-        error === null ||
-        !("code" in error) ||
-        error.code !== "NATIVE_NOT_FOUND"
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "NATIVE_NOT_FOUND"
       ) {
+        access = mergeAccess(access, "not-found");
+      } else {
+        access = mergeAccess(access, "not-readable");
         gaps += 1;
       }
     } finally {
@@ -433,5 +520,6 @@ export async function readAgentRecords(
     entriesVisited,
     gaps,
     truncated,
+    access,
   };
 }

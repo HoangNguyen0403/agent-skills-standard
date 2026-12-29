@@ -130,6 +130,10 @@ interactive terminal and prints the consent roots before accepting the exact wor
 Agent-record roots, when enabled, are disclosed separately and are not inferred as authorized by
 the session source roots.
 
+Before version 0.23.0, Paseo keeps its agent records in files. From 0.23.0 on, it keeps them in a
+database that also holds chats and access data. AGS opens the database read-only and takes the four
+fields. It reads no chats and changes no data there.
+
 Session transcripts are read only inside the recorded source roots; optional Paseo records are read
 only inside the separately recorded agent-record roots. Repository activity metrics are read from
 git in the session folder outside source roots as disclosed at consent. The consent text is version

@@ -65,9 +65,14 @@ ags retrospective enable [--store-root <abs>] [--source-root <abs>]...
   [--agent-record-root <abs>]... [--no-agent-records]
 ```
 
-When no agent-record root is supplied, `~/.paseo/agents` is proposed only when a presence check
-finds a real directory. `--no-agent-records` opts out. The prompt discloses agent-record roots
-separately from transcript roots, and records only the roots that the human approved.
+When no agent-record root is supplied, `~/.paseo/agents` is proposed if a presence check finds a
+real directory (Paseo before 0.23.0). Otherwise `~/.paseo/paseo.db` is proposed if a presence check
+finds a real file (Paseo 0.23.0 and newer). When proposing `paseo.db`, the prompt also says that
+the database holds chats and access data, and that AGS opens it read-only and asks only for the four
+fields (`id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]`). After
+updating Paseo to 0.23.0 or newer, run `ags retrospective enable` again to allow the new place.
+`--no-agent-records` opts out. The prompt discloses agent-record roots separately from transcript
+roots, and records only the roots that the human approved.
 
 - An interactive terminal is required for input, output and stderr. Without one the command refuses
   with `TTY_REQUIRED` and writes nothing.
@@ -109,6 +114,9 @@ and `allowedSourceRoots` when enabled, or `{"schemaVersion":1,"state":"disabled"
 When reports are off, it also writes the command to turn them on: `ags retrospective enable`. When
 reports are on under consent text 6 or 7, it adds a `notice` that names what the newer text adds:
 prompt counts, finish checks and question forms under version 6, question forms under version 7.
+When an allowed agent-record root no longer exists, `status` (and `get_retrospective_status`) also
+adds a `notice` that AGS no longer finds one of the allowed places and to run
+`ags retrospective enable` to allow the new place.
 
 The record is `retrospective-consent.json`: POSIX
 `$XDG_CONFIG_HOME/agent-skills-standard/retrospective-consent.json` when `XDG_CONFIG_HOME` is set
