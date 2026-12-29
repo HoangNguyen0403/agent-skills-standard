@@ -191,7 +191,7 @@ ags hooks uninstall              # Deregister the hook (keeps the script file)
 For OMP, `ags` installs one file, `.omp/hooks/pre/ags.js`. It does two things:
 
 - **Reminder:** after an agent's first change, it asks the agent to load your project's rules, if that hasn't happened yet. It also names the check that the changed file needs.
-- **Finish check:** if the agent wants to stop although that check hasn't passed since its last change, it is sent back with the exact command, at most twice. After that, the answer is marked `NOT VERIFIED: <command>`. The hook never runs a command itself.
+- **Finish check:** if the agent wants to stop although that check hasn't passed since its last change, it is sent back with the exact command, at most twice. It also says why a run did not count, for example because a `;` or a `|` after the command hid its result. After that, the answer is marked `NOT VERIFIED: <command>`. The hook never runs a command itself.
 
 Declare your checks in `.ags/policy.json`. Without this file, there is no finish check:
 

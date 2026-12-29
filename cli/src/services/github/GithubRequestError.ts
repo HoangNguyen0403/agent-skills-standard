@@ -72,7 +72,9 @@ function readHeader(res: Response, name: string): string | undefined {
 }
 
 /** `Retry-After` in seconds. Malformed, negative, or non-integer values are ignored. */
-function parseRetryAfterSeconds(value: string | undefined): number | undefined {
+export function parseRetryAfterSeconds(
+  value: string | undefined,
+): number | undefined {
   if (value === undefined) return undefined;
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return undefined;
@@ -237,10 +239,13 @@ async function readWebBody(
  * Releases a response body that will never be read. Node streams are destroyed
  * synchronously; WHATWG cancellation is started with rejection handling and
  * never awaited, so a stalled cancel cannot hold up classification or latch.
+ * The no-op error listener keeps a later request abort from re-emitting an
+ * unhandled stream error.
  */
 export function abandonResponseBody(res: Response): void {
   const body: unknown = res.body;
   if (body instanceof Readable) {
+    body.on('error', () => undefined);
     body.destroy();
     return;
   }

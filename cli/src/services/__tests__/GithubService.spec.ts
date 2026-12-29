@@ -12,6 +12,27 @@ vi.mock('cross-fetch', () => ({
   default: vi.fn(),
 }));
 
+/**
+ * Runs the operation under fake timers and fires every pending retry, so tests
+ * exercise the backoff without sleeping.
+ */
+async function withRetryTimers<T>(operation: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    const pending = operation();
+    const settled = pending.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await vi.runAllTimersAsync();
+    const outcome = await settled;
+    if (outcome.ok) return outcome.value;
+    throw outcome.error;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe('GithubService', () => {
   let githubService: GithubService;
 
@@ -83,11 +104,14 @@ describe('GithubService', () => {
       const consoleSpy = vi
         .spyOn(console, 'error')
         .mockImplementation(() => {});
-      const result = await githubService.getRepoTree('owner', 'repo', 'main');
+      const result = await withRetryTimers(() =>
+        githubService.getRepoTree('owner', 'repo', 'main'),
+      );
       expect(result).toBeNull();
       expect(consoleSpy).toHaveBeenCalledWith(
         expect.stringContaining('GitHub API Error: 500'),
       );
+      expect(fetch).toHaveBeenCalledTimes(6);
       consoleSpy.mockRestore();
     });
   });
@@ -114,6 +138,7 @@ describe('GithubService', () => {
         expect.stringContaining(
           'raw.githubusercontent.com/owner/repo/main/file.txt',
         ),
+        expect.objectContaining({ signal: expect.anything() }),
       );
     });
 
@@ -156,16 +181,14 @@ describe('GithubService', () => {
         .spyOn(console, 'error')
         .mockImplementation(() => {});
 
-      const result = await githubService.getRawFile(
-        'owner',
-        'repo',
-        'main',
-        'file.txt',
+      const result = await withRetryTimers(() =>
+        githubService.getRawFile('owner', 'repo', 'main', 'file.txt'),
       );
       expect(result).toBeNull();
       expect(consoleSpy).toHaveBeenCalledWith(
         expect.stringContaining('Failed to fetch file'),
       );
+      expect(fetch).toHaveBeenCalledTimes(6);
       consoleSpy.mockRestore();
     });
 
@@ -227,8 +250,11 @@ describe('GithubService', () => {
         .spyOn(console, 'error')
         .mockImplementation(() => {});
 
-      const result = await githubService.getRepoInfo('owner', 'repo');
+      const result = await withRetryTimers(() =>
+        githubService.getRepoInfo('owner', 'repo'),
+      );
       expect(result).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(6);
       consoleSpy.mockRestore();
     });
   });
@@ -257,9 +283,12 @@ describe('GithubService', () => {
       process.env.DEBUG = 'true';
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.mocked(fetch).mockRejectedValue(new Error('API Error'));
-      const tag = await githubService.getLatestReleaseTag('o', 'r');
+      const tag = await withRetryTimers(() =>
+        githubService.getLatestReleaseTag('o', 'r'),
+      );
       expect(tag).toBeNull();
       expect(warnSpy).toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(6);
       delete process.env.DEBUG;
     });
   });
@@ -320,9 +349,12 @@ describe('GithubService', () => {
     it('returns null when the connection fails', async () => {
       vi.mocked(fetch).mockRejectedValue(new Error('API Down'));
 
-      const tags = await githubService.getTagNames('owner', 'repo');
+      const tags = await withRetryTimers(() =>
+        githubService.getTagNames('owner', 'repo'),
+      );
 
       expect(tags).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(6);
     });
 
     it('throws the typed error for a rate limit', async () => {
@@ -576,10 +608,14 @@ describe('GithubService', () => {
         await githubService.resolveCommit('owner', 'repo', 'v1.0.0'),
       ).toBeNull();
 
-      vi.mocked(fetch).mockRejectedValueOnce(new Error('Network error'));
+      const callsBeforeFailure = vi.mocked(fetch).mock.calls.length;
+      vi.mocked(fetch).mockRejectedValue(new Error('Network error'));
       expect(
-        await githubService.resolveCommit('owner', 'repo', 'v1.0.0'),
+        await withRetryTimers(() =>
+          githubService.resolveCommit('owner', 'repo', 'v1.0.0'),
+        ),
       ).toBeNull();
+      expect(vi.mocked(fetch).mock.calls.length - callsBeforeFailure).toBe(6);
     });
   });
 
@@ -606,6 +642,7 @@ describe('GithubService', () => {
       expect(result).toEqual(manifest);
       expect(fetch).toHaveBeenCalledWith(
         'https://github.com/owner/repo/releases/download/workflows-v1.0.0/MANIFEST.json',
+        expect.objectContaining({ signal: expect.anything() }),
       );
     });
 
@@ -631,20 +668,25 @@ describe('GithubService', () => {
     });
 
     it('throws typed failures on non-404 HTTP failures and transport errors', async () => {
-      vi.mocked(fetch).mockResolvedValueOnce({
+      vi.mocked(fetch).mockResolvedValue({
         ok: false,
         status: 500,
       } as Response);
-      const httpFailure = await githubService
-        .getReleaseManifest('owner', 'repo', 'v1.0.0')
-        .catch((error: unknown) => error);
+      const httpFailure = await withRetryTimers(() =>
+        githubService
+          .getReleaseManifest('owner', 'repo', 'v1.0.0')
+          .catch((error: unknown) => error),
+      );
       expect(httpFailure).toBeInstanceOf(GithubRequestError);
       expect(httpFailure).toMatchObject({ kind: 'transport', status: 500 });
+      expect(fetch).toHaveBeenCalledTimes(6);
 
-      vi.mocked(fetch).mockRejectedValueOnce(new Error('Network error'));
-      const transportFailure = await githubService
-        .getReleaseManifest('owner', 'repo', 'v1.0.0')
-        .catch((error: unknown) => error);
+      vi.mocked(fetch).mockRejectedValue(new Error('Network error'));
+      const transportFailure = await withRetryTimers(() =>
+        githubService
+          .getReleaseManifest('owner', 'repo', 'v1.0.0')
+          .catch((error: unknown) => error),
+      );
       expect(transportFailure).toBeInstanceOf(GithubRequestError);
       expect(transportFailure).toMatchObject({ kind: 'transport' });
     });

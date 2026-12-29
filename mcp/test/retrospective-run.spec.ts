@@ -48,6 +48,11 @@ import { loadPreviousReports } from "../src/retrospective/trend";
 import { rulesForChosenSessions } from "../src/retrospective/question-text-rule";
 import { runGitCommand } from "../src/retrospective/git-command";
 import { createTextProject } from "./fixtures/retrospective/text-project";
+import {
+  openPaseoDatabase,
+  paseoRecord,
+  writePaseoDatabase,
+} from "./helpers/paseo-database";
 import { notMeasuredPromptSignals } from "../src/retrospective/prompt-signals";
 
 vi.mock("../src/retrospective/outcome", () => ({
@@ -6455,4 +6460,238 @@ describe("the two parts of an evidence ID", () => {
     });
     expect(evidencePartOf(grew)).not.toBe(evidencePartOf(before));
   });
+});
+
+describe("Paseo's agent records through the run (SRS-014)", () => {
+  // The part of the sentence that no view escapes.
+  const SENTENCE =
+    "agent records were read, so sessions of its agents can be missing";
+
+  function createAgentCall(callId: string): string {
+    return lineJson({
+      type: "message",
+      id: `msg-${callId}`,
+      timestamp: new Date().toISOString(),
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: callId, name: "create_agent", arguments: {} },
+        ],
+      },
+    });
+  }
+
+  async function filesUnder(root: string): Promise<string> {
+    const entries = await fsp.readdir(root, {
+      recursive: true,
+      withFileTypes: true,
+    });
+    const texts = await Promise.all(
+      entries
+        .filter((entry) => entry.isFile())
+        .map((entry) =>
+          fsp.readFile(path.join(entry.parentPath, entry.name), "utf8"),
+        ),
+    );
+    return texts.join("\n");
+  }
+
+  /** A session with two helpers, one of which has a helper of its own. */
+  async function preparedTree(
+    form: "files" | "database",
+    { goneToo = false, startCalls = 0 } = {},
+  ) {
+    const mainId = "tree-main-0001";
+    const fixture = await setupBoundSession("ags-run-paseo-tree-", mainId);
+    const agents = [
+      ["agent-tree-root", mainId, undefined],
+      ["agent-tree-one", "tree-helper-001", "agent-tree-root"],
+      ["agent-tree-two", "tree-helper-002", "agent-tree-root"],
+      ["agent-tree-grand", "tree-helper-003", "agent-tree-one"],
+    ] as const;
+    for (const [, sessionId] of agents.slice(1)) {
+      await fsp.writeFile(
+        path.join(fixture.sessionsDir, `agent_${sessionId}.jsonl`),
+        sessionHeader({ id: sessionId, cwd: fixture.workspaceDir }) +
+          assistantErrorRow(`turn-${sessionId}`),
+        { mode: 0o600 },
+      );
+    }
+    const records = agents.map(
+      ([id, sessionId, parent]) =>
+        [
+          id,
+          paseoRecord(id, sessionId, parent, { title: "MARKER-title" }),
+        ] as const,
+    );
+    let recordRoot: string;
+    if (form === "database") {
+      recordRoot = path.join(fixture.root, "paseo.db");
+      const db = openPaseoDatabase(recordRoot, records);
+      db.exec(`
+        UPDATE agents SET title = 'MARKER-column';
+        UPDATE agents SET record_json =
+          json_set(record_json, '$.labels.other', 'MARKER-label', '$.chat', 'MARKER-chat');
+        CREATE TABLE chats (body TEXT);
+        INSERT INTO chats VALUES ('MARKER-table');
+      `);
+      db.close();
+    } else {
+      recordRoot = path.join(fixture.root, "agents");
+      await fsp.mkdir(path.join(recordRoot, "bucket"), { recursive: true });
+      for (const [id, record] of records) {
+        await fsp.writeFile(
+          path.join(recordRoot, "bucket", `${id}.json`),
+          JSON.stringify(record),
+          { mode: 0o600 },
+        );
+      }
+    }
+    for (let call = 0; call < startCalls; call += 1) {
+      await fsp.appendFile(fixture.mainFile, createAgentCall(`start-${call}`));
+    }
+    const gone = goneToo ? [path.join(fixture.root, "gone")] : [];
+    await writeConsent(
+      {
+        ...fixture.consentRecord,
+        allowedAgentRecordRoots: [recordRoot, ...gone],
+      },
+      fixture.consentPath,
+    );
+    const deps: RunDeps = {
+      tracker: fixture.tracker,
+      workspace: fixture.workspaceDir,
+      consentPath: fixture.consentPath,
+      sessionPath: fixture.mainFile,
+    };
+    const result = await runRetrospective(deps, new AbortController().signal);
+    if (result.state !== "prepared") throw new Error(result.state);
+    const ledger = JSON.parse(
+      await fsp.readFile(result.viewPaths.ledger, "utf8"),
+    );
+    return { fixture, deps, result, ledger };
+  }
+
+  it("AC-058 AC-062 links all helpers, alike from files and from the database", async () => {
+    const files = await preparedTree("files");
+    const database = await preparedTree("database");
+
+    expect(database.ledger.treeCoverage.hostAgents).toMatchObject({
+      created: 3,
+      read: 3,
+      source: "agent-records",
+    });
+    expect(database.ledger.treeCoverage).toEqual(files.ledger.treeCoverage);
+    expect(database.ledger.counts).toEqual(files.ledger.counts);
+    expect(database.ledger.counts.errorStops).toBe(3);
+    const everything = [
+      JSON.stringify(database.result),
+      renderRunResultText(database.result),
+      await filesUnder(database.fixture.storeRoot),
+    ].join("\n");
+    expect(everything).not.toContain("MARKER");
+  });
+
+  it.each([
+    ["all helpers were read", 3, false],
+    ["a helper is in no place", 4, true],
+  ])(
+    "with one place gone and %s, says so only if one is missing",
+    async (_, startCalls, says) => {
+      const { result, ledger } = await preparedTree("database", {
+        goneToo: true,
+        startCalls,
+      });
+
+      expect(
+        ledger.evidenceCoverage.partialReasons.includes(
+          "agent-records-not-read",
+        ),
+      ).toBe(says);
+      const summary = await fsp.readFile(result.viewPaths.summary, "utf8");
+      expect(summary.includes(SENTENCE)).toBe(says);
+    },
+  );
+
+  it("refuses a helper's session that the database names as one", async () => {
+    const { fixture, deps } = await preparedTree("database");
+
+    const result = await runRetrospective(
+      {
+        ...deps,
+        sessionPath: path.join(
+          fixture.sessionsDir,
+          "agent_tree-helper-001.jsonl",
+        ),
+      },
+      new AbortController().signal,
+    );
+
+    expect(result.state).toBe("child-session");
+  });
+
+  it.each([
+    ["a database that cannot be read", "bad", false, true],
+    ["a gone database, with a started agent", "gone", true, true],
+    ["a gone folder, with a started agent", "gone-folder", true, true],
+    ["no allowed place, with a started agent", "none", true, true],
+    ["a gone folder, without one", "gone-folder", false, false],
+    ["no allowed place, without one", "none", false, false],
+    ["a database that is read", "good", true, false],
+  ] as const)(
+    "says that records were not read for %s: %s %s %s",
+    async (_, place, startsAgent, says) => {
+      const fixture = await setupBoundSession(
+        "ags-run-paseo-reason-",
+        "reason-main-001",
+      );
+      if (startsAgent) {
+        await fsp.appendFile(fixture.mainFile, createAgentCall("start-1"));
+      }
+      const database = path.join(fixture.root, "paseo.db");
+      if (place === "bad") await fsp.writeFile(database, "no database");
+      if (place === "good") writePaseoDatabase(database, []);
+      await writeConsent(
+        {
+          ...fixture.consentRecord,
+          allowedAgentRecordRoots:
+            place === "none"
+              ? []
+              : [
+                  place === "gone-folder"
+                    ? path.join(fixture.root, "agents")
+                    : database,
+                ],
+        },
+        fixture.consentPath,
+      );
+
+      const result = await runRetrospective(
+        {
+          tracker: fixture.tracker,
+          workspace: fixture.workspaceDir,
+          consentPath: fixture.consentPath,
+          sessionPath: fixture.mainFile,
+        },
+        new AbortController().signal,
+      );
+
+      if (result.state !== "prepared") throw new Error(result.state);
+      const ledger = JSON.parse(
+        await fsp.readFile(result.viewPaths.ledger, "utf8"),
+      );
+      expect(
+        ledger.evidenceCoverage.partialReasons.includes(
+          "agent-records-not-read",
+        ),
+      ).toBe(says);
+      for (const view of [
+        result.viewPaths.summary,
+        result.viewPaths.reportHtml,
+      ]) {
+        const text = await fsp.readFile(view, "utf8");
+        expect(text.includes(SENTENCE)).toBe(says);
+      }
+    },
+  );
 });

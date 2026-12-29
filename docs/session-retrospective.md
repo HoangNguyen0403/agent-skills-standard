@@ -65,9 +65,14 @@ ags retrospective enable [--store-root <abs>] [--source-root <abs>]...
   [--agent-record-root <abs>]... [--no-agent-records]
 ```
 
-When no agent-record root is supplied, `~/.paseo/agents` is proposed only when a presence check
-finds a real directory. `--no-agent-records` opts out. The prompt discloses agent-record roots
-separately from transcript roots, and records only the roots that the human approved.
+When no agent-record root is supplied, `~/.paseo/agents` is proposed if a presence check finds a
+real directory (Paseo before 0.23.0). Otherwise `~/.paseo/paseo.db` is proposed if a presence check
+finds a real file (Paseo 0.23.0 and newer). When proposing `paseo.db`, the prompt also says that
+the database holds chats and access data, and that AGS opens it read-only and asks only for the four
+fields (`id`, `provider`, `persistence.sessionId`, and `labels["paseo.parent-agent-id"]`). After
+updating Paseo to 0.23.0 or newer, run `ags retrospective enable` again to allow the new place.
+`--no-agent-records` opts out. The prompt discloses agent-record roots separately from transcript
+roots, and records only the roots that the human approved.
 
 - An interactive terminal is required for input, output and stderr. Without one the command refuses
   with `TTY_REQUIRED` and writes nothing.
@@ -109,6 +114,9 @@ and `allowedSourceRoots` when enabled, or `{"schemaVersion":1,"state":"disabled"
 When reports are off, it also writes the command to turn them on: `ags retrospective enable`. When
 reports are on under consent text 6 or 7, it adds a `notice` that names what the newer text adds:
 prompt counts, finish checks and question forms under version 6, question forms under version 7.
+When an allowed agent-record root no longer exists, `status` (and `get_retrospective_status`) also
+adds a `notice` that AGS no longer finds one of the allowed places and to run
+`ags retrospective enable` to allow the new place.
 
 The record is `retrospective-consent.json`: POSIX
 `$XDG_CONFIG_HOME/agent-skills-standard/retrospective-consent.json` when `XDG_CONFIG_HOME` is set
@@ -185,16 +193,17 @@ of the answers were similar, and lists each question with its answer and a link 
 that the timer sent, an answer with a removed secret and a question without an answer are listed, but
 not counted. Fixed rules make the groups on this machine, without a model. A group can miss a question
 or hold a wrong one. Of an answer, mostly the beginning counts, up to the first comma, colon, bracket,
-dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar. Similar answers can even
-be opposites: "Merge" and "Stop the merge" share a word. The rules know English words: in other
-languages they find less, and they do not notice a "no".
+dash or full stop: "Yes, merge" and "Yes, but only the docs" count as similar, and so do "Merge: yes"
+and "Merge: no". Similar answers can even be opposites: "Merge" and "Stop the merge" share a word.
+The rules know English words: in other languages they find less, and they do not notice a "no".
 
 A group has a usual answer when at least two answers are similar, and they make up at least two
 thirds of all readable answers. The page shows it. Words that only ask for a permission, such as
 "allow", "approve" or "authorize", say nothing about the topic of a question. When two groups have the
 same usual answer and their questions share another word, they become one group. Such a group can hold
 two kinds of question. An answer that says too little about the question never brings groups together:
-"Yes", "Approve", one that says no, one with a sign such as ✅ or +, and several chosen options.
+"Yes", "Approve", one that begins with a no, one with a sign such as ✅ or +, and several chosen
+options.
 
 Attempts and groups are worked out when the page is made, only from the text that the record keeps.
 They are not stored in `ledger.json`.
@@ -264,7 +273,7 @@ OMP runs MCP servers in one background service and gives a session in the same f
 "env": { "PASEO_AGENT_ID": "${PASEO_AGENT_ID:-}" }
 ```
 
-Each agent then gets its own server process, and OMP keeps it until the session ends. While OMP uses the MCP revision 2026-07-28 with it (mcp 0.13.1, or an upgrade behind the same entry), it can stop it after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder.
+Each agent then gets its own server process, and OMP keeps it until the session ends. While OMP uses the MCP revision 2026-07-28 with it (mcp 0.13.1, or an upgrade behind the same entry), it can stop it after five minutes without use. A missing setting shows in the record itself: it names another agent's session, usually the agent that ran first in that folder. The answer of `prepare_retrospective` also names the agent whose session it is about.
 
 The ID selects a session for OMP agents only. Codex and Claude Code ignore it, because AGS cannot
 read their session files; a record there holds counts only, also when a `codex` started in an OMP

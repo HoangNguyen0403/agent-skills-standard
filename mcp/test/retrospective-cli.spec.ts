@@ -650,6 +650,118 @@ describe("retrospective CLI consent commands", () => {
     ]);
   });
 
+  it.each([
+    ["the folder", ["folder"], ".paseo/agents"],
+    ["only the database", ["database"], ".paseo/paseo.db"],
+    ["both, and the folder wins", ["folder", "database"], ".paseo/agents"],
+    ["neither", [], null],
+    ["a link named paseo.db", ["link"], null],
+    ["a folder named paseo.db", ["named-folder"], null],
+  ] as const)("proposes for %s", async (_, present, proposed) => {
+    const { tempHome, storeDir, sourceDir, createIo } = await setupHarness();
+    const paseo = path.join(tempHome, ".paseo");
+    await fs.mkdir(paseo);
+    for (const item of present) {
+      if (item === "folder") await fs.mkdir(path.join(paseo, "agents"));
+      if (item === "database") {
+        await fs.writeFile(path.join(paseo, "paseo.db"), "");
+      }
+      if (item === "named-folder") {
+        await fs.mkdir(path.join(paseo, "paseo.db"));
+      }
+      if (item === "link") {
+        await fs.writeFile(path.join(paseo, "real.db"), "");
+        await fs.symlink(
+          path.join(paseo, "real.db"),
+          path.join(paseo, "paseo.db"),
+        );
+      }
+    }
+    const { io, getWritten } = createIo();
+
+    await runRetrospectiveCli(
+      ["enable", "--store-root", storeDir, "--source-root", sourceDir],
+      io,
+    );
+    const status = await runRetrospectiveCli(["consent-status"], io);
+
+    expect(getWritten().includes("This is Paseo's database")).toBe(
+      proposed === ".paseo/paseo.db",
+    );
+    expect(JSON.parse(status.stdout).allowedAgentRecordRoots).toEqual(
+      proposed === null ? [] : [path.join(tempHome, proposed)],
+    );
+  });
+
+  it.each(["no", "yes"])(
+    "AC-061 names what the database holds and does not open it, answer %s",
+    async (answer) => {
+      const { tempHome, storeDir, sourceDir, createIo } = await setupHarness();
+      const database = path.join(tempHome, "paseo.db");
+      await fs.writeFile(database, "no database");
+      const load = vi.spyOn(process, "getBuiltinModule");
+      const { io, getWritten } = createIo({ ask: async () => answer });
+
+      const outcome = await runRetrospectiveCli(
+        [
+          "enable",
+          "--store-root",
+          storeDir,
+          "--source-root",
+          sourceDir,
+          "--agent-record-root",
+          database,
+        ],
+        io,
+      );
+
+      expect(outcome.code).toBe(answer === "yes" ? 0 : 1);
+      expect(getWritten()).toContain(
+        [
+          `  - ${database}`,
+          "    This is Paseo's database. It also holds your chats and access data. AGS",
+          "    opens it read-only and asks only for the four fields named above.",
+        ].join("\n"),
+      );
+      expect(load).not.toHaveBeenCalledWith("node:sqlite");
+      load.mockRestore();
+    },
+  );
+
+  it.each(["other.db", "link/paseo.db", "folder/paseo.db"])(
+    "refuses %s as an agent-record root",
+    async (name) => {
+      const { tempHome, storeDir, sourceDir, createIo } = await setupHarness();
+      await fs.writeFile(path.join(tempHome, "other.db"), "");
+      await fs.mkdir(path.join(tempHome, "link"));
+      await fs.mkdir(path.join(tempHome, "folder", "paseo.db"), {
+        recursive: true,
+      });
+      await fs.symlink(
+        path.join(tempHome, "other.db"),
+        path.join(tempHome, "link", "paseo.db"),
+      );
+
+      const outcome = await runRetrospectiveCli(
+        [
+          "enable",
+          "--store-root",
+          storeDir,
+          "--source-root",
+          sourceDir,
+          "--agent-record-root",
+          path.join(tempHome, name),
+        ],
+        createIo().io,
+      );
+
+      expect(outcome.code).toBe(2);
+      expect(outcome.stderr).toContain(
+        "Agent-record root must be a real directory or Paseo's paseo.db file.",
+      );
+    },
+  );
+
   it("ask returning no / empty / YES please -> CONSENT_DECLINED, no file", async () => {
     for (const answer of ["no", "", "YES please"]) {
       const { storeDir, sourceDir, targetConsentPath, createIo } =

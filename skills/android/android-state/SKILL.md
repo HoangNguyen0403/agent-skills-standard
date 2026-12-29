@@ -51,7 +51,7 @@ See [templates](references/implementation.md) for sealed UiState pattern.
 - [ ] Each ViewModel exposes exactly one `StateFlow<UiState>`.
 - [ ] UiState is a sealed interface with Loading, Content, Error variants.
 - [ ] UI collects with `collectAsStateWithLifecycle()`.
-- [ ] `./gradlew test` passes for ViewModel tests.
+- [ ] Focused unit test passes (e.g. `./gradlew :<module>:testDebugUnitTest --tests '*ViewModelTest'`).
 
 ## References
 

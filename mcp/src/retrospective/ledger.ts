@@ -16,6 +16,7 @@ import {
   type QuestionForms,
 } from "./question-forms";
 import type { PromptSignals } from "./prompt-signals";
+import type { AgentRecordAccess } from "./agent-records";
 
 export { LOOKUP_TOOLS, type LookupToolName };
 import type { NodeKey } from "./contracts";
@@ -308,7 +309,8 @@ export type EvidencePartialReason =
   | "unknown-time-exclusions"
   | "inventory-gap"
   | "host-inventory-truncated"
-  | "coverage-partial";
+  | "coverage-partial"
+  | "agent-records-not-read";
 
 /**
  * Truthful root/descendant coverage and capture gaps. Counts are zero only
@@ -390,6 +392,8 @@ export type LedgerInput = {
   outcomeStoreHealth?: { corruptLines: number } | null;
   /** Frozen Task 1 collection coverage for native discovery. */
   collectionCoverage?: CollectionCoverage | null;
+  /** Whether AGS could read Paseo's agent records. */
+  agentRecordAccess?: AgentRecordAccess;
   /** Storage fallback level for question-form details; omitted means full. */
   questionFormDetail?: "full" | "without-text" | "counts";
   /** Local prompt/finish counts; never contains transcript-derived text. */
@@ -1997,6 +2001,14 @@ function buildEvidenceCoverage(
       (collection?.truncatedBranches ?? 0) > 0
     ) {
       partialReasons.add("host-inventory-truncated");
+    }
+    const access = input.agentRecordAccess;
+    if (
+      access === "not-readable" ||
+      ((access === "not-allowed" || access === "not-found") &&
+        treeCoverage.hostAgents.read < treeCoverage.hostAgents.created)
+    ) {
+      partialReasons.add("agent-records-not-read");
     }
     if (confidence !== "complete" && partialReasons.size === 0) {
       partialReasons.add("coverage-partial");

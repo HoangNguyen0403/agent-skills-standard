@@ -42,7 +42,7 @@ Create one Test Intent Record per behavior/risk (see `references/quality-contrac
 
 ## Bounded loop
 
-1. Run configured lint/type checks, inspect nearby tests, and derive smallest focused command.
+1. Run configured lint/type checks, inspect nearby tests, and derive smallest focused command (see [test_runners.md](references/test_runners.md) for bounded runner commands).
 2. **RED:** add one intent group and run foreground, sequential, single-run mode.
 3. Classify RED as `expected_red`, `frozen_snapshot_red`, `not_run`, `invalid_red`, `unexpected_green`, or `verification_infra_failed`. Setup errors (syntax, import, missing modules, broken fixture) are `invalid_red`, NOT behavioral RED. On `unexpected_green`, inspect existing coverage and remove redundant or weak case before writing production code.
 4. **GREEN:** implement only enough to satisfy `expected_red`; rerun same command.

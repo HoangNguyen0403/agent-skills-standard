@@ -65,6 +65,12 @@ assertions, coverage): [anti-slop-rules.md](../../common/common-tdd/references/a
 - **Testify**: `assert` / `require`; **Mockery / GoMock**: generated interface mocks.
 - **Integration**: `testcontainers-go` over raw SQL string mocks (`[BE-TEST-02]`).
 
+## Local Verification
+
+- **Focused First**: Run targeted packages and tests first (`go test ./internal/pkg -run TestName`).
+- **Bounded Workers**: For broader local runs, cap both package build/test concurrency (`-p=2`) and per-binary `t.Parallel()` test parallelism (`-parallel=2`).
+- **CI Race Gate**: Preserve `go test -race` in CI and use CI for full-repository race and coverage sweeps.
+
 ## Anti-Patterns
 
 - **Stylistic rewrites & duplicate rows (`[BE-TEST-01]`)**: Do not demand table rewrites of passing tests without a behavioral

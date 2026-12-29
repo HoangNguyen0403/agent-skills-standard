@@ -20,12 +20,12 @@ import {
   CONSENT_TEXT_VERSION,
   consentCovers,
   consentLinkFailed,
-  consentNotice,
   MAX_TEXT_CHOICES,
   consentFilePath,
   isSameGrant,
   readConsent,
   removeConsent,
+  statusNotice,
   withConsentLock,
   writeConsent,
   type ConsentRead,
@@ -33,6 +33,7 @@ import {
   type TextChoice,
 } from "./retrospective/consent";
 import { RetrospectiveError } from "./retrospective/errors";
+import { PASEO_DATABASE_NAME } from "./retrospective/paseo-agents";
 import { StoreError, whileNobodyPublishes } from "./retrospective/store";
 import { runRetrospective, type RunResult } from "./retrospective/run";
 import {
@@ -83,8 +84,9 @@ export const USAGE = [
   "Usage:",
   "  agent-skills-standard-mcp retrospective enable [--store-root <absolute>] [--source-root <absolute>]... [--agent-record-root <absolute>]... [--no-agent-records]",
   "    --source-root is repeatable and replaces the default scanned roots",
-  "    --agent-record-root is repeatable; without it, ~/.paseo/agents is proposed",
-  "    only when it is already a real directory. --no-agent-records opts out.",
+  "    --agent-record-root is repeatable; without it, ~/.paseo/agents is proposed if it is",
+  "    a real directory, otherwise Paseo's database ~/.paseo/paseo.db if it is a real file.",
+  "    --no-agent-records opts out.",
   "    The prompt lists exactly which roots will be read, then separately",
   "    discloses any local Claude Code or Gemini transcript folder by presence",
   "    only (never read, enumerated, or consented).",
@@ -473,12 +475,20 @@ async function resolveAllowedAgentRecordRoots(
     }
     candidates = explicit;
   } else {
-    const defaultRoot = path.normalize(path.join(home, ".paseo", "agents"));
-    const stats = await lstatOrNull(defaultRoot);
-    candidates =
-      stats?.isDirectory() === true && !stats.isSymbolicLink()
-        ? [defaultRoot]
-        : [];
+    const defaultDir = path.normalize(path.join(home, ".paseo", "agents"));
+    const dirStats = await lstatOrNull(defaultDir);
+    if (dirStats?.isDirectory() === true && !dirStats.isSymbolicLink()) {
+      candidates = [defaultDir];
+    } else {
+      const defaultDb = path.normalize(
+        path.join(home, ".paseo", PASEO_DATABASE_NAME),
+      );
+      const dbStats = await lstatOrNull(defaultDb);
+      candidates =
+        dbStats?.isFile() === true && !dbStats.isSymbolicLink()
+          ? [defaultDb]
+          : [];
+    }
   }
 
   const roots: string[] = [];
@@ -489,8 +499,15 @@ async function resolveAllowedAgentRecordRoots(
     }
     const normalized = path.normalize(root);
     const stats = await lstatOrNull(normalized);
-    if (!stats?.isDirectory() || stats.isSymbolicLink()) {
-      throw new UsageError("Agent-record root must be a real directory.");
+    // `lstat` says neither of the two about a link. The name decides which one.
+    const fits =
+      path.basename(normalized) === PASEO_DATABASE_NAME
+        ? stats?.isFile()
+        : stats?.isDirectory();
+    if (!fits) {
+      throw new UsageError(
+        "Agent-record root must be a real directory or Paseo's paseo.db file.",
+      );
     }
     const canonical = await canonicalOrSelf(normalized);
     if (roots.includes(canonical) || canonicalRoots.includes(canonical)) {
@@ -620,7 +637,15 @@ async function runEnable(
     ...allowedSourceRoots.map((root) => `  - ${root}`),
     "Allowed agent-record roots (read after consent):",
     ...(allowedAgentRecordRoots.length > 0
-      ? allowedAgentRecordRoots.map((root) => `  - ${root}`)
+      ? allowedAgentRecordRoots.flatMap((root) =>
+          path.basename(root) === PASEO_DATABASE_NAME
+            ? [
+                `  - ${root}`,
+                "    This is Paseo's database. It also holds your chats and access data. AGS",
+                "    opens it read-only and asks only for the four fields named above.",
+              ]
+            : [`  - ${root}`],
+        )
       : ["  - none"]),
   ];
   if (unsupportedStores.length > 0) {
@@ -751,7 +776,7 @@ async function runConsentStatus(io: CliIo): Promise<
   const targetPath = consentFilePath(io.env, io.platform, io.home);
   const consent = await readConsent(targetPath);
   if (consent.state === "enabled") {
-    const notice = consentNotice(consent.record);
+    const notice = await statusNotice(consent.record);
     return {
       schemaVersion: 1,
       state: "enabled",

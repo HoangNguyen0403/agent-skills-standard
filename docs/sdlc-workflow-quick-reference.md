@@ -1,29 +1,30 @@
 # SDLC Workflow Quick Reference
 
-Agent Skills Standard syncs workflows into each agent's native surface. Run `ags sync`, then invoke the synced workflow from Claude, Codex, Cursor, Gemini, Copilot, Kiro, or another configured runtime.
+Workflows are authored canonically and synced to configured native surfaces. After sync, invoke the existing `sdlc` workflow in natural language; the exact provider-native surface and invocation syntax vary, and providers need not expose identical execution capabilities. No new command, coordinator, required bot, or MCP is assumed.
 
 ## Explore Or Deliver?
 
-- **Explore, riff, compare possibilities, or think without committing** -> `brainstorm`. Chat synthesis is the default, a parked idea is a valid ending, and no BRD, slug, feature status, or successor is created.
-- **Turn a selected direction into a delivery brief** -> `sdlc-intake`, carrying only the context that actually exists. A bare "looks good" is not promotion authority.
-- **Ask for a routine delivery directly** -> `sdlc-intake` directly; brainstorming is not a prerequisite.
+- **Explore without a delivery commitment** -> `brainstorm`; a parked idea is a valid ending.
+- **Promote a selected direction into delivery** -> `sdlc-intake`; a bare "looks good" is not promotion authority.
+- **Already have an approved task or plan** -> start from that task-linked item and exact revision, not routine intake. An approved brief is not an approved plan. Without an approved plan, nothing starts autonomously unless `mode=autonomous|channel` and `auto_continue=true`; `auto_continue=false` stops after the current step.
+- **No approved task/plan, or a required decision/input is missing** -> use `sdlc` to identify the next eligible workflow; route to `sdlc-intake` only when intake is needed.
 - **Migration**: `/brainstorm-feature` is retired with no forwarding alias. Use `/sdlc-intake` for requirement intake or `/brainstorm` for exploration. Historical briefs, run records, and sealed evidence keep the old identifier unchanged.
+
+**Copyable invocation:** “Use the synced `sdlc` workflow for [task reference] @ [approved revision]. Keep the approved scope and gates; continue through the eligible workflows until locally verified or blocked, and do not publish. If interrupted, resume from the last evidenced checkpoint after rechecking the item, revision, scope, authority, and any uncertain effects.”
 
 ## Workflow Continuation
 
-Every delivery workflow loads `common-decision-discipline` at entry and applies its `§8` continuation contract at each handoff. Standalone `brainstorm` is the explicit exception: it consumes only the lifecycle-neutral `references/explore-facilitation.md` reference and carries no approval, card, artifact, or continuation obligation.
+Delivery workflows apply `common-decision-discipline` §8 at entry and every handoff. Standalone `brainstorm` remains the lifecycle-neutral exception.
 
-- A plan that a person approved runs to its finish line without a question at every step. If the plan names no finish line, that is a pull request ready for review. Before a merge, release, deploy, spending, credentials, a delete outside the project or work outside the approved scope, the agent stops with one question. `§8` has the full list.
-- `auto_continue=false` stops after the current step. Without an approved plan, nothing starts on its own unless `mode=autonomous|channel` comes with explicit `auto_continue=true`. An approved brief isn't enough.
-- The successor comes from the actual settled result, not a fixed chain. The agent validates the task work-item/revision, scope fence, authority, prerequisites, and specialized gates, then executes the eligible workflow and records its outcome.
-- `recommended_next_workflow` alone, or a retrieved workflow body, is not execution.
-- Terminal/null results finish; missing authority or capability pauses with owner/input; repeated unresolved states pause; uncertain effects are reconciled before any replay.
-- Specialized approvals, terminal branches, and caller-return contracts always dominate.
+- An approved plan runs through its finish line; if it names none, stop at a pull request ready for review. Stop for approval before merge, release, deploy or other production change, spending or credentials, deletion outside the project, or work outside approved scope; also stop at an earlier set boundary, after three failures of the same check, or wherever the host requires approval.
+- Choose the successor from the actual settled result, then validate the item/revision, scope, authority, prerequisites, and specialized gates; execute the eligible workflow and record its outcome. A recommendation or retrieved workflow body alone is not execution.
+- Make a manual handoff only when independent review is required and dispatch is unavailable, and only through an authorized sharing path to a relevant independent reviewer with the scoped artifact/revision, criteria, and evidence. Do not self-approve; if authorized handoff or required review is unavailable, pause and report the gap.
+- Terminal/null results finish without a new handoff; specialist subprocedures return to their caller. Missing authority or capability pauses with the owner/input. Repeated unresolved states pause; uncertain effects are reconciled before replay. Specialized approvals and caller-return contracts dominate.
 
 | Requirement Layer      | Core Question                                    | Workflow                   | Use When                                                               | Primary Output                        |
 | ---------------------- | ------------------------------------------------ | -------------------------- | ---------------------------------------------------------------------- | ------------------------------------- |
 | Explore                | What could this become?                          | `brainstorm`               | Riffing, comparing possibilities, or thinking without a delivery commitment | chat synthesis; optional neutral note |
-| Route                  | Which workflow now?                              | `sdlc`                     | Unsure what to run next                                                | next workflow                         |
+| Route                  | Which workflow now?                          | `sdlc`                     | No eligible next step is clear from the task's actual result            | next eligible workflow or clear pause |
 | BRD-lite / Direction   | Why are we doing this, and which way?            | `sdlc-intake`              | Idea, business case, or technical direction unclear                    | `docs/brd/brd-[slug].md`              |
 | PRD                    | What are we building, and what decision is needed? | `plan-feature`           | Feature needs outcome, scope, and acceptance criteria                  | `docs/prd/prd-[slug].md` or approved brief |
 | Architecture           | How big and what shape?                          | `system-design-session`    | Scale, topology, or store choice is unsettled                          | `docs/design/system-design-[slug].md` |
@@ -360,7 +361,7 @@ parse the `Outcome Report` block and validate run records against this schema.
 
 ## Task Difficulty Routing (SNC)
 
-`common-task-complexity-routing` scores a task on Spread, Novelty, and Centrality (each 0-2, summed 0-6) into `snc_tier=low|medium|high`. `specialist-codebase-scout` emits the `SNC:` line; `sdlc`, `dev-fix`, `implement-feature`, and `code-review` carry `snc_tier` and `model_tier` in their Handoff Payload. Low runs autonomously with `fast` review; medium adds TDD + self-review + `deep` review; high requires plan-first HARD STOP, independent reviewer specialists, and human merge approval. Tiers only rise once work starts; a ticket label never sets the tier.
+`common-task-complexity-routing` scores a task on Spread, Novelty, and Centrality (each 0-2, summed 0-6) into `snc_tier=low|medium|high`. `specialist-codebase-scout` emits the `SNC:` line; `sdlc`, `dev-fix`, `implement-feature`, and `code-review` carry `snc_tier` and `model_tier` in their Handoff Payload. Tier never selects execution mode. Low uses `fast` review; medium adds TDD + self-review + `deep` review; high requires plan-first HARD STOP, independent reviewer specialists, and human merge approval. Tiers only rise once work starts; a ticket label never sets the tier.
 
 ## Naming Rule
 

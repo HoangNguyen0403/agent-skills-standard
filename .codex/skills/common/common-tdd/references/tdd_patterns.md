@@ -41,5 +41,5 @@ For legacy code, characterization can document current behavior first. The inten
 1. Run lint/type checks when configured.
 2. Run one focused target in foreground, single-run, sequential mode.
 3. Classify `expected_red`, `invalid_red`, `unexpected_green`, or `verification_infra_failed`.
-4. Escalate to related or full suites only when the changed boundary requires it.
+4. Escalate to related targets when the changed boundary requires it; reserve full local suites for an explicit gate (otherwise CI).
 5. Use the project timeout or 120 seconds for a focused command; clean only its process group and never retry unchanged failures.
