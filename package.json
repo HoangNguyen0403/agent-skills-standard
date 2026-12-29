@@ -136,16 +136,16 @@
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-prettier": "^5.5.7",
     "fs-extra": "^11.4.1",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "gpt-tokenizer": "^4.1.2",
     "husky": "^9.1.7",
-    "inquirer": "^16.0.0",
+    "inquirer": "^16.0.2",
     "jiti": "^2.7.0",
-    "js-yaml": "^5.6.0",
+    "js-yaml": "^5.6.1",
     "picocolors": "^1.1.1",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0"
+    "typescript-eslint": "^8.77.0"
   }
 }
