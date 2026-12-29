@@ -64,6 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Agents now run the affected user journey for any user-visible change, with a test-user recipe, a local-only isolation proof before sign-up, and journey evidence bound to criterion, build, device, and recipe. The verification kit skill adds a one-time starter kit template and shows how to declare the journey as an OMP `required_check`, including its limits.
 
+## [cli-v2.13.1] - 2026-12-25
+
+**Category**: CLI Tool
+
+### Fixed
+- The finish-check hook now reads `MAKEFLAGS`/`GNUMAKEFLAGS` values as make does: `-j 4 -n` no longer hides the dry run, escaped whitespace stays inside an option value, words after `--` or after the first non-flag word are variable assignments, and a flag that contains `=` (`-nIfoo=bar`) is still a flag. A short option cluster such as `-I/tmp/f` no longer swallows the next word, GNU make long-option abbreviations that take a value (`--include-d --help`) are read as make reads them, options with only an optional value (`--jobs`, `--output-sync`, `--debug`) no longer swallow the next word, and `cargo test -- --help` counts as a preview unless `--help` is a `--skip` value or follows the harness `--`.
+
 ## [cli-v2.13.0] - 2026-12-25
 
 **Category**: CLI Tool
