@@ -41,6 +41,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [mcp-v0.14.1] - 2026-12-29
+
+**Category**: MCP Server
+
+### Fixed
+- With Paseo 0.23 or newer, `prepare_retrospective` finds the agent's session again and reports show
+  the helper sessions. Paseo 0.23 keeps its agent records in a database, `~/.paseo/paseo.db`,
+  instead of files.
+
+  Run `ags retrospective enable` once in a terminal to allow the database; `ags` 2.13.2 runs it with
+  this server version. The database also holds your chats and access data. AGS opens it read-only
+  and, for reports, asks only for four fields of each agent: its ID, provider, session ID and parent
+  agent ID. Reading it needs Node 22.15 or newer (on Node 23: 23.10 or newer).
+
+  Agents that still run an older server, and projects that pin an older `mcp.version` in
+  `.skillsrc`, do not read the database until you restart the agent or raise the pin.
+
+  When AGS cannot read Paseo's agent records, the tool answer and the report say so. `status` says
+  it when an allowed place is gone.
+
+  The usage import `ags-mcp-dispatch-usage --paseo-home <dir>` reads the database, too. It needs no
+  consent of its own, and takes from each agent its ID, session ID, transcript path and creation
+  time.
+- An answer whose explanation holds a "no", like "Merge: no squash", now counts as similar to "Merge": only the beginning of an answer decides whether it says no. After the update, a session that already has a report gets one new report the next time it is prepared.
+- On OMP with Paseo, the answer of `prepare_retrospective` says which agent's session it is about, because the agents of one folder can share one server. `ags sync` gives each agent its own server.
+
 ## [android-v1.5.5] / [common-v2.10.6] / [flutter-v1.8.7] / [golang-v1.3.15] / [javascript-v1.3.8] / [nestjs-v1.4.12] / [nextjs-v1.4.10] / [python-v1.0.6] / [react-v1.4.5] / [typescript-v1.3.7] - 2026-12-29
 
 **Category**: Skill & Workflow Packs
