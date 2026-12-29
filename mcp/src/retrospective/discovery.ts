@@ -5,6 +5,7 @@ import {
   readAgentRecords,
   SUPPORTED_HOST_SESSION_PROVIDER,
   type AgentRecord,
+  type AgentRecordAccess,
 } from "./agent-records";
 import type { ConsentRecord } from "./consent";
 import {
@@ -146,6 +147,7 @@ export type Discovery =
       hostAgentsSource: "agent-records" | "call-count";
       hostAgentsTruncated: boolean;
       sourceHandles: ReadonlyMap<string, ReadSource>;
+      agentRecordAccess: AgentRecordAccess;
       unlinkedAgents: number;
       rootVerification: "unverified-root";
       nodes: CollectionNode[];
@@ -155,7 +157,10 @@ export type Discovery =
   | { state: "child-session" }
   | { state: "no-evidence" }
   | { state: "source-too-large" }
-  | { state: "unavailable-session" };
+  | {
+      state: "unavailable-session";
+      agentRecords?: Exclude<AgentRecordAccess, "read">;
+    };
 
 const MAX_TRACKED_CALL_IDS = 10_000;
 const ABORT_CHECK_LINES = 1_000;
@@ -1435,7 +1440,10 @@ async function collectSelectedTree(args: {
     | {
         kind: "refused";
         result:
-          | { state: "unavailable-session" }
+          | {
+              state: "unavailable-session";
+              agentRecords?: Exclude<AgentRecordAccess, "read">;
+            }
           | { state: "ambiguous-session"; candidates: number }
           | { state: "child-session" }
           | { state: "source-too-large" };
@@ -1468,7 +1476,15 @@ async function collectSelectedTree(args: {
       // An agent-record root that was not consented is not an identity
       // failure when the host also supplied a direct file or session id.
       if (record === null && !hasDirectSelection) {
-        return { kind: "refused", result: { state: "unavailable-session" } };
+        return {
+          kind: "refused",
+          result: {
+            state: "unavailable-session",
+            ...(agentRecords.access === "read"
+              ? {}
+              : { agentRecords: agentRecords.access }),
+          },
+        };
       }
       if (record) {
         if (declaredId !== null && declaredId !== record.sessionId) {
@@ -2376,6 +2392,7 @@ async function collectSelectedTree(args: {
     skippedRows,
     hostAgentsSource: rootRecord === null ? "call-count" : "agent-records",
     sourceHandles,
+    agentRecordAccess: agentRecords.access,
     hostAgentsTruncated: !completeEnumeration || headerTruncated,
     unlinkedAgents: unlinked,
     rootVerification: "unverified-root",

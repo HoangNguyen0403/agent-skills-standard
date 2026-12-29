@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import type { StatementSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   appendDispatchEvents,
   eventId,
@@ -19,10 +20,16 @@ import {
   FIXTURE,
   type DispatchFixture,
 } from "./fixtures/dispatch-usage/build";
+import {
+  sqlite,
+  writePaseoDatabase,
+  type PaseoRow,
+} from "./helpers/paseo-database";
 
 const roots: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     roots
       .splice(0)
@@ -223,6 +230,87 @@ describe("planDispatchUsage", () => {
       plan.events.find((event) => event.actor === "supervision")
         ?.unavailable_code,
     ).toBeUndefined();
+  });
+
+  async function recordsOf(tree: DispatchFixture): Promise<PaseoRow[]> {
+    const agents = path.join(tree.paseoHome, "agents");
+    const rows: PaseoRow[] = [];
+    for (const id of await fs.readdir(agents)) {
+      for (const name of await fs.readdir(path.join(agents, id))) {
+        const text = await fs.readFile(path.join(agents, id, name), "utf8");
+        // The import takes the agent ID from the record, not from the row.
+        rows.push([`row-${rows.length}`, text]);
+      }
+    }
+    return rows;
+  }
+
+  it.each(["only the database", "both, and the files win"])(
+    "AC-063 finds the workers with %s",
+    async (state) => {
+      const tree = await fixture();
+      const expected = (await planDispatchUsage(optionsFor(tree))).events;
+      const rows = await recordsOf(tree);
+      const database = path.join(tree.paseoHome, "paseo.db");
+      if (state === "only the database") {
+        writePaseoDatabase(database, rows);
+        await fs.rm(path.join(tree.paseoHome, "agents"), { recursive: true });
+      } else {
+        writePaseoDatabase(database, []);
+      }
+
+      const plan = await planDispatchUsage(optionsFor(tree));
+
+      expect(plan.events).toEqual(expected);
+      expect(plan.events.some((event) => event.turns !== null)).toBe(true);
+    },
+  );
+
+  it("finds a worker whose record in the database has 70 KiB", async () => {
+    const tree = await fixture();
+    const expected = (await planDispatchUsage(optionsFor(tree))).events;
+    const rows = (await recordsOf(tree)).map(([id, text]): PaseoRow => [
+      id,
+      { ...JSON.parse(String(text)), title: "x".repeat(70 * 1024) },
+    ]);
+    writePaseoDatabase(path.join(tree.paseoHome, "paseo.db"), rows);
+    await fs.rm(path.join(tree.paseoHome, "agents"), { recursive: true });
+
+    expect((await planDispatchUsage(optionsFor(tree))).events).toEqual(
+      expected,
+    );
+  });
+
+  it("uses no row of a database that fails while it is read", async () => {
+    const tree = await fixture();
+    const rows = await recordsOf(tree);
+    writePaseoDatabase(path.join(tree.paseoHome, "paseo.db"), rows);
+    await fs.rm(path.join(tree.paseoHome, "agents"), { recursive: true });
+    const iterate = sqlite.StatementSync.prototype.iterate;
+    vi.spyOn(sqlite.StatementSync.prototype, "iterate").mockImplementation(
+      function* (this: StatementSync, ...args) {
+        yield* iterate.apply(this, args);
+        throw new Error("database disk image is malformed");
+      },
+    );
+
+    const plan = await planDispatchUsage(optionsFor(tree));
+
+    expect(plan.events.every((event) => event.turns === null)).toBe(true);
+  });
+
+  it("measures nothing from a database that it cannot read", async () => {
+    const tree = await fixture();
+    const rows = await recordsOf(tree);
+    writePaseoDatabase(path.join(tree.paseoHome, "paseo.db"), rows, {
+      minReader: 3,
+    });
+    await fs.rm(path.join(tree.paseoHome, "agents"), { recursive: true });
+
+    const plan = await planDispatchUsage(optionsFor(tree));
+
+    expect(plan.events.length).toBeGreaterThan(0);
+    expect(plan.events.every((event) => event.turns === null)).toBe(true);
   });
 
   it("reports an unresolved worker when the host has no record for it", async () => {

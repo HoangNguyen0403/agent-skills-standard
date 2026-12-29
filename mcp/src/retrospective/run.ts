@@ -21,6 +21,7 @@ import {
   type ConsentRecord,
 } from "./consent";
 import { notMeasuredPromptSignals } from "./prompt-signals";
+import type { AgentRecordAccess } from "./agent-records";
 import type {
   ActorState,
   ArtifactReceipt,
@@ -159,6 +160,7 @@ export type RunResult =
         | "no-native-evidence"
         | "failed";
       code?: string;
+      agentRecords?: Exclude<AgentRecordAccess, "read">;
     };
 
 type PublishedRunResult = Extract<
@@ -1738,7 +1740,13 @@ export async function runRetrospective(
       return { resultVersion: 1, state: "child-session" };
     }
     if (discovery.state === "unavailable-session") {
-      return { resultVersion: 1, state: "unavailable-session" };
+      return {
+        resultVersion: 1,
+        state: "unavailable-session",
+        ...(discovery.agentRecords === undefined
+          ? {}
+          : { agentRecords: discovery.agentRecords }),
+      };
     }
     if (discovery.state === "source-too-large") {
       return { resultVersion: 1, state: "failed", code: "SOURCE_TOO_LARGE" };
@@ -2122,6 +2130,7 @@ export async function runRetrospective(
       outcome,
       inventory: observedInventory,
       collectionCoverage: discovery.coverage,
+      agentRecordAccess: discovery.agentRecordAccess,
       outcomeEvidence,
       outcomeStoreHealth,
       promptSignals: signals ?? notMeasuredPromptSignals("needs-consent"),

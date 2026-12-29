@@ -327,6 +327,7 @@ const storedEvidenceCoverageSchema = z
           "inventory-gap",
           "host-inventory-truncated",
           "coverage-partial",
+          "agent-records-not-read",
         ]),
       )
       .max(8),

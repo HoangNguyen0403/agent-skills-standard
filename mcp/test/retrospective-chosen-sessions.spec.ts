@@ -23,6 +23,7 @@ import { runRetrospective } from "../src/retrospective/run";
 import type { SessionOrigin } from "../src/retrospective/session-origin";
 import { listPublished, resolveArtifact } from "../src/retrospective/store";
 import { SessionTracker } from "../src/services/SessionTracker";
+import { paseoRecord, writePaseoDatabase } from "./helpers/paseo-database";
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
@@ -1991,6 +1992,45 @@ describe("records of earlier sessions", () => {
     const stored = await h.storeText();
     expect(stored).not.toContain(sub.marker);
     expect(stored).toContain(normal.marker);
+  });
+
+  it("stars a session that Paseo's database names as a helper", async () => {
+    const h = await createHarness();
+    const normal = await h.writeSession(h.alpha, "normal");
+    const sub = await h.writeSession(h.alpha, "sub-agent");
+    const database = path.join(h.home, "paseo.db");
+    writePaseoDatabase(database, [
+      [
+        "agent-sub-0001",
+        paseoRecord("agent-sub-0001", sub.id, "agent-up-0001"),
+      ],
+      ["agent-normal-1", paseoRecord("agent-normal-1", normal.id)],
+    ]);
+    const enabled = await h.cli(
+      [
+        "enable",
+        "--store-root",
+        h.store,
+        "--source-root",
+        h.sessions,
+        "--agent-record-root",
+        database,
+      ],
+      { answers: ["yes"] },
+    );
+    expect(enabled.code).toBe(0);
+    await h.textOn(h.alpha);
+
+    const outcome = await h.cli(sessionsArgs(sub, normal), {
+      answers: ["all"],
+    });
+
+    const lines = outcome.said
+      .split("\n")
+      .filter((line) => /^ {2}[ *] \d {2}/.test(line));
+    expect(lines[0]).toMatch(/^ {2}\* 1 /);
+    expect(lines[1]).toMatch(/^ {4}2 /);
+    expect(entriesOf(outcome)[0]?.code).toBe("CHILD_SESSION");
   });
 
   it("shows the record saved last, so the last answer decides what the pages show", async () => {

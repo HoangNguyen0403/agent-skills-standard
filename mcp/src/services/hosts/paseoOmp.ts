@@ -1,11 +1,16 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  PASEO_DATABASE_NAME,
+  readPaseoAgents,
+} from "../../retrospective/paseo-agents";
 import type { HostAdapter, HostBinding } from "../DispatchUsage";
 
 /**
  * Paseo and OMP host adapter (SRS-007 "Host-specific code").
  *
- * Paseo persists one record per agent under `<paseoHome>/agents/<agentId>/*.json`.
+ * Paseo persists one record per agent under `<paseoHome>/agents/<agentId>/*.json`
+ * (before 0.23.0) or in `<paseoHome>/paseo.db` (from 0.23.0 on).
  * A record names the agent's transcript (`persistence.nativeHandle`) and the
  * native session identity that transcript must report
  * (`persistence.sessionId`). `createdAt` orders records so the newest record for
@@ -41,6 +46,28 @@ function recordFrom(raw: unknown): AgentRecord | null {
   };
 }
 
+// High limits for the database, because the files never had limits here.
+const MAX_DATABASE_AGENTS = 1_000_000;
+const MAX_DATABASE_RECORD_BYTES = 1_048_576;
+
+/** The records of Paseo 0.23.0 and newer; none if the database cannot be read. */
+function readDatabaseRecords(paseoHome: string): AgentRecord[] {
+  const records: AgentRecord[] = [];
+  const result = readPaseoAgents(
+    path.join(paseoHome, PASEO_DATABASE_NAME),
+    "transcripts",
+    {
+      maxRecords: MAX_DATABASE_AGENTS,
+      maxRecordBytes: MAX_DATABASE_RECORD_BYTES,
+    },
+    (_id, raw) => {
+      const record = recordFrom(raw);
+      if (record) records.push(record);
+    },
+  );
+  return result.state === "read" ? records : [];
+}
+
 /** Reads every agent record once; unreadable or incomplete records are skipped. */
 function readAgentRecords(paseoHome: string): AgentRecord[] {
   const agentsRoot = path.join(paseoHome, "agents");
@@ -50,7 +77,7 @@ function readAgentRecords(paseoHome: string): AgentRecord[] {
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
   } catch {
-    return [];
+    return readDatabaseRecords(paseoHome);
   }
   const records: AgentRecord[] = [];
   for (const directory of agentDirectories) {

@@ -33,6 +33,7 @@ import { loadPolicyView } from "../src/services/PolicyIndex";
 
 import { renderRunResultText } from "../src/tools/retrospective";
 import { expectRegisteredSchemaContract } from "./fixtures/schema-contract";
+import { paseoRecord, writePaseoDatabase } from "./helpers/paseo-database";
 const temporaryRoots: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
@@ -185,6 +186,68 @@ function normalizeVolatileText(text: string): string {
 }
 
 describe("retrospective MCP tools and nudge", () => {
+  const noAccess =
+    "Retrospective skipped: AGS did not find this agent in the places it may read. A person can allow the place where Paseo keeps its agent records: run `ags retrospective enable` in a terminal. Paseo 0.23 and newer keep them in a new place, so an earlier permission does not cover them. No session content was read.";
+  const notReadable =
+    "Retrospective skipped: AGS could not read Paseo's agent records, so it did not find this agent. Try again, because Paseo may just have started or stopped. If that does not help, update AGS, because this Paseo may be newer than AGS knows. With Node older than 22.15, update Node, too. No session content was read.";
+  const unchanged =
+    "Retrospective skipped: no trusted host session binding or explicit local selection was available; no session content was read.";
+  const gonePlace =
+    "AGS no longer finds one of the allowed places for Paseo's agent records, so reports can miss the sessions of helpers. Run ags retrospective enable to allow the new place.";
+
+  it.each([
+    ["no allowed place", "none", noAccess, false],
+    // AC-061: the database next to the gone folder is not one; it stays unopened.
+    ["a gone folder", "gone-folder", noAccess, true],
+    ["a database that cannot be read", "bad", notReadable, false],
+    ["records without this agent", "other", unchanged, false],
+  ] as const)(
+    "answers an agent it cannot look up: %s",
+    async (_, place, answer, gone) => {
+      const root = await temporaryDirectory();
+      const consentPath = path.join(root, "consent.json");
+      const database = path.join(root, "paseo.db");
+      if (place === "other") {
+        writePaseoDatabase(database, [
+          ["agent-other-01", paseoRecord("agent-other-01", "session-other")],
+        ]);
+      } else {
+        await fs.writeFile(database, "no database");
+      }
+      await writeConsent(
+        {
+          ...createConsentRecord([root], path.join(root, "store")),
+          allowedAgentRecordRoots:
+            place === "none"
+              ? []
+              : [
+                  place === "gone-folder"
+                    ? path.join(root, "agents")
+                    : database,
+                ],
+        },
+        consentPath,
+      );
+      const ctx: ToolContext = {
+        projectRoot: root,
+        index: new SkillIndex(root, null),
+        tracker: new SessionTracker(),
+        setup: { kind: "ready" },
+        policy: loadPolicyView(root),
+        transport: "stdio",
+        consentPath,
+        clientNameOf: () => "omp-coding-agent",
+        hostEnv: { PASEO_AGENT_ID: "agent-asking-01" },
+      };
+
+      const prepared = await prepareRetrospective(ctx);
+      const status = await getRetrospectiveStatus(ctx);
+
+      expect(prepared.content[0].text).toContain(answer);
+      expect(status.content[0].text.includes(gonePlace)).toBe(gone);
+    },
+  );
+
   it("labels tracker-only delegation, failures, and error stops as not measured", () => {
     const text = renderRunResultText({
       resultVersion: 1,
