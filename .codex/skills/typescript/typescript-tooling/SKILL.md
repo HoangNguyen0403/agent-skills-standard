@@ -27,6 +27,7 @@ metadata:
 - **Linting**: Enforce `ESLint` with `@typescript-eslint/recommended`. Enable strict type checking.
 - **Formatting**: Mandate `Prettier` via `lint-staged` and `.prettierrc`.
 - **Testing**: Use `Vitest` (or `Jest`) for unit/integration testing. Target > 80% line coverage.
+- **Focused-First Local Tests**: Preserve repo tooling; filter a single file with capped workers (`vitest run <file> --maxWorkers=2` or `jest <file> --maxWorkers=2` / `--runInBand` instead). Full local runs only for explicit gates, otherwise CI; keep one heavy local job across worktrees via the existing launcher or coordination. See [test_runners.md](../../common/common-tdd/references/test_runners.md).
 - **Builds**: Use `tsup` (library bundling) or `Vite` (web applications).
 - **TypeScript Config**: Aim for `strict: true` long-term. For existing projects, migrate incrementally: start with `strictNullChecks`, then `noImplicitAny`, `strictFunctionTypes`. Do NOT flip `strict: true` in one step.
 - **CI/CD**: Always run `tsc --noEmit` in build pipeline to catch type errors.
