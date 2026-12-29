@@ -27,6 +27,7 @@ Start tooling recommendations with the applicable **Priority** and then state th
 - **Linting**: ESLint (Rec + Prettier). Fix on save.
 - **Formatting**: Prettier. Run on save/commit.
 - **Testing**: Jest/Vitest. Co-locate tests. >80% cov.
+- **Focused-First Local Runs**: Preserve repo tooling; filter a single file with capped workers (`vitest run <file> --maxWorkers=2` or `jest <file> --maxWorkers=2` / `--runInBand` instead). Full local runs only for explicit gates, otherwise CI; keep one heavy local job across worktrees via the existing launcher or coordination. See [test_runners.md](../../common/common-tdd/references/test_runners.md).
 - **Build**: Vite (Apps), Rollup (Libs).
 - **Pkg Manager**: Sync versions (`npm`/`yarn`/`pnpm`).
 

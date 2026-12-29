@@ -106,7 +106,7 @@ jobs:
       - name: Download current-run native assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-ingress-package-${{ github.sha }}-${{ github.run_attempt }}
+          name: native-ingress-package-${{ github.sha }}
           path: mcp/prebuilds
       - name: Verify native assets for tests
         working-directory: mcp

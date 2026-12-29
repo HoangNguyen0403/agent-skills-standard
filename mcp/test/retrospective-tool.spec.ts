@@ -33,6 +33,7 @@ import { loadPolicyView } from "../src/services/PolicyIndex";
 
 import { renderRunResultText } from "../src/tools/retrospective";
 import { expectRegisteredSchemaContract } from "./fixtures/schema-contract";
+import { paseoRecord, writePaseoDatabase } from "./helpers/paseo-database";
 const temporaryRoots: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
@@ -185,6 +186,68 @@ function normalizeVolatileText(text: string): string {
 }
 
 describe("retrospective MCP tools and nudge", () => {
+  const noAccess =
+    "Retrospective skipped: AGS did not find this agent in the places it may read. A person can allow the place where Paseo keeps its agent records: run `ags retrospective enable` in a terminal. Paseo 0.23 and newer keep them in a new place, so an earlier permission does not cover them. No session content was read.";
+  const notReadable =
+    "Retrospective skipped: AGS could not read Paseo's agent records, so it did not find this agent. Try again, because Paseo may just have started or stopped. If that does not help, update AGS, because this Paseo may be newer than AGS knows. With Node older than 22.15, update Node, too. No session content was read.";
+  const unchanged =
+    "Retrospective skipped: no trusted host session binding or explicit local selection was available; no session content was read.";
+  const gonePlace =
+    "AGS no longer finds one of the allowed places for Paseo's agent records, so reports can miss the sessions of helpers. Run ags retrospective enable to allow the new place.";
+
+  it.each([
+    ["no allowed place", "none", noAccess, false],
+    // AC-061: the database next to the gone folder is not one; it stays unopened.
+    ["a gone folder", "gone-folder", noAccess, true],
+    ["a database that cannot be read", "bad", notReadable, false],
+    ["records without this agent", "other", unchanged, false],
+  ] as const)(
+    "answers an agent it cannot look up: %s",
+    async (_, place, answer, gone) => {
+      const root = await temporaryDirectory();
+      const consentPath = path.join(root, "consent.json");
+      const database = path.join(root, "paseo.db");
+      if (place === "other") {
+        writePaseoDatabase(database, [
+          ["agent-other-01", paseoRecord("agent-other-01", "session-other")],
+        ]);
+      } else {
+        await fs.writeFile(database, "no database");
+      }
+      await writeConsent(
+        {
+          ...createConsentRecord([root], path.join(root, "store")),
+          allowedAgentRecordRoots:
+            place === "none"
+              ? []
+              : [
+                  place === "gone-folder"
+                    ? path.join(root, "agents")
+                    : database,
+                ],
+        },
+        consentPath,
+      );
+      const ctx: ToolContext = {
+        projectRoot: root,
+        index: new SkillIndex(root, null),
+        tracker: new SessionTracker(),
+        setup: { kind: "ready" },
+        policy: loadPolicyView(root),
+        transport: "stdio",
+        consentPath,
+        clientNameOf: () => "omp-coding-agent",
+        hostEnv: { PASEO_AGENT_ID: "agent-asking-01" },
+      };
+
+      const prepared = await prepareRetrospective(ctx);
+      const status = await getRetrospectiveStatus(ctx);
+
+      expect(prepared.content[0].text).toContain(answer);
+      expect(status.content[0].text.includes(gonePlace)).toBe(gone);
+    },
+  );
+
   it("labels tracker-only delegation, failures, and error stops as not measured", () => {
     const text = renderRunResultText({
       resultVersion: 1,
@@ -819,6 +882,151 @@ describe("retrospective MCP tools and nudge", () => {
     const failedRes = await prepareRetrospective(brokenCtx);
     expect(failedRes.content[0].text).toBe("Retrospective preparation failed.");
     expect(failedRes.content[0].text).not.toContain(sentinel);
+  });
+
+  it("names the agent whose session a report is about, only on OMP by its agent ID (C-25)", async () => {
+    const root = await temporaryDirectory();
+    const workspace = path.join(root, "workspace");
+    const consentPath = path.join(root, "consent.json");
+    const agentId = "11111111-aaaa-4bbb-8ccc-dddddddddddd";
+    const note = `**This is about the session of Paseo agent \`${agentId}\`**, because this server was started for it. If you are another agent, this is not your session: the agents in this folder share one server. Run \`ags sync\` and start a new session; then each agent gets its own server.`;
+    const prepared = {
+      resultVersion: 1,
+      state: "prepared",
+      evidenceMode: "native-files",
+      artifactId: "b".repeat(32),
+      coverage: "complete",
+      fullyRead: 1,
+      sessions: 1,
+      knownSessions: 1,
+      gappedSessions: 0,
+      missingSources: 0,
+      inaccessibleSources: 0,
+      incompleteReads: 0,
+      unresolvedLaunches: 0,
+      counts: {
+        agentsCreated: 0,
+        sessionsLinked: 0,
+        failedToolCalls: 0,
+        errorStops: 0,
+        claims: 0,
+        hypotheses: 0,
+      },
+      viewPaths: {
+        summary: "/tmp/summary.md",
+        ledger: "/tmp/ledger.json",
+        reportHtml: "/tmp/report.html",
+      },
+    } as const;
+    const spy = vi.spyOn(runModule, "runRetrospective");
+    const context = (
+      env: NodeJS.ProcessEnv,
+      clientName = "omp-coding-agent",
+      transport: "stdio" | "sse" = "stdio",
+    ): ToolContext => ({
+      projectRoot: workspace,
+      index: new SkillIndex(workspace, null),
+      tracker: new SessionTracker(),
+      setup: { kind: "ready" },
+      policy: loadPolicyView(workspace),
+      transport,
+      consentPath,
+      clientNameOf: () => clientName,
+      hostEnv: env,
+    });
+    const textOf = async (
+      result: runModule.RunResult,
+      env: NodeJS.ProcessEnv,
+      clientName = "omp-coding-agent",
+      transport: "stdio" | "sse" = "stdio",
+    ) => {
+      spy.mockResolvedValue(result);
+      const answer = await prepareRetrospective(
+        context(env, clientName, transport),
+      );
+      return answer.content[0].text;
+    };
+    const omp = { PASEO_AGENT_ID: agentId };
+
+    // Every state of RunResult: the sentence only for the six about a session.
+    const states: [string, runModule.RunResult, boolean][] = [
+      ["prepared", prepared, true],
+      ["already-prepared", { ...prepared, state: "already-prepared" }, true],
+      ["not-substantive", { resultVersion: 1, state: "not-substantive" }, true],
+      [
+        "ambiguous-session",
+        { resultVersion: 1, state: "ambiguous-session" },
+        true,
+      ],
+      ["child-session", { resultVersion: 1, state: "child-session" }, true],
+      [
+        "unavailable-session",
+        { resultVersion: 1, state: "unavailable-session" },
+        true,
+      ],
+      ["disabled", { resultVersion: 1, state: "disabled" }, false],
+      [
+        "no-native-evidence",
+        { resultVersion: 1, state: "no-native-evidence" },
+        false,
+      ],
+      [
+        "failed",
+        { resultVersion: 1, state: "failed", code: "INTERNAL_ERROR" },
+        false,
+      ],
+    ];
+    for (const [state, result, speaks] of states) {
+      const text = await textOf(result, omp);
+      expect(text.startsWith(`${note}\n\n`), state).toBe(speaks);
+      if (!speaks) expect(text, state).not.toContain(agentId);
+    }
+    expect(await textOf(prepared, omp)).toContain("View paths:");
+    expect(await textOf({ resultVersion: 1, state: "disabled" }, omp)).toBe(
+      DISABLED_RETROSPECTIVE_TEXT,
+    );
+    expect(
+      await textOf(
+        { resultVersion: 1, state: "failed", code: "INTERNAL_ERROR" },
+        omp,
+      ),
+    ).toBe("Retrospective preparation failed.");
+
+    for (const [why, env, clientName, transport] of [
+      ["another client", omp, "claude-code", "stdio"],
+      ["the HTTP server", omp, "omp-coding-agent", "sse"],
+      ["no agent id", {}, "omp-coding-agent", "stdio"],
+      [
+        "an empty agent id",
+        { PASEO_AGENT_ID: "" },
+        "omp-coding-agent",
+        "stdio",
+      ],
+      [
+        "the unfilled placeholder",
+        { PASEO_AGENT_ID: "${PASEO_AGENT_ID:-}" },
+        "omp-coding-agent",
+        "stdio",
+      ],
+      [
+        "a session file",
+        { ...omp, PI_SESSION_FILE: "/tmp/session.jsonl" },
+        "omp-coding-agent",
+        "stdio",
+      ],
+      [
+        "a session id",
+        { ...omp, PI_SESSION_ID: "session-1" },
+        "omp-coding-agent",
+        "stdio",
+      ],
+    ] as const) {
+      const text = await textOf(prepared, env, clientName, transport);
+      expect(text.startsWith("Retrospective prepared ("), why).toBe(true);
+      expect(text, why).not.toContain("This is about the session");
+    }
+
+    spy.mockRestore();
   });
 
   it("surfaces only fixed native loader diagnostics for retrospective failures", async () => {

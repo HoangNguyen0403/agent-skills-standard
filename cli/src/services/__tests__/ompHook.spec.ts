@@ -84,6 +84,7 @@ async function policySession(rules: unknown[]) {
   };
   return {
     root,
+    call: addTool,
     edit: (file: string) =>
       addTool('edit', {}, { details: { path: path.join(root, file) } }),
     run: (command: string, isError = false) =>
@@ -527,7 +528,7 @@ describe('OMP hook check matching', () => {
       'call load_skills_for_files(files=["skills/a/SKILL.md"]) on the agent-skills-standard MCP server',
     );
     expect(result.additionalContext).toContain(
-      'run `pnpm validate` without a pipe before you finish. Skills must stay valid.',
+      'run `pnpm validate` alone in one call before you finish: a `;`, `|` or `&` after it can hide its result, and then the run does not count. Skills must stay valid.',
     );
     expect(
       branch.filter(
@@ -641,8 +642,10 @@ describe('OMP hook check matching', () => {
     session.run('pnpm lint');
     session.run('pnpm test', true);
     const sentBack = await session.stop();
-    expect(sentBack?.additionalContext).toContain('pnpm test has not passed');
-    expect(sentBack?.additionalContext).not.toContain('pnpm lint has not');
+    expect(sentBack?.additionalContext).toContain(
+      'pnpm test did not pass after you changed src/a.ts',
+    );
+    expect(sentBack?.additionalContext).not.toContain('pnpm lint');
   });
 
   it('records a passed check once until a covered file changes again', async () => {
@@ -662,6 +665,170 @@ describe('OMP hook check matching', () => {
   });
 
   it.each([
+    {
+      name: 'nothing run yet',
+      runs: [] as Array<[string, boolean]>,
+      text: 'pnpm test has not passed since you changed src/a.ts. Run exactly this command, alone in one call. Add your test files. If you cannot, end with NOT VERIFIED: pnpm test, because <reason>.',
+    },
+    {
+      name: 'a run that counts and fails',
+      runs: [['pnpm test', true]] as Array<[string, boolean]>,
+      text: 'pnpm test did not pass after you changed src/a.ts. Add your test files. If you cannot, end with NOT VERIFIED: pnpm test, because <reason>.',
+    },
+    {
+      name: 'a run that does not count',
+      runs: [['pnpm test; echo done', false]] as Array<[string, boolean]>,
+      text: 'You ran pnpm test after you changed src/a.ts, but that run does not count: AGS cannot tell from that call whether it passed. A `;`, `|` or `&` after it can hide its result, and a `cd` its folder. Run exactly this command, alone in one call. Add your test files. If you cannot, end with NOT VERIFIED: pnpm test, because <reason>.',
+    },
+  ])('says why a run did not count: $name', async ({ runs, text }) => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    session.edit('src/a.ts');
+    for (const [command, isError] of runs) session.run(command, isError);
+    expect((await session.stop())?.additionalContext).toBe(text);
+  });
+
+  it('says the check has no result yet while it still runs', async () => {
+    const session = await policySession([rule('tests', 'node --test')]);
+    session.edit('src/a.ts');
+    session.call(
+      'bash',
+      { command: 'node --test' },
+      {
+        details: { async: { state: 'running', jobId: 'job-1', type: 'bash' } },
+      },
+    );
+    session.call(
+      'wait',
+      {},
+      { details: { jobs: [{ id: 'job-1', status: 'running' }] } },
+    );
+    expect((await session.stop())?.additionalContext).toBe(
+      'node --test has no result yet: it was still running. Wait for it before you finish. Add your test files. If you cannot, end with NOT VERIFIED: node --test, because <reason>.',
+    );
+  });
+
+  it.each([
+    ['pnpm test', 'pnpm test; echo "exit=$?"'],
+    ['pnpm test', 'pnpm test 2>&1 | tail -5'],
+    ['pnpm test', 'pnpm test & wait'],
+    ['pnpm test', 'echo start\npnpm test'],
+    ['pnpm test', 'CI=1 rtk pnpm test > out.log 2>&1; cat out.log'],
+    ['pnpm test', "pnpm test -t 'a|b' 2>&1 | tail -5"],
+    ['pnpm test', 'echo "it\'s"; pnpm test | tail'],
+    ['pnpm test', 'pnpm test > a.log; cat <<EOF\nx\nEOF'],
+    ['pnpm test', 'cd ~/project && pnpm test'],
+    ['pnpm test', 'cd "$PWD" && pnpm test'],
+    ['pnpm test', 'cd docs && pnpm test'],
+    ['make verify', 'make verify --dry-run'],
+    ['pnpm test', 'echo a#b; pnpm test | tail'],
+    ['pnpm test', 'ls # list\npnpm test | tail'],
+    ['pnpm test', "echo '\\'; pnpm test | tail"],
+  ])('says the run does not count: %s — %s', async (check, command) => {
+    const session = await policySession([rule('tests', check)]);
+    session.edit('src/a.ts');
+    session.run(command);
+    expect((await session.stop())?.additionalContext).toContain(
+      'but that run does not count: AGS cannot tell from that call whether it passed. A `;`, `|` or `&` after it can hide its result, and a `cd` its folder. Run exactly this command, alone in one call.',
+    );
+  });
+
+  it.each([
+    'echo "pnpm test"',
+    'pnpm test-all',
+    'pnpm run test',
+    "cat >> report.md <<'EOF'\npnpm test\nEOF\n",
+    'git commit -m "fix: x\n\npnpm test\n\nmore"',
+    "gh pr create --title x --body 'Checks:\npnpm test\npnpm lint'",
+    "echo '| a | pnpm test | ok |'",
+    'ls # then; pnpm test',
+    'echo "say \\"hi\\"; pnpm test"',
+    'echo "a\\"; pnpm test; echo b"',
+  ])('says the command has not run: %s', async (command) => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    session.edit('src/a.ts');
+    session.run(command);
+    expect((await session.stop())?.additionalContext).toContain(
+      'pnpm test has not passed since you changed src/a.ts. Run exactly this command, alone in one call.',
+    );
+  });
+
+  it('names no sign for a declared command that holds one', async () => {
+    const check = 'pnpm lint && pnpm test';
+    const session = await policySession([rule('tests', check)]);
+    session.edit('src/a.ts');
+    expect((await session.stop())?.additionalContext).toBe(
+      'pnpm lint && pnpm test has not passed since you changed src/a.ts. Run exactly this command, alone in one call. Add your test files. If you cannot, end with NOT VERIFIED: pnpm lint && pnpm test, because <reason>.',
+    );
+  });
+
+  it.each([
+    {
+      name: 'a failing run after a hidden one',
+      runs: [
+        ['pnpm test; echo done', false],
+        ['pnpm test', true],
+      ] as Array<[string, boolean]>,
+      text: 'pnpm test did not pass after you changed src/a.ts.',
+    },
+    {
+      name: 'a hidden run after a failing one',
+      runs: [
+        ['pnpm test', true],
+        ['pnpm test | tail -5', false],
+      ] as Array<[string, boolean]>,
+      text: 'but that run does not count: AGS cannot tell',
+    },
+  ])(
+    'reads the last run that runs the command: $name',
+    async ({ runs, text }) => {
+      const session = await policySession([rule('tests', 'pnpm test')]);
+      session.edit('src/a.ts');
+      for (const [command, isError] of runs) session.run(command, isError);
+      expect((await session.stop())?.additionalContext).toContain(text);
+    },
+  );
+
+  it('ignores a hidden run from before the last edit', async () => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    session.run('pnpm test; echo done');
+    session.edit('src/a.ts');
+    expect((await session.stop())?.additionalContext).toContain(
+      'pnpm test has not passed since you changed src/a.ts.',
+    );
+  });
+
+  it('stays quiet when a counting run passed before a hidden one', async () => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    session.edit('src/a.ts');
+    session.run('pnpm test');
+    session.run('pnpm test; echo done');
+    expect(await session.stop()).toBeUndefined();
+  });
+
+  it('gives each open check of a rule its own reason', async () => {
+    const session = await policySession([
+      rule('all', ['pnpm test', 'pnpm lint']),
+    ]);
+    session.edit('src/a.ts');
+    session.run('pnpm test; echo done');
+    const text = (await session.stop())?.additionalContext;
+    expect(text?.split('\n')).toHaveLength(2);
+    expect(text).toContain(
+      'You ran pnpm test after you changed src/a.ts, but that run does not count: AGS cannot tell',
+    );
+    expect(text).toContain(
+      'pnpm lint has not passed since you changed src/a.ts. Run exactly this command',
+    );
+  });
+
+  it('only labels a warn rule', async () => {
+    const session = await policySession([rule('lint', 'pnpm lint', 'warn')]);
+    session.edit('src/a.ts');
+    expect(await session.stop()).toBeUndefined();
+    expect(session.messages()).toEqual(['NOT VERIFIED: pnpm lint']);
+  });
+
+  it.each([
     ['a wrong action', [rule('r', 'pnpm test', 'blok')]],
     ['no id', [rule(undefined, 'pnpm test')]],
     [
@@ -676,6 +843,82 @@ describe('OMP hook check matching', () => {
     expect(session.messages()).toEqual([
       expect.stringContaining('.ags/policy.json'),
     ]);
+  });
+
+  it('counts an exact declared command it cannot read as a run that failed', async () => {
+    const check = 'pnpm test | tee out.log';
+    const session = await policySession([rule('tests', check)]);
+    session.edit('src/a.ts');
+    session.run(check, true);
+    expect((await session.stop())?.additionalContext).toContain(
+      'pnpm test | tee out.log did not pass after you changed src/a.ts.',
+    );
+  });
+
+  it('uses the completed result of one background check', async () => {
+    const session = await policySession([rule('tests', 'node --test')]);
+    session.edit('src/a.ts');
+    session.call(
+      'bash',
+      { command: 'node --test' },
+      {
+        details: {
+          async: { state: 'running', jobId: 'job-1', type: 'bash' },
+        },
+      },
+    );
+    session.call(
+      'wait',
+      {},
+      { details: { jobs: [{ id: 'job-1', status: 'running' }] } },
+    );
+    session.call(
+      'wait',
+      {},
+      { details: { jobs: [{ id: 'job-1', status: 'completed' }] } },
+    );
+    expect(await session.stop()).toBeUndefined();
+  });
+
+  it('gives each rule its own last edit', async () => {
+    const reason = 'Add your test files.';
+    const session = await policySession([
+      {
+        id: 'a',
+        kind: 'required_check',
+        when_changed: ['src/**'],
+        checks: ['pnpm test'],
+        action: 'block',
+        reason,
+      },
+      {
+        id: 'b',
+        kind: 'required_check',
+        when_changed: ['docs/**'],
+        checks: ['pnpm lint'],
+        action: 'block',
+        reason,
+      },
+    ]);
+    session.edit('src/a.ts');
+    session.run('pnpm test; echo done');
+    session.edit('docs/a.md');
+    const text = (await session.stop())?.additionalContext;
+    expect(text).toContain(
+      'You ran pnpm test after you changed src/a.ts, but that run does not count: AGS cannot tell',
+    );
+    expect(text).toContain(
+      'pnpm lint has not passed since you changed docs/a.md.',
+    );
+  });
+
+  it('names the last changed file that the rule covers', async () => {
+    const session = await policySession([rule('tests', 'pnpm test')]);
+    session.edit('src/a.ts');
+    session.edit('src/b.ts');
+    expect((await session.stop())?.additionalContext).toContain(
+      'pnpm test has not passed since you changed src/b.ts.',
+    );
   });
 
   it.each([

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ToolContext, ToolResult } from "./index";
-import { consentNotice, readConsent } from "../retrospective/consent";
+import { readConsent, statusNotice } from "../retrospective/consent";
 import { StoreError } from "../retrospective/store";
 import { preparationRunMessage } from "../retrospective/run-messages";
 import {
@@ -16,6 +16,17 @@ import {
 import { DEFAULT_LIMITS } from "../retrospective/contracts";
 import type { CompletionReadiness } from "../services/WorkflowTelemetry";
 import { sessionSelectionEnv } from "../services/ClientIdentity";
+import { reportScopeNote } from "../services/SessionScope";
+
+/** Results that are about a session, so they can name the agent whose it is. */
+const ABOUT_A_SESSION: ReadonlySet<RunResult["state"]> = new Set([
+  "prepared",
+  "already-prepared",
+  "not-substantive",
+  "ambiguous-session",
+  "child-session",
+  "unavailable-session",
+]);
 
 export const prepareRetrospectiveSchema = z.object({
   title: z
@@ -163,6 +174,15 @@ export function renderRunResultText(
     case "child-session":
       return "Retrospective skipped: current session is a child or worker session.";
     case "unavailable-session":
+      if (
+        result.agentRecords === "not-allowed" ||
+        result.agentRecords === "not-found"
+      ) {
+        return "Retrospective skipped: AGS did not find this agent in the places it may read. A person can allow the place where Paseo keeps its agent records: run `ags retrospective enable` in a terminal. Paseo 0.23 and newer keep them in a new place, so an earlier permission does not cover them. No session content was read.";
+      }
+      if (result.agentRecords === "not-readable") {
+        return "Retrospective skipped: AGS could not read Paseo's agent records, so it did not find this agent. Try again, because Paseo may just have started or stopped. If that does not help, update AGS, because this Paseo may be newer than AGS knows. With Node older than 22.15, update Node, too. No session content was read.";
+      }
       return "Retrospective skipped: no trusted host session binding or explicit local selection was available; no session content was read.";
     case "no-native-evidence":
       return "Retrospective skipped: automatic preparation requires a positively bound native session.";
@@ -301,9 +321,18 @@ export async function prepareRetrospective(
       markPrepared(ctx);
     }
 
+    const note = ABOUT_A_SESSION.has(result.state)
+      ? reportScopeNote({
+          transport: ctx.transport,
+          clientName: ctx.clientNameOf?.(requestContext),
+          env: ctx.hostEnv ?? process.env,
+        })
+      : null;
     const text = renderRunResultText(result, ctx.consentPath);
     return {
-      content: [{ type: "text", text }],
+      content: [
+        { type: "text", text: note === null ? text : `${note}\n\n${text}` },
+      ],
       ...(result.state === "failed" ? { isError: true } : {}),
     };
   } catch {
@@ -320,7 +349,7 @@ export async function getRetrospectiveStatus(
   try {
     const consent = await readConsent(ctx.consentPath);
     if (consent.state === "enabled") {
-      const notice = consentNotice(consent.record);
+      const notice = await statusNotice(consent.record);
       return {
         content: [
           {

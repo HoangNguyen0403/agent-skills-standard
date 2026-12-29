@@ -186,7 +186,9 @@ Why no persistence:
 The retrospective tools are an explicit exception to the server's ordinary project-file read-only
 behavior. With a human-managed consent record, they read allowlisted session data from consented
 roots, optionally read four fields from separately consented Paseo agent-record roots, and publish
-private report generations under the consented store root. Consent version 8 is required for
+private report generations under the consented store root. An agent-record root is Paseo's folder of
+files or its database; only `src/retrospective/paseo-agents.ts` opens the database.
+Consent version 8 is required for
 question-text choices and question forms, and keeps version 7's prompt counting, version 6's
 agent-record read surface and the hashed `record_outcome` store; versions 7 and 6 stay valid for what
 they say, and older consent records fail closed until a human re-enables. The store and the consent
@@ -243,7 +245,7 @@ sessions, and folds all others into one part.
 
 The diagnostic-signals and native secure-ingress changes are unreleased source candidates, separate from the released manual retrospective tools. Native package assets are explicit per-target files for Darwin arm64/x64 and GNU/Linux glibc arm64/x64; no install/startup compilation or runtime download is configured. Target configuration is not a claim of artifact availability, release, or execution.
 
-The native asset verifier checks target binary format/architecture and the four target manifests, schema/API/N-API values, source and binary hashes, provenance fields, and declared compatibility metadata. A local reusable workflow builds the four targets in secretless, read-only jobs, keys each artifact to `github.sha` and `github.run_attempt`, assembles and verifies them in that run, then exposes one aggregate artifact. MCP tag publication downloads only that exact same-run aggregate before verification; existing publication authorization is unchanged. The frozen loader contract is lazy and leaves unrelated MCP tools usable when native ingress is unavailable. These are source/configuration boundaries, not a CI result or release claim.
+The native asset verifier checks target binary format/architecture and the four target manifests, schema/API/N-API values, source and binary hashes, provenance fields, and declared compatibility metadata. A local reusable workflow builds the four targets in secretless, read-only jobs, keys each artifact to `github.sha`, assembles and verifies them in that run, then exposes one aggregate artifact. MCP tag publication downloads only that exact same-run aggregate before verification; existing publication authorization is unchanged. The frozen loader contract is lazy and leaves unrelated MCP tools usable when native ingress is unavailable. These are source/configuration boundaries, not a CI result or release claim.
 
 What is measured:
 

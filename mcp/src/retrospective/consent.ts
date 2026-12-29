@@ -216,6 +216,26 @@ export function consentNotice(
   return "Prompt counts, finish checks and question forms need the new consent text; run ags retrospective enable.";
 }
 
+const MISSING_AGENT_RECORDS_NOTICE =
+  "AGS no longer finds one of the allowed places for Paseo's agent records, so reports can miss the sessions of helpers. Run ags retrospective enable to allow the new place.";
+
+export async function statusNotice(
+  record: Pick<ConsentRecord, "consentTextVersion" | "allowedAgentRecordRoots">,
+): Promise<string | null> {
+  const looks = await Promise.allSettled(
+    (record.allowedAgentRecordRoots ?? []).map((root) => fsp.lstat(root)),
+  );
+  // Only a place that does not exist counts; `status` never fails over a place.
+  const gone = looks.some(
+    (look) => look.status === "rejected" && look.reason?.code === "ENOENT",
+  );
+  const notices = [
+    consentNotice(record),
+    gone ? MISSING_AGENT_RECORDS_NOTICE : null,
+  ].filter((notice) => notice !== null);
+  return notices.join(" ") || null;
+}
+
 export function consentFilePath(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,

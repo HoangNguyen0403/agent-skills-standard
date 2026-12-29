@@ -12,6 +12,27 @@ vi.mock('cross-fetch', () => ({
   default: vi.fn(),
 }));
 
+/**
+ * Runs the operation under fake timers and fires every pending retry, so tests
+ * exercise the backoff without sleeping.
+ */
+async function withRetryTimers<T>(operation: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    const pending = operation();
+    const settled = pending.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await vi.runAllTimersAsync();
+    const outcome = await settled;
+    if (outcome.ok) return outcome.value;
+    throw outcome.error;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const STATUS_TEXT: Record<number, string> = {
   200: 'OK',
   401: 'Unauthorized',
@@ -19,6 +40,7 @@ const STATUS_TEXT: Record<number, string> = {
   404: 'Not Found',
   429: 'Too Many Requests',
   500: 'Internal Server Error',
+  503: 'Service Unavailable',
 };
 
 function okJson(body: unknown): Response {
@@ -244,15 +266,24 @@ describe('GithubService session request reuse', () => {
     const sha = 'a'.repeat(40);
     vi.mocked(fetch)
       .mockRejectedValueOnce(new Error('Network error'))
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockRejectedValueOnce(new Error('Network error'))
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
         text: () => Promise.resolve(sha),
       } as unknown as Response);
 
-    expect(await service.resolveCommit('owner', 'repo', 'main')).toBeNull();
+    expect(
+      await withRetryTimers(() =>
+        service.resolveCommit('owner', 'repo', 'main'),
+      ),
+    ).toBeNull();
     expect(await service.resolveCommit('owner', 'repo', 'main')).toBe(sha);
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(7);
   });
 
   it('returns cached results detached from consumer mutation', async () => {
@@ -346,13 +377,16 @@ describe('GithubService download scheduling under throttling', () => {
       }),
     );
     await service.getReleaseManifest('o', 'r', 'v1.0.0');
-    expect(vi.mocked(fetch).mock.calls[0]).toHaveLength(1);
+    const manifestInit = vi.mocked(fetch).mock.calls[0][1] as RequestInit;
+    expect(manifestInit.headers).toBeUndefined();
+    expect(JSON.stringify(manifestInit)).not.toContain('secret-token');
 
     vi.mocked(fetch).mockResolvedValue(okBytes(Buffer.from('x')));
     await service.getRawFileBytes('o', 'r', 'v1.0.0', 'foo.md');
     const rawCall = vi.mocked(fetch).mock.calls[1];
-    expect(rawCall).toHaveLength(1);
     expect(rawCall[0]).not.toContain('secret-token');
+    expect(rawCall[1]?.headers).toBeUndefined();
+    expect(rawCall[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 });
 
@@ -503,9 +537,11 @@ describe('GithubService corrective regressions', () => {
       ),
     );
 
-    const failure = await service
-      .getReleaseManifest('owner', 'repo', 'v1.0.0')
-      .catch((error: unknown) => error);
+    const failure = await withRetryTimers(() =>
+      service
+        .getReleaseManifest('owner', 'repo', 'v1.0.0')
+        .catch((error: unknown) => error),
+    );
 
     expect(failure).toBeInstanceOf(GithubRequestError);
     const typed = failure as GithubRequestError;
@@ -771,5 +807,214 @@ describe('GithubService typed batch failures', () => {
     expect(result.rateLimited).toBeUndefined();
     expect(result.ok).toEqual([]);
     expect(result.failed).toEqual([{ path: 'gone.md', reason: 'not found' }]);
+  });
+});
+
+describe('GithubService retries and request deadlines', () => {
+  let service: GithubService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    service = new GithubService('mock-token');
+  });
+
+  it('retries 503 responses and succeeds on the third attempt', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(errorResponse(503))
+      .mockResolvedValueOnce(errorResponse(503))
+      .mockResolvedValueOnce(okJson(TREE));
+
+    const result = await withRetryTimers(() =>
+      service.getRepoTree('owner', 'repo', 'main'),
+    );
+
+    expect(result).toEqual(TREE);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails after six attempts with the typed error a single 503 reports', async () => {
+    vi.mocked(fetch).mockResolvedValue(errorResponse(503));
+
+    const failure = await withRetryTimers(() =>
+      service
+        .getReleaseManifest('owner', 'repo', 'v1.0.0')
+        .catch((error: unknown) => error),
+    );
+
+    expect(failure).toBeInstanceOf(GithubRequestError);
+    const typed = failure as GithubRequestError;
+    expect(typed.kind).toBe('transport');
+    expect(typed.status).toBe(503);
+    expect(typed.message).toBe('GitHub API Error: 503 Service Unavailable');
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it('tries 404, 401, and 429 exactly once', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(errorResponse(404));
+    expect(await service.getRepoTree('owner', 'repo', 'main')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetch).mockResolvedValueOnce(errorResponse(401));
+    const denied = await service
+      .getRepoInfo('owner', 'repo')
+      .catch((error: unknown) => error);
+    expect(denied).toBeInstanceOf(GithubRequestError);
+    expect((denied as GithubRequestError).kind).toBe('access-denied');
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    vi.mocked(fetch).mockResolvedValueOnce(errorResponse(429));
+    const throttled = await service
+      .getRepoTree('owner', 'repo', 'other')
+      .catch((error: unknown) => error);
+    expect(throttled).toBeInstanceOf(GithubRequestError);
+    expect((throttled as GithubRequestError).kind).toBe('rate-limited');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds a request that never answers, then retries it', async () => {
+    vi.mocked(fetch).mockImplementation(neverSettling);
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await withRetryTimers(() =>
+      service.getRawFile('owner', 'repo', 'main', 'a.md'),
+    );
+
+    expect(result).toBeNull();
+    expect(consoleSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'GitHub request timed out before a response was received',
+      ),
+    );
+    expect(fetch).toHaveBeenCalledTimes(6);
+    consoleSpy.mockRestore();
+  });
+
+  it('bounds a stalled response body, releases it, and retries', async () => {
+    const bodies: PassThrough[] = [];
+    vi.mocked(fetch).mockImplementation(() => {
+      const body = new PassThrough();
+      bodies.push(body);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers(),
+        body,
+      } as unknown as Response);
+    });
+
+    const result = await withRetryTimers(() =>
+      service.getRawFile('owner', 'repo', 'main', 'stalled.md'),
+    );
+
+    expect(result).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(bodies).toHaveLength(6);
+    expect(bodies.every((body) => body.destroyed)).toBe(true);
+  });
+
+  it('does not cut a body that keeps making progress past the deadline', async () => {
+    const body = new PassThrough();
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers(),
+      body,
+    } as unknown as Response);
+
+    vi.useFakeTimers();
+    try {
+      const pending = service.getRawFile('owner', 'repo', 'main', 'big.bin');
+      await vi.advanceTimersByTimeAsync(25_000);
+      body.write('a'.repeat(1024));
+      await vi.advanceTimersByTimeAsync(25_000);
+      body.write('b'.repeat(1024));
+      await vi.advanceTimersByTimeAsync(25_000);
+      body.end('c'.repeat(1024));
+
+      const content = await pending;
+      expect(content).toHaveLength(3 * 1024);
+      expect(content?.slice(0, 1024)).toBe('a'.repeat(1024));
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      body.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends a pending retry when another request latches throttling', async () => {
+    vi.mocked(fetch).mockImplementation((url: RequestInfo | URL) =>
+      Promise.resolve(
+        url.toString().includes('/git/trees/')
+          ? errorResponse(503)
+          : errorResponse(429),
+      ),
+    );
+
+    vi.useFakeTimers();
+    try {
+      const retrying = service
+        .getRepoTree('owner', 'repo', 'main')
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const latched = await service
+        .getRepoInfo('owner', 'repo')
+        .catch((error: unknown) => error);
+      expect(latched).toBeInstanceOf(GithubRequestError);
+      expect((latched as GithubRequestError).kind).toBe('rate-limited');
+
+      const outcome = await retrying;
+      expect(outcome).toBeInstanceOf(GithubRequestError);
+      expect((outcome as GithubRequestError).kind).toBe('rate-limited');
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends retries when a retryable status asks for a wait beyond the cap', async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      errorResponse(503, { 'retry-after': '60' }),
+    );
+
+    const failure = await withRetryTimers(() =>
+      service
+        .getReleaseManifest('owner', 'repo', 'v1.0.0')
+        .catch((error: unknown) => error),
+    );
+
+    expect(failure).toBeInstanceOf(GithubRequestError);
+    expect((failure as GithubRequestError).status).toBe(503);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits the short Retry-After of a retryable status', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(errorResponse(503, { 'retry-after': '2' }))
+      .mockResolvedValueOnce(okJson(TREE));
+
+    vi.useFakeTimers();
+    try {
+      const pending = service.getRepoTree('owner', 'repo', 'main');
+      let settled = false;
+      void pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(pending).resolves.toEqual(TREE);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

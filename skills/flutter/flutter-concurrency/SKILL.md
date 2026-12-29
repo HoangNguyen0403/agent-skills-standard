@@ -63,7 +63,7 @@ See [examples](references/isolate-examples.md) for complete code.
 
 - [ ] No frame drops during heavy computation (check with DevTools).
 - [ ] Worker isolates are disposed when no longer needed.
-- [ ] `flutter test` passes.
+- [ ] Focused `flutter test <worker_test.dart>` passes (cap broad local unit/widget runs at `--concurrency=2`).
 
 ## References
 

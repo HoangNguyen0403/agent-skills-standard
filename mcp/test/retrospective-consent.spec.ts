@@ -11,6 +11,7 @@ import {
   consentFilePath,
   consentLockPath,
   consentNotice,
+  statusNotice,
   isSameEnable,
   isSameGrant,
   readConsent,
@@ -67,6 +68,32 @@ async function writePrivateFile(
     await fs.chmod(filePath, 0o600);
   }
 }
+
+describe("statusNotice and the agent-record places", () => {
+  const GONE =
+    "AGS no longer finds one of the allowed places for Paseo's agent records, so reports can miss the sessions of helpers. Run ags retrospective enable to allow the new place.";
+  const VERSION =
+    "Question forms need the new consent text; run ags retrospective enable.";
+
+  it.each([
+    ["no place", "8", [], null],
+    ["a place that is there", "8", ["file"], null],
+    ["a place that is gone", "8", ["file", "gone"], GONE],
+    // ENOTDIR: the place cannot be looked at, which must not fail `status`.
+    ["a place below a normal file", "8", ["file/below"], null],
+    ["an older text and a gone place", "7", ["gone"], `${VERSION} ${GONE}`],
+  ] as const)("says for %s", async (_, version, names, notice) => {
+    const dir = await temporaryDirectory();
+    await fs.writeFile(path.join(dir, "file"), "");
+
+    expect(
+      await statusNotice({
+        consentTextVersion: version,
+        allowedAgentRecordRoots: names.map((name) => path.join(dir, name)),
+      }),
+    ).toBe(notice);
+  });
+});
 
 describe("retrospective consentFilePath resolution", () => {
   it("resolves XDG absolute path on POSIX", () => {

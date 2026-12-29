@@ -176,6 +176,10 @@ tools, and an empty nudge leaves the output byte-identical to the output without
   record fields are read. An agent of another host is no gap, because AGS never reads its session.
   If the session started it, the report counts it as a helper that cannot be read. Missing or
   ambiguous links remain gaps and keep tree coverage partial.
+- Before version 0.23.0, Paseo keeps its agent records in files. From 0.23.0 on, it keeps them in a
+  database that also holds chats and access data. AGS opens the database read-only and takes the
+  four fields. It reads no chats and changes no data there. When AGS cannot read the records, the
+  tool answer and the report say so. `status` says it when an allowed place is gone.
 - Consent text is version 8. Versions 7 and 6 stay valid for what they say: version 7 counts prompts
   but not question forms, version 6 counts neither. Older records fail closed with reason `version`
   and require a person to run `ags retrospective enable` again. Version 8 keeps version 6's optional

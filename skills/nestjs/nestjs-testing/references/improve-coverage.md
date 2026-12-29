@@ -7,20 +7,17 @@ description: Systematic workflow for improving test coverage to a target thresho
 1. **Set Target**: Confirm coverage threshold (default: 90% all metrics).
    Check current threshold in `package.json` → `jest.coverageThreshold.global`.
 
-2. **Baseline**: Run coverage and capture current metrics.
+2. **Baseline**: Capture baseline coverage from CI, or run an explicit local gate whose command already uses at most two workers (`--maxWorkers=2`) or serial execution (`--runInBand`):
 
    ```bash
-   pnpm test:cov 2>&1 | tail -20
+   # Preferred: use latest CI coverage report, or run an explicit local gate
+   # already configured with <= 2 workers or --runInBand:
+   pnpm test:cov
    ```
 
    Record: Stmts, Branches, Funcs, Lines percentages.
 
-3. **Identify Gaps**: Parse coverage report for files below target.
-
-   ```bash
-   # Find files with <90% coverage
-   pnpm test:cov --coverageReporters=text 2>&1 | grep -E '\|\s+[0-7][0-9]\.'
-   ```
+3. **Identify Gaps**: Parse the captured baseline report from Step 2 for files below target (or run focused local coverage only if the repository already provides a scoped command/config that narrows collection and omits suite-wide thresholds).
 
    Prioritize by: (A) core business logic, (B) most-used services, (C) utilities.
 
@@ -39,19 +36,17 @@ description: Systematic workflow for improving test coverage to a target thresho
 
    Fix immediately — **NO `eslint-disable`**, **NO `as any`**.
 
-6. **Verify Tests Pass**:
+6. **Verify Tests Pass (Focused & Bounded)**:
 
    ```bash
-   npx jest --testPathPattern="<pattern>" --no-coverage
+   pnpm exec jest --runTestsByPath <spec-files> --maxWorkers=2 --no-coverage
    ```
+
+   Keep local iteration on `--no-coverage`; only run focused coverage locally via an existing repo-supported scoped command/config that narrows collection and omits suite-wide thresholds.
 
 7. **Re-measure Coverage**:
 
-   ```bash
-   pnpm test:cov
-   ```
-
-   Compare against baseline. If threshold not met, return to step 3.
+   Verify broad coverage against global thresholds via CI or an explicit local gate whose command already uses at most two workers (`--maxWorkers=2`) or serial execution (`--runInBand`). Compare against baseline; if threshold is not met, return to step 3.
 
 8. **Final Validation**:
    - All tests pass (0 failures)
