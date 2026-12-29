@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [android-v1.5.5] / [common-v2.10.6] / [flutter-v1.8.7] / [golang-v1.3.15] / [javascript-v1.3.8] / [nestjs-v1.4.12] / [nextjs-v1.4.10] / [python-v1.0.6] / [react-v1.4.5] / [typescript-v1.3.7] - 2026-12-29
+
+**Category**: Skill & Workflow Packs
+
+### Changed
+- Approved delivery work can now continue from its exact approved revision through local verification or a clear blocker, with safe resumption and independent review when required. High-impact actions still need the appropriate approval; starting intake remains an explicit choice.
+
+### Fixed
+- Common TDD and stack testing skills now default to focused local verification with runner-specific concurrency bounds: JS/TS (NestJS and web runners) start with affected specs and cap local workers (e.g., `--maxWorkers=2` or `--runInBand` under memory pressure), Go (`golang-testing`) runs focused packages/tests first with `-p=2` and `-parallel=2` while preserving the CI `-race` gate, Flutter (`flutter-testing` and Flutter checklists) runs focused unit/widget files with `--concurrency=2` and keeps `integration_test/` separate and serial, and Android (`android-state`, `android/references/framework-map.md`) uses focused Gradle test/lint targets locally. Broad coverage, unfiltered suites, and full release/integration sweeps are deferred to CI or explicit local gates.
+
 ## [common-v2.10.5] / [specialists-v1.5.5] / [workflows-v2.2.3] - 2026-12-25
 
 **Category**: Skill & Workflow Packs
