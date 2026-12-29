@@ -323,8 +323,8 @@
   },
   "categories": {
     "flutter": {
-      "version": "1.8.6",
-      "last_updated": "2026-11-18",
+      "version": "1.8.7",
+      "last_updated": "2026-12-29",
       "tag_prefix": "flutter-v",
       "token_metrics": {
         "total_skills": 22,
@@ -371,8 +371,8 @@
       ]
     },
     "typescript": {
-      "version": "1.3.6",
-      "last_updated": "2026-11-26",
+      "version": "1.3.7",
+      "last_updated": "2026-12-29",
       "tag_prefix": "typescript-v",
       "token_metrics": {
         "total_skills": 4,
@@ -395,8 +395,8 @@
       ]
     },
     "javascript": {
-      "version": "1.3.7",
-      "last_updated": "2026-11-26",
+      "version": "1.3.8",
+      "last_updated": "2026-12-29",
       "tag_prefix": "javascript-v",
       "token_metrics": {
         "total_skills": 3,
@@ -419,8 +419,8 @@
       ]
     },
     "react": {
-      "version": "1.4.4",
-      "last_updated": "2026-11-18",
+      "version": "1.4.5",
+      "last_updated": "2026-12-29",
       "tag_prefix": "react-v",
       "token_metrics": {
         "total_skills": 8,
@@ -467,8 +467,8 @@
       ]
     },
     "nestjs": {
-      "version": "1.4.11",
-      "last_updated": "2026-12-24",
+      "version": "1.4.12",
+      "last_updated": "2026-12-29",
       "tag_prefix": "nestjs-v",
       "token_metrics": {
         "total_skills": 21,
@@ -491,8 +491,8 @@
       ]
     },
     "nextjs": {
-      "version": "1.4.9",
-      "last_updated": "2026-11-18",
+      "version": "1.4.10",
+      "last_updated": "2026-12-29",
       "tag_prefix": "nextjs-v",
       "token_metrics": {
         "total_skills": 18,
@@ -515,8 +515,8 @@
       ]
     },
     "common": {
-      "version": "2.10.5",
-      "last_updated": "2026-12-25",
+      "version": "2.10.6",
+      "last_updated": "2026-12-29",
       "tag_prefix": "common-v",
       "token_metrics": {
         "total_skills": 51,
@@ -567,8 +567,8 @@
       ]
     },
     "golang": {
-      "version": "1.3.14",
-      "last_updated": "2026-12-12",
+      "version": "1.3.15",
+      "last_updated": "2026-12-29",
       "tag_prefix": "golang-v",
       "token_metrics": {
         "total_skills": 11,
@@ -687,8 +687,8 @@
       ]
     },
     "android": {
-      "version": "1.5.4",
-      "last_updated": "2026-11-18",
+      "version": "1.5.5",
+      "last_updated": "2026-12-29",
       "tag_prefix": "android-v",
       "token_metrics": {
         "total_skills": 26,
@@ -791,8 +791,8 @@
       ]
     },
     "python": {
-      "version": "1.0.5",
-      "last_updated": "2026-12-09",
+      "version": "1.0.6",
+      "last_updated": "2026-12-29",
       "tag_prefix": "python-v",
       "token_metrics": {
         "total_skills": 9,
