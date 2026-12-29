@@ -45,6 +45,7 @@ follow.
 ## Implementation Guidelines
 
 - **Standards**: RTL with Vitest or Jest; AAA (`[WEB-TEST-01]`); reuse existing companion test files.
+- **Focused-First Local Runs**: Preserve repo tooling; filter a single file with capped workers (`vitest run <file> --maxWorkers=2` or `jest <file> --maxWorkers=2` / `--runInBand` instead). Full local runs only for explicit gates, otherwise CI; keep one heavy local job across worktrees via the existing launcher or coordination. See [test_runners.md](../../common/common-tdd/references/test_runners.md).
 - **Selection**: Prefer `getByRole`, `findByLabelText`, `getByText`; `data-testid` only as an explicit fallback.
 - **Behavioral Assertions**: `userEvent.setup()` over `fireEvent` (`[WEB-TEST-02]`).
 - **Network Boundary**: MSW instead of Apollo/Redux mocking (`[WEB-TEST-04]`); never call real APIs in unit tests.

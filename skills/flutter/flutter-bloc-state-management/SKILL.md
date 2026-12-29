@@ -63,7 +63,7 @@ metadata:
 - [ ] Every BLoC has `blocTest` covering Initial → Loading → Success and Initial → Loading → Failure.
 - [ ] Side effects (navigation, snackbars) use `BlocListener`, not `BlocBuilder`.
 - [ ] Heavy `BlocBuilder` widgets declare `buildWhen`.
-- [ ] `flutter test` passes.
+- [ ] Focused `flutter test <bloc_test.dart>` passes (cap broad local unit/widget runs at `--concurrency=2`).
 
 ## References
 

@@ -31,7 +31,7 @@ Notes:
 
 - One `StateFlow`/VM per screen; expose a single sealed UI-state type.
 - Hilt for DI; avoid manual singleton graphs.
-- `./gradlew test`, `./gradlew connectedAndroidTest`, `./gradlew lint` before calling a change verified.
+- Run focused unit tests (`./gradlew :<module>:testDebugUnitTest --tests '<Pattern>'`) and targeted lint/connected checks for local verification; reserve full `./gradlew test`, `./gradlew connectedAndroidTest`, and `./gradlew lint` for explicit release or CI gates.
 
 ## Smells that mean "load more skills"
 
