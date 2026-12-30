@@ -13,6 +13,69 @@ function specialistSource(frontmatter: string, body = 'Do the thing.') {
 }
 
 describe('SpecialistTransformer', () => {
+  it('projects registered OMP roles with their restricted tools', () => {
+    const cases = [
+      {
+        name: 'specialist-codebase-scout',
+        expectedName: 'ags-scout.md',
+        tools: ['read', 'grep', 'glob', 'ast_grep'],
+        model: '@smol',
+      },
+      {
+        name: 'specialist-ac-verifier',
+        expectedName: 'ags-ac-verifier.md',
+        tools: ['read', 'grep', 'glob'],
+        model: undefined,
+      },
+    ];
+    for (const item of cases) {
+      const result = SpecialistTransformer.transform(
+        {
+          name: item.name,
+          content: specialistSource('description: "role"', 'Role body.')
+            .content,
+        },
+        Agent.Omp,
+      );
+      expect(result?.name).toBe(item.expectedName);
+      const frontmatter = yaml.load(
+        result!.content.match(/^---\r?\n([\s\S]*?)\r?\n---/)![1],
+      ) as Record<string, unknown>;
+      expect(frontmatter).toMatchObject({
+        name: item.expectedName.replace(/\.md$/, ''),
+        description: 'role',
+        tools: item.tools,
+        mcp: ['agent-skills-standard'],
+      });
+      expect(frontmatter.model).toBe(item.model);
+      expect(result?.content).toContain('Role body.');
+    }
+  });
+
+  it('does not export an OMP agent for a specialist outside the role table', () => {
+    expect(
+      SpecialistTransformer.transform(
+        {
+          name: 'specialist-security-reviewer',
+          content: specialistSource('description: "role"', 'Body.').content,
+        },
+        Agent.Omp,
+      ),
+    ).toBeNull();
+  });
+
+  it('does not treat inherited object keys as registered OMP roles', () => {
+    expect(
+      SpecialistTransformer.transform(
+        {
+          name: 'constructor',
+          content: specialistSource('description: "crafted"').content,
+        },
+        Agent.Omp,
+      ),
+    ).toBeNull();
+  });
+
   it('does not let a crafted description inject a new frontmatter key (Claude)', () => {
     // The source frontmatter is valid YAML: `description` is one properly
     // double-quoted scalar whose *decoded value* happens to contain a
@@ -427,6 +490,20 @@ describe('SpecialistTransformer', () => {
         expect(result!.content).not.toContain('ags: permissions');
       }
     });
+  });
+
+  it('does not tell the installed OMP scout to use an unavailable shell tool', () => {
+    const skillPath = path.resolve(
+      __dirname,
+      '../../../../../skills/specialists/specialist-codebase-scout/SKILL.md',
+    );
+    const source = {
+      name: 'specialist-codebase-scout',
+      content: fs.readFileSync(skillPath, 'utf8'),
+    };
+    const result = SpecialistTransformer.transform(source, Agent.Omp);
+    expect(result?.content).not.toContain('shell');
+    expect(result?.content).toContain('available tools');
   });
 
   describe('canonical specialist permission projection (AC-3)', () => {

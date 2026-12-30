@@ -20,7 +20,8 @@ export type SpecialistFormat =
   | 'opencode-md'
   | 'gemini-md'
   | 'kiro-md'
-  | 'codex-toml';
+  | 'codex-toml'
+  | 'omp-md';
 
 export type HookKind = 'js-pretooluse' | 'kiro-md' | 'omp-module';
 
@@ -233,7 +234,7 @@ export interface AgentDefinition {
 export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
   [Agent.Omp]: {
     id: Agent.Omp,
-    delegation: { kind: 'none', surface: null },
+    delegation: { kind: 'native-agent', surface: 'omp-task' },
     name: 'OMP',
     path: '.agents/skills',
     ruleFile: '.agents/rules',
@@ -242,7 +243,8 @@ export const AGENT_CAPABILITIES: Record<Agent, AgentDefinition> = {
     detectionFiles: ['.omp'],
     workflowFormat: 'native',
     workflowPath: '.agents/workflows',
-    specialistFormat: null,
+    specialistFormat: 'omp-md',
+    agentPath: '.omp/agents',
     hookKind: 'omp-module',
     hookScriptPath: '.omp/hooks/pre/ags.js',
     mcp: {
