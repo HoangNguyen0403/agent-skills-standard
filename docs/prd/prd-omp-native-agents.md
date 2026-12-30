@@ -34,7 +34,7 @@ approval: approved(requester, 2026-12-30)
 | `ags-prover` | bundled with the CLI | read, grep, glob, bash |
 
 - `ags-prover` ships inside the CLI, like the OMP hook. A new registry specialist would also be installed for Claude, Codex and others, including by older CLIs.
-- Proof record the prover reads and writes: command, commit, clean or dirty tree, app build identifier, device or target, result, artifact paths, time. A record for another commit or a dirty tree is stale.
+- Proof record the prover reads and writes: command, commit, clean or dirty tree, app build identifier, device or target, result, artifact paths, time. Projects may use their own field names. Each recorded commit is checked in its own repository against the revision under review (the requested one, otherwise that checkout's HEAD). Another commit or a dirty build is stale; a repository that cannot be found is unverified.
 
 ## Requirements And Acceptance Criteria
 
