@@ -211,6 +211,8 @@ function specialistOutputPath(
       return path.join(def.agentPath, `${base}.agent.md`);
     case 'codex-toml':
       return path.join(def.agentPath, `${base}.toml`);
+    case 'omp-md':
+      return null;
   }
 }
 
@@ -308,7 +310,9 @@ describe('MCP skill-dir discovery', () => {
     expect(flatAgents).toContain(Agent.Kiro);
     for (const agent of flatAgents) {
       expect(
-        isKiroSkillsDir(path.resolve('/consumer', AGENT_CAPABILITIES[agent].path)),
+        isKiroSkillsDir(
+          path.resolve('/consumer', AGENT_CAPABILITIES[agent].path),
+        ),
         agent,
       ).toBe(true);
     }
@@ -443,6 +447,21 @@ describe.each(AGENTS)(
           await fs.readFile(path.join(tempDir, workflowPath), 'utf8'),
           workflowPath,
         ).toContain('workflow installation body');
+      }
+
+      if (def.id === Agent.Omp) {
+        expect(
+          await fs.pathExists(
+            path.join(tempDir, '.omp/agents/ags-reviewer.md'),
+          ),
+        ).toBe(false);
+        expect(
+          await fs.readFile(
+            path.join(tempDir, '.omp/agents/ags-prover.md'),
+            'utf8',
+          ),
+        ).toContain('app_build_identifier');
+        return;
       }
 
       const specialistPath = specialistOutputPath(def, SPECIALIST_NAME);

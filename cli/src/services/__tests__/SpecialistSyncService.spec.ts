@@ -8,6 +8,7 @@ import { SpecialistSyncService } from '../SpecialistSyncService';
 import { Agent } from '../../constants';
 import { GithubService, IntegrityError } from '../GithubService';
 import { ManifestVerifier } from '../install/ManifestVerifier';
+import { OMP_PROVER_AGENT } from '../agents/ompProver';
 
 vi.mock('fs-extra');
 vi.mock('cross-fetch', () => ({ default: vi.fn() }));
@@ -821,6 +822,36 @@ description: "Review security"
         'skills/specialists/specialist-empty/SKILL.md',
       ]);
     });
+  });
+
+  it('writes the bundled OMP prover through the specialist ownership writer without registry specialists', async () => {
+    const writer = { write: vi.fn(async () => {}) };
+    await service.writeSpecialists(rootDir, [Agent.Omp], [], writer);
+
+    expect(writer.write).toHaveBeenCalledTimes(1);
+    expect(writer.write).toHaveBeenCalledWith(
+      path.join(rootDir, '.omp/agents/ags-prover.md'),
+      expect.stringContaining('app_build_identifier'),
+      {
+        owner: 'specialist',
+        source: 'specialist:specialist-omp-prover',
+        agent: Agent.Omp,
+        adoptUnknown: false,
+      },
+    );
+  });
+
+  it('does not write the bundled OMP prover for another host', async () => {
+    const writer = { write: vi.fn(async () => {}) };
+    await service.writeSpecialists(rootDir, [Agent.Claude], [], writer);
+    expect(writer.write).not.toHaveBeenCalled();
+  });
+
+  it('requires build evidence to identify the recorded commit before reporting a pass', () => {
+    expect(OMP_PROVER_AGENT).toMatch(
+      /build.{0,80}(commit|checkout)|commit.{0,80}build/is,
+    );
+    expect(OMP_PROVER_AGENT).toMatch(/unverified/i);
   });
 
   describe('writeSpecialists edge cases', () => {

@@ -1114,6 +1114,58 @@ describe('SyncService', () => {
   });
 
   describe('specialist publication', () => {
+    it('keeps OMP specialist pruning authorized for the bundled prover on an empty complete acquisition', async () => {
+      const config = makeConfig({ agents: [Agent.Omp] });
+      const p = privatesOf(syncService);
+      const writeSpy = vi
+        .spyOn(p.specialistSyncService, 'writeSpecialists')
+        .mockResolvedValue(1);
+
+      await expect(
+        syncService.writeSpecialists(
+          { status: 'complete', specialists: [], failures: [] },
+          config,
+        ),
+      ).resolves.toBe(true);
+      expect(writeSpy).toHaveBeenCalledWith(
+        process.cwd(),
+        [Agent.Omp],
+        [],
+        expect.anything(),
+      );
+    });
+
+    it('does not let the bundled OMP prover authorize pruning of another host specialists', async () => {
+      const config = makeConfig({ agents: [Agent.Claude, Agent.Omp] });
+      const p = privatesOf(syncService);
+      vi.spyOn(p.specialistSyncService, 'writeSpecialists').mockResolvedValue(1);
+
+      await expect(
+        syncService.writeSpecialists(
+          { status: 'complete', specialists: [], failures: [] },
+          config,
+        ),
+      ).resolves.toBe(false);
+    });
+
+    it('does not authorize specialist pruning after incomplete acquisition', async () => {
+      const config = makeConfig({ agents: [Agent.Omp] });
+      const p = privatesOf(syncService);
+      const writeSpy = vi.spyOn(p.specialistSyncService, 'writeSpecialists');
+
+      await expect(
+        syncService.writeSpecialists(
+          {
+            status: 'incomplete',
+            specialists: [],
+            failures: [{ path: 'x', reason: 'fetch failed' }],
+          },
+          config,
+        ),
+      ).resolves.toBe(false);
+      expect(writeSpy).not.toHaveBeenCalled();
+    });
+
     it('should write the acquired specialists through the ownership writer', async () => {
       const config = makeConfig({ agents: [Agent.Claude] });
       const p = privatesOf(syncService);
