@@ -59,7 +59,7 @@
 | common-store-changelog | generate changelog, app store notes, play store release, what's new, release notes, version notes, store release |
 | common-task-complexity-routing | task complexity, snc score, complexity tier, difficulty tier, autonomy level, review depth, model tier, model routing, llm model selection, model selection, model capability, thinking level, reasoning effort, effort selection, premium model, how big is this change |
 | common-telemetry | token cost, token usage, session telemetry, cost report |
-| **common-ui-design** | build a page, create a component, design a dashboard, landing page, UI for, build a layout, make it look good, improve the design, build UI, create interface, design screen |
+| **common-ui-design** | build a page, create a UI component, design a dashboard, build a dashboard, landing page, UI for, build a UI, build UI for, build a layout, make it look good, improve the design, improve the UX, polish the design, simplify the UI, simplify this UI, simplify the UX, simplify this interface, simplify our checkout, polish the UI, UI feels generic, visual hierarchy, UI/UX, UI UX, UI-UX, UI design, UX design, UI review, UX review, review the UI, review the UX, create interface, design screen, design a mobile screen, redesign our homepage |
 | common-web-visual-testing | web test, browser test, responsive audit, verify web ui, cross-browser check, web accessibility, visual testing, zoom reflow |
 
 > Load matched skills: `<SKILLS>/common/<skill>/SKILL.md`. Load ALL that match — the tier model already filters irrelevant ones.
