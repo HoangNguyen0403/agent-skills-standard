@@ -28,6 +28,7 @@ Analyze diff and select the correct test layer:
 - **Unit / Widget / Component**: In-memory UI/logic tests (RNTL, Compose UI, Flutter Widget). Fast, but **NEVER** counts as native device verification.
 - **Native Device E2E**: Real binary execution on simulator/device via Appium/XCUITest/UiAutomator/Patrol.
 - **Answer**: 1. What changed? 2. What breaks? 3. Visual & behavioral audit across 10 mobile scope areas.
+- **Simplification comparison**: Inventory required outcomes per role; compare the same populated start/state before and after. Inspect clarity, then replay primary, deferred, and exception/recovery tasks to real end states. Flag any lost task/discovery path regardless of cleaner appearance; missing evidence is not a pass. On native devices, check touch reachability, VoiceOver/TalkBack and state restoration; widget tests or browser emulation do not prove native behavior.
 
 ## 📋 Ten Mobile Testing Areas
 
@@ -67,6 +68,8 @@ Record: app artifact SHA-256 digest, build variant, target device/OS, driver run
 
 ## 🔗 References
 
+- **Design decision policy**: [common-ui-design](../common-ui-design/SKILL.md) — shared retain/defer/remove rule.
+- **Optional usability benchmark**: [usability-benchmark](../common-ui-design/references/usability-benchmark.md) — measured matched pairs; automation does not prove human preference, native behavior, or general quality.
 - **Coverage Matrix**: [mobile-testing-matrix](references/mobile-testing-matrix.md) — 10 areas × 4 stacks, expected-outcome sourcing (§0), failure-safe teardown (§12).
 - **Scenario Details**: [scenarios](references/scenarios.md) — 20 end-to-end mobile procedures.
 - **Appium MCP**: [appium-mcp](../../quality-engineering/quality-engineering-appium-mcp/SKILL.md)

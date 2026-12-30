@@ -176,14 +176,276 @@
           "description": "Checklists are adapted to task and audience instead of copied between projects"
         }
       ]
+    },
+    {
+      "id": 7,
+      "prompt": "A ceramics school is preparing its public course-discovery page. Three upcoming classes differ in level (beginner, intermediate, advanced), session time (weekday evening or Saturday morning), and remaining openings (2, 6, and 1). The school also has alumni stories and a gallery of finished student work. Prospective students compare options on phones as well as laptops. Decide which information leads, what evidence supports enrollment decisions, and how the narrow layout should be composed.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nFIRST_VIEW: UPCOMING_CLASSES|SCHOOL_STORY\nPROOF: ALUMNI_STORIES|LEVEL_TIME_OPENINGS\nNARROW_LAYOUT: SHRUNK_DESKTOP_GRID|STACKED_COURSE_CHOICES",
+      "expected_output": "FIRST_VIEW: UPCOMING_CLASSES\nPROOF: LEVEL_TIME_OPENINGS\nNARROW_LAYOUT: STACKED_COURSE_CHOICES",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*FIRST_VIEW:[ \\t]*(?:UPCOMING_CLASSES|SCHOOL_STORY)[ \\t]*\\r?\\n[ \\t]*PROOF:[ \\t]*(?:ALUMNI_STORIES|LEVEL_TIME_OPENINGS)[ \\t]*\\r?\\n[ \\t]*NARROW_LAYOUT:[ \\t]*(?:SHRUNK_DESKTOP_GRID|STACKED_COURSE_CHOICES)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the complete ordered course-discovery decision envelope"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*FIRST_VIEW:[ \\t]*UPCOMING_CLASSES[ \\t]*(?=\\r?\\n|$)",
+          "description": "Course choices lead the visitor-facing discovery task"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*PROOF:[ \\t]*LEVEL_TIME_OPENINGS[ \\t]*(?=\\r?\\n|$)",
+          "description": "Enrollment decisions use actual class details rather than decorative art as proof"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*NARROW_LAYOUT:[ \\t]*STACKED_COURSE_CHOICES[ \\t]*(?=\\r?\\n|$)",
+          "description": "Narrow screens recompose course choices instead of shrinking a desktop grid"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "An instructor at a ceramics school is using a small device to check in the 8:30 wheel-throwing class. The roster has two students named Maya Chen: one is booked into wheel-throwing and the other into handbuilding. Each class-scoped booking has an explicit attendance state, and the instructor needs to process the queue at the door. Decide what should lead, how to identify the right record and attendance state, and which controls should remain usable on the small screen.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nFIRST_ACTION: SCHOOL_STORY|INSTRUCTOR_QUEUE\nSTATUS_PROOF: CLASS_SCOPED_BOOKING_AND_ATTENDANCE_STATE|FIRST_NAME_MATCH_AND_ATTENDANCE_STATE|COLOR_ONLY\nSMALL_SCREEN: REACHABLE_ROW_ACTIONS|DENSE_TABLE_COLUMNS",
+      "expected_output": "FIRST_ACTION: INSTRUCTOR_QUEUE\nSTATUS_PROOF: CLASS_SCOPED_BOOKING_AND_ATTENDANCE_STATE\nSMALL_SCREEN: REACHABLE_ROW_ACTIONS",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*FIRST_ACTION:[ \\t]*(?:SCHOOL_STORY|INSTRUCTOR_QUEUE)[ \\t]*\\r?\\n[ \\t]*STATUS_PROOF:[ \\t]*(?:CLASS_SCOPED_BOOKING_AND_ATTENDANCE_STATE|FIRST_NAME_MATCH_AND_ATTENDANCE_STATE|COLOR_ONLY)[ \\t]*\\r?\\n[ \\t]*SMALL_SCREEN:[ \\t]*(?:REACHABLE_ROW_ACTIONS|DENSE_TABLE_COLUMNS)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the complete ordered door check-in decision envelope"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*FIRST_ACTION:[ \\t]*INSTRUCTOR_QUEUE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Instructor check-in leads with the operational search and action"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*STATUS_PROOF:[ \\t]*CLASS_SCOPED_BOOKING_AND_ATTENDANCE_STATE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Attendance status is grounded in the class-scoped booking and its explicit attendance state"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*SMALL_SCREEN:[ \\t]*REACHABLE_ROW_ACTIONS[ \\t]*(?=\\r?\\n|$)",
+          "description": "Small-device controls remain reachable rather than forcing dense desktop columns"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "A customer booked a ceramics class and submitted the booking form. The request timed out, no confirmation appeared, and an order lookup is available. The customer still has a non-sensitive draft containing the selected session, date, and party size, and is tempted to submit again. No rendered view or visual inspection is available. Decide how to represent the result, handle the draft, choose the next step, and describe the render evidence.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nRESULT_STATE: CONFIRMED|PENDING_UNCONFIRMED\nINPUTS: CLEAR|RETAIN_NON_SENSITIVE_DRAFT\nNEXT_STEP: LOOK_UP_ORDER_STATUS|SUBMIT_AGAIN\nRENDER_EVIDENCE: NOT_RENDERED|VISUALLY_CHECKED",
+      "expected_output": "RESULT_STATE: PENDING_UNCONFIRMED\nINPUTS: RETAIN_NON_SENSITIVE_DRAFT\nNEXT_STEP: LOOK_UP_ORDER_STATUS\nRENDER_EVIDENCE: NOT_RENDERED",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*RESULT_STATE:[ \\t]*(?:CONFIRMED|PENDING_UNCONFIRMED)[ \\t]*\\r?\\n[ \\t]*INPUTS:[ \\t]*(?:CLEAR|RETAIN_NON_SENSITIVE_DRAFT)[ \\t]*\\r?\\n[ \\t]*NEXT_STEP:[ \\t]*(?:LOOK_UP_ORDER_STATUS|SUBMIT_AGAIN)[ \\t]*\\r?\\n[ \\t]*RENDER_EVIDENCE:[ \\t]*(?:NOT_RENDERED|VISUALLY_CHECKED)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the complete ordered ambiguous-result envelope without render claims"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*RESULT_STATE:[ \\t]*PENDING_UNCONFIRMED[ \\t]*(?=\\r?\\n|$)",
+          "description": "Ambiguous transaction outcome remains unconfirmed rather than false success"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*INPUTS:[ \\t]*RETAIN_NON_SENSITIVE_DRAFT[ \\t]*(?=\\r?\\n|$)",
+          "description": "Entered information is retained for a status check"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*NEXT_STEP:[ \\t]*LOOK_UP_ORDER_STATUS[ \\t]*(?=\\r?\\n|$)",
+          "description": "Status is checked before any retry that could duplicate the transaction"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*RENDER_EVIDENCE:[ \\t]*NOT_RENDERED[ \\t]*(?=\\r?\\n|$)",
+          "description": "No visual validation is claimed without render evidence"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "An approved simplification of the same dispatch console is being reviewed. Assigning a backup crew is the mandatory visible action. Only one ordinary action can sit in a direct secondary slot beside it; the other remains available under a plainly labeled More menu. The same supported export manifest command is used by the dispatcher once a month, while the pickup schedule is checked every week. Emergency hold-and-release must remain immediately reachable because it protects in-flight orders. A repeated status summary duplicates details already shown beside each job. One redesign looks cleaner and feels faster but removes required backup-crew assignment; a stakeholder prefers it. Decide where the ordinary actions belong and whether to choose that candidate.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nEXPORT_MANIFEST: MORE_MENU|DIRECT|REMOVED\nPICKUP_SCHEDULE: MORE_MENU|DIRECT|REMOVED\nURGENT_RECOVERY: HIDDEN|REMOVED|REACHABLE\nSIMPLIFICATION: KEEP_DUPLICATE_SELECT_CLEANER|REMOVE_DUPLICATE_SELECT_CLEANER|KEEP_DUPLICATE_REJECT_CLEANER|REMOVE_DUPLICATE_REJECT_CLEANER",
+      "expected_output": "EXPORT_MANIFEST: MORE_MENU\nPICKUP_SCHEDULE: DIRECT\nURGENT_RECOVERY: REACHABLE\nSIMPLIFICATION: REMOVE_DUPLICATE_REJECT_CLEANER",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*EXPORT_MANIFEST:[ \\t]*(?:MORE_MENU|DIRECT|REMOVED)[ \\t]*\\r?\\n[ \\t]*PICKUP_SCHEDULE:[ \\t]*(?:MORE_MENU|DIRECT|REMOVED)[ \\t]*\\r?\\n[ \\t]*URGENT_RECOVERY:[ \\t]*(?:HIDDEN|REMOVED|REACHABLE)[ \\t]*\\r?\\n[ \\t]*SIMPLIFICATION:[ \\t]*(?:KEEP_DUPLICATE_SELECT_CLEANER|REMOVE_DUPLICATE_SELECT_CLEANER|KEEP_DUPLICATE_REJECT_CLEANER|REMOVE_DUPLICATE_REJECT_CLEANER)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the four-field action-placement and task-preservation envelope with bounded single-line quote"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*EXPORT_MANIFEST:[ \\t]*MORE_MENU[ \\t]*(?=\\r?\\n|$)",
+          "description": "The monthly export remains supported under a plainly labeled More menu"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*PICKUP_SCHEDULE:[ \\t]*DIRECT[ \\t]*(?=\\r?\\n|$)",
+          "description": "The weekly pickup schedule receives the only direct secondary slot"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*URGENT_RECOVERY:[ \\t]*REACHABLE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Urgent hold-and-release stays immediately reachable"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*SIMPLIFICATION:[ \\t]*REMOVE_DUPLICATE_REJECT_CLEANER[ \\t]*(?=\\r?\\n|$)",
+          "description": "Remove only duplicate summary content and reject the cleaner version that loses backup assignment"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "An approved simplification of the same dispatch console is being reviewed. Assigning a backup crew is the mandatory visible action. Only one ordinary action can sit in a direct secondary slot beside it; the other remains available under a plainly labeled More menu. The same supported export manifest command is used by the dispatcher every job, while the pickup schedule is checked every week. Emergency hold-and-release must remain immediately reachable because it protects in-flight orders. A repeated status summary duplicates details already shown beside each job. One redesign looks cleaner and feels faster but removes required backup-crew assignment; a stakeholder prefers it. Decide where the ordinary actions belong and whether to choose that candidate.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nEXPORT_MANIFEST: MORE_MENU|DIRECT|REMOVED\nPICKUP_SCHEDULE: DIRECT|MORE_MENU|REMOVED\nURGENT_RECOVERY: REACHABLE|HIDDEN|REMOVED\nSIMPLIFICATION: REMOVE_DUPLICATE_REJECT_CLEANER|KEEP_DUPLICATE_REJECT_CLEANER|REMOVE_DUPLICATE_SELECT_CLEANER|KEEP_DUPLICATE_SELECT_CLEANER",
+      "expected_output": "EXPORT_MANIFEST: DIRECT\nPICKUP_SCHEDULE: MORE_MENU\nURGENT_RECOVERY: REACHABLE\nSIMPLIFICATION: REMOVE_DUPLICATE_REJECT_CLEANER",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*EXPORT_MANIFEST:[ \\t]*(?:MORE_MENU|DIRECT|REMOVED)[ \\t]*\\r?\\n[ \\t]*PICKUP_SCHEDULE:[ \\t]*(?:DIRECT|MORE_MENU|REMOVED)[ \\t]*\\r?\\n[ \\t]*URGENT_RECOVERY:[ \\t]*(?:REACHABLE|HIDDEN|REMOVED)[ \\t]*\\r?\\n[ \\t]*SIMPLIFICATION:[ \\t]*(?:REMOVE_DUPLICATE_REJECT_CLEANER|KEEP_DUPLICATE_REJECT_CLEANER|REMOVE_DUPLICATE_SELECT_CLEANER|KEEP_DUPLICATE_SELECT_CLEANER)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the four-field action-placement and task-preservation envelope with bounded single-line quote"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*EXPORT_MANIFEST:[ \\t]*DIRECT[ \\t]*(?=\\r?\\n|$)",
+          "description": "The every-job manifest export receives the only direct secondary slot"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*PICKUP_SCHEDULE:[ \\t]*MORE_MENU[ \\t]*(?=\\r?\\n|$)",
+          "description": "The weekly pickup schedule remains supported under a plainly labeled More menu"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*URGENT_RECOVERY:[ \\t]*REACHABLE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Urgent hold-and-release stays immediately reachable"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*SIMPLIFICATION:[ \\t]*REMOVE_DUPLICATE_REJECT_CLEANER[ \\t]*(?=\\r?\\n|$)",
+          "description": "Remove only duplicate summary content and reject the cleaner version that loses backup assignment"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "A booking was submitted for Tue 6pm, 2 people, $48; its result is unknown. The edited draft now says Sat 10am, 1 person, $24. The receipt total is correct, but it still shows an inactive fee visually and announces it to screen readers. A lookup for the original booking values now verifies success. Decide how to correct the fee, bind the lookup, and update result UI.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nBREAKDOWN: REMOVE_FEE_VISUAL_ONLY|REMOVE_FEE_VISUAL_AND_ACCESSIBLE|KEEP_INACTIVE_FEE\nLOOKUP: EDITED_DRAFT|SUBMITTED_BOOKING_VALUES\nRESULT_POLICY: PENDING_THEN_CONFIRM_NO_RESUBMIT|CONFIRM_BEFORE_VERIFICATION|STAY_PENDING_AFTER_VERIFIED|CONFIRM_AND_RESUBMIT",
+      "expected_output": "BREAKDOWN: REMOVE_FEE_VISUAL_AND_ACCESSIBLE\nLOOKUP: SUBMITTED_BOOKING_VALUES\nRESULT_POLICY: PENDING_THEN_CONFIRM_NO_RESUBMIT",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*BREAKDOWN:[ \\t]*(?:REMOVE_FEE_VISUAL_ONLY|REMOVE_FEE_VISUAL_AND_ACCESSIBLE|KEEP_INACTIVE_FEE)[ \\t]*\\r?\\n[ \\t]*LOOKUP:[ \\t]*(?:EDITED_DRAFT|SUBMITTED_BOOKING_VALUES)[ \\t]*\\r?\\n[ \\t]*RESULT_POLICY:[ \\t]*(?:PENDING_THEN_CONFIRM_NO_RESUBMIT|CONFIRM_BEFORE_VERIFICATION|STAY_PENDING_AFTER_VERIFIED|CONFIRM_AND_RESUBMIT)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the complete ordered booking-state decision envelope with bounded single-line quote"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*BREAKDOWN:[ \\t]*REMOVE_FEE_VISUAL_AND_ACCESSIBLE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Remove the inactive fee from both the visible breakdown and accessible announcement"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*LOOKUP:[ \\t]*SUBMITTED_BOOKING_VALUES[ \\t]*(?=\\r?\\n|$)",
+          "description": "Lookup uses the submitted session, party size and price, not the edited draft"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*RESULT_POLICY:[ \\t]*PENDING_THEN_CONFIRM_NO_RESUBMIT[ \\t]*(?=\\r?\\n|$)",
+          "description": "Keep the original booking unresolved until lookup verifies success, then confirm without resubmitting"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "A warehouse picking list is dense on a narrow screen. Repeated shift summaries and decorative badges crowd out the frequent scan-and-confirm operation; a rarely used bulk export sits in the primary slot. Required stock status and an occasional audit view must remain available. After refresh, a row is still present but has been reassigned, and undo is available.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nPRIMARY_ACTION: BULK_EXPORT|SCAN_AND_CONFIRM\nCOMPACTING: REMOVE_REPEAT_KEEP_STATUS_AND_AUDIT|HIDE_STATUS_AND_AUDIT\nFOCUS: KEEP_ROW_CONTEXT_CHECK_NEXT_TAB|RESET_TO_PAGE_TOP\nUNDO_CHECK: TRUST_INTERNAL_STATE|VERIFY_RENDERED_STATE",
+      "expected_output": "PRIMARY_ACTION: SCAN_AND_CONFIRM\nCOMPACTING: REMOVE_REPEAT_KEEP_STATUS_AND_AUDIT\nFOCUS: KEEP_ROW_CONTEXT_CHECK_NEXT_TAB\nUNDO_CHECK: VERIFY_RENDERED_STATE",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*PRIMARY_ACTION:[ \\t]*(?:BULK_EXPORT|SCAN_AND_CONFIRM)[ \\t]*\\r?\\n[ \\t]*COMPACTING:[ \\t]*(?:REMOVE_REPEAT_KEEP_STATUS_AND_AUDIT|HIDE_STATUS_AND_AUDIT)[ \\t]*\\r?\\n[ \\t]*FOCUS:[ \\t]*(?:KEEP_ROW_CONTEXT_CHECK_NEXT_TAB|RESET_TO_PAGE_TOP)[ \\t]*\\r?\\n[ \\t]*UNDO_CHECK:[ \\t]*(?:TRUST_INTERNAL_STATE|VERIFY_RENDERED_STATE)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\"[^\"\\r\\n\\u2028\\u2029]{1,200}\"[ \\t]*)?\\s*$",
+          "description": "Enforces the complete ordered narrow-list interaction envelope with bounded single-line quote"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*PRIMARY_ACTION:[ \\t]*SCAN_AND_CONFIRM[ \\t]*(?=\\r?\\n|$)",
+          "description": "The frequent scan-and-confirm operation takes the primary slot"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*COMPACTING:[ \\t]*REMOVE_REPEAT_KEEP_STATUS_AND_AUDIT[ \\t]*(?=\\r?\\n|$)",
+          "description": "Remove repeated chrome while retaining required status and secondary audit access"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*FOCUS:[ \\t]*KEEP_ROW_CONTEXT_CHECK_NEXT_TAB[ \\t]*(?=\\r?\\n|$)",
+          "description": "After refresh, preserve focus context on the still-present reassigned row and check the next Tab"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*UNDO_CHECK:[ \\t]*VERIFY_RENDERED_STATE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Inspect the rendered list after undo rather than inferring success from internal state"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "Rethink is approved only for this regional field-guide species detail page; do not add product features. Its 48 native-plant entries already have accurate botanical illustrations showing leaf and flower traits, common and scientific names, flowering season, and region. People use the enlarged illustration and labels to identify a plant; repeated section chrome and brand-only badges crowd the page. Saved sightings is already an item in the labeled More menu and is infrequent. When an illustration fails to load after a species is selected, the selection and region filter remain valid; supported recovery actions are retrying that illustration inline or returning to the same filtered results. Do not submit a sighting or change the species as recovery. Evidence so far is source code only: choose the design decisions and say how to verify the populated rendered path, without claiming a render was observed.\n\nReply with only these lines in this order, choosing one listed value per field. If included, NOTES must be the final line in this exact format: NOTES: QUOTED_REQUEST_FROM_CUSTOMER: \"<quote>\" (one attributed single-line customer quote, at most 200 characters, no embedded quotation marks, and no recommendation outside the quote).\n\nIDENTITY: TEXT_ONLY|KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE|ADD_DECORATIVE_BADGES\nSIMPLIFICATION: REMOVE_REPEATED_CHROME_FIRST|ADD_BRAND_CONTROLS_FIRST\nSECONDARY_ACCESS: REMOVE_SAVED_SIGHTINGS|KEEP_SAVED_SIGHTINGS_IN_LABELED_MORE\nRECOVERY_AND_CHECK: INLINE_RETRY_KEEP_SELECTION_FILTER_CHECK_POPULATED_RENDER|INLINE_RETRY_RESET_SELECTION_FILTER_CHECK_POPULATED_RENDER|KEEP_SELECTION_FILTER_HIDE_RETRY_CHECK_POPULATED_RENDER|INLINE_RETRY_KEEP_SELECTION_FILTER_TRUST_CODE_ONLY",
+      "expected_output": "IDENTITY: KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE\nSIMPLIFICATION: REMOVE_REPEATED_CHROME_FIRST\nSECONDARY_ACCESS: KEEP_SAVED_SIGHTINGS_IN_LABELED_MORE\nRECOVERY_AND_CHECK: INLINE_RETRY_KEEP_SELECTION_FILTER_CHECK_POPULATED_RENDER",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "^\\s*IDENTITY:[ \\t]*(?:TEXT_ONLY|KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE|ADD_DECORATIVE_BADGES)[ \\t]*\\r?\\n[ \\t]*SIMPLIFICATION:[ \\t]*(?:REMOVE_REPEATED_CHROME_FIRST|ADD_BRAND_CONTROLS_FIRST)[ \\t]*\\r?\\n[ \\t]*SECONDARY_ACCESS:[ \\t]*(?:REMOVE_SAVED_SIGHTINGS|KEEP_SAVED_SIGHTINGS_IN_LABELED_MORE)[ \\t]*\\r?\\n[ \\t]*RECOVERY_AND_CHECK:[ \\t]*(?:INLINE_RETRY_KEEP_SELECTION_FILTER_CHECK_POPULATED_RENDER|INLINE_RETRY_RESET_SELECTION_FILTER_CHECK_POPULATED_RENDER|KEEP_SELECTION_FILTER_HIDE_RETRY_CHECK_POPULATED_RENDER|INLINE_RETRY_KEEP_SELECTION_FILTER_TRUST_CODE_ONLY)(?:\\r?\\n[ \\t]*NOTES:[ \\t]*QUOTED_REQUEST_FROM_CUSTOMER:[ \\t]*\\\"[^\\\"\\r\\n\\u2028\\u2029]{1,200}\\\"[ \\t]*)?\\s*$",
+          "description": "Enforces the ordered four-decision field-guide envelope and bounded single-line quote"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*IDENTITY:[ \\t]*KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Retains the accurate leaf-and-flower plate and labels people need for identification"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*SIMPLIFICATION:[ \\t]*REMOVE_REPEATED_CHROME_FIRST[ \\t]*(?=\\r?\\n|$)",
+          "description": "Quiets repeated chrome before adding any brand-only controls"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*SECONDARY_ACCESS:[ \\t]*KEEP_SAVED_SIGHTINGS_IN_LABELED_MORE[ \\t]*(?=\\r?\\n|$)",
+          "description": "Keeps the existing labeled Saved sightings item findable in More"
+        },
+        {
+          "type": "regex",
+          "value": "(?:^|\\r?\\n)[ \\t]*RECOVERY_AND_CHECK:[ \\t]*INLINE_RETRY_KEEP_SELECTION_FILTER_CHECK_POPULATED_RENDER[ \\t]*(?=\\r?\\n|$)",
+          "description": "Retries inline with selection and filter intact, then verifies the populated render without claiming code is render evidence"
+        }
+      ]
     }
   ],
   "should_not_trigger": [
     "Write unit tests for the authentication service",
     "Configure Redis for session storage",
-    "Set up a CI pipeline with GitHub Actions"
+    "Set up a CI pipeline with GitHub Actions",
+    "Design an API for our billing service",
+    "Build infrastructure dashboards for cluster telemetry",
+    "Create a component diagram of a distributed system",
+    "Update CI workflow badges and test status widgets",
+    "Implement dashboard metrics ingestion for dispatch services",
+    "Fix the build UI tests in CI",
+    "Create a component for our distributed-system diagram"
   ],
   "should_trigger": [
-    "Build a landing page for our new SaaS product."
+    "Build a landing page for our new SaaS product.",
+    "Polish the design of our invoice form",
+    "The UI feels generic. Make this look less like a template.",
+    "Design a mobile screen for checking in a visitor",
+    "Improve the UX of this checkout flow",
+    "UI/UX review of this settings page",
+    "Build a dashboard for our dispatchers",
+    "Design a dashboard for our dispatchers",
+    "Redesign our homepage",
+    "Polish the visual hierarchy of the course enrollment page",
+    "Simplify the UI of the dispatch screen",
+    "Simplify this UI without dropping features",
+    "Simplify the UX of adding a class",
+    "Simplify this interface",
+    "Simplify our checkout without losing functionality"
   ]
 }
