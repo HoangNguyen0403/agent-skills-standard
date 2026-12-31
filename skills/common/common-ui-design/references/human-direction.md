@@ -3,8 +3,9 @@
 ## Core Contract
 
 When using Stitch, Stitch generates screens; AI recommends and human approves direction.
-For existing designs, **polish is the default**. Restyle preserves structure and task flow. Rethink requires explicit request.
-For new designs without an existing baseline, creative exploration is permitted without polish constraints, but remains anchored in brand, audience, and task.
+For existing designs, **polish is the default**. Restyle preserves structure and task flow. Rethink changes structure and requires explicit request. Both restyle and rethink require human approval before material changes.
+For a review-only request, report observed defects, context concerns, and taste; do not implement changes. A justified no-change recommendation is valid.
+For new designs without an existing baseline, creative exploration is permitted within the brief and remains anchored in brand, audience, and task.
 
 ```
 AI Role:    Analyze context → Recommend bounded direction → Propose smallest effective change
@@ -56,7 +57,7 @@ $$\text{Observation} \longrightarrow \text{Impact} \longrightarrow \text{Smalles
 1. **Observation**: State an observed fact anchored to a specific rendered region and state (e.g., "Secondary action button uses identical background fill and weight as primary submit button in the mobile checkout viewport"). Distinguish verifiable visual or structural facts from unverified impact hypotheses.
 2. **Impact**: Identify the hypothesized user or brand consequence (label clearly as an impact hypothesis when unverified, e.g., "Hypothesis: users may hesitate or trigger accidental cancellations due to equal visual weight").
 3. **Smallest Change**: Propose the minimum edit that resolves the issue (e.g., "Switch secondary button to ghost/outline variant with 1px border").
-4. **Preserve Constraint**: Confirm adjacent elements that remain untouched (e.g., "Preserve form layout, input heights, and primary button position").
+4. **Preserve Constraint**: Confirm adjacent elements that remain untouched, including required content, controls, semantics, status, warnings, help, and recovery (e.g., "Preserve form layout, input heights, and primary button position"). Before/after, verify each role can still discover and complete every required primary and secondary task plus failure, safety, and recovery paths. Optional detail may be deferred under clear, discoverable labels; visual polish alone never proves retention or permits feature cuts.
 
 ### Three Distinct Delivery Outcomes
 

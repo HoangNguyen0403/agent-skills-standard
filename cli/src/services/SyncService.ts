@@ -1327,13 +1327,14 @@ export class SyncService {
 
   /**
    * Publishes the specialists acquired during preflight. Returns whether any
-   * specialist is desired, which is the only evidence that authorizes pruning
-   * previously installed specialist exports.
+   * specialist installed, or OMP's bundled prover is desired. This authorizes
+   * pruning only after a complete specialist acquisition.
    */
   async writeSpecialists(
     acquisition: SpecialistAcquisition,
     config: SkillConfig,
   ): Promise<boolean> {
+    if (acquisition.status !== 'complete') return false;
     const agents = await this.resolveTargetAgents(config);
     if (agents.length === 0) return true;
 
@@ -1343,7 +1344,10 @@ export class SyncService {
       acquisition.specialists,
       this.writer,
     );
-    return acquisition.specialists.length > 0;
+    return (
+      acquisition.specialists.length > 0 ||
+      (agents.length === 1 && agents[0] === Agent.Omp)
+    );
   }
 
   /** The typed throttle failure, if this operation latched one. */

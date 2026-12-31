@@ -1768,6 +1768,22 @@ test("apply publishes the changed consumer outputs with real producer formats an
     assert.deepEqual(receipt.copiedBackFiles, result.copiedBackFiles);
   });
 });
+test("OMP declares its bundled prover agent in the isolated generation plan", async () => {
+  await withFixture({}, async (root) => {
+    const configPath = path.join(root, ".skillsrc");
+    const config = await fs.readFile(configPath, "utf8");
+    await fs.writeFile(configPath, config.replace("  - copilot", "  - omp"));
+
+    const plan = await buildGenerationPlan(root);
+    assert.ok(plan.declaredFiles.includes(".omp/agents/ags-prover.md"));
+    assert.ok(
+      plan.specialistOutputs.some(
+        (target) => target.relPath === ".omp/agents/ags-prover.md",
+      ),
+    );
+  });
+});
+
 test("a wholly absent configured Copilot host is planned before apply and passes check", async () => {
   await withFixture({}, async (root) => {
     const hostRoot = path.join(root, ".github");
@@ -3709,7 +3725,10 @@ test("a lost lock gets back the owners that sync recorded for a shared folder", 
       const config = await fs.readFile(configPath, "utf8");
       await fs.writeFile(
         configPath,
-        config.replace("  - copilot", "  - antigravity\n  - omp"),
+        config.replace(
+          "  - copilot",
+          ompInUse ? "  - antigravity\n  - omp" : "  - antigravity",
+        ),
       );
       if (ompInUse) await fs.ensureDir(path.join(root, ".omp"));
       const applied = await runIsolatedGeneration({ repoRoot: root });
