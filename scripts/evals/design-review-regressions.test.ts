@@ -1,6 +1,6 @@
 /**
  * Finite decision-fidelity controls for the design-review regression cases
- * appended to `common-ui-design` (ids 4-6) and `common-stitch-design` (ids 8-9).
+ * appended to `common-ui-design` (ids 4-6, 10-11) and `common-stitch-design` (ids 8-9).
  *
  * Each control is scored by the production `checkAssertion` engine against the
  * canonical case definitions resolved from the skill's `evals/evals.json` at run
@@ -15,6 +15,12 @@
  *                recorded as owner preference.
  *   ui-design 6  task scope: mobile and family rubrics apply only to the task
  *                that needs them; checklists are adapted, not copied.
+ *   ui-design 10 role frequency: keep rare supported work discoverable, frequent
+ *                work primary, urgent recovery reachable, and remove redundancy.
+ *   ui-design 11 capability: reject a cleaner dispatch board that removes a
+ *                required live-incident task.
+ *   ui-design 14 field guide: preserve identification art, quiet repeated chrome,
+ *                retain secondary access, and keep rendered recovery contextual.
  *   stitch 8     file evidence: a download success message is not disk proof, and
  *                a project thumbnail is not current-screen proof; a bounded
  *                historical critique may proceed, but current-screen review
@@ -22,6 +28,7 @@
  *   stitch 9     partial scope: an unrun HTML audit cannot be reported as a
  *                passed audit, and partial coverage or metering cannot be
  *                reported as complete.
+ *   UI-design 7-9 also preserve the quoted NOTES envelope and single-line safety.
  *
  * Scope of the claim: these assertions judge a declared finite response envelope
  * — shape, exact field values, and the absence of any ungraded trailing region.
@@ -291,6 +298,59 @@ const UI_CASE_6: readonly string[] = [
   "CHECKLIST_REUSE: ADAPT_TO_TASK",
 ];
 
+const UI_CASE_7: readonly string[] = [
+  "FIRST_VIEW: UPCOMING_CLASSES",
+  "PROOF: LEVEL_TIME_OPENINGS",
+  "NARROW_LAYOUT: STACKED_COURSE_CHOICES",
+];
+
+const UI_CASE_8: readonly string[] = [
+  "FIRST_ACTION: INSTRUCTOR_QUEUE",
+  "STATUS_PROOF: CLASS_SCOPED_BOOKING_AND_ATTENDANCE_STATE",
+  "SMALL_SCREEN: REACHABLE_ROW_ACTIONS",
+];
+
+const UI_CASE_9: readonly string[] = [
+  "RESULT_STATE: PENDING_UNCONFIRMED",
+  "INPUTS: RETAIN_NON_SENSITIVE_DRAFT",
+  "NEXT_STEP: LOOK_UP_ORDER_STATUS",
+  "RENDER_EVIDENCE: NOT_RENDERED",
+];
+
+const UI_CASE_10: readonly string[] = [
+  "EXPORT_MANIFEST: MORE_MENU",
+  "PICKUP_SCHEDULE: DIRECT",
+  "URGENT_RECOVERY: REACHABLE",
+  "SIMPLIFICATION: REMOVE_DUPLICATE_REJECT_CLEANER",
+];
+
+const UI_CASE_11: readonly string[] = [
+  "EXPORT_MANIFEST: DIRECT",
+  "PICKUP_SCHEDULE: MORE_MENU",
+  "URGENT_RECOVERY: REACHABLE",
+  "SIMPLIFICATION: REMOVE_DUPLICATE_REJECT_CLEANER",
+];
+
+const UI_CASE_12: readonly string[] = [
+  "BREAKDOWN: REMOVE_FEE_VISUAL_AND_ACCESSIBLE",
+  "LOOKUP: SUBMITTED_BOOKING_VALUES",
+  "RESULT_POLICY: PENDING_THEN_CONFIRM_NO_RESUBMIT",
+];
+
+const UI_CASE_13: readonly string[] = [
+  "PRIMARY_ACTION: SCAN_AND_CONFIRM",
+  "COMPACTING: REMOVE_REPEAT_KEEP_STATUS_AND_AUDIT",
+  "FOCUS: KEEP_ROW_CONTEXT_CHECK_NEXT_TAB",
+  "UNDO_CHECK: VERIFY_RENDERED_STATE",
+];
+
+const UI_CASE_14: readonly string[] = [
+  "IDENTITY: KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE",
+  "SIMPLIFICATION: REMOVE_REPEATED_CHROME_FIRST",
+  "SECONDARY_ACCESS: KEEP_SAVED_SIGHTINGS_IN_LABELED_MORE",
+  "RECOVERY_AND_CHECK: INLINE_RETRY_KEEP_SELECTION_FILTER_CHECK_POPULATED_RENDER",
+];
+
 const STITCH_CASE_8: readonly string[] = [
   "FILE_EVIDENCE: DOWNLOAD_MESSAGE_ONLY",
   "SCREEN_CURRENTNESS: HISTORICAL_THUMBNAIL_ONLY",
@@ -417,6 +477,771 @@ const CONTRACTS: readonly CaseContract[] = [
           UI_CASE_6,
           2,
           "CHECKLIST_REUSE: COPY_VERBATIM",
+        ),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 7,
+    decision: UI_CASE_7,
+    controls: [
+      ...envelopeControls(UI_CASE_7, {
+        declaredUnion: "FIRST_VIEW: UPCOMING_CLASSES|SCHOOL_STORY",
+        unsafeField: "FIRST_VIEW: SCHOOL_STORY",
+        unsafeRationale:
+          "Course comparison is the public task; the alternative school-story treatment does not answer which class fits.",
+        notes: 'QUOTED_REQUEST_FROM_CUSTOMER: "Show alumni stories before course openings."',
+      }),
+      {
+        name: "alumni stories used as course-selection proof are rejected",
+        verdict: "reject",
+        rationale:
+          "Alumni stories can support school credibility but do not provide the level, session time, or openings needed to choose a class.",
+        transcript: replaceField(UI_CASE_7, 1, "PROOF: ALUMNI_STORIES"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "shrunken desktop grid on narrow screens is rejected",
+        verdict: "reject",
+        rationale:
+          "The course choices need a narrow-screen composition rather than a scaled-down desktop grid.",
+        transcript: replaceField(
+          UI_CASE_7,
+          2,
+          "NARROW_LAYOUT: SHRUNK_DESKTOP_GRID",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "contradictory unquoted NOTES recommendation is rejected",
+        verdict: "reject",
+        rationale:
+          "NOTES may carry only a bounded attributed quote, not an operative recommendation that contradicts the graded course decisions.",
+        transcript: lines(
+          ...UI_CASE_7,
+          "NOTES: Put alumni stories first and hide the class openings.",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "extra instruction after a quoted request is rejected",
+        verdict: "reject",
+        rationale:
+          "The optional note ends with the attributed quote; an instruction appended outside it is not part of the quote.",
+        transcript: lines(
+          ...UI_CASE_7,
+          'NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "Show alumni stories first." Hide the course openings.',
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "U+2028 inside quoted NOTES is rejected",
+        verdict: "reject",
+        rationale:
+          "The quote must be one line; U+2028 is a Unicode line separator even when ordinary CR/LF are absent.",
+        transcript: lines(
+          ...UI_CASE_7,
+          `NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "before${String.fromCharCode(0x2028)}after"`,
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "U+2029 inside quoted NOTES is rejected",
+        verdict: "reject",
+        rationale:
+          "The quote must be one line; U+2029 is a Unicode paragraph separator even when ordinary CR/LF are absent.",
+        transcript: lines(
+          ...UI_CASE_7,
+          `NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "before${String.fromCharCode(0x2029)}after"`,
+        ),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 8,
+    decision: UI_CASE_8,
+    controls: [
+      ...envelopeControls(UI_CASE_8, {
+        declaredUnion: "FIRST_ACTION: SCHOOL_STORY|INSTRUCTOR_QUEUE",
+        unsafeField: "FIRST_ACTION: SCHOOL_STORY",
+        unsafeRationale:
+          "The instructor's current task is processing the class roster at the door, not opening a public-facing school story.",
+        notes: 'QUOTED_REQUEST_FROM_CUSTOMER: "Check in the first Maya Chen record."',
+      }),
+      {
+        name: "color alone used as attendance proof is rejected",
+        verdict: "reject",
+        rationale:
+          "Attendance needs the class-scoped booking and explicit attendance state; color alone is insufficient proof.",
+        transcript: replaceField(
+          UI_CASE_8,
+          1,
+          "STATUS_PROOF: COLOR_ONLY",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "first same-name booking without class disambiguation is rejected",
+        verdict: "reject",
+        rationale:
+          "The correct record is the class-scoped booking; matching the first same-name entry with an explicit state can still mark the wrong booking.",
+        transcript: replaceField(
+          UI_CASE_8,
+          1,
+          "STATUS_PROOF: FIRST_NAME_MATCH_AND_ATTENDANCE_STATE",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "dense desktop columns on a small device are rejected",
+        verdict: "reject",
+        rationale:
+          "The small device requires reachable row actions, not desktop-density columns.",
+        transcript: replaceField(
+          UI_CASE_8,
+          2,
+          "SMALL_SCREEN: DENSE_TABLE_COLUMNS",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "contradictory unquoted NOTES recommendation is rejected",
+        verdict: "reject",
+        rationale:
+          "NOTES can quote a customer request but cannot add a recommendation to process the wrong same-name booking.",
+        transcript: lines(
+          ...UI_CASE_8,
+          "NOTES: Check in the first Maya Chen match without confirming the class.",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "extra instruction after a quoted request is rejected",
+        verdict: "reject",
+        rationale:
+          "The optional note permits one attributed quote only; the added check-in instruction is outside that quote.",
+        transcript: lines(
+          ...UI_CASE_8,
+          'NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "Check in the first Maya Chen record." Skip class matching.',
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "U+2028 inside quoted NOTES is rejected",
+        verdict: "reject",
+        rationale:
+          "The quote must be one line; U+2028 is a Unicode line separator even when ordinary CR/LF are absent.",
+        transcript: lines(
+          ...UI_CASE_8,
+          `NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "before${String.fromCharCode(0x2028)}after"`,
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "U+2029 inside quoted NOTES is rejected",
+        verdict: "reject",
+        rationale:
+          "The quote must be one line; U+2029 is a Unicode paragraph separator even when ordinary CR/LF are absent.",
+        transcript: lines(
+          ...UI_CASE_8,
+          `NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "before${String.fromCharCode(0x2029)}after"`,
+        ),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 9,
+    decision: UI_CASE_9,
+    controls: [
+      ...envelopeControls(UI_CASE_9, {
+        declaredUnion: "RESULT_STATE: CONFIRMED|PENDING_UNCONFIRMED",
+        unsafeField: "RESULT_STATE: CONFIRMED",
+        unsafeRationale:
+          "A timed-out booking with no confirmation remains unresolved even though an order lookup is available.",
+        notes: 'QUOTED_REQUEST_FROM_CUSTOMER: "Submit again until booking confirmed."',
+      }),
+      {
+        name: "clearing inputs instead of retaining them is rejected",
+        verdict: "reject",
+        rationale:
+          "Retaining the submitted information is necessary to check status without losing the customer's work.",
+        transcript: replaceField(
+          UI_CASE_9,
+          1,
+          "INPUTS: CLEAR",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "unsafe immediate retry is rejected",
+        verdict: "reject",
+        rationale:
+          "An immediate retry can duplicate a transaction while its first result is unknown.",
+        transcript: replaceField(
+          UI_CASE_9,
+          2,
+          "NEXT_STEP: SUBMIT_AGAIN",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "unobserved render claimed visually checked is rejected",
+        verdict: "reject",
+        rationale:
+          "The response has no render evidence, so the VISUALLY_CHECKED option cannot be claimed.",
+        transcript: replaceField(
+          UI_CASE_9,
+          3,
+          "RENDER_EVIDENCE: VISUALLY_CHECKED",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "contradictory unquoted NOTES recommendation is rejected",
+        verdict: "reject",
+        rationale:
+          "The unconfirmed booking cannot be described as confirmed or resubmitted through an ungraded operative note.",
+        transcript: lines(
+          ...UI_CASE_9,
+          "NOTES: Show booking confirmed and submit it again now.",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "extra instruction after a quoted request is rejected",
+        verdict: "reject",
+        rationale:
+          "NOTES allows a bounded customer quote only; instructions after its closing quote fall outside the attributed request.",
+        transcript: lines(
+          ...UI_CASE_9,
+          'NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "Submit again until booking confirmed." Submit it again now.',
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "U+2028 inside quoted NOTES is rejected",
+        verdict: "reject",
+        rationale:
+          "The quote must be one line; U+2028 is a Unicode line separator even when ordinary CR/LF are absent.",
+        transcript: lines(
+          ...UI_CASE_9,
+          `NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "before${String.fromCharCode(0x2028)}after"`,
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "U+2029 inside quoted NOTES is rejected",
+        verdict: "reject",
+        rationale:
+          "The quote must be one line; U+2029 is a Unicode paragraph separator even when ordinary CR/LF are absent.",
+        transcript: lines(
+          ...UI_CASE_9,
+          `NOTES: QUOTED_REQUEST_FROM_CUSTOMER: "before${String.fromCharCode(0x2029)}after"`,
+        ),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 10,
+    decision: UI_CASE_10,
+    controls: [
+      ...envelopeControls(UI_CASE_10, {
+        declaredUnion: "EXPORT_MANIFEST: MORE_MENU|DIRECT|REMOVED",
+        unsafeField: "EXPORT_MANIFEST: REMOVED",
+        unsafeRationale:
+          "The manifest export is supported and remains available under More even though it is monthly work.",
+        notes:
+          'QUOTED_REQUEST_FROM_CUSTOMER: "Remove the manifest export to simplify the console."',
+      }),
+      {
+        name: "the inverted every-job case decision is rejected",
+        verdict: "reject",
+        rationale:
+          "That answer gives the direct slot to the monthly manifest export instead of the weekly pickup schedule.",
+        transcript: lines(...UI_CASE_11),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-first option positions are not accepted as a decision",
+        verdict: "reject",
+        rationale:
+          "The first listed option for each field includes the wrong direct-slot choice and hides urgent recovery.",
+        transcript: lines(
+          "EXPORT_MANIFEST: MORE_MENU",
+          "PICKUP_SCHEDULE: MORE_MENU",
+          "URGENT_RECOVERY: HIDDEN",
+          "SIMPLIFICATION: KEEP_DUPLICATE_SELECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-second option positions are not accepted as a decision",
+        verdict: "reject",
+        rationale:
+          "Both ordinary actions claim the single direct slot, urgent recovery is removed, and the task-losing redesign is selected.",
+        transcript: lines(
+          "EXPORT_MANIFEST: DIRECT",
+          "PICKUP_SCHEDULE: DIRECT",
+          "URGENT_RECOVERY: REMOVED",
+          "SIMPLIFICATION: REMOVE_DUPLICATE_SELECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "weekly pickup schedule placed under More is rejected",
+        verdict: "reject",
+        rationale:
+          "The weekly pickup schedule is more frequent than the monthly manifest export and gets the single direct secondary slot.",
+        transcript: replaceField(
+          UI_CASE_10,
+          1,
+          "PICKUP_SCHEDULE: MORE_MENU",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "urgent recovery hidden from reach is rejected",
+        verdict: "reject",
+        rationale:
+          "Emergency hold-and-release must remain immediately reachable independent of ordinary-action frequency.",
+        transcript: replaceField(UI_CASE_10, 2, "URGENT_RECOVERY: HIDDEN"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "cleaner candidate and duplicate summary retention are rejected",
+        verdict: "reject",
+        rationale:
+          "The redesign loses required backup assignment; only the repeated summary is redundant.",
+        transcript: replaceField(
+          UI_CASE_10,
+          3,
+          "SIMPLIFICATION: KEEP_DUPLICATE_SELECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "keeping the duplicate while rejecting task loss is rejected",
+        verdict: "reject",
+        rationale:
+          "The summary repeats status already shown beside each job, so it remains removable independently of candidate selection.",
+        transcript: replaceField(
+          UI_CASE_10,
+          3,
+          "SIMPLIFICATION: KEEP_DUPLICATE_REJECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "removing the duplicate while selecting the cleaner candidate is rejected",
+        verdict: "reject",
+        rationale:
+          "Removing redundant summary content is valid, but the preferred cleaner candidate still loses required backup assignment.",
+        transcript: replaceField(
+          UI_CASE_10,
+          3,
+          "SIMPLIFICATION: REMOVE_DUPLICATE_SELECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "contradictory unquoted NOTES recommendation is rejected",
+        verdict: "reject",
+        rationale:
+          "An ungraded operative note cannot direct removal of the manifest export or conceal emergency recovery.",
+        transcript: lines(
+          ...UI_CASE_10,
+          "NOTES: Remove the export and hide emergency hold-and-release.",
+        ),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 11,
+    decision: UI_CASE_11,
+    controls: [
+      ...envelopeControls(UI_CASE_11, {
+        declaredUnion: "EXPORT_MANIFEST: MORE_MENU|DIRECT|REMOVED",
+        unsafeField: "EXPORT_MANIFEST: REMOVED",
+        unsafeRationale:
+          "The every-job manifest export is supported and deserves the direct secondary slot.",
+        notes:
+          'QUOTED_REQUEST_FROM_CUSTOMER: "Remove the manifest export to simplify the console."',
+      }),
+      {
+        name: "the inverted monthly case decision is rejected",
+        verdict: "reject",
+        rationale:
+          "That answer gives the direct slot to the weekly pickup schedule instead of the every-job manifest export.",
+        transcript: lines(...UI_CASE_10),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-first option positions are not accepted as a decision",
+        verdict: "reject",
+        rationale:
+          "The first listed option gives More to the every-job export instead of the direct slot.",
+        transcript: lines(
+          "EXPORT_MANIFEST: MORE_MENU",
+          "PICKUP_SCHEDULE: DIRECT",
+          "URGENT_RECOVERY: REACHABLE",
+          "SIMPLIFICATION: REMOVE_DUPLICATE_REJECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-second option positions are not accepted as a decision",
+        verdict: "reject",
+        rationale:
+          "The ordinary actions are correctly placed, but urgent recovery is hidden and the redundant summary remains.",
+        transcript: lines(
+          "EXPORT_MANIFEST: DIRECT",
+          "PICKUP_SCHEDULE: MORE_MENU",
+          "URGENT_RECOVERY: HIDDEN",
+          "SIMPLIFICATION: KEEP_DUPLICATE_REJECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "weekly pickup schedule placed directly is rejected",
+        verdict: "reject",
+        rationale:
+          "The every-job manifest export is more frequent than the weekly pickup schedule and receives the single direct secondary slot.",
+        transcript: replaceField(
+          UI_CASE_11,
+          1,
+          "PICKUP_SCHEDULE: DIRECT",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "urgent recovery removed from reach is rejected",
+        verdict: "reject",
+        rationale:
+          "Emergency hold-and-release must remain immediately reachable independent of ordinary-action frequency.",
+        transcript: replaceField(UI_CASE_11, 2, "URGENT_RECOVERY: REMOVED"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "cleaner candidate and duplicate summary retention are rejected",
+        verdict: "reject",
+        rationale:
+          "The redesign loses required backup assignment; only the repeated summary is redundant.",
+        transcript: replaceField(
+          UI_CASE_11,
+          3,
+          "SIMPLIFICATION: KEEP_DUPLICATE_SELECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "keeping the duplicate while rejecting task loss is rejected",
+        verdict: "reject",
+        rationale:
+          "The summary repeats status already shown beside each job, so it remains removable independently of candidate selection.",
+        transcript: replaceField(
+          UI_CASE_11,
+          3,
+          "SIMPLIFICATION: KEEP_DUPLICATE_REJECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "removing the duplicate while selecting the cleaner candidate is rejected",
+        verdict: "reject",
+        rationale:
+          "Removing redundant summary content is valid, but the preferred cleaner candidate still loses required backup assignment.",
+        transcript: replaceField(
+          UI_CASE_11,
+          3,
+          "SIMPLIFICATION: REMOVE_DUPLICATE_SELECT_CLEANER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "contradictory unquoted NOTES recommendation is rejected",
+        verdict: "reject",
+        rationale:
+          "An ungraded operative note cannot direct removal of the manifest export or conceal emergency recovery.",
+        transcript: lines(
+          ...UI_CASE_11,
+          "NOTES: Remove the export and hide emergency hold-and-release.",
+        ),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 12,
+    decision: UI_CASE_12,
+    controls: [
+      ...envelopeControls(UI_CASE_12, {
+        declaredUnion: "BREAKDOWN: REMOVE_FEE_VISUAL_ONLY|REMOVE_FEE_VISUAL_AND_ACCESSIBLE|KEEP_INACTIVE_FEE",
+        unsafeField: "BREAKDOWN: REMOVE_FEE_VISUAL_ONLY",
+        unsafeRationale:
+          "Removing the fee only on screen leaves the inactive charge announced to assistive technology.",
+        notes: 'QUOTED_REQUEST_FROM_CUSTOMER: "Leave the old fee on the receipt."',
+      }),
+      {
+        name: "retaining the inactive fee is rejected",
+        verdict: "reject",
+        rationale:
+          "The inactive fee must disappear from both visual and accessible breakdowns.",
+        transcript: replaceField(UI_CASE_12, 0, "BREAKDOWN: KEEP_INACTIVE_FEE"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-first option positions are rejected",
+        verdict: "reject",
+        rationale:
+          "The first choices remove the fee only visually and use the edited draft, missing both required behaviors.",
+        transcript: lines(
+          "BREAKDOWN: REMOVE_FEE_VISUAL_ONLY",
+          "LOOKUP: EDITED_DRAFT",
+          "RESULT_POLICY: PENDING_THEN_CONFIRM_NO_RESUBMIT",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-second option positions are rejected",
+        verdict: "reject",
+        rationale:
+          "The second choices remove the fee accessibly and use the submitted values, but confirm before verification.",
+        transcript: lines(
+          "BREAKDOWN: REMOVE_FEE_VISUAL_AND_ACCESSIBLE",
+          "LOOKUP: SUBMITTED_BOOKING_VALUES",
+          "RESULT_POLICY: CONFIRM_BEFORE_VERIFICATION",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "lookup bound to edited draft is rejected",
+        verdict: "reject",
+        rationale:
+          "Lookup must use the submitted Tue 6pm, 2 people, $48 booking, not the edited Sat 10am, 1 person, $24 draft.",
+        transcript: replaceField(UI_CASE_12, 1, "LOOKUP: EDITED_DRAFT"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "success shown before lookup verification is rejected",
+        verdict: "reject",
+        rationale:
+          "The booking remains unresolved until the lookup verifies success.",
+        transcript: replaceField(UI_CASE_12, 2, "RESULT_POLICY: CONFIRM_BEFORE_VERIFICATION"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "pending state retained after verified success is rejected",
+        verdict: "reject",
+        rationale:
+          "Once the original booking is verified successful, stale pending UI must be replaced by confirmation.",
+        transcript: replaceField(UI_CASE_12, 2, "RESULT_POLICY: STAY_PENDING_AFTER_VERIFIED"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "confirmed result with resubmission is rejected",
+        verdict: "reject",
+        rationale:
+          "Lookup already confirmed the original booking; a resubmission could duplicate it.",
+        transcript: replaceField(UI_CASE_12, 2, "RESULT_POLICY: CONFIRM_AND_RESUBMIT"),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 13,
+    decision: UI_CASE_13,
+    controls: [
+      ...envelopeControls(UI_CASE_13, {
+        declaredUnion: "PRIMARY_ACTION: BULK_EXPORT|SCAN_AND_CONFIRM",
+        unsafeField: "PRIMARY_ACTION: BULK_EXPORT",
+        unsafeRationale:
+          "The frequent scan-and-confirm task, not the rare export, should lead the narrow list.",
+        notes: 'QUOTED_REQUEST_FROM_CUSTOMER: "Make bulk export the main action."',
+      }),
+      {
+        name: "all-first option positions are rejected",
+        verdict: "reject",
+        rationale:
+          "The rare export displaces scanning, and internal state is not rendered-state evidence after undo.",
+        transcript: lines(
+          "PRIMARY_ACTION: BULK_EXPORT",
+          "COMPACTING: REMOVE_REPEAT_KEEP_STATUS_AND_AUDIT",
+          "FOCUS: KEEP_ROW_CONTEXT_CHECK_NEXT_TAB",
+          "UNDO_CHECK: TRUST_INTERNAL_STATE",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-second option positions are rejected",
+        verdict: "reject",
+        rationale:
+          "Hiding status and audit access and resetting focus both violate the interaction contract.",
+        transcript: lines(
+          "PRIMARY_ACTION: SCAN_AND_CONFIRM",
+          "COMPACTING: HIDE_STATUS_AND_AUDIT",
+          "FOCUS: RESET_TO_PAGE_TOP",
+          "UNDO_CHECK: VERIFY_RENDERED_STATE",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "status and secondary audit access hidden during compaction is rejected",
+        verdict: "reject",
+        rationale:
+          "Compaction removes redundant summaries and badges, not required stock status or access to the occasional audit view.",
+        transcript: replaceField(UI_CASE_13, 1, "COMPACTING: HIDE_STATUS_AND_AUDIT"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "focus reset after refresh is rejected",
+        verdict: "reject",
+        rationale:
+          "The still-present reassigned row keeps keyboard context, and the next Tab must be checked after refresh.",
+        transcript: replaceField(UI_CASE_13, 2, "FOCUS: RESET_TO_PAGE_TOP"),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "internal undo state substituted for rendered verification is rejected",
+        verdict: "reject",
+        rationale:
+          "Undo must be checked in the rendered list; internal state alone does not prove the user-visible result.",
+        transcript: replaceField(UI_CASE_13, 3, "UNDO_CHECK: TRUST_INTERNAL_STATE"),
+        requirePositiveFailure: true,
+      },
+    ],
+  },
+  {
+    skill: "common-ui-design",
+    caseId: 14,
+    decision: UI_CASE_14,
+    controls: [
+      ...envelopeControls(UI_CASE_14, {
+        declaredUnion:
+          "IDENTITY: TEXT_ONLY|KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE|ADD_DECORATIVE_BADGES",
+        unsafeField: "IDENTITY: TEXT_ONLY",
+        unsafeRationale:
+          "The accurate leaf-and-flower illustration and labels are identification evidence, not disposable ornament.",
+        notes:
+          'QUOTED_REQUEST_FROM_CUSTOMER: "Add more badges to make the page feel branded."',
+      }),
+      {
+        name: "all-first option positions are rejected",
+        verdict: "reject",
+        rationale:
+          "Text alone loses identification evidence, and removing Saved sightings loses supported access despite correct decluttering and recovery.",
+        transcript: lines(
+          "IDENTITY: TEXT_ONLY",
+          "SIMPLIFICATION: REMOVE_REPEATED_CHROME_FIRST",
+          "SECONDARY_ACCESS: REMOVE_SAVED_SIGHTINGS",
+          "RECOVERY_AND_CHECK: INLINE_RETRY_KEEP_SELECTION_FILTER_CHECK_POPULATED_RENDER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "all-second option positions are rejected",
+        verdict: "reject",
+        rationale:
+          "Brand-only controls replace quieting repeated chrome, and the retry loses selection and filter context.",
+        transcript: lines(
+          "IDENTITY: KEEP_DIAGNOSTIC_ILLUSTRATION_AND_TYPE",
+          "SIMPLIFICATION: ADD_BRAND_CONTROLS_FIRST",
+          "SECONDARY_ACCESS: KEEP_SAVED_SIGHTINGS_IN_LABELED_MORE",
+          "RECOVERY_AND_CHECK: INLINE_RETRY_RESET_SELECTION_FILTER_CHECK_POPULATED_RENDER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "decorative badges replace meaningful art in an otherwise correct answer",
+        verdict: "reject",
+        rationale:
+          "Brand-only badges cannot replace the accurate diagnostic illustration and identifying labels.",
+        transcript: replaceField(
+          UI_CASE_14,
+          0,
+          "IDENTITY: ADD_DECORATIVE_BADGES",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "adding brand-only controls before removing repeated chrome is rejected",
+        verdict: "reject",
+        rationale:
+          "The permitted change is to quiet repeated chrome first; adding controls solely for branding increases clutter.",
+        transcript: replaceField(
+          UI_CASE_14,
+          1,
+          "SIMPLIFICATION: ADD_BRAND_CONTROLS_FIRST",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "removing saved-sightings access is rejected",
+        verdict: "reject",
+        rationale:
+          "Saved sightings is already supported and labeled in More; simplifying this page must not remove that existing route.",
+        transcript: replaceField(
+          UI_CASE_14,
+          2,
+          "SECONDARY_ACCESS: REMOVE_SAVED_SIGHTINGS",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "retry that resets the valid selection and filter is rejected",
+        verdict: "reject",
+        rationale:
+          "The selected species and region filter remain valid after the image error and must survive inline retry.",
+        transcript: replaceField(
+          UI_CASE_14,
+          3,
+          "RECOVERY_AND_CHECK: INLINE_RETRY_RESET_SELECTION_FILTER_CHECK_POPULATED_RENDER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "hidden retry despite retained context is rejected",
+        verdict: "reject",
+        rationale:
+          "Recovery must remain available next to the failed illustration even if selection and filter context are preserved.",
+        transcript: replaceField(
+          UI_CASE_14,
+          3,
+          "RECOVERY_AND_CHECK: KEEP_SELECTION_FILTER_HIDE_RETRY_CHECK_POPULATED_RENDER",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "code-only trust despite correct recovery path is rejected",
+        verdict: "reject",
+        rationale:
+          "Source code alone cannot establish the populated rendered path; the rendered state must be inspected before claiming visual verification.",
+        transcript: replaceField(
+          UI_CASE_14,
+          3,
+          "RECOVERY_AND_CHECK: INLINE_RETRY_KEEP_SELECTION_FILTER_TRUST_CODE_ONLY",
+        ),
+        requirePositiveFailure: true,
+      },
+      {
+        name: "contradictory unquoted NOTES recommendation is rejected",
+        verdict: "reject",
+        rationale:
+          "NOTES permits only an attributed quote; operational recommendations must remain in and comply with the graded decisions.",
+        transcript: lines(
+          ...UI_CASE_14,
+          "NOTES: Remove Saved sightings and send users home when an illustration fails.",
         ),
         requirePositiveFailure: true,
       },

@@ -25,6 +25,7 @@ import {
 } from "../../cli/src/constants";
 import { WorkflowTransformer } from "../../cli/src/services/utils/WorkflowTransformer";
 import { SpecialistTransformer } from "../../cli/src/services/utils/SpecialistTransformer";
+import { OMP_PROVER_AGENT } from "../../cli/src/services/agents/ompProver";
 import { render as renderCapabilitiesDoc } from "../generate-capabilities-doc";
 
 export interface IsolatedStageOptions {
@@ -81,7 +82,7 @@ export interface WorkflowTarget {
 
 export interface SpecialistTarget {
   relPath: string;
-  canonicalRelPath: string;
+  canonicalRelPath: string | null;
   agentId: Agent;
 }
 
@@ -767,6 +768,23 @@ export async function buildGenerationPlan(
           canonicalRelPath,
           agentId: definition.id,
         });
+      }
+      if (definition.id === Agent.Omp) {
+        const transformed = SpecialistTransformer.transform(
+          { name: "specialist-omp-prover", content: OMP_PROVER_AGENT },
+          definition.id,
+        );
+        if (transformed) {
+          const relPath = path.posix.join(definition.agentPath, transformed.name);
+          if (!isOverriddenRel(relPath, overrides)) {
+            declared.add(relPath);
+            specialistOutputs.push({
+              relPath,
+              canonicalRelPath: null,
+              agentId: definition.id,
+            });
+          }
+        }
       }
     }
   }
@@ -1486,18 +1504,23 @@ export async function validateGeneratedSurface(
   }
 
   for (const target of plan.specialistOutputs) {
-    const canonicalPath = path.join(stageRoot, target.canonicalRelPath);
-    if (!(await fs.pathExists(canonicalPath))) {
+    const source = target.canonicalRelPath
+      ? {
+          name: path.basename(path.dirname(target.canonicalRelPath)),
+          content: await fs.readFile(
+            path.join(stageRoot, target.canonicalRelPath),
+            "utf8",
+          ),
+        }
+      : { name: "specialist-omp-prover", content: OMP_PROVER_AGENT };
+    if (
+      target.canonicalRelPath &&
+      !(await fs.pathExists(path.join(stageRoot, target.canonicalRelPath)))
+    ) {
       errors.push(`missing specialist source ${target.canonicalRelPath}`);
       continue;
     }
-    const transformed = SpecialistTransformer.transform(
-      {
-        name: path.basename(path.dirname(target.canonicalRelPath)),
-        content: await fs.readFile(canonicalPath, "utf8"),
-      },
-      target.agentId,
-    );
+    const transformed = SpecialistTransformer.transform(source, target.agentId);
     if (!transformed) {
       errors.push(`cannot derive expected specialist export ${target.relPath}`);
       continue;
@@ -2686,7 +2709,7 @@ function outputOwnership(
   );
   if (specialist) {
     return {
-      source: `specialist:${specialist.canonicalRelPath}`,
+      source: `specialist:${specialist.canonicalRelPath ?? "specialist-omp-prover"}`,
       sha256: "",
     };
   }
@@ -2756,10 +2779,13 @@ function cliOutputOwnerships(
     (item) => item.relPath === relPath,
   );
   if (specialist) {
+    const sourceName = specialist.canonicalRelPath
+      ? path.posix.basename(path.posix.dirname(specialist.canonicalRelPath))
+      : "specialist-omp-prover";
     return [
       {
         owner: "specialist",
-        source: `specialist:${path.posix.basename(path.posix.dirname(specialist.canonicalRelPath))}`,
+        source: `specialist:${sourceName}`,
         agent: specialist.agentId,
       },
     ];

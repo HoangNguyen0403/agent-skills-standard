@@ -8,6 +8,7 @@ import { GithubService, IntegrityError } from './GithubService';
 import { SpecialistTransformer } from './utils/SpecialistTransformer';
 import { InstallWriter, PassthroughWriter } from './install/OwnershipWriter';
 import { ManifestVerifier } from './install/ManifestVerifier';
+import { OMP_PROVER_AGENT } from './agents/ompProver';
 
 /**
  * Service responsible for syncing specialist skills from the internal registry
@@ -150,15 +151,24 @@ export class SpecialistSyncService {
     specialists: CollectedSkill[],
     writer: InstallWriter = new PassthroughWriter(rootDir),
   ): Promise<number> {
-    if (specialists.length === 0) return 0;
-
     for (const agentId of agents) {
       const agentDef = SUPPORTED_AGENTS.find((a) => a.id === agentId);
       if (!agentDef || !agentDef.agentPath) continue;
 
       const targetDir = path.join(rootDir, agentDef.agentPath);
       let syncedCount = 0;
-      for (const specialist of specialists) {
+      const sources =
+        agentId === Agent.Omp
+          ? [
+              ...specialists,
+              {
+                category: 'specialists',
+                skill: 'specialist-omp-prover',
+                files: [{ name: 'SKILL.md', content: OMP_PROVER_AGENT }],
+              },
+            ]
+          : specialists;
+      for (const specialist of sources) {
         const skillFile = specialist.files.find(
           (file) => file.name === 'SKILL.md',
         );
@@ -177,6 +187,7 @@ export class SpecialistSyncService {
             owner: 'specialist',
             source: `specialist:${specialist.skill}`,
             agent: agentId,
+            ...(agentId === Agent.Omp ? { adoptUnknown: false } : {}),
           },
         );
         syncedCount++;

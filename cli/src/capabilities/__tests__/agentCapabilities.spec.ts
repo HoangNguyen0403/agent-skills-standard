@@ -62,6 +62,18 @@ describe('Copilot native custom-agent surface', () => {
   });
 });
 
+describe('OMP native custom-agent surface', () => {
+  it('declares project-scoped specialist agents and task dispatch', () => {
+    const def = AGENT_CAPABILITIES[Agent.Omp];
+    expect(def.agentPath).toBe('.omp/agents');
+    expect(def.specialistFormat).toBe('omp-md');
+    expect(def.delegation).toEqual({
+      kind: 'native-agent',
+      surface: 'omp-task',
+    });
+  });
+});
+
 describe('delegationSurface', () => {
   it.each<[Agent, string | null, DelegationSurfaceKind]>([
     [Agent.Claude, 'claude-code-subagents', 'native-agent'],

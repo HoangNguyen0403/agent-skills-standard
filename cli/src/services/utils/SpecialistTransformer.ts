@@ -35,6 +35,25 @@ const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/;
  * configuration reference. Names outside this table have no verified
  * Copilot meaning and are disclosed rather than copied through.
  */
+const OMP_AGENT_ROLES: Record<
+  string,
+  { name: string; tools: string[]; model?: string }
+> = {
+  'specialist-codebase-scout': {
+    name: 'ags-scout',
+    tools: ['read', 'grep', 'glob', 'ast_grep'],
+    model: '@smol',
+  },
+  'specialist-ac-verifier': {
+    name: 'ags-ac-verifier',
+    tools: ['read', 'grep', 'glob'],
+  },
+  'specialist-omp-prover': {
+    name: 'ags-prover',
+    tools: ['read', 'grep', 'glob', 'bash'],
+  },
+};
+
 const COPILOT_TOOL_ALIASES: Record<string, string> = {
   read: 'read',
   notebookread: 'read',
@@ -186,6 +205,30 @@ export class SpecialistTransformer {
       `Specialist persona for ${baseName}`;
 
     switch (agentDef.specialistFormat) {
+      case 'omp-md': {
+        if (!Object.prototype.hasOwnProperty.call(OMP_AGENT_ROLES, source.name))
+          return null;
+        const role = OMP_AGENT_ROLES[source.name];
+        const fm: Record<string, unknown> = {
+          name: role.name,
+          description,
+          tools: role.tools,
+          mcp: ['agent-skills-standard'],
+        };
+        if (role.model) fm.model = role.model;
+        const ompBody =
+          source.name === 'specialist-codebase-scout'
+            ? body.replace(
+                'shell, MCP, editor, and other tools',
+                'available tools',
+              )
+            : body;
+        return {
+          name: `${role.name}.md`,
+          content: `---\n${dumpFrontmatter(fm)}\n---\n${ompBody}`,
+          projection: { projected: ['tools'], unprojected: [] },
+        };
+      }
       case 'claude-md': {
         const nativeTools = toolNames(metadata.tools);
         const allowedTools = toolNames(metadata['allowed-tools']);

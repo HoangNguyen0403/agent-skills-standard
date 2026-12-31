@@ -1,82 +1,19 @@
 # Motion Patterns
 
-## Core Principle
+Use motion only when it clarifies a meaningful state change or preserves orientation. Keep content and controls visible in static rendering; motion never reveals essential information or signals status alone. Prefer small, interruptible transitions; avoid decorative entrances, automatic stagger, and task-obstructing delays. Honor native platform conventions and reduced-motion settings.
 
-One well-orchestrated entrance > ten scattered micro-interactions.
-High-impact moments: page load, route transition, modal open.
+**Illustrative save status:** mount an empty status before updates, outside any busy form or ancestor; update its text and `data-state` with the operation's real outcome. If the form needs `aria-busy`, keep this status as a sibling outside it. Never put `aria-busy` on the status or its ancestors. Text stays fully visible at its existing contrast; CSS changes only a separate decorative cue. On confirmed completion, set `data-state="saved"` and text `Saved`; unknown or error states must not say `Saved`.
 
-## CSS-First Patterns
-
-### Staggered Entrance (Recommended)
+```html
+<p class="save-status" role="status" data-state="saving">Saving</p>
+```
 
 ```css
-@keyframes fadeUp {
-  from { opacity: 0; transform: translateY(20px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-.card { animation: fadeUp 0.5s ease both; }
-.card:nth-child(1) { animation-delay: 0ms; }
-.card:nth-child(2) { animation-delay: 80ms; }
-.card:nth-child(3) { animation-delay: 160ms; }
-```
-
-### Hover States with Depth
-
-```css
-.button {
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.button:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+.save-status[data-state="saving"]::after { content: ""; display: inline-block; width: .45em; height: .45em; margin-inline-start: .5em; border-radius: 50%; background: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .save-status[data-state="saving"]::after { animation: save-pulse 650ms ease-in-out; }
+  @keyframes save-pulse { 50% { transform: scale(.72); } }
 }
 ```
 
-### Scroll-Triggered (CSS only)
-
-```css
-@keyframes slideIn {
-  from { opacity: 0; transform: translateX(-30px); }
-  to   { opacity: 1; transform: translateX(0); }
-}
-
-/* Use with IntersectionObserver adding .visible class */
-.reveal { opacity: 0; }
-.reveal.visible { animation: slideIn 0.6s ease both; }
-```
-
-## React: Motion Library
-
-Use `motion` (formerly Framer Motion) for complex sequences.
-
-```tsx
-import { motion } from 'motion/react';
-
-// Staggered list
-const container = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { staggerChildren: 0.08 } }
-};
-const item = {
-  hidden: { opacity: 0, y: 16 },
-  show:   { opacity: 1, y: 0 }
-};
-
-<motion.ul variants={container} initial="hidden" animate="show">
-  {items.map(i => <motion.li key={i} variants={item}>{i}</motion.li>)}
-</motion.ul>
-```
-
-## Anti-Patterns
-
-- **No animation on every element**: Max 3–4 animated elements per view.
-- **No slow animations**: Keep duration 200–600ms; above 800ms feels broken.
-- **No infinite spin/pulse on primary content**: Reserve for loading states only.
-- **No animation without `prefers-reduced-motion`**:
-
-```css
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; }
-}
-```
+The CSS-only cue runs once with no delay, then remains a static dot if saving stalls; it is absent on completion. With reduced motion, it is static throughout. Status text and outcome do not depend on JavaScript or animation. Do not add a dependency for simple feedback.

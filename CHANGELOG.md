@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.13.3] - 2026-12-31
+
+**Category**: CLI Tool
+
+### Added
+- For projects that select OMP, `ags sync` installs the sub-agents `ags-scout`, `ags-ac-verifier` and
+  `ags-prover` in `.omp/agents/`. The scout and verifier cannot edit or run commands. The prover checks
+  each recorded commit in its own repository and reports older, unlinked or uncompared proof as not
+  passing. Your own files there are left alone.
+
 ## [cli-v2.13.2] - 2026-12-29
 
 **Category**: CLI Tool
