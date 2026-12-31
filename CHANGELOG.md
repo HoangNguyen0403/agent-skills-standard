@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [cli-v2.13.3] - 2026-12-31
+
+**Category**: CLI Tool
+
+### Added
+- For projects that select OMP, `ags sync` installs the sub-agents `ags-scout`, `ags-ac-verifier` and
+  `ags-prover` in `.omp/agents/`. The scout and verifier cannot edit or run commands. The prover checks
+  each recorded commit in its own repository and reports older, unlinked or uncompared proof as not
+  passing. Your own files there are left alone.
+
 ## [cli-v2.13.2] - 2026-12-29
 
 **Category**: CLI Tool
@@ -765,7 +775,6 @@ Pair with cli-v2.10.0: an older CLI writes v2 candidates, which this server repo
 
 ### Added
 
-- **OMP sub-agents (CLI)**: `ags sync` installs `ags-scout`, `ags-ac-verifier` and `ags-prover` in `.omp/agents/` for projects that select OMP. The scout and verifier cannot edit or run commands. The prover reports older or unlinked proof records as not passing. Your own files there are left alone.
 - **Cybersecurity (offline access-control worked recipe)**: Added a demand-loaded tenant-aware review recipe using synthetic artifacts, a twenty-case permissions matrix, and pure vulnerable/fixed examples with a native Node behavior test. Offline and supplied-evidence only; no lab activation, provider acceptance, deployed-system proof, or host-isolation claim.
 
 ### Fixed

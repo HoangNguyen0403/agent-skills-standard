@@ -1,4 +1,4 @@
-// ags-hook-version: 2.13.2+omp-session.3
+// ags-hook-version: 2.13.3+omp-session.3
 const fs = require('node:fs');
 const path = require('node:path');
 
