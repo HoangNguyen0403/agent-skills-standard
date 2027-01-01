@@ -71,6 +71,8 @@ Approved on 2027-01-01: you say whether there was new work; the source lives in 
 
 ### Slice 1: the button
 
+Covers AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-014 and AC-015.
+
 Size: S, confidence medium. One owner. Rollback: `revert`; reversibility: revertible. Gate: none, because disabling the plugin turns it off. Control: no request to an agent is changed.
 
 **Folder:** `paseo-plugins/task-verdict/`, with its own `package.json`, outside the pnpm workspace.
@@ -119,6 +121,8 @@ The `paseo` command on the path is 0.8.0 and can't read the current daemon confi
 **Done when** AC-001 to 007, 014 and 015 pass, and a second agent has reviewed the code.
 
 ### Slice 2: cost and report (outline only)
+
+Covers AC-008, AC-009, AC-010, AC-011, AC-012 and AC-013.
 
 Size: M, confidence low. Starts only when you say so, after using the button. It gets its own detailed plan.
 
