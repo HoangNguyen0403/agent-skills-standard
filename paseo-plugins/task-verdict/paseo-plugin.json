@@ -1,0 +1,9 @@
+{
+  "id": "task-verdict",
+  "name": "Task verdict",
+  "description": "Record Accepted, Needs fix, or Failed verdicts from main chats. A record is not proof of who made it, because an agent running as the same user could edit the file.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.23.0"
+  }
+}
